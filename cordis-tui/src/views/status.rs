@@ -21,9 +21,12 @@ use ratatui::text::{Line, Span};
 
 const FLASH_TTL: Duration = Duration::from_millis(2500);
 
+/// 占用率的缓存键：会话事件版本 + 上游用量 + 当前模型。`/model` 不追加事件，
+/// 但分母（窗口）跟着模型走，所以模型也得算进键里。
 struct SnapMemo {
     rev: u64,
     usage: TokenUsage,
+    model: String,
     snap: ContextSnapshot,
 }
 
@@ -202,9 +205,14 @@ impl StatusLine {
             .get::<Sessions>(SESSIONS)
             .map(|s| s.occupancy_stamp())
             .unwrap_or((0, TokenUsage::default()));
+        let model = self
+            .ctx
+            .get::<AppSettings>(SETTINGS)
+            .map(|s| s.model())
+            .unwrap_or_default();
         let mut memo = self.snap_memo.lock().unwrap();
         if let Some(cached) = memo.as_ref() {
-            if cached.rev == rev && cached.usage == usage {
+            if cached.rev == rev && cached.usage == usage && cached.model == model {
                 return cached.snap.clone();
             }
         }
@@ -216,6 +224,7 @@ impl StatusLine {
         *memo = Some(SnapMemo {
             rev,
             usage,
+            model,
             snap: snap.clone(),
         });
         snap
@@ -960,6 +969,41 @@ mod tests {
         let _svc = ctx.provide(SETTINGS, AppSettings::new("")).unwrap();
         let right = StatusLine::new(ctx).right().expect("occupancy");
         assert!(!strip_chip(&right).contains(SEPARATOR), "right={right}");
+    }
+
+    /// `/model` 只改设置、不往会话里追加事件：占用率的缓存要连模型一起认，不然切完
+    /// 右段的分母还停在上一个模型的窗口，聊一句才跳过来。
+    #[test]
+    fn switching_models_refreshes_the_cached_window() {
+        let env = cordis_base::test_env::scoped().home();
+        let home = cordis_base::config::dock_home();
+        let _env = env.cwd(&home);
+        std::fs::write(
+            home.join("config.toml"),
+            r#"
+[model."wide"]
+api_base = "https://example.invalid/v1"
+context_window = 1000000
+
+[model."narrow"]
+api_base = "https://example.invalid/v1"
+context_window = 128000
+"#,
+        )
+        .unwrap();
+        let ctx = Context::new();
+        let _svc = ctx.provide(SETTINGS, AppSettings::new("wide")).unwrap();
+        let line = StatusLine::new(ctx.clone());
+        assert_eq!(line.live_snapshot().total, 1_000_000);
+
+        ctx.get::<AppSettings>(SETTINGS)
+            .unwrap()
+            .set_model("narrow");
+        assert_eq!(
+            line.live_snapshot().total,
+            128_000,
+            "切到 narrow 之后右段就该按 narrow 的窗口算"
+        );
     }
 
     #[test]

@@ -42,7 +42,8 @@ pub async fn maybe_flush_before_compact(ctx: &Context) {
         .map(|p| p.assemble_on(ctx))
         .unwrap_or_default();
     let used = crate::prompt::context_usage::context_tokens_used(ctx, &system);
-    let window = sessions.usage().window;
+    // 和压缩判定同一个窗口：切了模型还没发请求时，会话里记着的是上一个模型的。
+    let window = crate::llm::compact::context_window(ctx, &sessions);
     let cycle = sessions.compaction_count().saturating_add(1);
     if !should_flush(
         used,

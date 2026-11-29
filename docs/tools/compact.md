@@ -9,6 +9,8 @@
 
 Grok 会话压缩。`install_app` 在 `llm` 之后挂。手动 `/compact [说明]`；上下文达到窗口 85% 时 `maybe_auto`（loop live-lookup，工具轮次结束后、下次采样前）。摘要 prompt / 清洗 / 阈值从 grok-build `xai-grok-compaction` 拷来。成功后 **滚动区保留原对话**（Grok pager 也不擦 scrollback），只把 sampler 历史换成摘要前缀；占用数字按模型历史计。占用 overlay 是 TUI live-look `"context"`，不是模型工具
 
+「窗口」是**下一次请求要用的那个模型**的窗口（`llm::http::request_window`：委派点名的模型优先，其次这一页的设置，再查目录的 `context_window`，没写当 128K）。会话里记着的窗口只在发请求前写，切了模型（`/model`、`thread/model/set`）到下一次请求之间还是上一个模型的；自动压缩判定、压缩前的记忆 flush、摘要预算、占用率的分母都看前者，只有认不出模型时才退回会话里记着的。否则从大窗口切到小窗口时这一步按旧窗口判「不用压」，请求直接撑爆小模型。
+
 ### 压缩后模型历史长什么样
 
 只有三段：**首条真实用户消息 + 最后一条用户消息**（`<user_query>` 包裹）+ **一条装摘要的 `SystemReminder`**。**一条 assistant 轮次都不留**，工具链也不留。与 Codex 的 `build_compacted_history`（只留 user 消息 + 摘要）一致，也与 Grok `CompactionStateContext::for_compaction()` 清空 `recent_messages` 的意图一致 —— 那段注释写的正是同一个问题：保留下来的尾巴会「重新暗示模型去重读同样的文件，却几乎腾不出空间」。
