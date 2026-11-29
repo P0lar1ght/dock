@@ -1102,20 +1102,17 @@ fn preview(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// 占用率的分母：下一次请求那个模型的窗口（和自动压缩判定同一个，见
+/// [`crate::llm::http::request_window`]）。认不出模型时用会话里记着的（上一次请求的），
+/// 还没发过请求就当 128K。
 fn window_size(session_window: u64, ctx: &Context) -> u64 {
+    if let Some(window) = crate::llm::http::request_window(ctx) {
+        return window;
+    }
     if session_window > 0 {
         return session_window;
     }
-    ctx.get::<AppSettings>(SETTINGS)
-        .and_then(|st| {
-            let id = st.model();
-            st.catalog()
-                .into_iter()
-                .find(|m| m.id == id)
-                .and_then(|m| m.context_window)
-        })
-        .filter(|n| *n > 0)
-        .unwrap_or(128_000)
+    128_000
 }
 
 fn extra_categories(ctx: &Context, _assembly: &PromptAssembly) -> Vec<ContextCategory> {
@@ -1692,6 +1689,56 @@ context_window = 1000000
             snapshot_context(&ctx).total,
             1_000_000,
             "一轮都没发过时，分母就该是目录里配的窗口"
+        );
+    }
+
+    /// 切了模型、还没发请求时，分母就该是新模型的窗口。会话里记着的是上一次请求
+    /// 那个模型的窗口，以前一直显示它，聊一句才跳过来（顶栏、`/context`、网关都是）。
+    #[tokio::test]
+    async fn switching_models_moves_the_window_before_the_next_request() {
+        let cwd = tempfile::tempdir().unwrap();
+        let _env = cordis_base::test_env::scoped().home().cwd(cwd.path());
+        std::fs::write(
+            cordis_base::config::dock_home().join("config.toml"),
+            r#"
+[models]
+default = "wide"
+
+[model."wide"]
+api_base = "https://example.invalid/v1"
+context_window = 1000000
+
+[model."narrow"]
+api_base = "https://example.invalid/v1"
+context_window = 128000
+"#,
+        )
+        .unwrap();
+
+        let ctx = Context::new();
+        crate::bundle::install_fakes(&ctx).await.unwrap();
+        ctx.plugin(crate::settings(), ())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let sessions = ctx.get::<Sessions>(SESSIONS).unwrap();
+        // 上一次请求发给的是 wide。
+        sessions.set_window(1_000_000);
+        assert_eq!(snapshot_context(&ctx).total, 1_000_000);
+
+        ctx.get::<AppSettings>(SETTINGS)
+            .unwrap()
+            .set_model("narrow");
+        assert_eq!(
+            snapshot_context(&ctx).total,
+            128_000,
+            "切到 narrow 之后、发请求之前，分母就该是 narrow 的窗口"
+        );
+        assert_eq!(
+            context_usage(&ctx).map(|u| u.window),
+            Some(128_000),
+            "子代理那条路（usage_from）也一样"
         );
     }
 

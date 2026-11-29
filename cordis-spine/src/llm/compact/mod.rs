@@ -86,7 +86,7 @@ impl Compact {
             .map(|p| p.assemble_on(ctx))
             .unwrap_or_default();
         let used = context_tokens_used(ctx, &system);
-        let window = sessions.usage().window;
+        let window = context_window(ctx, &sessions);
         if !exceeds_threshold(used, window, DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT) {
             return Ok(false);
         }
@@ -102,7 +102,7 @@ impl Compact {
                 let used_after = context_tokens_used(ctx, &system);
                 if exceeds_threshold(
                     used_after,
-                    sessions.usage().window,
+                    context_window(ctx, &sessions),
                     DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
                 ) {
                     sessions.set_auto_compact_suppressed(true);
@@ -127,9 +127,16 @@ pub(crate) fn at_auto_threshold(ctx: &Context, system: &str) -> bool {
     };
     exceeds_threshold(
         context_tokens_used(ctx, system),
-        sessions.usage().window,
+        context_window(ctx, &sessions),
         DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
     )
+}
+
+/// 压缩判定、压缩前的记忆 flush 和摘要预算用的窗口：下一次请求那个模型的（切了模型
+/// 还没发请求时，会话里记着的是上一个模型的）；认不出模型就用会话里记着的，还没发过
+/// 请求为 0 = 不判。
+pub(crate) fn context_window(ctx: &Context, sessions: &Sessions) -> u64 {
+    crate::llm::http::request_window(ctx).unwrap_or_else(|| sessions.usage().window)
 }
 
 pub fn compact() -> Plugin {
@@ -200,7 +207,7 @@ async fn compact_session_locked(
         extra.map(str::trim).filter(|s| !s.is_empty()),
     );
     // 摘要请求带着截断后的工具输出，先按窗口收到放得下（见 [`fit_summary_request`]）。
-    let budget = sessions.usage().window * SUMMARY_INPUT_BUDGET_PERCENT / 100;
+    let budget = context_window(ctx, sessions) * SUMMARY_INPUT_BUDGET_PERCENT / 100;
     let (mut keep, mut request_history) = fit_summary_request(
         &history,
         &prompt,
@@ -747,6 +754,61 @@ mod tests {
             e,
             LogEvent::ToolExecute { content, .. } if content.contains('y')
         )));
+    }
+
+    /// 切了模型、还没发请求：会话里记着的还是上一次请求那个模型的窗口（只在发请求
+    /// 前写）。压缩判定要看**下一次请求真会用**的模型——大窗口换小窗口时按旧窗口判，
+    /// 这一步就不压，请求直接撑爆小模型，这一轮报错。
+    #[tokio::test]
+    async fn auto_compact_judges_the_window_of_the_model_switched_to() {
+        let cwd = tempfile::tempdir().unwrap();
+        let _env = cordis_base::test_env::scoped().home().cwd(cwd.path());
+        std::fs::write(
+            cordis_base::config::dock_home().join("config.toml"),
+            r#"
+[model."narrow"]
+api_base = "https://example.invalid/v1"
+context_window = 1000
+"#,
+        )
+        .unwrap();
+        let root = Context::new();
+        let sessions = Sessions::new(root.clone());
+        // 上一次请求发给的是百万窗口的模型。
+        sessions.set_window(1_000_000);
+        sessions.append(LogEvent::User("x".repeat(4_000).into()));
+        sessions.append(LogEvent::ToolExecute {
+            id: "c1".into(),
+            name: "read_file".into(),
+            arguments: "{}".into(),
+            content: "y".repeat(4_000),
+
+            images: Vec::new(),
+            is_error: false,
+        });
+        let used = estimate_context_tokens("", &sessions.events());
+        assert!(
+            exceeds_threshold(used, 1_000, DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT)
+                && !exceeds_threshold(used, 1_000_000, DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT),
+            "历史要在两个门槛之间 used={used}"
+        );
+        let _s = root.provide(SESSIONS, sessions.clone()).unwrap();
+        // 然后这一页切到了窄窗口的模型（`thread/model/set` / `/model`）。
+        let _settings = root
+            .provide(
+                crate::names::SETTINGS,
+                crate::host::settings::AppSettings::new("narrow"),
+            )
+            .unwrap();
+        root.provide(
+            LLM,
+            Llm::from_sampler(root.clone(), Arc::new(FixedSummary(healthy_summary()))),
+        )
+        .unwrap();
+        assert!(
+            Compact.maybe_auto(&root).await.unwrap(),
+            "该按切过去的窄窗口判定、这一步就压缩"
+        );
     }
 
     /// 压不小就别压（DSH `compaction-basic` 的收紧检查）。

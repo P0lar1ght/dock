@@ -206,6 +206,36 @@ fn response_request_id(headers: &reqwest::header::HeaderMap) -> Option<String> {
         })
 }
 
+/// 在 `exec` 上发下一次请求会用哪个模型：委派点名的优先（只有受限子会话挂得上
+/// `"model-override"`，主会话没有这一项），其次这一页的设置。都没有为 `None`——那时
+/// sampler 用它自己的兜底模型。
+pub(crate) fn request_model(exec: &Context) -> Option<String> {
+    exec.get::<ModelOverride>(MODEL_OVERRIDE)
+        .and_then(|o| o.model.clone())
+        .or_else(|| {
+            exec.get::<AppSettings>(SETTINGS)
+                .map(|s| s.model())
+                .filter(|m| !m.is_empty())
+        })
+}
+
+/// 模型的上下文窗口；目录里没写（或模型不在目录里）当 128K。
+fn model_window(choice: Option<&config::ModelChoice>) -> u64 {
+    choice.and_then(|m| m.context_window).unwrap_or(128_000)
+}
+
+/// 下一次请求的上下文窗口：看下一次**真会用**的模型（[`request_model`]）。
+///
+/// 会话里记着的窗口（`Sessions::usage().window`）是上一次请求那个模型的，只在发请求
+/// 前写；切了模型（`/model`、`thread/model/set`）到下一次请求之间两者不一样，而自动
+/// 压缩判定正好落在这个空当里。认不出模型（只剩 sampler 兜底）、或配的窗口是 0
+/// （[`Sessions::set_window`] 也不收 0）时为 `None`，调用方退回会话里记着的那个。
+pub(crate) fn request_window(exec: &Context) -> Option<u64> {
+    request_model(exec)
+        .map(|model| model_window(config::lookup_model(&model).as_ref()))
+        .filter(|window| *window > 0)
+}
+
 async fn sample_http(
     sampler: &HttpSampler,
     request: PromptRequest,
@@ -217,18 +247,9 @@ async fn sample_http(
     // `interrupt_agent` 打不断正在跑的这个流。`"settings"` 这类没被隔离的服务，
     // 从哪个 ctx 查都解析到同一个对象。
     let exec = crate::llm::sampler::sampling_ctx().unwrap_or_else(|| sampler.ctx.clone());
-    // 这次委派点名的模型优先。只有受限子会话挂得上 `"model-override"`，主会话
-    // 没有这一项，所以这条分支对主线程是死的。
+    // 这次委派点名的模型优先，见 [`request_model`]。
     let over = exec.get::<ModelOverride>(MODEL_OVERRIDE);
-    let model = over
-        .as_deref()
-        .and_then(|o| o.model.clone())
-        .or_else(|| {
-            exec.get::<AppSettings>(SETTINGS)
-                .map(|s| s.model())
-                .filter(|m| !m.is_empty())
-        })
-        .unwrap_or_else(|| sampler.fallback_model.clone());
+    let model = request_model(&exec).unwrap_or_else(|| sampler.fallback_model.clone());
     let choice = config::lookup_model(&model);
     let settings = exec.get::<AppSettings>(SETTINGS);
     let params = WireParams::resolve(choice.as_ref(), settings.as_deref(), over.as_deref());
@@ -287,11 +308,7 @@ async fn sample_http(
         };
     }
     if let Some(sessions) = exec.get::<Sessions>(SESSIONS) {
-        let window = choice
-            .as_ref()
-            .and_then(|m| m.context_window)
-            .unwrap_or(128_000);
-        sessions.set_window(window);
+        sessions.set_window(model_window(choice.as_ref()));
     }
     let prompt_est = estimate_prompt_tokens(&request);
     on_delta(StreamDelta::Usage {

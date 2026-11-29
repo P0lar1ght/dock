@@ -1100,6 +1100,60 @@ mod flush_mock_tests {
         assert!(!files.is_empty(), "expected observation file");
     }
 
+    /// 压缩前的记忆 flush 和压缩判定看同一个窗口。切到窄窗口的模型、还没发请求时，
+    /// 压缩按新窗口触发了，flush 要是还按会话里记着的旧（大）窗口判「还早」，这次
+    /// 压缩前就不存记忆。
+    #[tokio::test]
+    async fn pre_compact_flush_judges_the_window_of_the_model_switched_to() {
+        let cwd = tempfile::tempdir().unwrap();
+        let _env = cordis_base::test_env::scoped()
+            .home()
+            .cwd(cwd.path())
+            .set("DOCK_MEMORY", "1");
+        std::fs::write(
+            cordis_base::config::dock_home().join("config.toml"),
+            r#"
+[model."narrow"]
+api_base = "https://example.invalid/v1"
+context_window = 1000
+"#,
+        )
+        .unwrap();
+        let root = Context::new();
+        let sessions = Sessions::new(root.clone());
+        // 上一次请求发给的是百万窗口的模型。
+        sessions.set_window(1_000_000);
+        sessions.append(LogEvent::User(
+            "we decided to use blake3 for slugs. ".repeat(100).into(),
+        ));
+        let _s = root.provide(SESSIONS, sessions.clone()).unwrap();
+        // 然后这一页切到了窄窗口的模型（`thread/model/set` / `/model`）。
+        let _settings = root
+            .provide(
+                crate::names::SETTINGS,
+                crate::host::settings::AppSettings::new("narrow"),
+            )
+            .unwrap();
+        root.provide(
+            LLM,
+            Llm::from_sampler(
+                root.clone(),
+                Arc::new(FixedFlush(
+                    "## Decisions\n\n- use blake3 for workspace memory slugs\n".into(),
+                )),
+            ),
+        )
+        .unwrap();
+        root.provide(MEMORY, Memory::new()).unwrap();
+
+        maybe_flush_before_compact(&root).await;
+        assert_eq!(
+            sessions.last_flush_compaction(),
+            1,
+            "该按切过去的窄窗口判定、压缩前先存记忆"
+        );
+    }
+
     struct ErrFlush;
     impl Sampler for ErrFlush {
         fn sample<'a>(
