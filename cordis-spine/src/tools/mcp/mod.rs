@@ -804,6 +804,10 @@ impl Mcp {
                 }
             }
             Err(e) => {
+                // 带上「OAuth 登录失败」：`is_auth_error` 认得它，状态留在「需要登录」，
+                // 设置页 / `/mcps` 给的仍是「登录」。不然注册被拒这类不含 401 字样的错误
+                // 会掉成「连接失败」，只剩一个不走 OAuth 的重连，浏览器永远唤不起来。
+                let e = format!("OAuth 登录失败：{e}");
                 let mut inner = self.inner.lock().unwrap();
                 if let Some(slot) = inner.slots.iter_mut().find(|s| s.config.name == name) {
                     slot.last_error = Some(e.clone());
@@ -1855,6 +1859,38 @@ startup_timeout_sec = 1
 
         mcp.unplug_server("probe").unwrap();
         assert!(mcp.reconnect("probe").await.unwrap_err().contains("停用"));
+    }
+
+    /// 回归：浏览器登录在开浏览器之前就失败（Figma 拒绝动态注册，403）时，状态掉成了
+    /// 「连接失败」——设置页的「登录」按钮跟着消失，只剩一个不走 OAuth 的「重试」，
+    /// 怎么点都唤不起浏览器。登录失败要留在「需要登录」，原因写进 detail。
+    #[tokio::test]
+    async fn a_failed_browser_login_still_needs_auth_and_says_why() {
+        let (_ctx, mcp, _tools) = boot().await;
+        let origin = oauth::fake_auth_server::spawn(403).await;
+        let mut config = fake_config("login-rejected");
+        config.transport = McpTransport::Http {
+            url: format!("{origin}/mcp"),
+            headers: Default::default(),
+        };
+        mcp.inner.lock().unwrap().slots.push(Slot {
+            config,
+            elicit: mcp.elicit.clone(),
+            rpc: None,
+            relist: None,
+            stop: None,
+            listed: Vec::new(),
+            disabled_tools: HashSet::new(),
+            registered: HashMap::new(),
+            last_error: None,
+            attempt: 0,
+        });
+
+        let err = mcp.authenticate("login-rejected").await.unwrap_err();
+        assert!(err.contains("403"), "{err}");
+        let status = &mcp.list()[0];
+        assert!(status.needs_auth, "{status:?}");
+        assert!(status.detail.contains("403"), "{status:?}");
     }
 
     /// 服务器说 `isError: true` 就是失败，哪怕正文看不出来（不以 "Error:" 开头）。

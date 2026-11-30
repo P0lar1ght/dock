@@ -521,9 +521,10 @@ async fn dynamic_register(
         .send()
         .await
         .map_err(|e| format!("动态注册: {e}"))?;
-    if !resp.status().is_success() {
+    let status = resp.status();
+    if !status.is_success() {
         let t = resp.text().await.unwrap_or_default();
-        return Err(format!("动态注册失败: {t}"));
+        return Err(registration_rejected(status, &t));
     }
     let v: Value = resp.json().await.map_err(|e| e.to_string())?;
     v.get("client_id")
@@ -531,6 +532,31 @@ async fn dynamic_register(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .ok_or_else(|| "动态注册未返回 client_id".into())
+}
+
+/// 注册端点回了非 2xx。401 / 403 多半是授权服务器只给已登记的客户端注册
+/// （Figma 远程 MCP 就是），这时动态注册重试多少次都一样，给出跳过它的办法。
+fn registration_rejected(status: reqwest::StatusCode, body: &str) -> String {
+    const MAX_BODY_CHARS: usize = 300;
+    let body = body.trim();
+    let mut msg = format!("动态注册被拒（HTTP {status}）");
+    if !body.is_empty() {
+        let shown: String = body.chars().take(MAX_BODY_CHARS).collect();
+        let more = if body.chars().count() > MAX_BODY_CHARS {
+            "…"
+        } else {
+            ""
+        };
+        msg.push_str(&format!("：{shown}{more}"));
+    }
+    if matches!(status.as_u16(), 401 | 403) {
+        msg.push_str(
+            "。这个授权服务器只给它认可的客户端注册，Dock 不在其中；\
+             要连就去它那里登记一个 OAuth 客户端，把 client_id 填进 \
+             [mcp_servers.<名字>.oauth]（有 secret 用 client_secret_env_var）",
+        );
+    }
+    msg
 }
 
 async fn exchange_code(
@@ -755,10 +781,98 @@ mod tests {
         assert_eq!(token.refresh_token.as_deref(), Some("rt-keep"));
     }
 
+    /// 回归：Figma 的注册端点对不在白名单里的客户端回 `403` + 正文 `Forbidden`，
+    /// 早先报错只有 `动态注册失败: Forbidden`，看不出是被拒、也不知道能怎么办。
+    #[tokio::test]
+    async fn a_rejected_registration_names_the_status_and_the_way_out() {
+        let origin = fake_auth_server::spawn(403).await;
+        let meta = discover_metadata(&format!("{origin}/mcp")).await.unwrap();
+        let err = dynamic_register(&meta, "http://127.0.0.1:1/callback", &[])
+            .await
+            .unwrap_err();
+        assert!(err.contains("403"), "{err}");
+        assert!(err.contains("Forbidden"), "{err}");
+        assert!(err.contains("client_id"), "{err}");
+    }
+
     #[test]
     fn query_decodes_percent() {
         let p = parse_query("code=a%2Fb&state=s+t");
         assert_eq!(p.get("code").map(String::as_str), Some("a/b"));
         assert_eq!(p.get("state").map(String::as_str), Some("s t"));
+    }
+}
+
+/// 测试用的最小 MCP + 授权服务器：受保护资源 / 授权服务器元数据齐全，
+/// 动态注册端点回 `register_status`。
+#[cfg(test)]
+pub(super) mod fake_auth_server {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// 起在回环随机端口上，返回 origin（`http://127.0.0.1:port`）。
+    pub async fn spawn(register_status: u16) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let base = origin.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let base = base.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let line = head.lines().next().unwrap_or_default().to_string();
+                    let (status, extra, body) = respond(&base, &line, register_status);
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        origin
+    }
+
+    fn respond(base: &str, line: &str, register_status: u16) -> (String, String, String) {
+        let json = "Content-Type: application/json\r\n".to_string();
+        if line.starts_with("POST /mcp") {
+            return (
+                "401 Unauthorized".into(),
+                format!(
+                    "WWW-Authenticate: Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/mcp\"\r\n"
+                ),
+                String::new(),
+            );
+        }
+        if line.starts_with("GET /.well-known/oauth-protected-resource") {
+            return (
+                "200 OK".into(),
+                json,
+                format!(r#"{{"resource":"{base}/mcp","authorization_servers":["{base}"]}}"#),
+            );
+        }
+        if line.starts_with("GET /.well-known/oauth-authorization-server") {
+            return (
+                "200 OK".into(),
+                json,
+                format!(
+                    r#"{{"issuer":"{base}","authorization_endpoint":"{base}/authorize","token_endpoint":"{base}/token","registration_endpoint":"{base}/register"}}"#
+                ),
+            );
+        }
+        if line.starts_with("POST /register") {
+            let reason = match register_status {
+                401 => "Unauthorized",
+                403 => "Forbidden",
+                _ => "Error",
+            };
+            return (
+                format!("{register_status} {reason}"),
+                String::new(),
+                reason.into(),
+            );
+        }
+        ("404 Not Found".into(), String::new(), String::new())
     }
 }

@@ -174,7 +174,8 @@ function McpCard({
 
   const tools =
     s.enabledToolCount === s.toolCount ? `${s.toolCount} 个工具` : `${s.toolCount} 个工具 · ${s.enabledToolCount} 个已启用`;
-  const reason = error ?? (bad ? s.detail : null);
+  // 「需要登录」也给原因：上次登录在开浏览器前就失败了（比如授权服务器拒绝注册），要看得到为什么。
+  const reason = error ?? (bad || s.status === "needs_auth" ? s.detail || null : null);
   const menuItem = "motion-colors flex h-8 w-full items-center rounded-md px-2.5 text-left text-[12.5px] hover:bg-hover";
 
   return (
