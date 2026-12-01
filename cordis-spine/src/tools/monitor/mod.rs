@@ -254,19 +254,50 @@ fn render_event(watch: &Watch, batch: &[String]) -> String {
     text
 }
 
+/// 一行在内存里最多攒这么多字节。行本来就只带 [`MAX_LINE_BYTES`]，多留几个字节给
+/// 截断时找字符边界。
+const MAX_PARTIAL_BYTES: usize = MAX_LINE_BYTES + 4;
+
 /// 把 stdout 的字节块切成行：跨块的残行留到下一块，`\r\n` 当一个换行，空行不算事件。
+///
+/// 残行有上限（[`MAX_PARTIAL_BYTES`]）：没有换行的输出（单行大文件、二进制、
+/// `/dev/zero`）一行都切不出来，刷屏计数不会触发，不设上限就会一直堆到把 Dock 的内存
+/// 顶上去。攒满就把这一截当一行发出去（`push_line` 截成 400 字节加 `…`），这一行剩下的
+/// 部分丢掉，直到下一个换行。
 #[derive(Default)]
 struct Lines {
     partial: Vec<u8>,
+    /// 当前这一行已经截断发过了，丢到下一个换行为止。
+    skipping: bool,
 }
 
 impl Lines {
-    fn feed(&mut self, chunk: &[u8]) -> Vec<String> {
-        self.partial.extend_from_slice(chunk);
+    fn feed(&mut self, mut chunk: &[u8]) -> Vec<String> {
         let mut out = Vec::new();
-        while let Some(pos) = self.partial.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = self.partial.drain(..=pos).collect();
-            push_line(&mut out, &line[..line.len() - 1]);
+        while !chunk.is_empty() {
+            let newline = chunk.iter().position(|b| *b == b'\n');
+            let (piece, rest, ended) = match newline {
+                Some(pos) => (&chunk[..pos], &chunk[pos + 1..], true),
+                None => (chunk, &[][..], false),
+            };
+            chunk = rest;
+            if !self.skipping {
+                let room = MAX_PARTIAL_BYTES - self.partial.len();
+                self.partial
+                    .extend_from_slice(&piece[..piece.len().min(room)]);
+                if piece.len() > room {
+                    push_line(&mut out, &self.partial);
+                    self.partial.clear();
+                    self.skipping = true;
+                }
+            }
+            if ended {
+                if !self.skipping {
+                    push_line(&mut out, &self.partial);
+                }
+                self.partial.clear();
+                self.skipping = false;
+            }
         }
         out
     }
@@ -310,6 +341,28 @@ mod tests {
         assert_eq!(lines.feed(b"OR x\n"), vec!["ERROR x"]);
         assert!(lines.feed(b"tail").is_empty());
         assert_eq!(lines.finish(), vec!["tail"]);
+        assert!(lines.finish().is_empty());
+    }
+
+    /// 评审 #322：没有换行的大输出不能把内存顶上去。攒满一截就发出去，剩下的丢到下一个
+    /// 换行，之后照常切行。
+    #[test]
+    fn output_without_newlines_stays_bounded() {
+        let mut lines = Lines::default();
+        let mut out = Vec::new();
+        let chunk = vec![b'x'; 8192];
+        for _ in 0..1280 {
+            // 10MB，一个换行都没有
+            out.extend(lines.feed(&chunk));
+            assert!(
+                lines.partial.len() <= MAX_PARTIAL_BYTES,
+                "{}",
+                lines.partial.len()
+            );
+        }
+        assert_eq!(out.len(), 1, "一整行只发一次");
+        assert!(out[0].ends_with('…') && out[0].len() <= MAX_LINE_BYTES + '…'.len_utf8());
+        assert_eq!(lines.feed(b"tail of it\nnext\n"), vec!["next"]);
         assert!(lines.finish().is_empty());
     }
 

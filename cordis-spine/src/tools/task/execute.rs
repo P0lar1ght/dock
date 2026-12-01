@@ -28,8 +28,8 @@ const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"st
 
 const TASK_DESC: &str = "Delegate work to a role from this mode's agents/ roster. \
 The child has its own context and a durable agent_id and stays idle between turns, so a \
-delegation is a conversation, not a one-shot handoff. Subagents are not jobs: job / kill_task \
-do not see them. A background child's turn end reaches you as a notification; never poll.\n\
+delegation is a conversation, not a one-shot handoff. Subagents are not jobs: kill_task \
+does not see them. A background child's turn end reaches you as a notification; never poll.\n\
 Talk to a child with send_message (a running child reads it next step; an idle one starts a \
 turn), list_agents for state, interrupt_agent to stop its turn. The child replies with \
 send_message, or its final text is forwarded. After writing a new Agent mode directory, apply \
