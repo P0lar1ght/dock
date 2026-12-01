@@ -384,6 +384,8 @@ export class DockStore {
   /** 别的面板要往某个会话的输入框里填字（浏览器面板的示例）。 */
   private fills = new Map<string, Set<ComposerFill>>();
   private canvasOpeners = new Set<(threadId: string, canvasId: string | null) => void>();
+  /** 要切到某个会话（分叉出来的新会话）：App 在听。 */
+  private threadOpeners = new Set<(threadId: string) => void>();
   private fileOpeners = new Set<(threadId: string, target: PathTarget) => void>();
   private canvas: CanvasState = { shown: null, errors: new Map() };
   /** 每个会话派出的子代理（只在 Dock 内存里，会话开着才有）。 */
@@ -1205,6 +1207,31 @@ export class DockStore {
     } catch (e) {
       return e instanceof Error ? e.message : String(e);
     }
+  };
+
+  /**
+   * 分叉：开一份新会话，带着这个会话截到 `turnId` 那一轮结束的上下文（不给就是整份），
+   * 原会话不动。新会话出现在侧栏，并切过去。失败回中文原因（来源还在跑时 Dock 只让从
+   * 已经结束的轮次分叉）。
+   */
+  fork = async (id: string, turnId?: string): Promise<string | null> => {
+    try {
+      const r = await this.client.call<{ thread: WireThread }>("thread/fork", turnId ? { threadId: id, turnId } : { threadId: id });
+      await this.refreshThreads();
+      await this.load(r.thread.id);
+      void this.trimIdlePages();
+      this.threadOpeners.forEach((fn) => fn(r.thread.id));
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  };
+
+  onOpenThread = (fn: (threadId: string) => void) => {
+    this.threadOpeners.add(fn);
+    return () => {
+      this.threadOpeners.delete(fn);
+    };
   };
 
   setGoalFrom = async (id: string, text: string) => {

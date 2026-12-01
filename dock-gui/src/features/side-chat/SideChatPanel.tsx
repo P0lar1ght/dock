@@ -123,7 +123,7 @@ export function SideChatPanel({ sessionId, onClose, lead, controls }: PanelProps
   );
   // 旁问线程不在名册里，文件路径按主会话的目录开。
   const options = useMemo(
-    () => ({ compact: true, rewind: false, ReplyActions, filesThreadId: parentId ?? undefined }),
+    () => ({ compact: true, rewind: false, fork: false, ReplyActions, filesThreadId: parentId ?? undefined }),
     [ReplyActions, parentId],
   );
 

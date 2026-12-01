@@ -102,6 +102,9 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     ("pullRequests", true),
     // `thread/rewind`：撤回任意一条用户消息——它和之后的对话全部删掉，正文和图片还回来。
     ("threadRewind", true),
+    // `thread/fork { threadId, turnId? }`：把一个会话分叉成一份新会话（截到 `turnId` 那一轮
+    // 结束，不给就是整份），来源不动；回新会话的摘要（开着的页）。
+    ("threadFork", true),
     // `turn/steer` 是插话（下一个步骤边界并进正在跑的一轮，不打断）而不是停止并发送；
     // 另有 `turn/queue/steer`，`turn/queue/list` 列出等着送达的插话（`kind: "steer"`），
     // `item/user_message` / 被它收尾的 `turn/completed` 带 `steered`。
@@ -232,6 +235,8 @@ pub const THREAD_RESTORE: &str = "thread/restore";
 pub const THREAD_DELETE: &str = "thread/delete";
 pub const THREAD_HISTORY: &str = "thread/history";
 pub const THREAD_REWIND: &str = "thread/rewind";
+/// 把会话分叉成一份新会话（新开一页、落盘），截到某一轮结束。见 `handlers/thread.rs::fork`。
+pub const THREAD_FORK: &str = "thread/fork";
 /// 侧边聊天（只读旁问页）：开 / 起草写进主线的笔记 / 写进主线。见 `handlers/side_chat.rs`。
 pub const THREAD_ASIDE_START: &str = "thread/aside/start";
 pub const THREAD_ASIDE_HANDBACK: &str = "thread/aside/handback";

@@ -10,6 +10,7 @@ import {
   Copy,
   Ellipsis,
   FolderOpen,
+  GitBranch,
   MessageSquare,
   PenLine,
   Pin,
@@ -175,22 +176,28 @@ export type SessionAction =
   | "detach"
   | "window"
   | "rename"
+  | "fork"
   | "copy-id"
   | "finder"
   | "disconnect"
   | "delete";
 
-/** 侧栏会话行的右键菜单。「断开」只给开着且有对话的会话（空会话 Dock 关掉不落盘，等于删了）。 */
+/**
+ * 侧栏会话行的右键菜单。「断开」只给开着且有对话的会话（空会话 Dock 关掉不落盘，等于删了）；
+ * 「分叉会话」只给有对话的（没有上下文可带）。
+ */
 export function SessionContextMenu({
   x,
   y,
   canDisconnect,
+  canFork,
   onAction,
   onClose,
 }: {
   x: number;
   y: number;
   canDisconnect: boolean;
+  canFork: boolean;
   onAction: (action: SessionAction) => void;
   onClose: () => void;
 }) {
@@ -202,6 +209,7 @@ export function SessionContextMenu({
     { action: "window", icon: AppWindow, label: "在新窗口打开" },
     null,
     { action: "rename", icon: PenLine, label: "改名" },
+    canFork ? { action: "fork", icon: GitBranch, label: "分叉会话", hint: "带上全部上下文" } : null,
     { action: "copy-id", icon: Copy, label: "复制会话 ID" },
     remote ? null : { action: "finder", icon: FolderOpen, label: "在访达中打开项目目录" },
     null,

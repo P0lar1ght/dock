@@ -311,6 +311,65 @@ pub async fn open(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcEr
     Ok(json!({ "thread": open_summary(&page)? }))
 }
 
+/// `thread/fork { threadId, turnId?, title? }`：把会话分叉成一份新会话——新开一页（在来源
+/// 的 cwd 下、不切终端里正在看的页），历史是来源截到 `turnId` 那一轮结束（下一条用户消息
+/// 之前），不给 `turnId` 就是整份。模型、权限模式、预设从来源页继承；来源不动。回
+/// `{ thread }`（新会话的摘要，`open: true`），之后 `turn/start` 用它的 `id` 接着聊。
+///
+/// 来源正在跑时只能从已经结束的轮次分叉：整份（或截到正在跑的那一轮）会带上半截的
+/// 回复和没有结果的工具调用，回 `busy`。关着的会话先按需开页（同 `thread/open`）。
+/// 侧边聊天不能分叉。新会话的标题是来源标题加「（分叉）」，给了 `title` 就用它。
+pub async fn fork(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
+    let source_id = threads::thread_param(&params);
+    let source = threads::resolve(gateway, &source_id)?;
+    let sessions = source.sessions()?;
+    let through = match params.get("turnId").and_then(Value::as_str) {
+        Some(turn_id) => Some(
+            gateway
+                .user_ordinal(&source.identity, turn_id)
+                .ok_or_else(|| RpcError::app("not_found", format!("没有用户消息 {turn_id}")))?,
+        ),
+        None => None,
+    };
+    let snapshot = sessions
+        .fork_snapshot(through)
+        .ok_or_else(|| RpcError::app("invalid_params", "这个会话还没有对话，先说点什么再分叉"))?;
+    let working = source
+        .ctx
+        .get::<SessionRef>(SESSION_PORT)
+        .is_some_and(|port| port.working());
+    if working && snapshot.whole {
+        return Err(RpcError::app(
+            "busy",
+            "这一轮还在跑，等它停下再分叉，或者从更早的一轮分叉",
+        ));
+    }
+    let title = params
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            snapshot
+                .title
+                .clone()
+                .or_else(|| cordis_spine::first_user_title(&snapshot.events))
+                .map(|t| format!("{t}（分叉）"))
+        });
+    let cwd = session_cwd(&source.ctx);
+    let tabs = tabs(gateway)?;
+    let ctx = tabs
+        .fork_session(&source.session_id(), &cwd, snapshot)
+        .await
+        .map_err(|e| RpcError::app("fork_failed", e))?;
+    let page = adopt_page(gateway, ctx, &cwd);
+    if let Some(title) = title {
+        page.sessions()?.set_live_title(title);
+    }
+    Ok(json!({ "thread": open_summary(&page)? }))
+}
+
 /// 线程级方法按需开页：`threadId` 是关着的落盘会话就先照 `thread/open` 开成一页，
 /// 客户端不用自己先 open。已开着（含 `live`）什么也不做；认不得的 id 回 `not_found`。
 pub async fn open_on_demand(gateway: &GatewayHandle, params: &Value) -> Result<(), RpcError> {
@@ -390,6 +449,11 @@ async fn open_page(
         .open_at(cwd, archived)
         .await
         .map_err(|e| RpcError::app("open_failed", e))?;
+    Ok(adopt_page(gateway, ctx, cwd))
+}
+
+/// 刚开出来的一页纳入网关：按它的历史重建投影，装上项目的永久插件。
+fn adopt_page(gateway: &GatewayHandle, ctx: cordis::Context, cwd: &std::path::Path) -> Page {
     let identity = ctx
         .get::<Sessions>(SESSIONS)
         .map(|s| s.identity().to_string())
@@ -400,7 +464,7 @@ async fn open_page(
     // 这个项目的永久插件（`<项目>/.dock/plugins`）跟着装上，和 TUI 从这里启动一样；
     // 没确认过的在这一页上问。
     crate::handlers::settings::boot_project_plugins(gateway, page.ctx.clone(), cwd.to_path_buf());
-    Ok(page)
+    page
 }
 
 fn tabs(gateway: &GatewayHandle) -> Result<std::sync::Arc<Tabs>, RpcError> {

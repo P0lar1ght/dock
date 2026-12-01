@@ -25,6 +25,7 @@ import {
   CircleSlash,
   Copy,
   CornerDownRight,
+  GitBranch,
   Goal,
   Image as ImageIcon,
   LoaderCircle,
@@ -87,12 +88,14 @@ const LiveTextContext = createContext<string | null>(null);
  * 嵌在别处用的对话流（侧边聊天面板）的开关；会话区用默认值。
  * - `compact`：窄面板里左右留白小一点。
  * - `rewind`：用户气泡能不能撤回（侧边聊天不行：撤回会按整份日志重建，把主线快照带出来）。
+ * - `fork`：每轮结束处能不能「从这里分叉」（侧边聊天不行：它不落盘，Dock 也不让分叉）。
  * - `ReplyActions`：每轮结束后、回复下面的一行小操作（悬停出现）。
  * - `filesThreadId`：回复里的文件路径按哪个会话的目录打开（侧边聊天用主会话的；默认就是这个线程）。
  */
 export interface TranscriptOptions {
   compact: boolean;
   rewind: boolean;
+  fork: boolean;
   ReplyActions: ComponentType<{ text: string }> | null;
   filesThreadId?: string;
 }
@@ -100,6 +103,7 @@ export interface TranscriptOptions {
 export const TranscriptOptionsContext = createContext<TranscriptOptions>({
   compact: false,
   rewind: true,
+  fork: true,
   ReplyActions: null,
 });
 
@@ -489,7 +493,7 @@ const TurnView = memo(function TurnView({
 
   return (
     <LiveTextContext.Provider value={liveText}>
-      <div className="flex shrink-0 flex-col gap-3" {...(users.length > 0 ? { [NAV_ATTR]: turn.id } : {})}>
+      <div className="group/turn flex shrink-0 flex-col gap-3" {...(users.length > 0 ? { [NAV_ATTR]: turn.id } : {})}>
         {showDate && at && (
           <div className="enter-fade pb-1 pt-3 text-center text-[13px] text-ink-4">{formatDate(at, true)}</div>
         )}
@@ -522,6 +526,7 @@ const TurnView = memo(function TurnView({
         {/* 功能登记的轮次脚注（这一轮改了哪些文件），见 features/registry.ts。 */}
         {done && turnFooters.map((Footer, i) => <Footer key={i} threadId={threadId} turnId={turn.id} />)}
         {done && ReplyActions && replyText && <ReplyActions text={replyText} />}
+        {done && users.length > 0 && <ForkHere turnId={turn.id} />}
         <Items items={notes} />
         {/* 只有交互在等用户的那一轮不算「在跑」：模型停着等回答，不该显示成正在思考。 */}
         {turn.status === "running" && turnHasActivity(turn) && !compacting && waitingForModel(turn) && (
@@ -739,6 +744,44 @@ function UserBubble({ item, turnId, confirmRewind }: { item: UserItem; turnId: s
           <RewindConfirm onConfirm={() => void rewind()} onCancel={() => setAsking(false)} />,
           document.body,
         )}
+    </div>
+  );
+}
+
+/**
+ * 一轮结束处的「从这里分叉」（悬停这一轮才出现）：开一份新会话，带着到这一轮为止的上下文，
+ * 切过去接着聊；这个会话不动。只有 Dock 投影出来的轮次能分叉（`t1`、`t2`…）。
+ */
+function ForkHere({ turnId }: { turnId: string }) {
+  const threadId = useContext(ThreadIdContext);
+  const { fork: forkable } = useContext(TranscriptOptionsContext);
+  const [forking, setForking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!forkable || !/^t\d+$/.test(turnId)) return null;
+  const fork = async () => {
+    setForking(true);
+    const failed = await store.fork(threadId, turnId);
+    setForking(false);
+    if (failed) {
+      setError(failed);
+      window.setTimeout(() => setError(null), 4000);
+    }
+  };
+  return (
+    <div className="-mt-1 flex flex-col items-start gap-1">
+      <button
+        type="button"
+        title="开一份新会话，带着到这一轮为止的上下文接着聊；这个会话不动"
+        disabled={forking}
+        onClick={() => void fork()}
+        className={`motion-colors flex h-6 items-center gap-1 rounded-md px-1.5 text-[12.5px] text-ink-4 transition-opacity duration-[var(--dur-base)] hover:bg-hover hover:text-ink-2 group-hover/turn:opacity-100 ${
+          forking || error ? "opacity-100" : "opacity-0"
+        }`}
+      >
+        {forking ? <LoaderCircle size={14} className="animate-spin" /> : <GitBranch size={14} />}
+        从这里分叉
+      </button>
+      {error && <div className="enter-fade pl-1.5 text-[12px] text-[#ff3b30]">分叉失败：{error}</div>}
     </div>
   );
 }

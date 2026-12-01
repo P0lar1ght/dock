@@ -215,6 +215,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 | `thread/start { cwd, title?, presetId? }` | 在 `cwd` 另开一页（不动第 1 页；`cwd` 是选定的项目目录，这一页的原地工作区就在它上面），回它的会话 id；预设在创建时定下：`presetId` 只切这一页并记进会话，不改全局默认；预设不存在就报 `invalid_params`、不开页；不带 `cwd` 是老语义 |
 | `thread/open { threadId }` | 把落盘会话开成一页（在它自己的 cwd 下），预设、模型、推理强度切回会话记的那一份（`meta.json`；不改全局默认，模型已不在目录里就不切）；已开着就回那一页。`thread/model/set` / `thread/reasoning/set` 切完立刻写回 `meta.json` |
 | `thread/close { threadId }` | 关页，会话留在磁盘上；第 1 页关不掉 |
+| `thread/fork { threadId, turnId?, title? }`（能力 `threadFork`） | 把会话分叉成一份新会话，回 `{ thread }`（新会话摘要，`open: true`）；见下「分叉会话」 |
 | 推送 `thread/closed { threadId }` | **连接级**：某一页关掉了，不管是谁关的（`thread/close`、终端 `/tab close`、定时任务驱动收闲页）。网关同时丢掉那一页的投影；界面把它当关着的，再发消息前先 `thread/open`。监听 `tabs/page-closed`（`PageClosed { identity, session }`） |
 | `preset/list`（能力 `presets`） | 可选的 Agent 预设（顺序同 TUI `/preset`）：`id` / `label` / `description` / `icon`（客户端图标名，没写为 `null`）/ `builtin`（内置预设的 id；`origin` 为 user/project 时是改过的覆盖层，删掉即恢复内置）/ `origin`（`shipped`/`user`/`project`）/ `available`（坏掉的为 `false` 并带 `error`），外加 `defaultId`。只读：预设在 `thread/start` 时定下，没有中途切换的方法。每次现读盘（会话里写的预设下次列就在）。可选 `cwd`：列那个项目能选的（内置 + 用户层 + `cwd/.dock/presets`）；不给是进程 cwd 的项目层。`cwd` 不限定在已知项目里（任意路径的 `.dock/presets` 都会读；网关只听回环、要配对）。`thread/start` 按目标 `cwd` 的项目层校验 |
 | `preset/create { name, icon?, description?, basedOn? }` | 新建用户层预设（`~/.dock/presets/<id>/`），**不改**默认预设；`basedOn` 照它复制人设、工具名单和子代理。`icon` 只收小写字母、数字、`-`。回 `preset`（同列表的一项） |
@@ -454,6 +455,23 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 - **工具已经做过的事（写过的文件、跑过的命令）不会撤销**，日志只是不再记得它们。
 - 投影按截断后的会话重建，`seq` 重新编号：客户端整份重拉 `thread/history`。
 - 关着的会话按需开页；不占连接锁（要等那一轮停下）。
+
+### 分叉会话（能力 `threadFork`，`handlers/thread.rs`）
+
+`thread/fork { threadId, turnId?, title? }` → `{ thread }`：开一份新会话，历史是来源截到 `turnId`
+那一轮结束（下一条用户消息、连同它前面的插话提示之前）；不给 `turnId` 是整份。来源不动。
+
+- 新会话是一张新开的常驻页（`Tabs::fork_session`），在来源的 `cwd` 下立刻落盘，`thread/list` 里就有；
+  不切终端里正在看的页。模型、权限模式、预设从来源页继承，之后两边各改各的。
+- 历史按值复制（`Sessions::fork_snapshot` / `seed_fork`）：显示日志、时间戳、用户图片照抄。来源最近一次
+  压缩的截断点不晚于分叉点时压缩一起带上；否则模型历史回到截出来的完整日志，太长时下一轮照常自动压缩。
+- `turnId` 和 `thread/rewind` 同一套：用户消息开的那一轮；不是或不存在回 `not_found`。新会话的投影按
+  它的历史重建，轮次 id 从 `t1` 重新数。
+- 来源正在跑时，整份（或截到正在跑的那一轮）会带上半截回复和没有结果的工具调用，回 `busy`；从已经结束的
+  轮次分叉照常。还没有对话回 `invalid_params`。侧边聊天不能分叉（`fork_failed`）。
+- 标题：给了 `title` 用它，否则是来源标题加「（分叉）」。
+- 关着的会话按需开页（同 `thread/open`）。终端里的同类操作是 `/tab fork`（`Ctrl+F`，带的是压缩后的
+  `model_history`、不截轮次）。
 
 ### 排队、插话、停止并发送（能力 `turnSteer`，`handlers/turn.rs`）
 

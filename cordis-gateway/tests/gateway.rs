@@ -1776,6 +1776,200 @@ async fn thread_rewind_drops_that_message_and_everything_after() {
     );
 }
 
+/// `thread/history` 里某个线程各条用户消息的（`turnId`, 正文）。
+async fn user_turns_of(rpc: &mut Rpc, thread_id: &str) -> Vec<(String, String)> {
+    let history = rpc
+        .call("thread/history", json!({ "threadId": thread_id }))
+        .await;
+    history["result"]["events"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{history}"))
+        .iter()
+        .filter(|e| e["method"] == "item/user_message")
+        .map(|e| {
+            (
+                e["turnId"].as_str().unwrap().to_string(),
+                e["payload"]["content"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn texts(turns: &[(String, String)]) -> Vec<&str> {
+    turns.iter().map(|(_, text)| text.as_str()).collect()
+}
+
+/// `thread/fork`：从某一轮分叉出一份新会话——历史截到那一轮结束，来源不动，两边之后
+/// 各聊各的；新会话落盘，关掉再读还在。不给 `turnId` 是整份。
+#[tokio::test]
+async fn thread_fork_copies_history_up_to_a_turn_and_leaves_the_source_alone() {
+    let h = Harness::boot_with_pages().await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let init = rpc.call("initialize", json!({})).await;
+    assert_eq!(init["result"]["capabilities"]["threadFork"], true);
+
+    let dir = project_dir("fork");
+    let started = rpc
+        .call("thread/start", json!({ "cwd": dir.display().to_string() }))
+        .await;
+    let source = started["result"]["thread"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let _ = rpc
+        .call("thread/subscribe", json!({ "threadId": source }))
+        .await;
+    for message in ["one", "two", "three"] {
+        let sent = rpc
+            .call(
+                "turn/start",
+                json!({ "threadId": source, "message": message }),
+            )
+            .await;
+        assert!(sent.get("error").is_none(), "{sent}");
+        rpc.wait_notification("turn/completed", Duration::from_secs(5))
+            .await;
+    }
+    let turns = user_turns_of(&mut rpc, &source).await;
+    assert_eq!(texts(&turns), ["one", "two", "three"]);
+
+    let forked = rpc
+        .call(
+            "thread/fork",
+            json!({ "threadId": source, "turnId": turns[1].0 }),
+        )
+        .await;
+    assert!(forked.get("error").is_none(), "{forked}");
+    let thread = &forked["result"]["thread"];
+    let fork = thread["id"].as_str().unwrap().to_string();
+    assert_ne!(fork, source);
+    assert_eq!(thread["open"], true, "{forked}");
+    assert_eq!(thread["title"], "one（分叉）", "{forked}");
+    assert_eq!(thread["cwd"], json!(dir.display().to_string()), "{forked}");
+
+    // 截到第 2 轮结束：第 2 轮的回复也带上了。
+    let history = rpc
+        .call("thread/history", json!({ "threadId": fork }))
+        .await;
+    assert_eq!(texts(&user_turns_of(&mut rpc, &fork).await), ["one", "two"]);
+    let mut replied: Vec<&str> = history["result"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["method"] == "item/message_delta")
+        .filter_map(|e| e["turnId"].as_str())
+        .collect();
+    replied.dedup();
+    assert_eq!(replied, ["t1", "t2"], "{history}");
+
+    // 分叉出来的接着聊；来源不受影响。
+    let _ = rpc
+        .call("thread/subscribe", json!({ "threadId": fork }))
+        .await;
+    let sent = rpc
+        .call("turn/start", json!({ "threadId": fork, "message": "four" }))
+        .await;
+    assert!(sent.get("error").is_none(), "{sent}");
+    rpc.wait_notification("turn/completed", Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        texts(&user_turns_of(&mut rpc, &fork).await),
+        ["one", "two", "four"]
+    );
+    assert_eq!(
+        texts(&user_turns_of(&mut rpc, &source).await),
+        ["one", "two", "three"]
+    );
+
+    // 落盘：关掉再读（从磁盘）还是那份，列表里也有它。
+    let closed = rpc.call("thread/close", json!({ "threadId": fork })).await;
+    assert!(closed.get("error").is_none(), "{closed}");
+    assert_eq!(
+        texts(&user_turns_of(&mut rpc, &fork).await),
+        ["one", "two", "four"]
+    );
+    let all = rpc.call("thread/list", json!({ "scope": "all" })).await;
+    let listed = all["result"]["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == json!(fork))
+        .cloned()
+        .unwrap_or_else(|| panic!("分叉的会话不在列表里：{all}"));
+    assert_eq!(listed["open"], false, "{listed}");
+    assert_eq!(listed["title"], "one（分叉）", "{listed}");
+
+    // 不给 `turnId`：整份；给了 `title` 就用它。
+    let whole = rpc
+        .call(
+            "thread/fork",
+            json!({ "threadId": source, "title": "另一条路" }),
+        )
+        .await;
+    let whole_id = whole["result"]["thread"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{whole}"))
+        .to_string();
+    assert_eq!(whole["result"]["thread"]["title"], "另一条路");
+    assert_eq!(
+        texts(&user_turns_of(&mut rpc, &whole_id).await),
+        ["one", "two", "three"]
+    );
+
+    // 关着的来源也能分叉（按需开页）。
+    let _ = rpc
+        .call("thread/close", json!({ "threadId": source }))
+        .await;
+    let reopened = rpc
+        .call(
+            "thread/fork",
+            json!({ "threadId": source, "turnId": turns[0].0 }),
+        )
+        .await;
+    let first_only = reopened["result"]["thread"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reopened}"))
+        .to_string();
+    assert_eq!(texts(&user_turns_of(&mut rpc, &first_only).await), ["one"]);
+
+    let missing = rpc
+        .call("thread/fork", json!({ "threadId": source, "turnId": "t9" }))
+        .await;
+    assert_eq!(
+        missing["error"]["details"]["code"], "not_found",
+        "{missing}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 来源还在跑：整份分叉会带上半截的回复，拒绝（`busy`）；从已经结束的轮次分叉照常。
+#[tokio::test]
+async fn thread_fork_refuses_the_running_turn() {
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let root = harness_root_with(Some(Arc::new(Hang(slot.clone())))).await;
+    slot.set(root.clone()).unwrap();
+    let h = Harness::boot_on(root).await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let _ = rpc.call("initialize", json!({})).await;
+    let _ = rpc
+        .call("thread/subscribe", json!({ "threadId": "live" }))
+        .await;
+    let _ = rpc.call("turn/start", json!({ "message": "stuck" })).await;
+    rpc.wait_notification("item/user_message", Duration::from_secs(5))
+        .await;
+    let turns = user_turns(&mut rpc).await;
+    for params in [
+        json!({ "threadId": "live" }),
+        json!({ "threadId": "live", "turnId": turns[0].0 }),
+    ] {
+        let refused = rpc.call("thread/fork", params).await;
+        assert_eq!(refused["error"]["details"]["code"], "busy", "{refused}");
+    }
+    let _ = rpc.call("turn/cancel", json!({ "threadId": "live" })).await;
+}
+
 /// 空闲时手动压缩也会开一轮（没有用户消息）：`turnId` 不能按 `tN` 换算成第几条用户
 /// 消息。压缩那一轮撤不了（`not_found`），它后面那条用户消息要撤对。
 #[tokio::test]

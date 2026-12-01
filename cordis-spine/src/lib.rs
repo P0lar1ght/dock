@@ -152,8 +152,9 @@ pub use session::cwd::{
     switch_space, ChangedDir,
 };
 pub use session::log::{
-    sessions, ArchivedSession, ChildLogEvent, LlmFinished, PageLogEvent, PageToolInput,
-    PageTurnEnd, Place, Sampling, Sessions, Steer, TokenUsage, TurnEndStatus, ROOT_IDENTITY,
+    sessions, ArchivedSession, ChildLogEvent, ForkSnapshot, LlmFinished, PageLogEvent,
+    PageToolInput, PageTurnEnd, Place, Sampling, Sessions, Steer, TokenUsage, TurnEndStatus,
+    ROOT_IDENTITY,
 };
 pub use session::page::{page_service, page_sessions, Page};
 pub use session::persist::{
