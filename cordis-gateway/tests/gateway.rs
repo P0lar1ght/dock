@@ -1251,6 +1251,37 @@ async fn turn_intent_starts_a_goal() {
     assert_goal_running_or_idle_paused(&h, "finish pairing");
 }
 
+/// 计划模式删了：旧客户端的 `intent.mode: "plan"`（「先出方案、别动手」）要明确报错，不能
+/// 静默照常开轮——那样旧客户端以为写入还被挡着，「始终允许」下就真改了东西。开轮、插话都拒，
+/// 而且什么都不写进会话。
+#[tokio::test]
+async fn a_plan_intent_is_refused_now_that_plan_mode_is_gone() {
+    let h = Harness::boot().await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let _ = rpc.call("initialize", json!({})).await;
+    for method in ["turn/start", "turn/steer"] {
+        let refused = rpc
+            .call(
+                method,
+                json!({ "message": "先出方案", "intent": { "mode": "plan" } }),
+            )
+            .await;
+        assert_eq!(
+            refused["error"]["details"]["code"], "unsupported",
+            "{method}: {refused}"
+        );
+    }
+    let sessions = h.ctx.require::<Sessions>(SESSIONS).unwrap();
+    assert!(
+        !sessions
+            .events()
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(t) if t.contains("先出方案"))),
+        "被拒的那一轮不该进会话"
+    );
+}
+
 /// 目标开起来了：要么还在跑，要么是被空转检查暂停的——提交的那一轮由 echo 假模型跑，
 /// 它从不调工具，几次续跑后就会暂停，早晚看调度。别的原因暂停照样算失败。
 fn assert_goal_running_or_idle_paused(h: &Harness, title: &str) {

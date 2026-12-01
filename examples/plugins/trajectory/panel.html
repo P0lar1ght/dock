@@ -135,7 +135,6 @@
   };
 
   // ---- 事件 → 轨迹（轮次 → 记录） ----
-  const PLAN_DECISION = { approve: "已批准", revise: "要改", quit: "已放弃" };
 
   const askText = (p) => {
     const qs = p.questions || [];
@@ -180,7 +179,6 @@
     let turn = null, step = 0, cur = null, boundary = null;
     const tools = new Map();
     const asks = new Map();
-    const plans = new Map();
     const elicits = new Map();
     // 「只推不记」的事件（压缩进展 / 子代理 / 工作流 / 文件改动）没有序号，同一条会
     // 反复推：按 id 覆盖同一条记录，不追加。
@@ -278,19 +276,6 @@
         case "interaction/resolved": {
           const r = asks.get(p.interactionId);
           if (r) { r.end = e.at; r.decision = p.ok ? "已作答" : "已取消"; }
-          boundary = e.at;
-          break;
-        }
-        // 计划审批：等用户批计划。
-        case "plan/requested": {
-          const r = push({ kind: "plan", id: p.planId, text: p.path || "", data: p, start: e.at, end: null });
-          plans.set(p.planId, r);
-          boundary = e.at;
-          break;
-        }
-        case "plan/resolved": {
-          const r = plans.get(p.planId);
-          if (r) { r.end = e.at; r.decision = PLAN_DECISION[p.decision] || p.decision || ""; }
           boundary = e.at;
           break;
         }
