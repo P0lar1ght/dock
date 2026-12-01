@@ -20,10 +20,10 @@ use std::sync::{Arc, Mutex};
 
 use crate::host::session_port::SessionRef;
 use crate::names::{
-    AGENT_LOOP, AGENT_PRESETS, ASK, GOAL, MCP, PERMISSIONS, PLAN_MODE, SESSION, SESSIONS,
-    SESSION_PORT, SETTINGS, TABS, TABS_PAGE_CLOSED, TABS_PAGE_OPENED, TODOS, TURN,
+    AGENT_LOOP, AGENT_PRESETS, ASK, GOAL, MCP, PAGE, PERMISSIONS, SESSION, SESSIONS, SESSION_PORT,
+    SETTINGS, TABS, TABS_PAGE_CLOSED, TABS_PAGE_OPENED, TODOS, TURN,
 };
-use crate::{AgentPresets, Ask, LogEvent, Mcp, Permissions, PlanMode, Sessions};
+use crate::{AgentPresets, Ask, LogEvent, Mcp, Permissions, Sessions};
 use cordis::{plugin, Context, Fiber, Inject, Plugin};
 
 /// 每页各有一份的 harness 服务。没列进来的一律落回根（全局单例：工具表、LLM、
@@ -42,7 +42,7 @@ pub const PER_TAB_SERVICES: &[&str] = &[
     SESSION_PORT,
     GOAL,
     TODOS,
-    PLAN_MODE,
+    PAGE,
     SETTINGS,
     PERMISSIONS,
     ASK,
@@ -823,9 +823,6 @@ impl Tabs {
             let page = sessions.ui_page();
             mcp.elicitation().cancel_for(page.as_deref());
         }
-        if let Some(sessions) = tab.ctx.get::<Sessions>(SESSIONS) {
-            crate::discard_ephemeral_plan(&sessions);
-        }
         if let Some(fiber) = tab.fiber {
             // 整页的插件都挂在这颗 fiber 下：dispose 一次，会话 / 循环 / 视图一起走。
             fiber
@@ -938,9 +935,6 @@ fn tab_pending(ctx: &Context) -> bool {
     ctx.get::<Permissions>(PERMISSIONS)
         .is_some_and(|p| p.front().is_some())
         || ctx.get::<Ask>(ASK).is_some_and(|a| a.front().is_some())
-        || ctx
-            .get::<PlanMode>(PLAN_MODE)
-            .is_some_and(|p| p.front().is_some())
         || ctx
             .get::<Mcp>(MCP)
             .is_some_and(|m| m.elicitation().front_for(page.as_deref()).is_some())

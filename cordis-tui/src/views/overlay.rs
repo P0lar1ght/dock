@@ -1,9 +1,8 @@
 //! Resume / help / history / find overlays on Grok picker chrome.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
-use cordis_spine::{ArchivedSession, CuaAction, OccupancyKind, PlanApprovalPrompt, SlashEntry};
+use cordis_spine::{ArchivedSession, CuaAction, OccupancyKind, SlashEntry};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 
@@ -15,7 +14,6 @@ use crate::slash::{ArgKind, SlashCmd};
 use crate::theme::Theme;
 use crate::views::dashboard;
 use crate::views::memory_browser::MemoryBrowserState;
-use crate::views::plan_approval_view::PlanWrapCache;
 use crate::views::preset_overlay::{
     CanvasState, PresetPane, PresetView, RoleNamingDraft, RoleNamingStep,
 };
@@ -100,16 +98,6 @@ pub enum Overlay {
         selected: usize,
         editing: bool,
         draft: String,
-    },
-    /// Plan approval / `/view-plan` preview (Permission-style chrome).
-    PlanApproval {
-        selected: usize,
-        view_only: bool,
-        /// Wrapped-line scroll offset into the plan body.
-        scroll: usize,
-        /// Disk / parked snapshot taken when the overlay opens.
-        prompt: Arc<PlanApprovalPrompt>,
-        wrap: PlanWrapCache,
     },
     /// `/context` occupancy + `/usage` session ledger (no grok.com billing).
     Usage {
@@ -223,16 +211,6 @@ impl Overlay {
         }
     }
 
-    pub fn plan_approval(prompt: PlanApprovalPrompt, view_only: bool) -> Self {
-        Self::PlanApproval {
-            selected: 0,
-            view_only,
-            scroll: 0,
-            prompt: Arc::new(prompt),
-            wrap: PlanWrapCache::new(),
-        }
-    }
-
     pub fn inspect_subagent(id: impl Into<String>, from_tasks: bool) -> Self {
         Self::Inspect {
             target: InspectTarget::Subagent(id.into()),
@@ -281,7 +259,6 @@ impl Overlay {
             | Self::PairingManage { .. }
             | Self::Ask { .. }
             | Self::Elicit { .. }
-            | Self::PlanApproval { .. }
             | Self::Usage { .. }
             | Self::Notice { .. }
             | Self::MemoryBrowser(_)
@@ -400,7 +377,6 @@ impl Overlay {
             | Self::PairingManage { selected, .. }
             | Self::Ask { selected, .. }
             | Self::Elicit { selected, .. }
-            | Self::PlanApproval { selected, .. }
             | Self::Tasks { selected, .. }
             | Self::Mcps { selected, .. }
             | Self::Workflows { selected, .. }
@@ -437,7 +413,6 @@ impl Overlay {
             | Self::PairingManage { selected: s, .. }
             | Self::Ask { selected: s, .. }
             | Self::Elicit { selected: s, .. }
-            | Self::PlanApproval { selected: s, .. }
             | Self::Tasks { selected: s, .. }
             | Self::Mcps { selected: s, .. }
             | Self::Workflows { selected: s, .. }
@@ -525,7 +500,6 @@ impl Overlay {
             | Self::PairingManage { .. }
             | Self::Ask { .. }
             | Self::Elicit { .. }
-            | Self::PlanApproval { .. }
             | Self::Usage { .. }
             | Self::Notice { .. }
             | Self::MemoryBrowser(_)
@@ -572,7 +546,7 @@ const HELP: &[HelpEntry] = &[
     }),
     HelpEntry::Row(HelpRow {
         key: "shift+tab",
-        label: "切换模式（询问 / 计划 / 始终允许）",
+        label: "切换模式（询问 / 智能授权 / 始终允许）",
         kind: HelpKind::Hint,
     }),
     HelpEntry::Row(HelpRow {
@@ -740,16 +714,6 @@ const HELP: &[HelpEntry] = &[
         key: "/loop",
         label: "按间隔循环提问",
         kind: HelpKind::Slash(SlashCmd::Loop),
-    }),
-    HelpEntry::Row(HelpRow {
-        key: "/plan",
-        label: "进入计划模式",
-        kind: HelpKind::Slash(SlashCmd::Plan),
-    }),
-    HelpEntry::Row(HelpRow {
-        key: "/view-plan",
-        label: "查看 / 批准计划",
-        kind: HelpKind::Slash(SlashCmd::ViewPlan),
     }),
     HelpEntry::Row(HelpRow {
         key: "/goal",
@@ -1011,8 +975,8 @@ mod tests {
         );
         assert!(rows.iter().any(|r| r.key == "ctrl+x"));
         assert!(rows.iter().any(|r| r.label.contains("询问")));
-        assert!(rows.iter().any(|r| r.label.contains("计划")));
-        assert!(rows.iter().any(|r| r.key == "/plan"));
+        assert!(rows.iter().any(|r| r.label.contains("智能授权")));
+        assert!(!rows.iter().any(|r| r.key == "/plan"), "计划模式已删");
         assert!(rows.iter().any(|r| r.key == "/goal"));
         assert!(rows.iter().any(|r| r.key == "/tasks"));
         assert!(rows.iter().any(|r| r.key == "/workflow"));

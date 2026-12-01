@@ -14,7 +14,7 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from "react";
-import { ArrowUp, ChevronDown, Goal, Hand, ListChecks, Mic, Plus, X } from "lucide-react";
+import { ArrowUp, ChevronDown, Goal, Hand, Mic, Plus, X } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ComposerSettings, ContextBreakdown, ImageInput, SlashCommand, SlashResult } from "../model";
 import { store, useGatewayId, type SendMode } from "../dock/store";
@@ -61,7 +61,6 @@ export interface ComposerActions {
   onSetModel: (modelId: string) => void;
   onSetApproval: (mode: string) => void;
   onSetReasoning: (effort: string) => void;
-  onSetPlan: (enabled: boolean) => void;
   /** 命令表（第一次敲「/」时拉）。 */
   loadSlash: () => Promise<SlashCommand[]>;
   /** 跑一行斜杠命令；`null` = 出错了（错误已经显示在别处）。 */
@@ -548,18 +547,6 @@ export function Composer({
               </>
             }
           />
-          <button
-            type="button"
-            aria-pressed={settings.plan}
-            title={settings.plan ? "计划模式开着：先出计划、你批准后再动手（点一下关掉）" : "计划模式：先出计划、你批准后再动手"}
-            onClick={() => on.onSetPlan(!settings.plan)}
-            className={`motion-colors flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium ${
-              settings.plan ? "bg-[#0a84ff1a] text-accent hover:bg-[#0a84ff26]" : "bg-[#f5f5f7] text-ink-3 hover:bg-[#ececf0]"
-            }`}
-          >
-            <ListChecks size={14} strokeWidth={1.75} />
-            <span className="hidden @[36rem]:inline">计划</span>
-          </button>
           {(goalArmed || !hasGoal) && (
             <button
               type="button"

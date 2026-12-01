@@ -52,7 +52,6 @@ import {
   reduceContextUsage,
   reduceGoalSelection,
   reduceMemorySelection,
-  reducePlanSelection,
   reduceModelSelection,
   reduceReasoningSelection
 } from './ContextUsageModel.js';
@@ -62,7 +61,6 @@ import {
   withUserInputRequested,
   withUserInputResolved
 } from './UserInputModel.js';
-import { settlePlansForTurn, withPlanRequested, withPlanResolved } from './PlanApprovalModel.js';
 import {
   settleElicitationsForTurn,
   withElicitationRequested,
@@ -149,15 +147,6 @@ export function reduceSession(state: SessionState, notification: RuntimeNotifica
       ));
       break;
     }
-    case 'plan/requested':
-      if (turnId) {
-        const segmented = closeAssistantSegment(state, turnId);
-        next = withActivity(
-          withTurn(withPlanRequested(segmented, turnId, params, seq), turnId, 'waiting_input'),
-          'approval'
-        );
-      }
-      break;
     case 'elicit/requested':
       if (turnId) {
         const segmented = closeAssistantSegment(state, turnId);
@@ -173,15 +162,6 @@ export function reduceSession(state: SessionState, notification: RuntimeNotifica
         resolved,
         interactionTurn(state.elicitations, text(params.elicitId), turnId),
         'working'
-      ));
-      break;
-    }
-    case 'plan/resolved': {
-      const resolved = withPlanResolved(state, params);
-      next = withActivity(resolved, activityAfterInteraction(
-        resolved,
-        interactionTurn(state.planApprovals, text(params.planId), turnId),
-        text(params.decision) === 'approve' ? 'working' : 'thinking'
       ));
       break;
     }
@@ -238,7 +218,7 @@ export function reduceSession(state: SessionState, notification: RuntimeNotifica
           : activityAfterTurn(completeTurn(state, turnId, status, seq), status);
         next = projectTurnFailureIssue(
           settleElicitationsForTurn(
-            settlePlansForTurn(settleUserInputForTurn(completed, turnId, status), turnId),
+            settleUserInputForTurn(completed, turnId, status),
             turnId
           ),
           turnId,
@@ -309,9 +289,6 @@ export function reduceSession(state: SessionState, notification: RuntimeNotifica
         params,
         seq
       );
-      break;
-    case 'thread/plan/changed':
-      next = { ...state, environment: reducePlanSelection(state.environment, params) };
       break;
     case 'thread/memory/changed':
       next = { ...state, environment: reduceMemorySelection(state.environment, params) };

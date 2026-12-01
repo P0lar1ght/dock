@@ -9,7 +9,6 @@ import type { SessionTurnQueueItem } from './TurnQueueModel.js';
 import type { SessionRuntimeIssue } from './RuntimeIssueModel.js';
 import type { SessionEnvironment } from './ContextUsageModel.js';
 import type { SessionUserInputRequest } from './UserInputModel.js';
-import type { SessionPlanApproval } from './PlanApprovalModel.js';
 import type { SessionElicitation } from './ElicitationModel.js';
 
 export type SessionConnectionState = 'recovering' | 'live' | 'disconnected';
@@ -47,8 +46,6 @@ export interface SessionState {
   subagentActivities: SessionSubagentActivity[];
   permissionRequests: SessionPermissionRequest[];
   userInputRequests: SessionUserInputRequest[];
-  /** 计划模式里等批准的计划（`plan/requested`）。 */
-  planApprovals: SessionPlanApproval[];
   /** MCP 服务要用户确认的事（`elicit/requested`）。 */
   elicitations: SessionElicitation[];
   turnQueue: SessionTurnQueueItem[];
@@ -71,7 +68,6 @@ export function initialSessionState(thread: ThreadSummary): SessionState {
     subagentActivities: [],
     permissionRequests: [],
     userInputRequests: [],
-    planApprovals: [],
     elicitations: [],
     turnQueue: [],
     runtimeIssues: [],

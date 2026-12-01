@@ -20,7 +20,7 @@ use cordis_spine::{
     apply_restored_preset, lsp_auto_setup, lsp_status_report, AgentPresets, ApplyRestoredPreset,
     DynamicRunner, Goal, LogEvent, LspHub, LspSetupScope, Sessions, Slash, ToolCall, Tools,
     AGENT_PRESETS, ASK_EVENT, DYNAMIC_CORDIS_RUNNER, GOAL, LSP, MCP_ELICIT_EVENT, PERMISSION_EVENT,
-    PLAN_EVENT, SESSIONS, SESSION_EVENT, SLASH, TOOLS,
+    SESSIONS, SESSION_EVENT, SLASH, TOOLS,
 };
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
@@ -115,7 +115,6 @@ pub async fn run(root: Context) -> Result<()> {
     let redraw_perm = redraw_tx.clone();
     let redraw_ask = redraw_tx.clone();
     let redraw_elicit = redraw_tx.clone();
-    let redraw_plan = redraw_tx.clone();
     let redraw_pair = redraw_tx.clone();
     let _listen = ctx
         .on(SESSION_EVENT, move |_: &LogEvent| {
@@ -135,11 +134,6 @@ pub async fn run(root: Context) -> Result<()> {
     let _elicit = ctx
         .on(MCP_ELICIT_EVENT, move |_: &()| {
             let _ = redraw_elicit.send(());
-        })
-        .ok();
-    let _plan = ctx
-        .on(PLAN_EVENT, move |_: &()| {
-            let _ = redraw_plan.send(());
         })
         .ok();
     let _pair = ctx
@@ -315,7 +309,6 @@ pub async fn run(root: Context) -> Result<()> {
                                             }
                                         }
                                     }
-                                    cordis_spine::clear_plan_for_session_switch(&ctx);
                                     overlay.close();
                                 }
                                 Effect::InsertHistory(text) => {
@@ -494,9 +487,6 @@ pub async fn run(root: Context) -> Result<()> {
                                             }
                                         }
                                     }
-                                }
-                                Effect::ViewPlan => {
-                                    open_view_plan(&ctx, &mut overlay);
                                 }
                                 Effect::ShowGoal { editing } => {
                                     open_goal_overlay(&ctx, &mut overlay, editing);
@@ -879,8 +869,7 @@ pub async fn run(root: Context) -> Result<()> {
                     open_permission_if_needed(&ctx, &mut overlay);
                     open_ask_if_needed(&ctx, &mut overlay);
                     open_elicit_if_needed(&ctx, &mut overlay);
-                    open_plan_approval_if_needed(&ctx, &mut overlay);
-                    open_slot_if_needed(&ctx, &mut overlay);
+                                        open_slot_if_needed(&ctx, &mut overlay);
                     open_slash_notice_if_needed(&ctx, &mut overlay);
                     draw(
                         &ctx,
@@ -901,8 +890,7 @@ pub async fn run(root: Context) -> Result<()> {
                 open_permission_if_needed(&ctx, &mut overlay);
                 open_ask_if_needed(&ctx, &mut overlay);
                 open_elicit_if_needed(&ctx, &mut overlay);
-                open_plan_approval_if_needed(&ctx, &mut overlay);
-                open_slot_if_needed(&ctx, &mut overlay);
+                                open_slot_if_needed(&ctx, &mut overlay);
                 open_slash_notice_if_needed(&ctx, &mut overlay);
                 draw(
                     &ctx,

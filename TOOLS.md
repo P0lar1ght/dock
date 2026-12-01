@@ -14,10 +14,10 @@
 2. **一张 `"tools"` 表。** 粒度是套件：`tool-web` 同时 register `web_search` + `web_fetch`。MCP 是一颗插件连一个 server，工具仍进同一张表，公名 `mcp_{server}__{tool}`，不能盖掉 `bash`。
 3. **先复制 Grok，再改成 Cordis。** 工作只在 `dock/`；不改、不 path-dep `grok-build/`。`cp` 过来再剥依赖（`register_resource!`、`tracing`、schemars、xAI 账号 client）。
 4. **Live-lookup。** 调用点 `ctx.get` / `ctx.require`，不要把 `Arc<T>` 关进长生命周期闭包。
-5. **扩展走 waterfall**（`tools/pre-execute`、`tools/execute`、`system-prompt/assemble`、`agent/turn-end`、`agent/step-start` 等），不在 loop 里分支。「这次调用不该这么跑」是 `tools/pre-execute`（夹在允许名单的两次检查之间——入站一次挡模型越界、改写后一次挡插件替它越界，所以改道逃不出预设的工具集——再往后才是计划门与权限门，可 `rewrite` / `deny`；门读的是改写**之后**的名字，所以 `bash` 改成 `read_file` 真的会少弹一次权限）。「出了文本但还不该收尾」是 `agent/turn-end`，「跑到一半要提醒」是 `agent/step-start`，不是再加一个 `if`。这三条子代理开轮 / 收尾时同样会跑，而 handler 只拿得到主会话的 `Sessions`——会写会话或消费一次性状态的，先看载荷里的 `identity`。
+5. **扩展走 waterfall**（`tools/pre-execute`、`tools/execute`、`system-prompt/assemble`、`agent/turn-end`、`agent/step-start` 等），不在 loop 里分支。「这次调用不该这么跑」是 `tools/pre-execute`（夹在允许名单的两次检查之间——入站一次挡模型越界、改写后一次挡插件替它越界，所以改道逃不出预设的工具集——再往后才是权限门，可 `rewrite` / `deny`；门读的是改写**之后**的名字，所以 `bash` 改成 `read_file` 真的会少弹一次权限）。「出了文本但还不该收尾」是 `agent/turn-end`，「跑到一半要提醒」是 `agent/step-start`，不是再加一个 `if`。这三条子代理开轮 / 收尾时同样会跑，而 handler 只拿得到主会话的 `Sessions`——会写会话或消费一次性状态的，先看载荷里的 `identity`。
 6. **MCP / 可选能力 fail-open。** 没配置或连不上时插件仍 Active，不让 `install_app` 失败。
 7. **不接 Grok 账号产品。** 登录、账单、分享、marketplace、Imagine、voice、dashboard：不做。核心 agent 能力要补。本会话 token 账本不算账号产品，见 [CLI.md](CLI.md) `/usage`。
-8. **产品面要跟上。** 新工具要有：register 进 specs（低频的写进预设 YAML 的 `on_demand_tools`，走 `search_tool`，见 [agent-presets](docs/tools/agent-presets.md)）、execute 路径、该挡的权限 / 计划门、人看得见的 slash / TUI（记 [CLI.md](CLI.md)）。用户可见文案中文；底栏 `Enter:send` 那种短 hint 保持英文无空格。
+8. **产品面要跟上。** 新工具要有：register 进 specs（低频的写进预设 YAML 的 `on_demand_tools`，走 `search_tool`，见 [agent-presets](docs/tools/agent-presets.md)）、execute 路径、该挡的权限门、人看得见的 slash / TUI（记 [CLI.md](CLI.md)）。用户可见文案中文；底栏 `Enter:send` 那种短 hint 保持英文无空格。
 9. **工具表的顺序是缓存面，不是审美。** `specs_for_model_on` 把「名册里每个预设与角色都允许的工具」排在前面，其余（会被某个角色过滤掉的、`task` 这种 schema 随名册改写的、MCP / 按需的）排在后面；组内顺序不变。排序键只看名册、与当前预设无关，所以**子代理那张表是主会话那张的真前缀**。tools 排在整份 prompt 最前，中间少一项就让后面整段前缀作废。子代理 spawn 经 `AgentPresets::overlay_with_order` 继承父会话的排序依据——`overlay` 只带一个角色预设，自己算的分组和父会话对不上。
 10. **测的是树，不是 stub。** 清单以 `install_app` 挂上的插件和 `Tools::specs()` 为准，不要留同名但走另一套 end state 的假实现。
 
@@ -48,7 +48,6 @@
 | `tool-computer` | `"computer"` | — | CUA C0 薄驾驶舱；桌面键鼠经 `cua-driver` MCP | [computer](docs/tools/computer.md) |
 | `tool-todo` | `"todos"` + `"tools"` | `todo_write` | Grok merge/replace（同时最多一个 `in_progress`，新状态 `awaiting_user`）+ 回合末只记账 / 回合中与下一轮开头提醒 waterfall | [todo](docs/tools/todo.md) |
 | `tool-canvas` | → `"tools"` | `canvas_create` `canvas_edit` `canvas_data` `canvas_read`（按需） | 模型写 HTML，桌面端在会话旁渲染；按版本落在会话目录 | [canvas](docs/tools/canvas.md) |
-| `plan-mode` | `"planMode"` + `"tools"` | `enter_plan_mode` `exit_plan_mode` | 计划文件按会话划分（见下）；计划态挡住 bash / 写文件等 | — |
 | `tool-ask-user` | `"ask"` + `"tools"` | `ask_user_question`、`handoff_to_user`（请用户在浏览器面板里接手，按需） | 事件 `ask/pending` | [browser](docs/tools/browser.md) |
 | `tool-scheduler` | → `"tools"`（live `"cron"`） | `scheduler_create` `scheduler_list` `scheduler_delete`（按需） | 包着已有 `"cron"`。六种触发：`interval` 固定间隔（相位从建任务起算，晚触发不漂）、`cron` 5 段表达式（本机时区，croner 算下一次、处理夏令时）、`at` 只跑一次、`watch` 条件命令（每隔 `watch_every` 在会话目录 `bash -lc` 跑一次，`fire_when` changed / succeeds / fails / matches 满足才发提问并附命令输出；除 changed 外边沿触发，建好时就满足的第一次检查就触发；`watch_every` 短于 1 分钟报错；命令自成进程组，跑完或超时（120 秒）连它留下的子进程一起停掉；检查不花 token）、`files` 文件变化（notify 监听、目录递归、防抖，附改了哪些文件；.git / node_modules / target / .dock 与任务自己那一轮跑着时的改动不算；`/`、家目录和它的上级这类太宽的根直接拒）、`manual` 只手动（桌面端「立即运行」、`dock schedule run`、网关 `schedule/run`）。`new_session` 每次在同一个项目新开会话（预设照建任务那一页）。任务**落盘**（`$DOCK_HOME/schedules.json`，version 2，读得懂 v1、写回时升级；更新版本的不写回）、**属于发起它的会话**，跨重启继续跑；到点送进那个会话（关着就后台开页），上一次还在队里 / 还在跑就记成「合并掉」不再叠。错过的（晚 2 分钟以上：Dock 没开 / 睡着）不逐次补，`catch_up` 的补一次并在提醒里写晚了多久（默认 cron / at 补、interval 不补），不补的对齐到下一个未来时刻、一次性的作废并留说明。过期：比一天还勤（含检查间隔）的默认 7 天、其余不过期，`expires_in` / `max_runs` 可改（手动运行、`fire_immediately` 不占次数）。`paused` 暂停 / 继续（继续时跳过暂停期间的时刻）。每个任务留最近 20 次运行（原因、送达 / 合并 / 失败、进了哪个会话）。工具只看得到、改得了本会话的任务。带 `watch` 的创建 / 修改单独一个权限键 `scheduler_create:watch`（摘要首行是命令；对 `scheduler_create` 的「始终允许」不覆盖它；摘要写明对它点「始终允许」= 以后任何条件命令都不再问）；`files` 里有项目目录外的路径（`..` 出去、绝对路径、`~/`、指到外面的符号链接）同样单独一个键 `scheduler_create:files`，摘要列出那些路径。每个任务有自己的授权档位 `approval`：那几轮按它批、不看那一页的档位，默认智能授权；模型只能选 `smart` / `ask`（改的时候只能收紧），始终允许只有用户在桌面端 / 受信连接里能设；那一轮的权限请求等 15 分钟（每个任务可改，0 = 一直等）没人点就按拒绝处理，工具结果告诉模型用户不在，运行记录记一次「等审批超时」。多个 Dock 进程共用 `$DOCK_HOME` 时只有持有者触发、跑命令、挂监听，持有者退出由下一个活进程接管。文件读写失败（写坏了）照实报错，不当成「没有这个任务」，也不拿空表覆盖。驱动自己开出来的页（新会话、为送提问重新打开的）闲置 10 分钟就关掉（终端正看着的、还在跑 / 等你 / 有旁问页 / 子代理 / 目标的不关），会话留在盘上。最多 50 条；`task_id` 原地更新（可换触发方式）。滚动区 Loop 卡；`/tasks` 里 `x` / `[✗]` 关闭、`p` 暂停、`r` 立即运行 | — |
 | `tool-task` | `"subagents"` + `"tools"` | `task` `send_message` `list_agents` `interrupt_agent`（后两颗按需） | Grok coordinator + dock `ChildRunner` isolate | [task](docs/tools/task.md) |
@@ -75,13 +74,9 @@
 
 **权限门**（询问 overlay）：`bash`（只读命令除外，任何档位都不问，见 [workspace](docs/tools/workspace.md)） `search_replace` `write_file` `scheduler_create`（带 `watch` 时单独记作 `scheduler_create:watch`，监听项目外的文件时记作 `scheduler_create:files`） `kill_task` `monitor` `cordis_plugin`（按插件及其钩子 / HTTP host 记「始终允许」） `mcp_browser__browser_evaluate` `mcp_browser__browser_js` `mcp_browser__browser_file_upload`，以及全部 `mcp_cua-driver__*`。 这一页开了 `/sandbox` 时见 [SANDBOX](docs/SANDBOX.md)。
 
-**计划门**：同上（`enter_plan_mode` 之后返回 blocked，直到 `exit_plan_mode`）。例外：对**本页**计划文件的 `search_replace` / `write_file` 自动放行（对齐 grok）。
-
-**计划文件路径**（`plan-mode`）：按会话划分，同 cwd 下多个分页各有自己的计划，互不覆盖 ——
-`$DOCK_HOME/sessions/<cwd-key>/<id>/plan.md`（主会话）或
-`sessions/<cwd-key>/tabs/<pid>/<main#N>/plan.md`（不落盘的分页，`pid` 隔开不同进程的同一页号）。`"planMode"` 本身也按页隔离
-（`PER_TAB_SERVICES`），`enter_plan_mode` / `exit_plan_mode` 工具仍只有全局工具表一份，
-靠执行期 ctx 派发到调用者那一页。写门只认本页的绝对路径。
+**计划模式已删**（2026-12）：没有计划门、计划文件和 `enter_plan_mode` / `exit_plan_mode`。
+想先看方案就直接跟模型说，或者派只读的 `plan` 子代理。
+子代理找回所在那一页（画布、定时任务、MCP App 落盘位置）改走按页挂的 `"page"`（`session::page`）。
 
 ---
 

@@ -20,7 +20,7 @@ Dock 在本机跑一个 Agent，能读写工作区、跑命令、连模型 API�
 
 - 绕过 `/pair` 配对 / 一次性 ticket / TTL，或让 Gateway 绑到非 loopback 地址。
 - 不持有效设备令牌连上远程网关；撤销后的令牌仍能用；令牌明文落盘或进日志。
-- 绕过权限模式与计划门执行工具（含 `bash`、CUA 桌面操作、`browser_*`）。
+- 绕过权限模式执行工具（含 `bash`、CUA 桌面操作、`browser_*`）。
 - 密钥、`~/.dock/mcp_credentials.json`、会话 jsonl 泄漏到源码、日志、PR、宿主页。
 - 未信任输入（模型输出、MCP 返回、网页内容、contributor 脚本）触发的任意代码执行或路径逃逸。
 

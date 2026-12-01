@@ -106,7 +106,7 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
   - 提前返回后脚本还卡在 CDP 上，对话框关掉后**接着跑完剩下的部分**；跑完之前同一会话的新脚本直接报错（「上一段脚本还在跑」），不让两段同时动一页。
 - 超时：脚本取消不了，执行器回完话整个退出，下一次调用重起；所有会话的 `state` 随之清空（报错里写明）。执行器连话都没回时，Rust 侧同样杀掉它。
 - 执行器起不来时，报错里带它 stderr 的最后几行；`npm install` 带 `--ignore-scripts`。
-- 权限：和 `browser_evaluate`、bash 同级（询问 + 计划模式里挡）。
+- 权限：和 `browser_evaluate`、bash 同级（询问）。
 - 测试：`cargo test -p cordis-browser --test real_chrome -- --ignored browser_js`（要 Chrome、Node、npm）。
 - 本机实测能用的（2026-11，Chrome + playwright-core 1.64，`connectOverCDP`）：下载（`waitForEvent('download')` + `saveAs`）、
   `setInputFiles` 与 `filechooser`、`ControlOrMeta+A` 这类快捷键、跨域 iframe（`frameLocator`）、剪贴板（先 `grantPermissions`）、
@@ -126,7 +126,7 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
   - 按整对「题面 = 已完成」判断（理由、用户备注里出现「已完成」不算）。
   - 走提问的计时：默认 30 分钟没人答算「没完成」（`GROK_ASK_USER_QUESTION_TIMEOUT_SECS` 可改）；GUI 不会一直等。
   - 没有用户能接手（非交互会话）：回「不要自己尝试登录或绕过验证」，不用提问那句「按你的判断继续」。
-- 不过权限门（只是问用户），计划模式里也能用；能力档位算元工具。`code` / `cordis` 预设里按需。
+- 不过权限门（只是问用户）；能力档位算元工具。`code` / `cordis` 预设里按需。
 
 ## 单步工具为什么留着（2026-10 审查）
 
@@ -135,7 +135,6 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
 | 维度 | `browser_js` | 单步工具（click / type / hover / drag / select / press_key / fill_form / resize / navigate_back / wait_for…） |
 |---|---|---|
 | 权限门 | 和 bash 同级（默认「询问」模式下每次都问） | 不过门（`file_upload` 除外：它把本机文件发给网站，过门） |
-| 计划模式 | 挡 | 不挡 |
 | 子代理能力档位 | 执行 | wait_for / snapshot / console 等是检索，档位低的子代理也能用 |
 | 没装 Node | 用不了 | 照样能用（chromiumoxide 直连） |
 
@@ -146,7 +145,7 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
 
 ## 权限
 
-- `mcp_browser__browser_evaluate`、`mcp_browser__browser_js`、`mcp_browser__browser_file_upload` 与 bash 同级：`needs_permission` + `blocked_in_plan`。
+- `mcp_browser__browser_evaluate`、`mcp_browser__browser_js`、`mcp_browser__browser_file_upload` 与 bash 同级：`needs_permission`。
   - 上传是把本机文件发给网站，弹窗摘要里列出要传的文件（`paths`，最多三个，多的写「等 N 个」）。
 - 其余 `mcp_browser__*` 不过门（和以前进程内的划分一致）。
 - 子代理能力档位按本名归类：看页面的算检索，动页面 / 跑 JS 的算执行。

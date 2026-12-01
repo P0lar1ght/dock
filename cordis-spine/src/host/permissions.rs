@@ -234,7 +234,7 @@ impl Permissions {
         self.ask(tool, summary, agent_id, false).await
     }
 
-    /// 只读场景（计划模式、只读子代理、旁问页）里一条可能改东西的 bash：一定要人点头。
+    /// 只读场景（只读子代理、旁问页）里一条可能改东西的 bash：一定要人点头。
     /// 自动批准和「以后都允许」都不算数——它们是在普通模式下给的；「以后都拒绝」照旧生效。
     /// 例外：子代理落在自动批准上（单独设的或跟这一页的）时直接拒绝、不弹——用户选了
     /// 不想被它打扰，只读的保证也还在。
@@ -502,7 +502,7 @@ mod tests {
 
     /// 回归：主会话开着自动批准，只读子代理（探索）跑会改东西的 bash 还是弹窗——用户
     /// 选了不想被打扰却照样被打扰。现在落在自动批准上的子代理直接拒（只读的保证还在）；
-    /// 主会话自己的只读场景（计划模式）照旧问。
+    /// 不是子代理发的（旁问页这类主会话侧的只读场景）照旧问。
     #[tokio::test]
     async fn strict_request_from_an_auto_subagent_is_refused_without_asking() {
         let (_page, perms) = page(PermissionMode::Allow);

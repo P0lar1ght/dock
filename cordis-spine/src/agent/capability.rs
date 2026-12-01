@@ -120,8 +120,7 @@ fn class_of(tool: &str) -> Class {
         _ => tool,
     };
     match tool {
-        "enter_plan_mode" | "exit_plan_mode" | "ask_user_question" | "todo_write" | "skill"
-        | "search_tool" | "update_goal" => Class::Meta,
+        "ask_user_question" | "todo_write" | "skill" | "search_tool" | "update_goal" => Class::Meta,
 
         // 子代理回报父级走的就是它，只读子代理也得能用。放开是安全的：受限
         // 子代理派不出孙代理，服务层的相邻授权又只认父子这一条边，兄弟之间
@@ -195,7 +194,6 @@ mod tests {
             "task",
             "ask_user_question",
             "todo_write",
-            "enter_plan_mode",
             "send_message",
             "mcp_browser__browser_snapshot",
             "mcp_other__read",

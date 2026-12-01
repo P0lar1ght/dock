@@ -7,11 +7,10 @@ use std::sync::{Arc, Mutex};
 
 use cordis::Context;
 use cordis_spine::{
-    Ask, ChildLogEvent, Mcp, PageCompaction, PageLogEvent, PageToolInput, Permissions, PlanMode,
-    Sessions, SubagentChanged, Subagents, ASK, ASK_EVENT, MCP, MCP_ELICIT_EVENT, PERMISSIONS,
-    PERMISSION_EVENT, PLAN_EVENT, PLAN_MODE, ROOT_IDENTITY, SESSIONS, SESSION_CHILD_EVENT,
-    SESSION_COMPACTION, SESSION_PAGE_EVENT, SESSION_TOOL_INPUT, SUBAGENTS, SUBAGENT_CHANGED,
-    WORKFLOW_CHANGED,
+    Ask, ChildLogEvent, Mcp, PageCompaction, PageLogEvent, PageToolInput, Permissions, Sessions,
+    SubagentChanged, Subagents, ASK, ASK_EVENT, MCP, MCP_ELICIT_EVENT, PERMISSIONS,
+    PERMISSION_EVENT, ROOT_IDENTITY, SESSIONS, SESSION_CHILD_EVENT, SESSION_COMPACTION,
+    SESSION_PAGE_EVENT, SESSION_TOOL_INPUT, SUBAGENTS, SUBAGENT_CHANGED, WORKFLOW_CHANGED,
 };
 use cordis_spine::{
     CompanionStatus, GatewayPort, GatewayRef, PairingBinding, PairingError, PairingPrompt,
@@ -592,18 +591,6 @@ fn listen_events(inner: &Arc<GatewayInner>) {
             };
             with_transcript(&for_ask, &page.identity, Some(page.thread_id()), |t| {
                 t.sync_interaction(ask.front_seq(), &ask)
-            });
-        }
-    });
-    let for_plan = inner.clone();
-    let _ = inner.ctx.on(PLAN_EVENT, move |_: &()| {
-        for page in pages(&for_plan) {
-            let Some(plan) = page.ctx.get::<PlanMode>(PLAN_MODE) else {
-                continue;
-            };
-            let front = plan.front_seq().zip(plan.front());
-            with_transcript(&for_plan, &page.identity, Some(page.thread_id()), |t| {
-                t.sync_plan(front, plan.last_decision())
             });
         }
     });

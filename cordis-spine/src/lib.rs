@@ -121,8 +121,8 @@ pub use names::{
     AGENTS, AGENT_LOOP, AGENT_PRESETS, ASK, ASK_EVENT, AUTH, AUTH_CHANGED, BROWSER, COMPACT,
     COMPUTER, CONTEXT, CRON, DYNAMIC_CORDIS_RUNNER, GATEWAY, GATEWAY_PAIRING, GOAL, JOBS,
     JOB_FINISHED, JOB_REPORTED, LLM, LLM_FINISHED, LLM_STREAM, LSP, MCP, MCP_APP_CONTEXT_STORE,
-    MCP_APP_VIEWS, MCP_APP_VIEW_CALL, MCP_ELICIT_EVENT, MEMORY, PERMISSIONS, PERMISSION_EVENT,
-    PLAN_EVENT, PLAN_MODE, PLUGIN_SETTINGS, PLUGIN_SETTINGS_CHANGED, PRE_STEP, PROMPT_ASSEMBLE,
+    MCP_APP_VIEWS, MCP_APP_VIEW_CALL, MCP_ELICIT_EVENT, MEMORY, PAGE, PERMISSIONS,
+    PERMISSION_EVENT, PLUGIN_SETTINGS, PLUGIN_SETTINGS_CHANGED, PRE_STEP, PROMPT_ASSEMBLE,
     RHAI_BAGS, ROSTER, SCHEDULE_CHANGED, SESSION, SESSIONS, SESSION_CHILD_EVENT,
     SESSION_COMPACTION, SESSION_EVENT, SESSION_PAGE_EVENT, SESSION_PORT, SESSION_RESET,
     SESSION_TOOL_INPUT, SESSION_TURN_END, SETTINGS, SKILLS, SLASH, STATUS_CHANGED, STATUS_ITEMS,
@@ -155,6 +155,7 @@ pub use session::log::{
     sessions, ArchivedSession, ChildLogEvent, LlmFinished, PageLogEvent, PageToolInput,
     PageTurnEnd, Place, Sampling, Sessions, Steer, TokenUsage, TurnEndStatus, ROOT_IDENTITY,
 };
+pub use session::page::{page_service, page_sessions, Page};
 pub use session::persist::{
     count_subagents, first_user_title, load_subagent, load_subagents, sessions_cwd_dir,
     subagent_dir, RosterEntry, SubagentMeta,
@@ -209,11 +210,6 @@ pub use tools::memory::{
     tool_memory, Memory,
 };
 pub use tools::monitor::tool_monitor;
-pub use tools::plan_mode::{
-    clear_plan_for_session_switch, discard_ephemeral_plan, expected_plan_path, is_plan_file_edit,
-    plan_commands, plan_instruction, plan_mode, plan_mode_service, plan_mode_tool_registration,
-    plan_system_addon, PlanApprovalPrompt, PlanDecision, PlanMode, PlanPhase, PLAN_REL,
-};
 pub use tools::registry::{own_registered, tools, workspace_tools, ToolBody, Tools};
 pub use tools::sched::{
     expired_task_notice, format_fire_note, format_scheduled_fire_reminder,

@@ -33,7 +33,7 @@ export interface StartTurnInput {
   message: string;
   imageInputs?: readonly ImageTurnInput[];
   intent?: {
-    mode: 'default' | 'plan';
+    mode: 'default';
     goal?: {
       operation: 'start' | 'resume';
       objective?: string;

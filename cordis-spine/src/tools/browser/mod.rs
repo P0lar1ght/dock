@@ -173,9 +173,7 @@ impl Browser {
             Some(line) if !line.is_empty() => out.push_str(&format!("  {line}\n")),
             _ => out.push_str("  （无）\n"),
         }
-        out.push_str(
-            "  mcp_browser__browser_evaluate 须过权限浮层（与 bash 同级）；计划模式会挡。\n",
-        );
+        out.push_str("  mcp_browser__browser_evaluate 须过权限浮层（与 bash 同级）。\n");
         out.push_str("\n工具：\n");
         out.push_str(
             "  search_tool / use_tool → mcp_browser__browser_js · open · snapshot · click · type · …（22 个）\n",

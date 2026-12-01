@@ -114,26 +114,6 @@ impl Shortcuts {
                 HintItem::new("Esc", "close"),
             ];
         }
-        if matches!(
-            overlay,
-            Overlay::PlanApproval {
-                view_only: true,
-                ..
-            }
-        ) {
-            return vec![
-                HintItem::new("Enter", "close"),
-                HintItem::new("Esc", "close"),
-            ];
-        }
-        if matches!(overlay, Overlay::PlanApproval { .. }) {
-            return vec![
-                HintItem::new("j/k", "scroll"),
-                HintItem::new("a", "approve"),
-                HintItem::new("s", "revise"),
-                HintItem::new("q", "quit"),
-            ];
-        }
         if matches!(overlay, Overlay::Goal { editing: true, .. }) {
             return vec![
                 HintItem::new("Enter", "save"),

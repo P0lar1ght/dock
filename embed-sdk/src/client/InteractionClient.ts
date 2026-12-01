@@ -1,6 +1,5 @@
-import { ELICIT_OPEN, ELICIT_RESOLVE, INTERACTION_RESPOND, PLAN_RESOLVE } from '../protocol/methods.js';
+import { ELICIT_OPEN, ELICIT_RESOLVE, INTERACTION_RESPOND } from '../protocol/methods.js';
 import type { ElicitAction } from '../session/ElicitationModel.js';
-import type { PlanDecision } from '../session/PlanApprovalModel.js';
 import type {
   RuntimeInteractionResolutionResult,
   RuntimeUserInputAnswer
@@ -24,16 +23,6 @@ export class InteractionClient {
       turnId: input.turnId,
       workspaceId: input.workspaceId,
       answers: input.answers
-    });
-  }
-
-  /** 计划审批：批准并执行 / 要求修改 / 退出计划模式。 */
-  resolvePlan(input: { threadId: string; workspaceId: string; planId: string; decision: PlanDecision }) {
-    return this.request<{ ok: boolean; resumed?: boolean }>(PLAN_RESOLVE, {
-      threadId: input.threadId,
-      workspaceId: input.workspaceId,
-      planId: input.planId,
-      decision: input.decision
     });
   }
 

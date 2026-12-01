@@ -65,7 +65,7 @@ reload 回执会提醒。
   bag，与只是挂着的名字分两段）/ `tools` / `builtins`（Rhai host API 签名）/ `events`
   （八个钩子的载荷与返回值）/ `slots`。
 
-### `cordis_plugin`（过权限门，计划模式里挡）
+### `cordis_plugin`（过权限门）
 
 - `action`：`reload` 或 `disable`（`enable` / `load` / `stop` 这类同义词照认）。
 - `id`：目录名。`scope`：`project` / `user`，默认项目级优先。

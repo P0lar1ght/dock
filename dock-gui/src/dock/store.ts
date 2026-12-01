@@ -95,7 +95,6 @@ interface Environment {
   };
   approval?: { mode?: string };
   reasoning?: { effort?: string; options?: string[] };
-  plan?: { enabled?: boolean };
   goal?: {
     status?: string;
     summary?: string;
@@ -277,7 +276,6 @@ export const NO_ENV: ComposerSettings = {
   models: [],
   reasoning: "none",
   reasoningOptions: [],
-  plan: false,
   goal: null,
   context: null,
 };
@@ -840,7 +838,6 @@ export class DockStore {
         .map(({ id, label, authProvider }) => ({ id, label, authProvider })),
       reasoning: env.reasoning?.effort ?? "none",
       reasoningOptions: env.reasoning?.options ?? ["none", "low", "medium", "high"],
-      plan: env.plan?.enabled ?? false,
       goal: goalOf(env.goal),
       context: env.context?.maxContextTokens
         ? {
@@ -1167,7 +1164,6 @@ export class DockStore {
     return { kind: "notice", title: "", body: `这个命令要打开「${menu}」面板，桌面端还没有。` };
   }
 
-  setPlan = (id: string, enabled: boolean) => this.setEnv(id, "thread/plan/set", { enabled });
 
   // ---- 目标 / 上下文 ----
 
@@ -1654,7 +1650,6 @@ export class DockStore {
   answer = (id: string, answers: QuestionAnswer[]) =>
     this.act(id, "interaction/respond", { answers });
 
-  resolvePlan = (id: string, decision: "approve" | "revise" | "quit") => this.act(id, "plan/resolve", { decision });
 
   resolveElicit = (id: string, action: "accept" | "decline" | "cancel") => this.act(id, "elicit/resolve", { action });
 

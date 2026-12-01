@@ -480,11 +480,6 @@ export class DockClient {
         selectedWorkspace,
         operationId
       ),
-      setPlanMode: (id, selectedWorkspace, enabled) => this.threadApi.setPlanMode(
-        id,
-        selectedWorkspace,
-        enabled
-      ),
       setMemory: (id, selectedWorkspace, selection) => this.threadApi.setMemory(
         id,
         selectedWorkspace,
@@ -511,12 +506,6 @@ export class DockClient {
         turnId,
         workspaceId: selectedWorkspace,
         answers
-      }),
-      resolvePlan: (id, selectedWorkspace, planId, decision) => this.interactionApi.resolvePlan({
-        threadId: id,
-        workspaceId: selectedWorkspace,
-        planId,
-        decision
       }),
       resolveElicitation: (id, selectedWorkspace, elicitId, action) => this.interactionApi.resolveElicitation({
         threadId: id,

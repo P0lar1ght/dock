@@ -1,13 +1,12 @@
 // 会话区底部、输入框上方：还在等用户的交互（dock-core 的 `pendingItems`）。
 // 权限条照 wonder-ui/chat/PermissionStrip；提问卡照 QuestionCard（gena / golo /
-// coft / wail / chih），计划卡照 PlanCard（jeel / khat / rimy），MCP 确认照 ElicitCard（bere）。
+// coft / wail / chih），MCP 确认照 ElicitCard（bere）。
 // 处理完 Dock 会推 resolved，卡片随之消失、在时间线里留一行记录。
 
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Check, ChevronDown, ClipboardList, CornerDownLeft, FileText, MessageCircleQuestion, Plug, Shield } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Check, CornerDownLeft, MessageCircleQuestion, Plug, Shield } from "lucide-react";
 import type { PendingItem } from "dock-core";
 import type { QuestionAnswer } from "../dock/store";
-import { Markdown } from "./Markdown";
 import { imeComposing } from "../dock/ime";
 import { permissionParts } from "../dock/permission";
 
@@ -15,7 +14,6 @@ export interface PendingActions {
   /** `always`：本会话里这个工具以后不再问（子代理也算，和 TUI 的「始终允许」同一语义）。 */
   onPermission: (allow: boolean, always?: boolean) => void;
   onAnswer: (answers: QuestionAnswer[]) => void;
-  onPlan: (decision: "approve" | "revise" | "quit") => void;
   onElicit: (action: "accept" | "decline") => void;
   /** URL 模式：开浏览器并把「用户同意」回给服务器。 */
   onElicitOpen: () => void;
@@ -102,8 +100,6 @@ export function Pending({
     }
     case "question":
       return <QuestionCard key={item.id} item={item} onAnswer={on.onAnswer} />;
-    case "plan":
-      return <PlanCard key={item.id} item={item} onPlan={on.onPlan} />;
     case "elicit":
       return (
         <div key={item.id} className={card}>
@@ -164,71 +160,6 @@ function Header({ icon: Icon, title, children }: { icon: typeof Shield; title: s
         <span className="truncate text-xs font-semibold text-ink">{title}</span>
       </div>
       {children}
-    </div>
-  );
-}
-
-/** 收起时正文的最大高度；超出就盖一层渐隐 +「展开全部」。 */
-const PLAN_FOLDED = 190;
-
-function PlanCard({
-  item,
-  onPlan,
-}: {
-  item: Extract<PendingItem, { kind: "plan" }>;
-  onPlan: PendingActions["onPlan"];
-}) {
-  const body = useRef<HTMLDivElement>(null);
-  const [long, setLong] = useState(false);
-  const [open, setOpen] = useState(false);
-  useLayoutEffect(() => {
-    setLong((body.current?.scrollHeight ?? 0) > PLAN_FOLDED + 8);
-  }, [item.body]);
-  const lines = item.body.split("\n").length;
-  return (
-    <div className={card}>
-      <Header icon={ClipboardList} title="计划待批准">
-        {item.path && (
-          <span className={tag} title={item.path}>
-            <FileText size={12} className="shrink-0 text-ink-4" />
-            <span className="truncate font-mono text-[11px] leading-none text-ink-3">{item.path}</span>
-          </span>
-        )}
-      </Header>
-      <div className="relative overflow-hidden rounded-lg border border-line-strong bg-white">
-        <div
-          ref={body}
-          style={{ maxHeight: long && !open ? PLAN_FOLDED : undefined }}
-          className={`thin-scroll max-h-[45vh] p-3 transition-[max-height] duration-200 ease-out ${long && !open ? "glass-fold overflow-hidden" : "overflow-y-auto"}`}
-        >
-          {item.empty ? <span className="text-xs text-ink-4">计划文件是空的。</span> : <Markdown text={item.body} size="card" />}
-        </div>
-        {long && !open && (
-          <div className="glass-fade absolute inset-x-0 bottom-0 flex h-14 items-end justify-center bg-gradient-to-t from-white via-white/90 to-transparent pb-2">
-            <button
-              type="button"
-              onClick={() => setOpen(true)}
-              className="motion-colors enter-fade flex items-center gap-1.5 rounded-full border border-line-strong bg-white px-3 py-1 text-[11px] font-medium leading-none text-ink shadow-sm hover:bg-hover"
-            >
-              展开全部计划（共 {lines} 行）
-              <ChevronDown size={12} className="text-ink-4" />
-            </button>
-          </div>
-        )}
-      </div>
-      <div className="flex items-center justify-between pt-1">
-        <button type="button" onClick={() => onPlan("quit")} className={secondary}>
-          退出计划
-        </button>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={() => onPlan("revise")} className={secondary}>
-            要求修改
-          </button>
-          <button type="button" onClick={() => onPlan("approve")} className={primary}>
-            批准并执行
-          </button>
-        </div>
-      </div>
     </div>
   );
 }

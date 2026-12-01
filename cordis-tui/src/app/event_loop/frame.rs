@@ -2,9 +2,9 @@
 
 use cordis::Context;
 use cordis_spine::{
-    AgentPresets, AppSettings, Ask, Browser, Goal, PermissionMode, Permissions, PlanMode, Sessions,
+    AgentPresets, AppSettings, Ask, Browser, Goal, PermissionMode, Permissions, Sessions,
     StatusItems, TuiSlots, AGENT_PRESETS, ASK, BROWSER, BROWSER_MCP_PREFIX, GOAL, PERMISSIONS,
-    PLAN_MODE, SESSIONS, SETTINGS, STATUS_ITEMS, TUI_SLOTS,
+    SESSIONS, SETTINGS, STATUS_ITEMS, TUI_SLOTS,
 };
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::prelude::CrosstermBackend;
@@ -33,7 +33,6 @@ use crate::views::overlay::{
 };
 use crate::views::pairing;
 use crate::views::permission_view;
-use crate::views::plan_approval_view;
 use crate::views::preset_overlay;
 use crate::views::queue_pane::{self, QueueHit};
 use crate::views::settings_modal;
@@ -82,7 +81,6 @@ pub(super) fn prompt_chrome_info(ctx: &Context) -> String {
             name.to_string()
         }
     });
-    let plan = ctx.get::<PlanMode>(PLAN_MODE).is_some_and(|p| p.active());
     let goal = ctx.get::<Goal>(GOAL).is_some_and(|g| g.present());
     // Generation timer sits on the dock bottom border (Grok keeps phase
     // status above the prompt; elapsed moves down here).
@@ -134,9 +132,6 @@ pub(super) fn prompt_chrome_info(ctx: &Context) -> String {
     // 这一页的命令在沙箱里跑（`/sandbox`）：和权限模式一起读，决定了 bash 弹不弹框。
     if settings.as_ref().is_some_and(|s| s.sandbox()) {
         parts.push("沙箱".into());
-    }
-    if plan {
-        parts.push("计划".into());
     }
     if goal {
         parts.push("目标".into());
@@ -225,14 +220,6 @@ pub(super) fn draw(
             let pairing_pending = matches!(overlay, Overlay::PairingPending { .. });
             let ask_open = matches!(overlay, Overlay::Ask { .. });
             let elicit_open = matches!(overlay, Overlay::Elicit { .. });
-            let plan_open = matches!(overlay, Overlay::PlanApproval { .. });
-            let plan_view_only = matches!(
-                overlay,
-                Overlay::PlanApproval {
-                    view_only: true,
-                    ..
-                }
-            );
             let prompt_h = if inspect_open {
                 0
             } else if pairing_pending {
@@ -277,16 +264,12 @@ pub(super) fn draw(
                     .unwrap_or(10)
                     .min(inner.height / 2)
                     .max(8)
-            } else if plan_open {
-                plan_approval_view::chrome_height(inner.height, plan_view_only)
-                    .min(inner.height.saturating_mul(2) / 3)
-                    .max(12)
             } else {
                 ctx.get::<PromptWidget>(TUI_PROMPT)
                     .map(|p| p.desired_height(inner.width, inner.height / 2))
                     .unwrap_or(3)
             };
-            let modal_open = perm_open || pairing_pending || ask_open || elicit_open || plan_open;
+            let modal_open = perm_open || pairing_pending || ask_open || elicit_open;
             let turn_h = if inspect_open {
                 0
             } else {
@@ -368,7 +351,7 @@ pub(super) fn draw(
                 frame.buffer_mut(),
                 turn_area,
                 ctx,
-                perm_open || pairing_pending || ask_open || elicit_open || plan_open,
+                perm_open || pairing_pending || ask_open || elicit_open,
             );
             let on_welcome = ctx
                 .get::<Welcome>(TUI_WELCOME)
@@ -537,23 +520,6 @@ pub(super) fn draw(
                             &draft,
                         );
                     }
-                } else if let Overlay::PlanApproval {
-                    selected,
-                    view_only,
-                    scroll,
-                    prompt,
-                    wrap,
-                } = overlay
-                {
-                    *hits = plan_approval_view::render(
-                        frame.buffer_mut(),
-                        prompt_area,
-                        prompt,
-                        wrap,
-                        *selected,
-                        *view_only,
-                        *scroll,
-                    );
                 }
                 let slash_snap = ctx
                     .get::<PromptWidget>(TUI_PROMPT)
@@ -561,7 +527,7 @@ pub(super) fn draw(
                 let file_snap = ctx
                     .get::<PromptWidget>(TUI_PROMPT)
                     .map(|p| p.file_search_snapshot());
-                let blocking = perm_open || pairing_pending || ask_open || elicit_open || plan_open;
+                let blocking = perm_open || pairing_pending || ask_open || elicit_open;
                 slash_is_open = slash_snap.as_ref().is_some_and(|s| s.open) && !blocking;
                 files_open =
                     file_snap.as_ref().is_some_and(|s| s.open) && !slash_is_open && !blocking;
@@ -876,8 +842,7 @@ pub(super) fn paint_overlay(
         Overlay::Permission { .. }
         | Overlay::PairingPending { .. }
         | Overlay::Ask { .. }
-        | Overlay::Elicit { .. }
-        | Overlay::PlanApproval { .. } => PickerHits::default(),
+        | Overlay::Elicit { .. } => PickerHits::default(),
         Overlay::Tasks {
             selected,
             query,

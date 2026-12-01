@@ -109,9 +109,9 @@ fn host() -> Host {
 pub(crate) enum Gate {
     /// 沙箱没开、后端不可用、或和这颗工具无关：照原来的关卡走。
     Default,
-    /// 命令在沙箱里按这一档跑：不再过权限门、计划门和只读关卡。
+    /// 命令在沙箱里按这一档跑：不再过权限门和只读关卡。
     Sandboxed(Access),
-    /// 写在沙箱可写范围内：不弹权限框（计划门照旧）。
+    /// 写在沙箱可写范围内：不弹权限框。
     SkipPrompt,
     /// 读的是拒读名单里的路径：本来不过门的读工具也要问。
     Ask,
@@ -1187,9 +1187,8 @@ action = "deny"
 
     use crate::host::permissions::Permissions;
     use crate::host::settings::PermissionMode;
-    use crate::names::{PERMISSIONS, PLAN_MODE, SESSIONS};
+    use crate::names::{PERMISSIONS, SESSIONS};
     use crate::session::log::Sessions;
-    use crate::tools::plan_mode::PlanMode;
     use crate::tools::registry::Tools;
     use cordis_base::acp::PermissionOptionKind;
     use cordis_base::types::{ToolCall, ToolResult};
@@ -1511,16 +1510,21 @@ action = "deny"
         assert!(out.is_error);
     }
 
-    /// 计划模式下沙箱开着：命令不问、在只读沙箱里跑——能读，写工作区被拦。
+    /// 只读场景（只读能力档位）下沙箱开着：命令不问、在只读沙箱里跑——能读，写工作区被拦。
     #[tokio::test]
-    async fn plan_mode_runs_commands_in_the_read_only_sandbox() {
+    async fn read_only_scene_runs_commands_in_the_read_only_sandbox() {
         if !backend_ready() {
             return;
         }
         let p = page();
-        let plan = PlanMode::new(p.ctx.clone());
-        plan.enter_active();
-        std::mem::forget(p.ctx.provide(PLAN_MODE, plan).unwrap());
+        std::mem::forget(
+            p.ctx
+                .provide(
+                    crate::names::CAPABILITY,
+                    crate::agent::capability::CapabilityMode::ReadOnly,
+                )
+                .unwrap(),
+        );
         std::fs::write(p.ws.join("seen.txt"), "visible").unwrap();
         let (out, asked) = run(
             &p,

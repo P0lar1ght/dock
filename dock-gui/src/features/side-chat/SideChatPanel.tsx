@@ -220,7 +220,6 @@ export function SideChatPanel({ sessionId, onClose, lead, controls }: PanelProps
             noAlways
             onPermission={(allow) => store.resolvePermission(asideId, allow, false)}
             onAnswer={(answers) => store.answer(asideId, answers)}
-            onPlan={(decision) => store.resolvePlan(asideId, decision)}
             onElicit={(action) => store.resolveElicit(asideId, action)}
             onElicitOpen={() => store.openElicit(asideId)}
           />

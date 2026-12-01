@@ -1,10 +1,8 @@
 import type { AgentSession } from '../session/AgentSession.js';
 import type { SessionActivityState, SessionState } from '../session/SessionState.js';
 import { PermissionController } from './PermissionController.js';
-import { PlanApprovalController } from './PlanApprovalController.js';
 import { ElicitationController } from './ElicitationController.js';
 import type { ElicitAction } from '../session/ElicitationModel.js';
-import type { PlanDecision } from '../session/PlanApprovalModel.js';
 import type { PermissionDecision } from '../protocol/permissions.js';
 import { cancellableTurn, TurnController } from './TurnController.js';
 import type { SessionRuntimeIssue } from '../session/RuntimeIssueModel.js';
@@ -28,7 +26,6 @@ import type {
   ActiveTurnSendMode,
   ChatViewState,
   ComposerMenu,
-  TurnIntentMode
 } from './ChatViewState.js';
 import { delay, isNearBottom, resizeComposer } from './ChatDom.js';
 import {
@@ -56,7 +53,6 @@ export class ChatController {
   private stateValue?: Readonly<SessionState>;
   private draftValue = '';
   private sendModeValue: ActiveTurnSendMode = 'queue';
-  private turnIntentValue: TurnIntentMode = 'default';
   private composerMenu?: ComposerMenu;
   private modelChanging = false;
   private approvalChanging = false;
@@ -77,7 +73,6 @@ export class ChatController {
   private scrollRoot?: HTMLElement;
   private unbindScroll?: () => void;
   private readonly permissionController: PermissionController;
-  private readonly planApprovalController: PlanApprovalController;
   private readonly elicitationController: ElicitationController;
   private readonly turnController: TurnController;
   private readonly runtimeIssueController: RuntimeIssueController;
@@ -89,7 +84,6 @@ export class ChatController {
 
   constructor(private readonly onChange: () => void) {
     this.permissionController = new PermissionController(onChange);
-    this.planApprovalController = new PlanApprovalController(onChange);
     this.elicitationController = new ElicitationController(onChange);
     this.turnController = new TurnController(onChange);
     this.runtimeIssueController = new RuntimeIssueController(onChange, (value) => this.setDraft(value));
@@ -123,7 +117,6 @@ export class ChatController {
         message.role === 'user' && Boolean(message.attachments?.length)
       ) === true,
       screenCaptureSupported: browserDisplayCaptureSupported(),
-      planSupported: this.stateValue?.environment?.plan.canChange === true,
       goalSupported: true,
       goalStatus: this.stateValue?.environment?.goal.status
     });
@@ -143,8 +136,6 @@ export class ChatController {
       runtimeIssueInteractions: this.runtimeIssueController.interactions(runtimeIssues),
       turnQueue: this.stateValue?.turnQueue || [],
       permissionInteractions: this.permissionController.interactions,
-      planApprovals: this.stateValue?.planApprovals || [],
-      planInteractions: this.planApprovalController.interactions,
       elicitations: this.stateValue?.elicitations || [],
       elicitationInteractions: this.elicitationController.interactions,
       userInputInteractions: this.userInputController.interactions(
@@ -153,7 +144,6 @@ export class ChatController {
       draft: this.draftValue,
       pendingImages: this.imageInputs.pending,
       sendMode: this.sendModeValue,
-      turnIntent: this.turnIntentValue,
       composerMenu: this.composerMenu,
       modelChanging: this.modelChanging,
       executionChanging: this.approvalChanging || this.executionControl.changing,
@@ -186,7 +176,6 @@ export class ChatController {
     this.composerMenu = undefined;
     this.goalControl.reset();
     this.permissionController.bind(session);
-    this.planApprovalController.bind(session);
     this.elicitationController.bind(session);
     this.turnController.bind(session);
     this.runtimeIssueController.bind(session);
@@ -326,12 +315,6 @@ export class ChatController {
     this.onChange();
   }
 
-  openPlanMenu() {
-    if (this.composerMenu === 'plan') return;
-    this.composerMenu = 'plan';
-    this.onChange();
-  }
-
   openMemoryMenu() {
     if (this.composerMenu === 'memory') return;
     this.composerMenu = 'memory';
@@ -420,14 +403,6 @@ export class ChatController {
       this.approvalConfirmationPending = false;
       this.onChange();
     }
-  }
-
-  selectPlanMode(enabled: boolean) {
-    this.turnIntentValue = enabled ? 'plan' : 'default';
-    this.composerMenu = undefined;
-    this.localError = '';
-    this.onChange();
-    return Promise.resolve(true);
   }
 
   selectMemory(selection: ThreadMemorySelection) {
@@ -527,9 +502,6 @@ export class ChatController {
           return true;
         }
       }
-      if (this.turnIntentValue === 'plan' && cancellableTurn(session.state.turns)) {
-        throw new Error('计划模式请在空闲会话中启动');
-      }
       await this.submitTurn(session, message);
       return true;
     } catch (error) {
@@ -546,16 +518,13 @@ export class ChatController {
   private async submitTurn(session: AgentSession, message: string) {
     const prepared = this.imageInputs.submission(message);
     const base = typeof prepared === 'string' ? { message: prepared } : prepared;
-    const submission = this.turnIntentValue === 'plan'
-      ? { ...base, intent: { mode: 'plan' as const } }
-      : base;
+    const submission = base;
     if (cancellableTurn(session.state.turns)) {
       if (this.sendModeValue === 'steer') await session.steerTurn(submission);
       else await session.enqueueTurn(submission);
     } else {
       await session.startTurn(submission);
     }
-    this.turnIntentValue = 'default';
     this.imageInputs.clear();
   }
 
@@ -584,7 +553,6 @@ export class ChatController {
       'reasoning',
       'approval',
       'goal',
-      'plan',
       'memory'
     ];
     if (!menus.includes(id as ComposerMenu)) return;
@@ -619,10 +587,6 @@ export class ChatController {
 
   resolvePermission(requestId: string, decision: PermissionDecision) {
     return this.permissionController.resolve(requestId, decision);
-  }
-
-  resolvePlan(planId: string, decision: PlanDecision) {
-    return this.planApprovalController.resolve(planId, decision);
   }
 
   resolveElicitation(elicitId: string, action: ElicitAction) {
@@ -713,7 +677,6 @@ export class ChatController {
     this.removeSessionListener?.();
     this.removeSessionListener = undefined;
     this.permissionController.destroy();
-    this.planApprovalController.destroy();
     this.elicitationController.destroy();
     this.runtimeIssueController.destroy();
     this.executionControl.bind(undefined);

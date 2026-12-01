@@ -9,14 +9,13 @@ use cordis::{plugin, Context, Inject, Plugin};
 use serde_json::Value;
 
 use crate::agent::presets::AgentPresets;
-use crate::names::{AGENT_PRESETS, CRON, PLAN_MODE, SESSIONS, TOOLS};
+use crate::names::{AGENT_PRESETS, CRON, PAGE, SESSIONS, TOOLS};
 use crate::session::log::Sessions;
 use crate::tools::cron::{
     now_ms, parse_at, Cron, CronApproval, CronError, CronExpiry, CronJob, CronOwner, CronPatch,
     CronSchedule, CronTarget, NewCronTask, RunOutcome, WatchWhen, DEFAULT_CHECK_EVERY,
     DEFAULT_FILES_DEBOUNCE, MAX_SCHEDULED_TASKS, RECURRING_TASK_TTL_DAYS,
 };
-use crate::tools::plan_mode::PlanMode;
 use crate::tools::registry::{exec_ctx, own_registered, tool_result, ToolBody, Tools};
 use cordis_base::types::{ToolCall, ToolResult, ToolSpec};
 
@@ -116,13 +115,13 @@ Usage notes:\n\
 }
 
 /// 调用方所在的那一页会话（分页各是各的）。子代理的会话不落盘、没有 id：经
-/// `"planMode"` 找到它所在的页（同画布）。都找不到（harness）就不记归属、不限定。
+/// `"page"` 找到它所在的页（同画布）。都找不到（harness）就不记归属、不限定。
 fn caller_owner(ctx: &Context) -> Option<CronOwner> {
     let exec = exec_ctx().unwrap_or_else(|| ctx.clone());
     let own = exec.get::<Sessions>(SESSIONS);
     let page = exec
-        .get::<PlanMode>(PLAN_MODE)
-        .and_then(|plan| plan.page_sessions());
+        .get::<crate::session::page::Page>(PAGE)
+        .and_then(|page| page.sessions());
     let sessions = [own, page]
         .into_iter()
         .flatten()

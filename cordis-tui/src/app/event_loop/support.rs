@@ -8,10 +8,10 @@ use cordis::Context;
 use cordis_base::plugin_settings::FieldKind;
 use cordis_spine::{
     goal_composer_fill, loop_composer_fill, AgentPresets, AppSettings, Ask, Browser, Computer,
-    Cron, CuaAction, Goal, Jobs, Mcp, McpStatus, MermaidEngineKind, Permissions, PlanMode,
-    Sessions, Slash, Subagents, TuiSlots, UserImage, Workflows, AGENT_PRESETS, ASK, BROWSER,
-    BROWSER_MCP_PREFIX, COMPUTER, CRON, GOAL, JOBS, MCP, PERMISSIONS, PLAN_MODE, SESSIONS,
-    SETTINGS, SLASH, SUBAGENTS, TUI_SLOTS, WORKFLOWS,
+    Cron, CuaAction, Goal, Jobs, Mcp, McpStatus, MermaidEngineKind, Permissions, Sessions, Slash,
+    Subagents, TuiSlots, UserImage, Workflows, AGENT_PRESETS, ASK, BROWSER, BROWSER_MCP_PREFIX,
+    COMPUTER, CRON, GOAL, JOBS, MCP, PERMISSIONS, SESSIONS, SETTINGS, SLASH, SUBAGENTS, TUI_SLOTS,
+    WORKFLOWS,
 };
 use cordis_spine::{PluginSettings, PLUGIN_SETTINGS};
 
@@ -32,7 +32,6 @@ use crate::views::overlay::{
 };
 use crate::views::pairing;
 use crate::views::permission_view;
-use crate::views::plan_approval_view;
 use crate::views::preset_overlay::{self, PresetAction, PresetView};
 use crate::views::settings_modal;
 use crate::views::task_dock;
@@ -66,10 +65,7 @@ pub(super) fn open_pairing_if_needed(ctx: &Context, overlay: &mut Overlay) {
     }
     if matches!(
         overlay,
-        Overlay::Permission { .. }
-            | Overlay::Ask { .. }
-            | Overlay::PlanApproval { .. }
-            | Overlay::PairingManage { .. }
+        Overlay::Permission { .. } | Overlay::Ask { .. } | Overlay::PairingManage { .. }
     ) {
         return;
     }
@@ -259,10 +255,7 @@ pub(super) fn spawn_cua_run(
 pub(super) fn open_ask_if_needed(ctx: &Context, overlay: &mut Overlay) {
     if matches!(
         overlay,
-        Overlay::Permission { .. }
-            | Overlay::Ask { .. }
-            | Overlay::PlanApproval { .. }
-            | Overlay::PairingPending { .. }
+        Overlay::Permission { .. } | Overlay::Ask { .. } | Overlay::PairingPending { .. }
     ) {
         if matches!(overlay, Overlay::Ask { .. })
             && ctx.get::<Ask>(ASK).and_then(|a| a.front()).is_none()
@@ -437,7 +430,6 @@ pub(super) fn open_elicit_if_needed(ctx: &Context, overlay: &mut Overlay) {
         overlay,
         Overlay::Permission { .. }
             | Overlay::Ask { .. }
-            | Overlay::PlanApproval { .. }
             | Overlay::PairingPending { .. }
             | Overlay::Elicit { .. }
     ) {
@@ -461,64 +453,6 @@ pub(super) fn open_elicit_if_needed(ctx: &Context, overlay: &mut Overlay) {
         },
         draft: front.draft,
     };
-}
-
-pub(super) fn open_plan_approval_if_needed(ctx: &Context, overlay: &mut Overlay) {
-    if matches!(
-        overlay,
-        Overlay::Permission { .. }
-            | Overlay::Ask { .. }
-            | Overlay::PlanApproval { .. }
-            | Overlay::PairingPending { .. }
-    ) {
-        if matches!(
-            overlay,
-            Overlay::PlanApproval {
-                view_only: false,
-                ..
-            }
-        ) && ctx
-            .get::<PlanMode>(PLAN_MODE)
-            .and_then(|p| p.front())
-            .is_none()
-        {
-            overlay.close();
-        }
-        return;
-    }
-    if overlay.is_open() {
-        return;
-    }
-    if let Some(prompt) = ctx.get::<PlanMode>(PLAN_MODE).and_then(|p| p.front()) {
-        *overlay = Overlay::plan_approval(prompt, false);
-    }
-}
-
-pub(super) fn open_view_plan(ctx: &Context, overlay: &mut Overlay) {
-    let Some(plan) = ctx.get::<PlanMode>(PLAN_MODE) else {
-        flash(ctx, "计划模式未挂载");
-        return;
-    };
-    if let Some(prompt) = plan.front() {
-        *overlay = Overlay::plan_approval(prompt, false);
-        return;
-    }
-    if let Some(prompt) = plan.disk_preview() {
-        *overlay = Overlay::plan_approval(prompt, true);
-        return;
-    }
-    flash(ctx, "没有可查看的计划");
-}
-
-pub(super) fn scroll_plan_body(
-    scroll: &mut usize,
-    prompt: &cordis_spine::PlanApprovalPrompt,
-    wrap: &plan_approval_view::PlanWrapCache,
-    delta: i16,
-) {
-    let max = wrap.max_scroll(prompt, 72, 16);
-    let next = (*scroll as i32 + delta as i32).clamp(0, max as i32) as usize;
-    *scroll = next;
 }
 
 pub(super) fn scroll_usage(
@@ -1583,7 +1517,6 @@ pub(super) fn overlay_len(ctx: &Context, overlay: &Overlay) -> usize {
                     .unwrap_or_default(),
             )
         }
-        Overlay::PlanApproval { view_only, .. } => plan_approval_view::options(*view_only).len(),
         Overlay::Ask { picked, .. } => ctx
             .get::<Ask>(ASK)
             .and_then(|a| a.front())

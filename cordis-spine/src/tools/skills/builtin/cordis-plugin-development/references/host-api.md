@@ -48,7 +48,7 @@ host.register_tool(#{
 
 要读文件、跑命令、抓网页、操作浏览器、调某个 MCP 服务器，**调它的工具**：工具表里的每一颗
 都能调，MCP 工具按 `mcp_<server>__<tool>` 的名字（`cordis_inspect what: "tools"` 列着）。
-权限门、计划门照走，确认弹在发起调用的那一页。
+权限门照走，确认弹在发起调用的那一页。
 
 ```rhai
 let r = host.call_tool_result("mcp_github__get_issue", #{ owner: "o", repo: "r", issue_number: 1 });

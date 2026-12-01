@@ -56,7 +56,6 @@ fn new(page: &Context) -> SlashOutcome {
     }
     sessions.archive_current();
     sessions.clear();
-    crate::clear_plan_for_session_switch(page);
     if let Some(goal) = page.get::<Goal>(GOAL) {
         goal.clear();
     }
@@ -75,7 +74,6 @@ fn resume(page: &Context) -> SlashOutcome {
     if !sessions.restore(&item.id) {
         return SlashOutcome::notice("恢复会话", "没有可恢复的会话。");
     }
-    crate::clear_plan_for_session_switch(page);
     if let Some(presets) = page.get::<AgentPresets>(AGENT_PRESETS) {
         if let ApplyRestoredPreset::Failed { id, error } =
             apply_restored_preset(&presets, stamped.as_deref())

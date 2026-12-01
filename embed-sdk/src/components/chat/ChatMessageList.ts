@@ -22,12 +22,9 @@ import type { UserInputInteractionState } from '../../controllers/UserInputContr
 import { userInputPrompt, type UserInputPromptActions } from '../UserInputPrompt.js';
 import type { SessionGoalActivity } from '../../session/GoalActivityModel.js';
 import { goalProgressRow } from './GoalProgressRow.js';
-import { planApprovalCard } from '../PlanApprovalCard.js';
 import { elicitationCard } from '../ElicitationCard.js';
 import type { ElicitationInteractionState } from '../../controllers/ElicitationController.js';
 import type { ElicitAction, SessionElicitation } from '../../session/ElicitationModel.js';
-import type { PlanApprovalInteractionState } from '../../controllers/PlanApprovalController.js';
-import type { PlanDecision, SessionPlanApproval } from '../../session/PlanApprovalModel.js';
 
 export interface ChatMessageListModel {
   messages: readonly SessionMessage[];
@@ -41,8 +38,6 @@ export interface ChatMessageListModel {
   runtimeIssueInteractions: Readonly<Record<string, RuntimeIssueInteraction>>;
   permissionInteractions: Readonly<Record<string, PermissionInteractionState>>;
   userInputInteractions: Readonly<Record<string, UserInputInteractionState>>;
-  planApprovals: readonly SessionPlanApproval[];
-  planInteractions: Readonly<Record<string, PlanApprovalInteractionState>>;
   elicitations: readonly SessionElicitation[];
   elicitationInteractions: Readonly<Record<string, ElicitationInteractionState>>;
   activity: SessionActivityState;
@@ -54,7 +49,6 @@ export function chatMessageList(
   resolvePermission: (requestId: string, decision: PermissionDecision) => void,
   userInputActions: UserInputPromptActions,
   issueActions: RuntimeIssueActions,
-  resolvePlan: (planId: string, decision: PlanDecision) => void,
   resolveElicitation: (elicitId: string, action: ElicitAction) => void,
   openElicitation: (elicitId: string) => void
 ) {
@@ -67,7 +61,6 @@ export function chatMessageList(
     model.runtimeIssues,
     model.userInputRequests,
     model.goalActivities,
-    model.planApprovals,
     model.elicitations
   );
   const empty = timeline.length === 0;
@@ -98,8 +91,6 @@ export function chatMessageList(
           )
           : item.kind === 'plan'
             ? planCard(item.plan)
-            : item.kind === 'plan_approval'
-              ? planApprovalCard(item.plan, model.planInteractions[item.plan.id], resolvePlan)
             : item.kind === 'elicitation'
               ? elicitationCard(
                   item.request,
@@ -150,8 +141,6 @@ function timelineKey(item: ChatTimelineItem) {
       return `issue:${item.issue.id}`;
     case 'permission':
       return `permission:${item.permission.id}`;
-    case 'plan_approval':
-      return `plan-approval:${item.plan.id}`;
     case 'elicitation':
       return `elicit:${item.request.id}`;
   }

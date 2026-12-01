@@ -25,6 +25,7 @@ pub fn steer(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> 
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    reject_removed_intent(&params)?;
     let images = resolve_turn_images(gateway, &page, &params)?;
     // 落盘 + 登记：等待送达的那段时间里客户端要按摘要取像素（`item/image`）。
     let images = publish_images(&page, images);
@@ -180,6 +181,7 @@ fn submit(gateway: &GatewayHandle, params: Value, send_now: bool) -> Result<Valu
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    reject_removed_intent(&params)?;
     let images = resolve_turn_images(gateway, &page, &params)?;
     // 落盘 + 登记：等待送达的那段时间里客户端要按摘要取像素（`item/image`）。
     let images = publish_images(&page, images);
@@ -335,16 +337,26 @@ fn with_image_chips(message: &str, count: usize) -> String {
     }
 }
 
+/// `intent.mode: "plan"` 是旧客户端的「先出方案、别动手」：以前这一轮进计划门，写入被挡到
+/// 用户批准。计划模式删了，静默照常跑会让旧客户端以为写入还被挡着，在「始终允许」或智能
+/// 授权下真的改了东西。所以明确拒掉，图片落盘、开轮之前就拒。
+fn reject_removed_intent(params: &Value) -> Result<(), RpcError> {
+    let mode = params
+        .get("intent")
+        .and_then(|v| v.get("mode"))
+        .and_then(Value::as_str)
+        .unwrap_or("default");
+    if mode == "plan" {
+        return Err(RpcError::app(
+            "unsupported",
+            "计划模式已删除：想先看方案就直接说「先给方案，别改」，或者派只读的 plan 子代理",
+        ));
+    }
+    Ok(())
+}
+
 fn apply_turn_intent(page: &Page, params: &Value, message: &str) -> Result<(), RpcError> {
     let intent = params.get("intent");
-    if intent.and_then(|v| v.get("mode")).and_then(Value::as_str) == Some("plan") {
-        if let Some(plan) = page
-            .ctx
-            .get::<cordis_spine::PlanMode>(cordis_spine::PLAN_MODE)
-        {
-            plan.set(true);
-        }
-    }
     let goal_intent = intent.and_then(|v| v.get("goal"));
     let op = goal_intent
         .and_then(|g| g.get("operation"))

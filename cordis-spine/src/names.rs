@@ -20,8 +20,6 @@ pub const JOB_FINISHED: &str = "job/finished";
 pub const JOB_REPORTED: &str = "job/reported";
 /// `ask_user_question` seam (`ctx.userQuestions`).
 pub const ASK: &str = "ask";
-/// Plan collaboration state (`ctx.planMode`).
-pub const PLAN_MODE: &str = "planMode";
 /// MCP connection status for `/mcps`. Tools register into `"tools"`.
 pub const MCP: &str = "mcp";
 /// Subagent coordinator (`ctx.subagents`). `tool-task` provides it; the
@@ -132,9 +130,10 @@ pub const TURN_CARDS_CHANGED: &str = "turn-cards/changed";
 /// 定时任务（`"cron"`）变了：增删改、触发、或读到别的 Dock 进程的改动。载荷 `()`；
 /// 现状在监听里 `Cron::list` 现取。`cordis-app` 的定时任务驱动每秒对一次账再发。
 pub const SCHEDULE_CHANGED: &str = "schedule/changed";
+/// 一页的身份（[`crate::Page`]）：子代理不隔离它，经它找回所在那一页的会话。
+pub const PAGE: &str = "page";
 pub const PERMISSION_EVENT: &str = "permissions/pending";
 pub const ASK_EVENT: &str = "ask/pending";
-pub const PLAN_EVENT: &str = "plan/pending";
 /// MCP `elicitation/create` waiting on the TUI.
 pub const MCP_ELICIT_EVENT: &str = "mcp/elicit";
 /// 一页的会话 actor 句柄（`cordis-app` 的 `session_actor` provide）。

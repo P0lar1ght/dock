@@ -65,14 +65,6 @@ export type TurnItem =
     }
   | { kind: 'question'; id: string; questions: Question[]; resolved: boolean; browserHandoff: boolean }
   | {
-      kind: 'plan';
-      id: string;
-      path: string;
-      body: string;
-      empty: boolean;
-      decision: 'approve' | 'revise' | 'quit' | 'cancelled' | null;
-    }
-  | {
       kind: 'elicit';
       id: string;
       server: string;
@@ -261,18 +253,6 @@ export function reduceThread(state: ThreadState, event: DockEvent): ThreadState 
       case 'interaction/resolved':
         return update(turn, (i) => (i.kind === 'question' && i.id === event.interactionId ? { ...i, resolved: true } : i));
 
-      case 'plan/requested':
-        return push(turn, {
-          kind: 'plan',
-          id: event.planId,
-          path: event.path,
-          body: event.body,
-          empty: event.empty,
-          decision: null,
-        });
-      case 'plan/resolved':
-        return update(turn, (i) => (i.kind === 'plan' && i.id === event.planId ? { ...i, decision: event.decision } : i));
-
       case 'elicit/requested':
         return push(turn, {
           kind: 'elicit',
@@ -363,7 +343,7 @@ export function isRunning(state: ThreadState): boolean {
   return last?.status === 'running' && turnHasActivity(last);
 }
 
-export type PendingItem = Extract<TurnItem, { kind: 'permission' | 'question' | 'plan' | 'elicit' }>;
+export type PendingItem = Extract<TurnItem, { kind: 'permission' | 'question' | 'elicit' }>;
 
 /** 还在等用户处理的交互（最多各一条：网关一次只报队首）。 */
 export function pendingItems(state: ThreadState): PendingItem[] {
@@ -388,7 +368,6 @@ function turnPending(turn: Turn): PendingItem[] {
     if (
       (item.kind === 'permission' && item.decision === null) ||
       (item.kind === 'question' && !item.resolved) ||
-      (item.kind === 'plan' && item.decision === null) ||
       (item.kind === 'elicit' && !item.resolved)
     ) {
       hit = hit === NONE ? [item] : [...hit, item];
@@ -414,10 +393,6 @@ function settle(turn: Turn): Turn {
     if ((i.kind === 'question' || i.kind === 'elicit') && !i.resolved) {
       changed = true;
       return { ...i, resolved: true };
-    }
-    if (i.kind === 'plan' && i.decision === null) {
-      changed = true;
-      return { ...i, decision: 'cancelled' };
     }
     return i;
   });

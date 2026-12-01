@@ -15,7 +15,6 @@ import {
   THREAD_GOAL_EDIT,
   THREAD_GOAL_PAUSE,
   THREAD_GOAL_SET,
-  THREAD_PLAN_SET,
   THREAD_RESTORE,
   THREAD_RENAME,
   THREAD_START,
@@ -175,14 +174,6 @@ export class ThreadClient {
       threadId,
       workspaceId,
       operationId
-    });
-  }
-
-  setPlanMode(threadId: string, workspaceId: string, enabled: boolean) {
-    return this.request<ThreadEnvironmentResult>(THREAD_PLAN_SET, {
-      threadId,
-      workspaceId,
-      enabled
     });
   }
 

@@ -48,7 +48,6 @@ pub async fn dispatch(
         protocol::THREAD_MODEL_REFRESH => environment::refresh_models(&gateway, params),
         protocol::THREAD_REASONING_SET => environment::set_reasoning(&gateway, params),
         protocol::THREAD_APPROVAL_SET => environment::set_approval(&gateway, params),
-        protocol::THREAD_PLAN_SET => environment::set_plan(&gateway, params),
         protocol::THREAD_MEMORY_SET => environment::set_memory(&gateway, params),
         protocol::THREAD_GOAL_SET => environment::set_goal(&gateway, params),
         protocol::THREAD_GOAL_EDIT => environment::edit_goal(&gateway, params),
@@ -67,7 +66,6 @@ pub async fn dispatch(
         protocol::TURN_QUEUE_STEER => turn::queue_steer(&gateway, params),
         protocol::PERMISSION_RESOLVE => permission::resolve(&gateway, params),
         protocol::INTERACTION_RESPOND => interaction::respond(&gateway, params),
-        protocol::PLAN_RESOLVE => interaction::plan_resolve(&gateway, params),
         protocol::ELICIT_RESOLVE => interaction::elicit_resolve(&gateway, params),
         protocol::ELICIT_OPEN => interaction::elicit_open(&gateway, params),
         protocol::SLASH_LIST => slash::list(&gateway, params),
@@ -97,7 +95,6 @@ fn opens_on_demand(method: &str) -> bool {
             | protocol::THREAD_MODEL_REFRESH
             | protocol::THREAD_REASONING_SET
             | protocol::THREAD_APPROVAL_SET
-            | protocol::THREAD_PLAN_SET
             | protocol::THREAD_MEMORY_SET
             | protocol::THREAD_GOAL_SET
             | protocol::THREAD_GOAL_EDIT
@@ -165,7 +162,6 @@ pub const CORE_METHODS: &[&str] = &[
     protocol::THREAD_MODEL_REFRESH,
     protocol::THREAD_REASONING_SET,
     protocol::THREAD_APPROVAL_SET,
-    protocol::THREAD_PLAN_SET,
     protocol::THREAD_MEMORY_SET,
     protocol::THREAD_GOAL_SET,
     protocol::THREAD_GOAL_EDIT,
@@ -183,7 +179,6 @@ pub const CORE_METHODS: &[&str] = &[
     protocol::TURN_QUEUE_STEER,
     protocol::PERMISSION_RESOLVE,
     protocol::INTERACTION_RESPOND,
-    protocol::PLAN_RESOLVE,
     protocol::ELICIT_RESOLVE,
     protocol::ELICIT_OPEN,
     protocol::SLASH_LIST,

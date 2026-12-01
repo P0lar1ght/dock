@@ -117,8 +117,6 @@ export interface ComposerSettings {
   /** 推理强度 id（none / low / medium / high）。 */
   reasoning: string;
   reasoningOptions: string[];
-  /** 计划模式开着（`thread/plan/set`）。 */
-  plan: boolean;
   /** 这一页的目标（`environment.goal`）；没有为 `null`。 */
   goal: GoalInfo | null;
   /** 下一次请求的上下文占用（`environment.context`）；还没拿到为 `null`。 */

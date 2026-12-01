@@ -14,9 +14,6 @@ use serde_json::{json, Value};
 
 use super::protocol::{self, raw_tool_name};
 use super::{call_params, is_local, Mcp};
-use crate::names::{PLAN_MODE, SESSIONS};
-use crate::session::log::Sessions;
-use crate::tools::plan_mode::PlanMode;
 use crate::tools::registry::exec_ctx;
 use cordis_base::types::ToolCall;
 
@@ -157,13 +154,9 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
-/// 调用者那一页的会话目录。子代理经 `"planMode"` 找到父页（同画布）。
+/// 调用者那一页的会话目录。子代理经 `"page"` 找到父页（同画布）。
 fn page_session_dir(ctx: &cordis::Context) -> Option<PathBuf> {
-    let sessions = ctx
-        .get::<PlanMode>(PLAN_MODE)
-        .and_then(|plan| plan.page_sessions())
-        .or_else(|| ctx.get::<Sessions>(SESSIONS))?;
-    sessions.disk_session_dir()
+    crate::session::page::page_sessions(ctx)?.disk_session_dir()
 }
 
 impl Mcp {

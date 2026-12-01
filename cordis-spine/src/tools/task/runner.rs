@@ -45,7 +45,7 @@ impl ChildControl for DockChildControl {
 /// Page context captured when `task` is called, keyed by the child id.
 ///
 /// The runner itself is built on the root ctx (one coordinator). The child
-/// has to be isolated from the calling page, or `goal` / `todos` / `planMode`
+/// has to be isolated from the calling page, or `goal` / `todos`
 /// — not re-isolated for subagents — resolve to page 1.
 #[derive(Clone, Default)]
 pub(super) struct SpawnParents(Arc<Mutex<HashMap<String, Context>>>);
