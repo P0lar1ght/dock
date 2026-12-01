@@ -17,9 +17,9 @@ use crate::llm::compact::Compact;
 use crate::llm::sampler::Llm;
 use crate::names::{
     AGENTS, AGENT_LOOP, AGENT_PRESETS, ASK, BROWSER, COMPACT, COMPUTER, CONTEXT, CRON,
-    DYNAMIC_CORDIS_RUNNER, GOAL, JOBS, LLM, LSP, MCP, MEMORY, PERMISSIONS, PLAN_MODE, RHAI_BAGS,
-    ROSTER, SESSIONS, SETTINGS, SKILLS, SLASH, SUBAGENTS, SYSTEM_PROMPT, TODOS, TOOLS, TUI_SLOTS,
-    TURN, WORKFLOWS,
+    DYNAMIC_CORDIS_RUNNER, GOAL, JOBS, LLM, LSP, MCP, MEMORY, PAGE, PERMISSIONS, RHAI_BAGS, ROSTER,
+    SESSIONS, SETTINGS, SKILLS, SLASH, SUBAGENTS, SYSTEM_PROMPT, TODOS, TOOLS, TUI_SLOTS, TURN,
+    WORKFLOWS,
 };
 use crate::prompt::assemble::SystemPrompt;
 use crate::prompt::context_book::ContextBook;
@@ -38,7 +38,6 @@ use crate::tools::jobs::Jobs;
 use crate::tools::lsp::LspHub;
 use crate::tools::mcp::Mcp;
 use crate::tools::memory::Memory;
-use crate::tools::plan_mode::PlanMode;
 use crate::tools::registry::Tools;
 use crate::tools::skills::Skills;
 use crate::tools::task::Subagents;
@@ -221,7 +220,7 @@ const REACHABLE: &[(&str, &[&str])] = &[
         TOOLS,
         &[
             "host.register_tool(#{ name, description, parameters, execute }) — model-facing extra; execute still applies permissions",
-            "host.call_tool(name, args) — run a live tool by name (permissions and plan mode apply)",
+            "host.call_tool(name, args) — run a live tool by name (permissions apply)",
         ],
     ),
     (
@@ -318,7 +317,7 @@ fn probe_spine(ctx: &Context) -> Vec<String> {
     push_live::<TuiSlots>(&mut lines, ctx, TUI_SLOTS);
     push_live::<AgentPresets>(&mut lines, ctx, AGENT_PRESETS);
     push_live::<Todos>(&mut lines, ctx, TODOS);
-    push_live::<PlanMode>(&mut lines, ctx, PLAN_MODE);
+    push_live::<crate::session::page::Page>(&mut lines, ctx, PAGE);
     push_live::<Ask>(&mut lines, ctx, ASK);
     push_live::<Mcp>(&mut lines, ctx, MCP);
     push_live::<Subagents>(&mut lines, ctx, SUBAGENTS);

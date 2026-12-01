@@ -2,7 +2,7 @@
 // 的时候跑完的轮次）。外观照 wonder-ui/shell/NotificationMenu（quag / wiss）。
 // 点一条跳到那个会话；打开过的会话由 store.focus 移出「刚完成」。
 
-import { Bell, CircleAlert, CircleCheck, ClipboardList, MessageCircleQuestion, Plug, Shield, type LucideIcon } from "lucide-react";
+import { Bell, CircleAlert, CircleCheck, MessageCircleQuestion, Plug, Shield, type LucideIcon } from "lucide-react";
 import { pendingItems, type PendingItem } from "dock-core";
 import { store, type AppState, type FinishedTurn } from "../dock/store";
 import { formatElapsed } from "./chrome";
@@ -27,7 +27,6 @@ const TONE = {
 const PENDING_ICON: Record<PendingItem["kind"], LucideIcon> = {
   permission: Shield,
   question: MessageCircleQuestion,
-  plan: ClipboardList,
   elicit: Plug,
 };
 
@@ -37,8 +36,6 @@ function pendingDetail(item: PendingItem): string {
       return `允许 ${item.toolName || "工具"}？ ${permissionBrief(item.toolName, item.summary)}`.trim();
     case "question":
       return `Dock 在问你：${item.questions[0]?.question ?? ""}`;
-    case "plan":
-      return "计划待批准";
     case "elicit":
       return item.heading || `${item.server} 请求确认`;
   }

@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 
 use cordis_spine::{
-    snapshot_context, AppSettings, ContextBook, Goal, GoalBudget, Mcp, PermissionMode, PlanMode,
-    Sessions, CONTEXT, GOAL, MCP, PLAN_MODE, SESSIONS, SETTINGS,
+    snapshot_context, AppSettings, ContextBook, Goal, GoalBudget, Mcp, PermissionMode, Sessions,
+    CONTEXT, GOAL, MCP, SESSIONS, SETTINGS,
 };
 use cordis_spine::{SessionRef, SESSION_PORT};
 
@@ -138,18 +138,6 @@ pub fn set_approval(gateway: &GatewayHandle, params: Value) -> Result<Value, Rpc
     get(gateway, params)
 }
 
-pub fn set_plan(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
-    let enabled = params
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let plan = page_ctx(gateway, &params)?
-        .get::<PlanMode>(PLAN_MODE)
-        .ok_or_else(|| RpcError::app("unavailable", "planMode service is not mounted"))?;
-    plan.set(enabled);
-    get(gateway, params)
-}
-
 pub fn compact(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let extra = params
         .get("context")
@@ -239,7 +227,6 @@ fn environment_fields(ctx: &Context) -> Result<serde_json::Map<String, Value>, R
         PermissionMode::Smart => "smart",
         PermissionMode::Allow => "auto",
     };
-    let plan_on = ctx.get::<PlanMode>(PLAN_MODE).is_some_and(|p| p.active());
     let mcp = ctx.get::<Mcp>(MCP);
     let servers: Vec<Value> = mcp
         .as_ref()
@@ -324,13 +311,6 @@ fn environment_fields(ctx: &Context) -> Result<serde_json::Map<String, Value>, R
         }),
     );
     map.insert("goal".into(), goal_object(ctx));
-    map.insert(
-        "plan".into(),
-        json!({
-            "enabled": plan_on,
-            "canChange": true
-        }),
-    );
     map.insert(
         "memory".into(),
         json!({

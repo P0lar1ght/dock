@@ -337,14 +337,6 @@ fn with_image_chips(message: &str, count: usize) -> String {
 
 fn apply_turn_intent(page: &Page, params: &Value, message: &str) -> Result<(), RpcError> {
     let intent = params.get("intent");
-    if intent.and_then(|v| v.get("mode")).and_then(Value::as_str) == Some("plan") {
-        if let Some(plan) = page
-            .ctx
-            .get::<cordis_spine::PlanMode>(cordis_spine::PLAN_MODE)
-        {
-            plan.set(true);
-        }
-    }
     let goal_intent = intent.and_then(|v| v.get("goal"));
     let op = goal_intent
         .and_then(|g| g.get("operation"))

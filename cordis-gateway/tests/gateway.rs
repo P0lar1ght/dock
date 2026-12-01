@@ -13,12 +13,11 @@ use cordis_gateway::{
 };
 use cordis_spine::{
     agent_loop, agent_presets, compact, dynamic_runner, install_fakes, install_without_llm,
-    mcp_client, permissions, plan_mode, settings, slash, tool_ask_user, tool_goal, tool_task, turn,
+    mcp_client, permissions, settings, slash, tool_ask_user, tool_goal, tool_task, turn,
     AgentPresets, AppSettings, BoxFuture, Compact, ExtraSlashKind, Goal, Llm, LlmOutput, LogEvent,
-    LoopHandle, Mcp, PermissionOptionKind, Permissions, PlanMode, PromptRequest, Sampler, Sessions,
-    Slash, SlashEntry, StreamDelta, TaskConfig, ToolCall, Tools, TurnControl, AGENT_LOOP,
-    AGENT_PRESETS, COMPACT, GOAL, LLM, MCP, PERMISSIONS, PLAN_MODE, SESSIONS, SETTINGS, SLASH,
-    TOOLS, TURN,
+    LoopHandle, Mcp, PermissionOptionKind, Permissions, PromptRequest, Sampler, Sessions, Slash,
+    SlashEntry, StreamDelta, TaskConfig, ToolCall, Tools, TurnControl, AGENT_LOOP, AGENT_PRESETS,
+    COMPACT, GOAL, LLM, MCP, PERMISSIONS, SESSIONS, SETTINGS, SLASH, TOOLS, TURN,
 };
 use cordis_spine::{QueuedItem, SessionPort, SessionRef, SESSION_PORT};
 use futures_util::{SinkExt, StreamExt};
@@ -280,7 +279,6 @@ async fn harness_root_tools_hold(
         .wait()
         .await
         .unwrap();
-    root.plugin(plan_mode(), ()).unwrap().wait().await.unwrap();
     root.plugin(tool_ask_user(), ())
         .unwrap()
         .wait()
@@ -293,7 +291,6 @@ async fn harness_root_tools_hold(
         cordis_spine::session_commands(),
         cordis_spine::settings_commands(),
         cordis_spine::goal_command(),
-        cordis_spine::plan_commands(),
         cordis_spine::loop_command(),
         cordis_spine::compact_command(),
         cordis_spine::workflow_command(),
@@ -1233,7 +1230,7 @@ async fn context_breakdown_fits_estimates_inside_the_upstream_total() {
 }
 
 #[tokio::test]
-async fn turn_intent_starts_goal_and_plan() {
+async fn turn_intent_starts_a_goal() {
     let h = Harness::boot().await;
     let ticket = h.pair_ticket().await;
     let mut rpc = Rpc::connect(h.addr, &ticket).await;
@@ -1246,7 +1243,7 @@ async fn turn_intent_starts_goal_and_plan() {
             "turn/start",
             json!({
                 "message": "finish pairing",
-                "intent": { "mode": "plan", "goal": { "operation": "start", "objective": "finish pairing" } }
+                "intent": { "goal": { "operation": "start", "objective": "finish pairing" } }
             }),
         )
         .await;
@@ -1330,7 +1327,7 @@ async fn slash_list_includes_harness_and_screenshot() {
             .find(|c| c["name"] == name)
             .unwrap_or_else(|| panic!("missing {name} in {rows:?}"))
     };
-    for host in ["new", "plan", "goal", "compact", "model", "help", "loop"] {
+    for host in ["new", "goal", "compact", "model", "help", "loop"] {
         assert_eq!(row(host)["surface"], "gateway", "{host}");
         assert_eq!(row(host)["kind"], "command", "{host}");
     }
@@ -1472,15 +1469,6 @@ async fn slash_execute_dispatches_to_spine() {
     let fresh = rpc.call("slash/execute", json!({ "text": "/new" })).await;
     assert_eq!(fresh["result"]["kind"], "applied");
     assert!(sessions.events().is_empty());
-
-    let started = rpc
-        .call("slash/execute", json!({ "text": "/plan finish pairing" }))
-        .await;
-    assert_eq!(started["result"]["kind"], "submitted");
-    assert_eq!(
-        h.ctx.require::<PlanMode>(PLAN_MODE).unwrap().phase(),
-        cordis_spine::PlanPhase::Active
-    );
 
     let goal = rpc
         .call("slash/execute", json!({ "text": "/goal ship the gateway" }))

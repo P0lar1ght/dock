@@ -1,5 +1,4 @@
 import { html, nothing } from 'lit';
-import type { PlanDecision } from '../session/PlanApprovalModel.js';
 import type { ElicitAction } from '../session/ElicitationModel.js';
 import type { PetSkinSummary } from '../pet/types.js';
 import type { ChatViewState } from '../controllers/ChatController.js';
@@ -63,8 +62,6 @@ export interface ChatPanelActions {
   pauseGoal: () => void;
   resumeGoal: () => void;
   clearGoal: () => void;
-  openPlanMenu: () => void;
-  selectPlanMode: (enabled: boolean) => void;
   openMemoryMenu: () => void;
   selectMemory: (selection: ThreadMemorySelection) => void;
   compactContext: () => void;
@@ -79,7 +76,6 @@ export interface ChatPanelActions {
   importSkin: () => void;
   skinFile: (file: File) => void;
   resolvePermission: (requestId: string, decision: PermissionDecision) => void;
-  resolvePlan: (planId: string, decision: PlanDecision) => void;
   resolveElicitation: (elicitId: string, action: ElicitAction) => void;
   /** URL 模式：开浏览器。 */
   openElicitation: (elicitId: string) => void;
@@ -144,8 +140,6 @@ export function chatPanel(model: ChatPanelModel, actions: ChatPanelActions) {
           runtimeIssueInteractions: model.runtimeIssueInteractions,
           permissionInteractions: model.permissionInteractions,
           userInputInteractions: model.userInputInteractions,
-          planApprovals: model.planApprovals,
-          planInteractions: model.planInteractions,
           elicitations: model.elicitations,
           elicitationInteractions: model.elicitationInteractions,
           activity: model.activity,
@@ -158,7 +152,7 @@ export function chatPanel(model: ChatPanelModel, actions: ChatPanelActions) {
           retryIssue: actions.retryIssue,
           editIssue: actions.editIssue,
           dismissIssue: actions.dismissIssue
-        }, actions.resolvePlan, actions.resolveElicitation, actions.openElicitation)}
+        }, actions.resolveElicitation, actions.openElicitation)}
 
         <div class="chat-footer">
           ${commandOutputCard(model.commandOutput, actions.dismissCommandOutput)}
@@ -183,7 +177,6 @@ export function chatPanel(model: ChatPanelModel, actions: ChatPanelActions) {
             sessionReady: model.sessionReady,
             activeTurn: model.activeTurn,
             sendMode: model.sendMode,
-            turnIntent: model.turnIntent,
             submitting: model.submitting,
             capturingScreenshot: model.capturingScreenshot,
             canSend: model.canSend,
@@ -217,8 +210,6 @@ export function chatPanel(model: ChatPanelModel, actions: ChatPanelActions) {
             pauseGoal: actions.pauseGoal,
             resumeGoal: actions.resumeGoal,
             clearGoal: actions.clearGoal,
-            openPlan: actions.openPlanMenu,
-            selectPlanMode: actions.selectPlanMode,
             openMemory: actions.openMemoryMenu,
             selectMemory: actions.selectMemory,
             compactContext: actions.compactContext,

@@ -14,7 +14,7 @@ use cordis_spine::{
 /// 进程结束前既不还原也不删（`keep()`）。
 ///
 /// 这样既能挡掉真实 `~/.dock` 里的 `roster.yml`（否则默认 code preset 里的
-/// `enter_plan_mode` / `task` 会被过滤掉），也不需要任何跨 `await` 持有的锁 ——
+/// `task` 会被过滤掉），也不需要任何跨 `await` 持有的锁 ——
 /// `std::sync::Mutex` 的 guard 一旦跨 await，clippy 报 `await_holding_lock`，
 /// 运行期还可能把执行器卡住。
 fn isolated_home() -> &'static std::path::Path {
@@ -288,7 +288,6 @@ async fn install_fakes_echo_has_no_capability_tools() {
         "canvas_data",
         "canvas_read",
         "ask_user_question",
-        "enter_plan_mode",
         "job",
         "scheduler_create",
         "cordis_inspect",
@@ -346,7 +345,7 @@ async fn cordis_inspect_services_covers_everything_install_app_mounts() {
         "tui.slots",
         "agentPresets",
         "todos",
-        "planMode",
+        "page",
         "ask",
         "mcp",
         "subagents",
@@ -450,7 +449,7 @@ async fn warden_keeps_its_subagent_tools_resident() {
 #[tokio::test]
 async fn install_app_registers_capability_tools_and_mcp_fail_open() {
     // 隔离 home：真实 `~/.dock` 里若有 `roster.yml`，默认 code preset 上的
-    // enter_plan_mode / task 会被过滤掉。
+    // task 会被过滤掉。
     isolated_home();
     let root = Context::new();
     cordis_spine::install_app(&root).await.unwrap();
@@ -467,8 +466,6 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         "todo_write",
         "ask_user_question",
         "handoff_to_user",
-        "enter_plan_mode",
-        "exit_plan_mode",
         "kill_task",
         "scheduler_create",
         "scheduler_list",
@@ -517,11 +514,12 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         !names.iter().any(|n| n == "job"),
         "job was removed in favour of notices + output files + monitor: {names:?}"
     );
-    // `glob` / `list_dir` 删了：看目录用只读 bash，免确认（同 Claude Code）。
-    for removed in ["glob", "list_dir"] {
+    // `glob` / `list_dir` 删了：看目录用只读 bash，免确认（同 Claude Code）。计划模式也删了：
+    // 先出方案就直接说，或派只读的 plan 子代理。
+    for removed in ["glob", "list_dir", "enter_plan_mode", "exit_plan_mode"] {
         assert!(
             !names.iter().any(|n| n == removed),
-            "{removed} was removed in favour of read-only bash: {names:?}"
+            "{removed} was removed: {names:?}"
         );
     }
     let mcp = root
@@ -547,14 +545,7 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
     // 用时按精确名搜一次拿 schema（见 `search_tool_names_every_builtin_on_demand_tool`）。
     // `memory_search` / `memory_get` are sampler-resident when memory is enabled
     // and absent from the table when disabled (default in this install test).
-    for listed in [
-        "skill",
-        "web_fetch",
-        "web_search",
-        "enter_plan_mode",
-        "exit_plan_mode",
-        "send_message",
-    ] {
+    for listed in ["skill", "web_fetch", "web_search", "send_message"] {
         assert!(
             model.iter().any(|n| n == listed),
             "sampler must expose the resident tool {listed}: {model:?}"
@@ -626,9 +617,7 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         "search_tool: {}",
         search.content
     );
-    assert!(root
-        .get::<cordis_spine::PlanMode>(cordis_spine::PLAN_MODE)
-        .is_some());
+    assert!(root.get::<cordis_spine::Page>(cordis_spine::PAGE).is_some());
     assert!(root
         .get::<cordis_spine::Todos>(cordis_spine::TODOS)
         .is_some());
@@ -705,46 +694,6 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         todo.content.contains("copied grok merge"),
         "{}",
         todo.content
-    );
-
-    let plan = tools
-        .execute(cordis_spine::ToolCall {
-            id: "p1".into(),
-            name: "enter_plan_mode".into(),
-            arguments: "{}".into(),
-        })
-        .await;
-    assert!(plan.content.contains("exit_plan_mode"), "{}", plan.content);
-    assert!(
-        plan.content.contains("ask_user_question"),
-        "{}",
-        plan.content
-    );
-    assert!(root
-        .get::<cordis_spine::PlanMode>(cordis_spine::PLAN_MODE)
-        .is_some_and(|p| p.active()));
-
-    // 计划模式里 bash 的只读命令直接跑（只读场景把关，见 `tools::read_only`）……
-    let read = tools
-        .execute(cordis_spine::ToolCall {
-            id: "b1".into(),
-            name: "bash".into(),
-            arguments: r#"{"command":"echo plan-read-ok"}"#.into(),
-        })
-        .await;
-    assert!(read.content.contains("plan-read-ok"), "{}", read.content);
-    // ……写文件照样被计划门挡下（计划文件以外）。
-    let blocked = tools
-        .execute(cordis_spine::ToolCall {
-            id: "b2".into(),
-            name: "write_file".into(),
-            arguments: r#"{"path":"not-the-plan.md","content":"x"}"#.into(),
-        })
-        .await;
-    assert!(
-        blocked.content.contains("计划模式已阻止"),
-        "{}",
-        blocked.content
     );
 
     assert!(root.get::<cordis_spine::Goal>(cordis_spine::GOAL).is_some());
@@ -2345,21 +2294,6 @@ async fn the_ask_flag_rearms_on_the_next_prompt() {
     assert_eq!(b.samples(), 5, "s3 answers, s4 is the bookkeeping step");
     assert_eq!(b.bookkeeping(), 1);
     assert_eq!(b.offered.lock().unwrap()[4], ["todo_write"]);
-}
-
-#[tokio::test]
-async fn plan_mode_skips_the_todo_bookkeeping() {
-    let b = boot_recorded(|i| match i {
-        0 => call_tool("c0", "todo_write", OPEN_LIST),
-        _ => say(&format!("round-{i}")),
-    })
-    .await;
-    let plan = cordis_spine::PlanMode::new(b.root.clone());
-    plan.enter_active();
-    b.root.provide(cordis_spine::PLAN_MODE, plan).unwrap();
-    assert_eq!(b.run("出个计划").await, TurnOutcome::Text("round-1".into()));
-    assert_eq!(b.samples(), 2, "plan mode: no bookkeeping step");
-    assert_eq!(b.bookkeeping(), 0, "{:?}", b.reminders());
 }
 
 #[tokio::test]

@@ -52,8 +52,8 @@ pub struct Theme {
     // Search
     pub fuzzy_accent: Color, // Highlight color for fuzzy search matches
 
-    // Plan mode
-    pub accent_plan: Color, // Golden accent for plan mode indicator
+    // Plans (todo list, goal and loop cards)
+    pub accent_plan: Color, // Golden accent for todo / goal / loop cards
 
     // Context-window overhead category (context info block)
     pub accent_verify: Color, // Violet accent, distinct from plan gold

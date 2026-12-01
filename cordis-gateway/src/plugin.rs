@@ -1,5 +1,5 @@
 use cordis::{plugin, Context, Disposable, Inject, Plugin};
-use cordis_spine::{ASK, MCP, PERMISSIONS, PLAN_MODE, SESSIONS, SETTINGS, TURN};
+use cordis_spine::{ASK, MCP, PERMISSIONS, SESSIONS, SETTINGS, TURN};
 use cordis_spine::{GATEWAY, SESSION_PORT};
 
 use crate::bind;
@@ -65,7 +65,6 @@ fn inject() -> Inject {
         SESSION_PORT,
         PERMISSIONS,
         ASK,
-        PLAN_MODE,
         MCP,
         TURN,
         SETTINGS,

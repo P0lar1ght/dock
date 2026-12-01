@@ -38,13 +38,6 @@ test('纯交互轮里的提问 / 计划 / 权限：回应完都回到空闲', ()
   assert.equal(question.userInputRequests[0]?.status, 'resolved');
   assert.equal(question.activity, 'idle');
 
-  const plan = play([
-    note('turn/started', { turnId: 't1', status: 'running', seq: 1 }),
-    note('plan/requested', { turnId: 't1', planId: 'plan-2', body: 'x', seq: 2 }),
-    note('plan/resolved', { planId: 'plan-2', decision: 'approve', seq: 3 })
-  ]);
-  assert.equal(plan.activity, 'idle');
-
   const permission = play([
     note('turn/started', { turnId: 't1', status: 'running', seq: 1 }),
     note('permission/requested', { turnId: 't1', requestId: 'p1', toolName: 'mcp_x', seq: 2 })

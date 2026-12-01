@@ -7,11 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use cordis::{plugin, Context, Inject, Plugin};
 
-use crate::names::{
-    PLAN_MODE, PRE_STEP, SESSIONS, STEP_START, TODOS, TOOLS, TOOLS_EXECUTE, TURN_END,
-};
+use crate::names::{PRE_STEP, SESSIONS, STEP_START, TODOS, TOOLS, TOOLS_EXECUTE, TURN_END};
 use crate::session::log::Sessions;
-use crate::tools::plan_mode::PlanMode;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use cordis_base::types::{
     LogEvent, PreStep, StepStart, ToolCall, ToolResult, ToolSpec, TurnEnd, ORDER_STEP_START_TODO,
@@ -312,7 +309,6 @@ fn wire_todo_waterfalls(ctx: &Context) {
         if !gate_applies(&ctx_end, &next)
             || fires.load(Ordering::Relaxed) >= MAX_TODO_BOOKKEEPING_FIRES
             || asked.load(Ordering::Relaxed)
-            || in_plan_mode(&ctx_end)
         {
             return next;
         }
@@ -354,10 +350,6 @@ fn call_is_this_page(page: &Context) -> bool {
         (Some(here), Some(there)) => here.identity() == there.identity(),
         _ => false,
     }
-}
-
-fn in_plan_mode(ctx: &Context) -> bool {
-    ctx.get::<PlanMode>(PLAN_MODE).is_some_and(|p| p.active())
 }
 
 /// The `bash` command of the step that just finished (the tool rows after the

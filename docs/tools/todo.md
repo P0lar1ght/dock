@@ -21,7 +21,6 @@
 
 - 本轮调过 `ask_user_question` 或 `handoff_to_user`（`tools/execute` 上置位一个 `AtomicBool`，只认执行 ctx 的会话身份等于本页的——子代理自己问用户不算父级的；结果 `is_error` 的不算，没问到用户；经 `use_tool` 转调的也算，`tools/execute` 报的是真实工具名；新的用户消息到 `agent/pre-step` 时复位）；
 - 清单自上次记账步之后没变过，**并且**之后本页没跑过 `todo_write` 以外的任何工具（`Todos::revision()` 和上次记账步**跑完后**的值相同——这个值在下一条用户消息的 `agent/pre-step` 读，因为记账步自己可能写清单；本页 `tools/execute` 上任何别的工具都把它清掉）。模型没理会、这一轮也没干活的清单不会每轮都记一次账——每次记账都换一张工具表采样，前缀缓存会作废；而用户说「开始做」、模型改了文件却没动清单，照样记账（忘了标完成正是要抓的情况）；
-- 本页计划模式开着（`PlanMode::active()`）；
 - 未完成项全是 `awaiting_user`。
 
 投的是 `TurnEnd::bookkeep_with(…, ["todo_write"], …)`：循环追加提醒（**第一行就是 `TODO_BOOKKEEPING_SENTINEL`**，紧跟在 `<system-reminder>` 之后；后面才列欠着的项，要求按实际进度改状态、等用户的标 `awaiting_user`、不要开始新工作），**只再采一步**、这一步发给模型的工具表只有 `todo_write`（模型硬调别的工具会收到「没有执行：这一步只做 todo 记账…」的错误结果，不会真跑），这一步不跑 `agent/step-start`；跑完不管结果如何都结束这一轮，回给调用方的仍是模型上一段正文。这一步的正文**不落记录**（`Sessions::mute_llm_text`：不推给界面、`LlmStream.text` 留空，所以也不进下一轮 `model_history()`），推理和工具调用照常落——模型顺嘴的「好的」不是第二条回复。记账步的原始正文不保留：落盘的 `chat_history.jsonl`、关着的会话回放、下一轮请求里都没有它。

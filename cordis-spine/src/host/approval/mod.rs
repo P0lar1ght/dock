@@ -21,9 +21,7 @@ use cordis::{plugin, Context, Inject, Plugin};
 pub use judge::{Judge, JudgeRequest, Judged, LlmJudge};
 pub use rules::{classify, Rule};
 
-use crate::names::{APPROVAL_JUDGE, PLAN_MODE, SESSIONS};
-use crate::session::log::Sessions;
-use crate::tools::plan_mode::PlanMode;
+use crate::names::APPROVAL_JUDGE;
 
 /// 同一页记住的结论最多这么多条，满了整个清掉重来。
 const CACHE_MAX: usize = 512;
@@ -122,10 +120,7 @@ pub async fn smart_verdict(exec: &Context, tool: &str, key: &str, arguments: &st
             };
             // 「用户要做什么」取这一页（不是子代理自己）最近一条用户消息：子代理收到的
             // 任务是模型写的，可能掺了它读到的不可信内容。
-            let page = exec
-                .get::<PlanMode>(PLAN_MODE)
-                .and_then(|p| p.page_sessions())
-                .or_else(|| exec.get::<Sessions>(SESSIONS));
+            let page = crate::session::page::page_sessions(exec);
             let request = page
                 .as_ref()
                 .and_then(|s| s.last_user_text())

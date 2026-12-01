@@ -203,7 +203,6 @@ export function SessionPane(props: SessionPaneProps) {
             }
             onPermission={(allow, always) => store.resolvePermission(id, allow, always)}
             onAnswer={(answers) => store.answer(id, answers)}
-            onPlan={(decision) => store.resolvePlan(id, decision)}
             onElicit={(action) => store.resolveElicit(id, action)}
             onElicitOpen={() => store.openElicit(id)}
           />
@@ -230,7 +229,6 @@ export function SessionPane(props: SessionPaneProps) {
             onSetModel={(m) => store.setModel(id, m)}
             onSetApproval={(mode) => store.setApproval(id, mode)}
             onSetReasoning={(effort) => store.setReasoning(id, effort)}
-            onSetPlan={(on) => store.setPlan(id, on)}
             loadSlash={store.slashCommands}
             onSlash={(text) => store.runSlash(id, text)}
             onOpenSlot={props.onOpenSlot}

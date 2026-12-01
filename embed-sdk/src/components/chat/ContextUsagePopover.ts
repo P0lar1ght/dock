@@ -3,7 +3,6 @@ import { faChevronRight } from '@fortawesome/free-solid-svg-icons/faChevronRight
 import { faCube } from '@fortawesome/free-solid-svg-icons/faCube';
 import { faBrain } from '@fortawesome/free-solid-svg-icons/faBrain';
 import { faBullseye } from '@fortawesome/free-solid-svg-icons/faBullseye';
-import { faListCheck } from '@fortawesome/free-solid-svg-icons/faListCheck';
 import { faBookOpen } from '@fortawesome/free-solid-svg-icons/faBookOpen';
 import { faCompress } from '@fortawesome/free-solid-svg-icons/faCompress';
 import type { SessionEnvironment } from '../../session/ContextUsageModel.js';
@@ -16,7 +15,6 @@ export function contextUsagePopover(
   openModel: () => void = () => undefined,
   openReasoning: () => void = () => undefined,
   openGoal: () => void = () => undefined,
-  openPlan: () => void = () => undefined,
   openMemory: () => void = () => undefined,
   activeTurn = false,
   compacting = false,
@@ -86,14 +84,6 @@ export function contextUsagePopover(
           <strong>${context.lastCompaction?.status === 'running' ? '正在压缩' : '压缩上下文'}</strong>
           <small>${compactActionSummary(context.canCompact, activeTurn)}</small>
         </span>
-      </button>
-      <button class="composer-menu-row" data-testid="context-open-plan" type="button" @click=${openPlan}>
-        ${iconTemplate(faListCheck)}
-        <span>
-          <strong>计划模式</strong>
-          <small>${environment.plan.enabled ? '开 · 只读规划' : '关 · 执行模式'}</small>
-        </span>
-        ${iconTemplate(faChevronRight)}
       </button>
       ${environment.memory.canRead || environment.memory.canWrite ? html`
         <button class="composer-menu-row" data-testid="context-open-memory" type="button" @click=${openMemory}>

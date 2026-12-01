@@ -5,7 +5,7 @@
 //! `<会话目录>/canvas/<id>/`。网关的 `canvas/*` 读同一份文件。
 //!
 //! 画布属于**页**：子代理（自己的 `Sessions`、不落盘）调用时写到父页的会话目录，
-//! 借 `"planMode"` 找页——它按页挂、不按子代理隔离（同 plan 文件的解析）。
+//! 借 `"page"` 找页——它按页挂、不按子代理隔离。
 
 use std::path::PathBuf;
 
@@ -15,9 +15,7 @@ use cordis_base::types::{ToolCall, ToolResult, ToolSpec};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::names::{PLAN_MODE, SESSIONS, TOOLS};
-use crate::session::log::Sessions;
-use crate::tools::plan_mode::PlanMode;
+use crate::names::TOOLS;
 use crate::tools::registry::{exec_ctx, own_registered, tool_result, ToolBody, Tools};
 
 const CREATE_DESC: &str = "Create a canvas: a self-contained HTML page the user sees live in a panel next to the chat (Dock desktop app). Use it for dashboards, charts, reports, tables, comparisons, interactive tools and UI prototypes — anything that reads better rendered than as markdown.\n\n\
@@ -86,13 +84,9 @@ pub fn tool_canvas() -> Plugin {
     })
 }
 
-/// 调用者那一页的会话目录。子代理经 `"planMode"` 找到父页。
+/// 调用者那一页的会话目录。子代理经 `"page"` 找到父页。
 fn page_session_dir(ctx: &Context) -> Option<PathBuf> {
-    let sessions = ctx
-        .get::<PlanMode>(PLAN_MODE)
-        .and_then(|plan| plan.page_sessions())
-        .or_else(|| ctx.get::<Sessions>(SESSIONS))?;
-    sessions.disk_session_dir()
+    crate::session::page::page_sessions(ctx)?.disk_session_dir()
 }
 
 fn failed(call: ToolCall, msg: impl std::fmt::Display) -> ToolResult {

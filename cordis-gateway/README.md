@@ -264,7 +264,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
   - 只给参考，不改草稿、不写盘；`role` 不对回 `invalid_params`。
 - 这几个方法不占连接锁：鉴权后另起任务，跑完再回帧，期间推送和其它请求照常。
 
-其它线程级方法（`turn/*`、`thread/environment/*` 与各种 `set`、`thread/subscribe`、`permission/resolve`、`interaction/respond`、`plan/resolve`、`elicit/resolve`、`elicit/open`、`slash/execute`）接受任意线程的 id。关着的会话**按需开页**（同 `thread/open`，客户端不用先 open；同时来的请求只开一页）：`turn/start` / `enqueue` / `steer`、`thread/subscribe`、`thread/environment/*` 与各种 `set`、`slash/execute`。`turn/cancel` 与 `turn/queue/*` 对关着的会话回空结果（`cancelled: false`、空队列、`removed: false`），不开页；`permission/resolve`、`interaction/respond`、`plan/resolve`、`elicit/resolve`、`elicit/open` 只对开着的页有意义，仍回 `thread_not_open`；认不得的 id 回 `not_found`。`thread/history` 例外：关着的会话也给，`events` 由落盘事件按真实时间回放（`Transcript::replay`，和重开会话重建投影同一条路），每轮都以 `turn/completed` 收尾（结果照落盘的 `turn-end` 行报，停止、出错也看得出；更早的会话没有这一行，一律补成完成，最后一次采样带错误的补成失败），客户端开着关着只要一条路径。开页走 `"tabs"` 的 `Tabs::open_at`（不切终端里正在看的页）；没挂分页服务时只有第 1 页。
+其它线程级方法（`turn/*`、`thread/environment/*` 与各种 `set`、`thread/subscribe`、`permission/resolve`、`interaction/respond`、`elicit/resolve`、`elicit/open`、`slash/execute`）接受任意线程的 id。关着的会话**按需开页**（同 `thread/open`，客户端不用先 open；同时来的请求只开一页）：`turn/start` / `enqueue` / `steer`、`thread/subscribe`、`thread/environment/*` 与各种 `set`、`slash/execute`。`turn/cancel` 与 `turn/queue/*` 对关着的会话回空结果（`cancelled: false`、空队列、`removed: false`），不开页；`permission/resolve`、`interaction/respond`、`elicit/resolve`、`elicit/open` 只对开着的页有意义，仍回 `thread_not_open`；认不得的 id 回 `not_found`。`thread/history` 例外：关着的会话也给，`events` 由落盘事件按真实时间回放（`Transcript::replay`，和重开会话重建投影同一条路），每轮都以 `turn/completed` 收尾（结果照落盘的 `turn-end` 行报，停止、出错也看得出；更早的会话没有这一行，一律补成完成，最后一次采样带错误的补成失败），客户端开着关着只要一条路径。开页走 `"tabs"` 的 `Tabs::open_at`（不切终端里正在看的页）；没挂分页服务时只有第 1 页。
 
 `thread/history` / `subagent/history` 给整份历史时，同一轮里连着的流式增量并起来（`compact_stream_deltas`）：
 - 开着的页投影里一个 token 一条 `item/message_delta` / `item/reasoning_delta`，原样给一轮就几千条。
@@ -833,7 +833,7 @@ bash 里改的不算。轮次用投影里的 `turnId`（和 `item/user_message` 
 ### harness 上下文（系统提示 / 注入块）
 
 每轮采样前组装的系统提示，和模型上下文里那些 `<system-reminder>` 注入块（工程规约副本、
-长期记忆索引、MCP 已连接提示、todo / 计划模式提醒…），本来只在模型看得到的那一侧
+长期记忆索引、MCP 已连接提示、todo 提醒…），本来只在模型看得到的那一侧
 （`LogEvent::Prompt` / `LogEvent::SystemReminder`）。它们不是对话，所以 dock.1 的对话流里
 一直不投；这里给它们一条只读的旁路，方便核对「这一轮模型被喂了什么」。
 
@@ -1092,7 +1092,7 @@ bash 里改的不算。轮次用投影里的 `turnId`（和 `item/user_message` 
 
 ## 依赖注入
 
-`mount` 声明依赖：`SESSIONS`、`SESSION_PORT`、`PERMISSIONS`、`ASK`、`PLAN_MODE`、`MCP`、`TURN`、`SETTINGS`。这些是 named service，在 `apply` 时 live-lookup，**不要**在闭包里持有 `Arc`。
+`mount` 声明依赖：`SESSIONS`、`SESSION_PORT`、`PERMISSIONS`、`ASK`、`MCP`、`TURN`、`SETTINGS`。这些是 named service，在 `apply` 时 live-lookup，**不要**在闭包里持有 `Arc`。
 
 ## 相关文档
 

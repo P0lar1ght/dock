@@ -273,8 +273,6 @@ export class DockAgentElement extends LitElement implements DockAgentPublicApi {
         pauseGoal: () => void this.chatController.pauseGoal(),
         resumeGoal: () => void this.chatController.resumeGoal(),
         clearGoal: () => void this.chatController.clearGoal(),
-        openPlanMenu: () => this.chatController.openPlanMenu(),
-        selectPlanMode: (enabled) => void this.chatController.selectPlanMode(enabled),
         openMemoryMenu: () => this.chatController.openMemoryMenu(),
         selectMemory: (selection) => void this.chatController.selectMemory(selection),
         compactContext: () => void this.chatController.compactContext(),
@@ -289,7 +287,6 @@ export class DockAgentElement extends LitElement implements DockAgentPublicApi {
         importSkin: () => this.renderRoot.querySelector<HTMLInputElement>('[data-testid="skin-file"]')?.click(),
         skinFile: (file) => void this.importSkin(file).catch((error) => this.fail(error)),
         resolvePermission: (requestId, decision) => void this.chatController.resolvePermission(requestId, decision),
-        resolvePlan: (planId, decision) => void this.chatController.resolvePlan(planId, decision),
         resolveElicitation: (elicitId, action) => void this.chatController.resolveElicitation(elicitId, action),
         openElicitation: (elicitId) => void this.chatController.openElicitation(elicitId),
         selectUserInput: (interactionId, questionId, value) =>

@@ -175,7 +175,7 @@ pub fn format_id_keyed_accepted_tool_result(
     )
 }
 
-// ── Path B: Chat about this (plan mode) ─────────────────────────────────
+// ── Path B: Chat about this ──────────────────────────────────────────────
 
 /// Format the tool result for Path B ("Chat about this" / respond-to-agent).
 ///
@@ -208,36 +208,6 @@ pub fn format_chat_about_this(
          \x20\x20\x20\x20Start by asking them what they would like to clarify.\n\
          \n\
          \x20\x20\x20\x20Questions asked:\n\
-         {}",
-        question_lines.join("\n")
-    )
-}
-
-// ── Path C: Skip interview (plan mode) ──────────────────────────────────
-
-/// Format the tool result for Path C ("Skip interview and plan immediately").
-///
-/// Same per-question format as Path B, but different header and NO indentation.
-pub fn format_skip_interview(
-    questions: &[Question],
-    partial_answers: &HashMap<String, String>,
-) -> String {
-    let question_lines: Vec<String> = questions
-        .iter()
-        .map(|q| {
-            if let Some(answer) = partial_answers.get(&q.question) {
-                format!("- \"{}\"\n  Answer: {}", q.question, answer)
-            } else {
-                format!("- \"{}\"\n  (No answer provided)", q.question)
-            }
-        })
-        .collect();
-
-    format!(
-        "The user has indicated they have provided enough answers for the plan interview.\n\
-         Stop asking clarifying questions and proceed to finish the plan with the information you have.\n\
-         \n\
-         Questions asked and answers provided:\n\
          {}",
         question_lines.join("\n")
     )
@@ -630,58 +600,5 @@ mod tests {
         let result = format_chat_about_this(&questions, &HashMap::new());
         assert!(result.contains("- \"Q1?\"\n  (No answer provided)"));
         assert!(result.contains("- \"Q2?\"\n  (No answer provided)"));
-    }
-
-    // ── Path C: format_skip_interview ────────────────────────────────────
-
-    #[test]
-    fn format_skip_interview_all_answered() {
-        let questions = vec![
-            make_question("Which database?", &["Redis", "Postgres"]),
-            make_question("Which framework?", &["React", "Vue"]),
-        ];
-
-        let mut partial = HashMap::new();
-        partial.insert("Which database?".to_string(), "Redis".to_string());
-        partial.insert("Which framework?".to_string(), "React".to_string());
-
-        let result = format_skip_interview(&questions, &partial);
-        assert!(result.contains("- \"Which database?\""));
-        assert!(result.contains("Answer: Redis"));
-        assert!(result.contains("- \"Which framework?\""));
-        assert!(result.contains("Answer: React"));
-    }
-
-    #[test]
-    fn format_skip_interview_mixed() {
-        let questions = vec![
-            make_question("Which database?", &["Redis"]),
-            make_question("Which framework?", &["React"]),
-        ];
-
-        let mut partial = HashMap::new();
-        partial.insert("Which database?".to_string(), "Redis".to_string());
-
-        let result = format_skip_interview(&questions, &partial);
-        assert!(result.contains("Answer: Redis"));
-        assert!(result.contains("- \"Which framework?\"\n  (No answer provided)"));
-    }
-
-    #[test]
-    fn format_skip_interview_no_indentation() {
-        // Path C has NO indentation on any header lines (unlike Path B)
-        let questions = vec![make_question("Q?", &["A"])];
-        let result = format_skip_interview(&questions, &HashMap::new());
-
-        // First line has no leading spaces
-        let first_line = result.lines().next().unwrap();
-        assert!(!first_line.starts_with(' '));
-
-        // Second line has no leading spaces
-        let second_line = result.lines().nth(1).unwrap();
-        assert!(!second_line.starts_with(' '));
-
-        // "Questions asked" line has no leading spaces
-        assert!(result.contains("\nQuestions asked and answers provided:\n"));
     }
 }

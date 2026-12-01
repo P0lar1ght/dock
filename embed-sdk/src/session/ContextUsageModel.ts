@@ -32,10 +32,6 @@ export function normalizeEnvironment(value: ThreadEnvironmentResult): SessionEnv
       options: normalizeReasoningOptions(value.reasoning?.options)
     },
     goal: normalizeGoal(value.goal),
-    plan: {
-      enabled: Boolean(value.plan?.enabled),
-      canChange: Boolean(value.plan?.canChange)
-    },
     memory: {
       read: Boolean(value.memory?.read),
       write: Boolean(value.memory?.write),
@@ -158,21 +154,6 @@ export function reduceGoalSelection(
 ): SessionEnvironment | undefined {
   if (!environment) return environment;
   return { ...environment, goal: normalizeGoal(objectValue(params.goal)) };
-}
-
-export function reducePlanSelection(
-  environment: SessionEnvironment | undefined,
-  params: Record<string, unknown>
-): SessionEnvironment | undefined {
-  if (!environment) return environment;
-  const raw = objectValue(params.plan);
-  return {
-    ...environment,
-    plan: {
-      enabled: Boolean(raw.enabled),
-      canChange: Boolean(raw.canChange ?? environment.plan.canChange)
-    }
-  };
 }
 
 export function reduceMemorySelection(

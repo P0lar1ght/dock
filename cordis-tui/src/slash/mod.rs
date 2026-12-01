@@ -42,8 +42,6 @@ pub enum SlashCmd {
     Thinking,
     Effort,
     Sandbox,
-    Plan,
-    ViewPlan,
     Goal,
     Tasks,
     Agents,
@@ -197,26 +195,6 @@ pub const CATALOG: &[SlashDef] = &[
         takes_args: true,
         args_required: false,
         arg_kind: Some(ArgKind::LoopInterval),
-    },
-    SlashDef {
-        cmd: SlashCmd::Plan,
-        name: "plan",
-        aliases: &[],
-        display: "/plan",
-        description: "进入计划模式",
-        takes_args: true,
-        args_required: false,
-        arg_kind: None,
-    },
-    SlashDef {
-        cmd: SlashCmd::ViewPlan,
-        name: "view-plan",
-        aliases: &["show-plan", "plan-view"],
-        display: "/view-plan",
-        description: "查看或批准当前计划",
-        takes_args: false,
-        args_required: false,
-        arg_kind: None,
     },
     SlashDef {
         cmd: SlashCmd::Goal,
@@ -961,7 +939,7 @@ mod tests {
         assert_eq!(lookup("undo").map(|d| d.cmd), Some(SlashCmd::Undo));
         assert_eq!(lookup("rewind").map(|d| d.cmd), Some(SlashCmd::Undo));
         assert_eq!(lookup("cron").map(|d| d.cmd), Some(SlashCmd::Loop));
-        assert_eq!(lookup("plan").map(|d| d.cmd), Some(SlashCmd::Plan));
+        assert!(lookup("plan").is_none(), "计划模式已删");
         assert_eq!(lookup("goal").map(|d| d.cmd), Some(SlashCmd::Goal));
         assert_eq!(lookup("tasks").map(|d| d.cmd), Some(SlashCmd::Tasks));
         assert_eq!(lookup("workflow").map(|d| d.cmd), Some(SlashCmd::Workflow));
@@ -1120,7 +1098,6 @@ mod tests {
             cordis_spine::settings_commands(),
             cordis_spine::sandbox_plugin(),
             cordis_spine::goal_command(),
-            cordis_spine::plan_commands(),
             cordis_spine::loop_command(),
             cordis_spine::compact_command(),
             cordis_spine::workflow_command(),

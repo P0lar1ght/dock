@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use cordis::{plugin, plugin_async, Inject, Plugin};
 use cordis_spine::{
-    agent_loop, goal_service, plan_mode_service, todo_service, turn, AgentPresets, AppSettings,
-    Ask, Permissions, Sessions, SubagentDef, AGENT_PRESETS, ASK, PERMISSIONS, SESSIONS, SETTINGS,
+    agent_loop, goal_service, todo_service, turn, AgentPresets, AppSettings, Ask, Permissions,
+    Sessions, SubagentDef, AGENT_PRESETS, ASK, PERMISSIONS, SESSIONS, SETTINGS,
 };
 use cordis_spine::{TabKind, Tabs, TabsConfig, TABS};
 use cordis_tui::{prompt, scrollback, status_bar, welcome, PER_TAB_VIEWS};
@@ -75,8 +75,8 @@ fn tab(index: usize, kind: TabKind, views: bool) -> Plugin {
         // 执行期 ctx 派发到调用者那一页。
         ctx.plugin(goal_service(), ())?.wait().await?;
         ctx.plugin(todo_service(), ())?.wait().await?;
-        // `PLAN_MODE` 按页隔离：分页各有自己的计划模式状态与计划文件。
-        ctx.plugin(plan_mode_service(), ())?.wait().await?;
+        // `"page"` 按页隔离：这一页里的子代理经它找回这一页（画布、定时任务…）。
+        ctx.plugin(cordis_spine::page_service(), ())?.wait().await?;
         ctx.plugin(tab_settings(index), ())?.wait().await?;
         ctx.plugin(tab_permissions(), ())?.wait().await?;
         ctx.plugin(tab_ask(), ())?.wait().await?;
@@ -172,11 +172,8 @@ fn tab_sessions(index: usize, kind: TabKind) -> Plugin {
             sessions.pin_space(space);
         }
         if let Some(cwd) = source.as_ref().and_then(|s| s.workspace_cwd()) {
-            sessions.pin_plan_cwd(&cwd);
             sessions.pin_workspace_cwd(cwd);
         }
-        // `main#N` is reused next process. Drop whatever the last process left.
-        cordis_spine::discard_ephemeral_plan(&sessions);
         if kind == TabKind::Normal {
             sessions.attach_disk();
         }

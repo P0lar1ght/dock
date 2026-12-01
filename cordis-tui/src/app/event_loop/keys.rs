@@ -6,8 +6,8 @@ use std::time::Instant;
 use cordis::Context;
 use cordis_spine::{
     AppSettings, Ask, Browser, Computer, CuaAction, Goal, Mcp, PermissionMode,
-    PermissionOptionKind, Permissions, PlanDecision, PlanMode, Sessions, UserImage, ASK, BROWSER,
-    COMPUTER, GOAL, MCP, PERMISSIONS, PLAN_MODE, SESSIONS, SETTINGS,
+    PermissionOptionKind, Permissions, Sessions, UserImage, ASK, BROWSER, COMPUTER, GOAL, MCP,
+    PERMISSIONS, SESSIONS, SETTINGS,
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::layout::{Position, Rect};
@@ -23,7 +23,6 @@ use crate::views::overlay::{
     self, filter_sessions, filter_strings, HelpItem, HelpKind, InspectTarget, Overlay, UsageTab,
 };
 use crate::views::permission_view;
-use crate::views::plan_approval_view;
 use crate::views::preset_overlay::{self, PresetAction, PresetView};
 use crate::views::queue_pane::{self, QueueHit};
 use crate::views::settings_modal;
@@ -218,15 +217,6 @@ pub(super) fn run_action(
                 }
                 if let Some(mcp) = ctx.get::<Mcp>(MCP) {
                     mcp.elicitation().cancel_for(page_name(ctx).as_deref());
-                }
-            }
-            if let Overlay::PlanApproval {
-                view_only: false, ..
-            } = overlay
-            {
-                if let Some(plan) = ctx.get::<PlanMode>(PLAN_MODE) {
-                    plan.resolve(PlanDecision::Quit);
-                    flash(ctx, "已放弃计划");
                 }
             }
             if let Overlay::Presets(view) = overlay {
@@ -546,53 +536,6 @@ pub(super) fn run_action(
                         crate::views::pairing::reject_manage(&ui, overlay);
                     }
                     return Vec::new();
-                }
-                return Vec::new();
-            }
-            if let Overlay::PlanApproval {
-                selected,
-                view_only,
-                scroll,
-                prompt,
-                wrap,
-            } = overlay
-            {
-                match c {
-                    'j' | 'J' => {
-                        scroll_plan_body(scroll, prompt, wrap, 1);
-                        return Vec::new();
-                    }
-                    'k' | 'K' => {
-                        scroll_plan_body(scroll, prompt, wrap, -1);
-                        return Vec::new();
-                    }
-                    _ => {}
-                }
-                if let Some(i) = c.to_digit(10) {
-                    let i = i as usize;
-                    let n = plan_approval_view::options(*view_only).len();
-                    if (1..=n).contains(&i) {
-                        *selected = i - 1;
-                        return accept_overlay(ctx, overlay);
-                    }
-                }
-                // Grok shortcuts: a/s/q
-                if !*view_only {
-                    match c {
-                        'a' | 'A' => {
-                            *selected = 0;
-                            return accept_overlay(ctx, overlay);
-                        }
-                        's' | 'S' => {
-                            *selected = 1;
-                            return accept_overlay(ctx, overlay);
-                        }
-                        'q' | 'Q' => {
-                            *selected = 2;
-                            return accept_overlay(ctx, overlay);
-                        }
-                        _ => {}
-                    }
                 }
                 return Vec::new();
             }
@@ -1224,16 +1167,6 @@ pub(super) fn run_action(
             if scroll_dashboard(ctx, overlay, hits, delta, None, false) {
                 return Vec::new();
             }
-            if let Overlay::PlanApproval {
-                scroll,
-                prompt,
-                wrap,
-                ..
-            } = overlay
-            {
-                scroll_plan_body(scroll, prompt, wrap, delta);
-                return Vec::new();
-            }
             if let Overlay::Usage {
                 tab,
                 scroll,
@@ -1278,16 +1211,6 @@ pub(super) fn run_action(
             }
             if let Overlay::Inspect { target, scroll, .. } = overlay {
                 scroll_inspect(ctx, target, scroll, pages.saturating_mul(8));
-                return Vec::new();
-            }
-            if let Overlay::PlanApproval {
-                scroll,
-                prompt,
-                wrap,
-                ..
-            } = overlay
-            {
-                scroll_plan_body(scroll, prompt, wrap, pages.saturating_mul(8));
                 return Vec::new();
             }
             if overlay.is_open() {
@@ -1355,15 +1278,6 @@ pub(super) fn run_action(
                     if matches!(overlay, Overlay::Elicit { .. }) {
                         if let Some(mcp) = ctx.get::<Mcp>(MCP) {
                             mcp.elicitation().cancel_for(page_name(ctx).as_deref());
-                        }
-                    }
-                    if let Overlay::PlanApproval {
-                        view_only: false, ..
-                    } = overlay
-                    {
-                        if let Some(plan) = ctx.get::<PlanMode>(PLAN_MODE) {
-                            plan.resolve(PlanDecision::Quit);
-                            flash(ctx, "已放弃计划");
                         }
                     }
                     if let Overlay::Presets(view) = overlay {
@@ -1510,25 +1424,12 @@ pub(super) fn run_action(
             Vec::new()
         }
         Action::CycleMode => {
-            let plan = ctx.get::<PlanMode>(PLAN_MODE);
             let settings = ctx.get::<AppSettings>(SETTINGS);
-            if plan.as_ref().is_some_and(|p| p.awaiting_approval()) {
-                flash(ctx, "请先批准或放弃当前计划");
-                return Vec::new();
-            }
-            let in_plan = plan.as_ref().is_some_and(|p| p.active());
             let perm = settings
                 .as_ref()
                 .map(|s| s.permission_mode())
                 .unwrap_or(PermissionMode::Ask);
-            let (next_plan, next_perm, msg) = mode_cycle::cycle_session_mode(in_plan, perm);
-            if let Some(plan) = plan.as_ref() {
-                if next_plan {
-                    plan.enter_pending();
-                } else {
-                    plan.exit_now();
-                }
-            }
+            let (next_perm, msg) = mode_cycle::cycle_session_mode(perm);
             if let Some(settings) = settings.as_ref() {
                 settings.set_permission_mode(next_perm);
             }
@@ -1631,28 +1532,6 @@ pub(super) fn accept_overlay(ctx: &Context, overlay: &mut Overlay) -> Vec<Effect
             {
                 crate::views::pairing::accept_manage(&ui, overlay);
             }
-            return Vec::new();
-        }
-        Overlay::PlanApproval {
-            selected,
-            view_only,
-            ..
-        } => {
-            let decision = plan_approval_view::decision_at(*selected, *view_only);
-            if *view_only {
-                overlay.close();
-                return Vec::new();
-            }
-            if let Some(plan) = ctx.get::<PlanMode>(PLAN_MODE) {
-                plan.resolve(decision);
-                let msg = match decision {
-                    PlanDecision::Approve => "已批准计划",
-                    PlanDecision::Revise => "请继续修订计划",
-                    PlanDecision::Quit => "已放弃计划",
-                };
-                flash(ctx, msg);
-            }
-            overlay.close();
             return Vec::new();
         }
         Overlay::Inspect { .. } => return Vec::new(),
@@ -1863,7 +1742,6 @@ pub(super) fn accept_overlay(ctx: &Context, overlay: &mut Overlay) -> Vec<Effect
         | Overlay::PairingManage { .. }
         | Overlay::Ask { .. }
         | Overlay::Elicit { .. }
-        | Overlay::PlanApproval { .. }
         | Overlay::Goal { .. }
         | Overlay::Usage { .. }
         | Overlay::Notice { .. }

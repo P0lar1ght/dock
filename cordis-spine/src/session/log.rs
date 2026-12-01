@@ -216,10 +216,6 @@ pub struct Sessions {
     /// 不写会话抬头、不进搜索索引。见 [`Self::attach_child_dir`]。
     child_dir: Arc<Mutex<Option<PathBuf>>>,
     disk_cwd: Arc<Mutex<Option<PathBuf>>>,
-    /// Cwd captured when a non-disk tab opens. Its plan file stays under this
-    /// cwd after a later process-wide `cd`. This does not turn persistence on;
-    /// only [`Self::disk_cwd`] does that.
-    plan_cwd: Arc<Mutex<Option<PathBuf>>>,
     /// 这一页（或子代理）的工作目录。`None` = 跟随进程 cwd，也就是 TUI 单页的
     /// 现状；钉住之后，工具、系统提示、子进程都按它走，进程 cwd 再变也不影响。
     /// 读取走 [`crate::session::cwd::session_cwd`]，不要直接读这个字段。
@@ -363,25 +359,8 @@ impl Sessions {
 
     /// 第 `index` 个分页的会话（`index >= 2`；第一页就是 [`Self::new`]）。
     /// 与主会话同级：照发 TUI 事件、系统提示照给目录，只是换一个身份。
-    ///
-    /// 开页时把 cwd 钉在 [`Self::plan_cwd`] 上。分页不 `attach_disk`，但计划
-    /// 文件要跟着开页时的工作区走，不能每次再读 `current_dir()`。
     pub fn tab(ctx: Context, index: usize) -> Self {
-        let session = Self::with_identity(ctx, format!("{TAB_IDENTITY_PREFIX}{index}"), true);
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        session.pin_plan_cwd(cwd);
-        session
-    }
-
-    /// Pin the cwd used for this page's ephemeral plan directory.
-    pub fn pin_plan_cwd(&self, cwd: impl Into<PathBuf>) {
-        *self.plan_cwd.lock().unwrap() = Some(cwd.into());
-    }
-
-    /// Cwd pinned at tab open. `None` for the disk-backed root session and
-    /// for subagents.
-    pub fn plan_cwd(&self) -> Option<PathBuf> {
-        self.plan_cwd.lock().unwrap().clone()
+        Self::with_identity(ctx, format!("{TAB_IDENTITY_PREFIX}{index}"), true)
     }
 
     /// The user-facing page (`main` / `main#N`) this context belongs to.
@@ -456,7 +435,6 @@ impl Sessions {
             run_approval: Arc::new(Mutex::new(None)),
             disk_cwd: Arc::new(Mutex::new(None)),
             child_dir: Arc::new(Mutex::new(None)),
-            plan_cwd: Arc::new(Mutex::new(None)),
             workspace_cwd: Arc::new(Mutex::new(None)),
             space: Arc::new(Mutex::new(None)),
             live_id: Arc::new(Mutex::new(String::new())),

@@ -16,13 +16,11 @@ import { modelSelectionPopover } from './ModelSelectionPopover.js';
 import { reasoningSelectionPopover } from './ReasoningSelectionPopover.js';
 import { approvalModePopover } from './ApprovalModePopover.js';
 import { goalPopover } from './GoalPopover.js';
-import { planModePopover } from './PlanModePopover.js';
 import { memoryControlPopover } from './MemoryControlPopover.js';
 import type { ThreadMemorySelection } from '../../controllers/ThreadExecutionControlController.js';
 import type { ApprovalMode, ReasoningEffort } from '../../protocol/responses.js';
 import type { SlashCommandSuggestion } from '../../controllers/SlashCommandModel.js';
 import type { PendingImageInput } from '../../image-inputs/PendingImageInputStore.js';
-import type { TurnIntentMode } from '../../controllers/ChatViewState.js';
 import { browserDisplayCaptureSupported } from '../../image-inputs/DisplayScreenshotProvider.js';
 
 export interface ChatComposerModel {
@@ -31,13 +29,12 @@ export interface ChatComposerModel {
   sessionReady: boolean;
   activeTurn: boolean;
   sendMode: ActiveTurnSendMode;
-  turnIntent: TurnIntentMode;
   submitting: boolean;
   capturingScreenshot: boolean;
   canSend: boolean;
   slashCommands: readonly SlashCommandSuggestion[];
   slashCommandIndex: number;
-  menu?: 'context' | 'model' | 'reasoning' | 'approval' | 'goal' | 'plan' | 'memory';
+  menu?: 'context' | 'model' | 'reasoning' | 'approval' | 'goal' | 'memory';
   modelChanging: boolean;
   executionChanging: boolean;
   approvalConfirmationPending: boolean;
@@ -67,8 +64,6 @@ export interface ChatComposerActions {
   pauseGoal: () => void;
   resumeGoal: () => void;
   clearGoal: () => void;
-  openPlan: () => void;
-  selectPlanMode: (enabled: boolean) => void;
   openMemory: () => void;
   selectMemory: (selection: ThreadMemorySelection) => void;
   compactContext: () => void;
@@ -144,15 +139,7 @@ export function chatComposer(model: ChatComposerModel, actions: ChatComposerActi
                   actions.resumeGoal,
                   actions.clearGoal
                 )
-                : model.menu === 'plan'
-                  ? planModePopover(
-                    model.environment,
-                    model.activeTurn,
-                    model.executionChanging,
-                    model.turnIntent,
-                    actions.selectPlanMode
-                  )
-                  : model.menu === 'memory'
+                : model.menu === 'memory'
                     ? memoryControlPopover(
                       model.environment,
                       model.activeTurn,
@@ -165,7 +152,6 @@ export function chatComposer(model: ChatComposerModel, actions: ChatComposerActi
                       actions.openModel,
                       actions.openReasoning,
                       actions.openGoal,
-                      actions.openPlan,
                       actions.openMemory,
                       model.activeTurn,
                       model.executionChanging,

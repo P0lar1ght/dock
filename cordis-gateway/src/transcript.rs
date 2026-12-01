@@ -8,9 +8,9 @@ use tokio::sync::broadcast;
 
 use cordis_spine::{
     approval_note, side_note_text, Ask, CompactProgress, CompactStatus, ElicitPrompt, LogEvent,
-    NoticeKind, PageToolInput, PermissionOptionKind, PermissionPrompt, PlanApprovalPrompt,
-    PlanDecision, Sessions, TurnEndStatus, UserImage, AUTO_COMPACT_FAILED_PREFIX, COMPACT_NOTICE,
-    INTERRUPTED_TOOL_RESULT, PERMISSION_DENIED_TOOL_RESULT, ROOT_IDENTITY, STEER_REMINDER,
+    NoticeKind, PageToolInput, PermissionOptionKind, PermissionPrompt, Sessions, TurnEndStatus,
+    UserImage, AUTO_COMPACT_FAILED_PREFIX, COMPACT_NOTICE, INTERRUPTED_TOOL_RESULT,
+    PERMISSION_DENIED_TOOL_RESULT, ROOT_IDENTITY, STEER_REMINDER,
 };
 
 use crate::protocol::LIVE_THREAD_ID;
@@ -156,12 +156,10 @@ struct Projector {
     last_prompt: Option<String>,
     perm_id: Option<String>,
     ask_id: Option<String>,
-    plan_id: Option<String>,
     elicit_id: Option<String>,
     /// 已经报过 requested 的队首序号（`front_seq`）。同一条还挂着时再来事件不重报。
     perm_seq: Option<u64>,
     ask_seq: Option<u64>,
-    plan_seq: Option<u64>,
     elicit_seq: Option<u64>,
     /// 正在收的这条事件是 [`Sessions::insert_preamble`] 插到首条用户消息之前的
     /// （实时：[`cordis_spine::PageLogEvent::preamble`]；回放：按它在日志里的位置）。
@@ -670,38 +668,6 @@ impl Transcript {
         );
     }
 
-    pub fn plan_requested(&mut self, prompt: &PlanApprovalPrompt) {
-        if !self.projector.turn_open {
-            self.ensure_turn();
-        }
-        let id = format!("plan-{}", self.projector.seq + 1);
-        self.projector.plan_id = Some(id.clone());
-        self.push(
-            "plan/requested",
-            json!({
-                "planId": id,
-                "path": prompt.path,
-                "body": prompt.body,
-                "empty": prompt.empty
-            }),
-        );
-    }
-
-    pub fn plan_resolved(&mut self, decision: PlanDecision) {
-        let Some(id) = self.projector.plan_id.take() else {
-            return;
-        };
-        let decision = match decision {
-            PlanDecision::Approve => "approve",
-            PlanDecision::Revise => "revise",
-            PlanDecision::Quit => "quit",
-        };
-        self.push(
-            "plan/resolved",
-            json!({ "planId": id, "decision": decision }),
-        );
-    }
-
     pub fn elicit_requested(&mut self, prompt: &ElicitPrompt) {
         if !self.projector.turn_open {
             self.ensure_turn();
@@ -758,23 +724,6 @@ impl Transcript {
         self.projector.ask_seq = seq;
         if seq.is_some() {
             self.interaction_requested(ask);
-        }
-    }
-
-    /// 同 [`Self::sync_permission`]，计划审批。
-    pub fn sync_plan(
-        &mut self,
-        front: Option<(u64, PlanApprovalPrompt)>,
-        last: Option<PlanDecision>,
-    ) {
-        let seq = front.as_ref().map(|(s, _)| *s);
-        if seq == self.projector.plan_seq {
-            return;
-        }
-        self.plan_resolved(last.unwrap_or(PlanDecision::Quit));
-        self.projector.plan_seq = seq;
-        if let Some((_, prompt)) = front {
-            self.plan_requested(&prompt);
         }
     }
 

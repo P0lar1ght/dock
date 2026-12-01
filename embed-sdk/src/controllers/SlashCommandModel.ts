@@ -76,7 +76,6 @@ export function slashCommandSuggestions(
     imageSupported: boolean;
     reusableImages?: boolean;
     screenCaptureSupported?: boolean;
-    planSupported?: boolean;
     goalSupported?: boolean;
     goalStatus?: 'none' | 'active' | 'paused' | 'blocked' | 'completed';
   }
@@ -116,7 +115,6 @@ function unavailable(
     imageSupported: boolean;
     reusableImages?: boolean;
     screenCaptureSupported?: boolean;
-    planSupported?: boolean;
     goalSupported?: boolean;
     goalStatus?: 'none' | 'active' | 'paused' | 'blocked' | 'completed';
   }
@@ -134,9 +132,6 @@ function unavailable(
   }
   const goalAction = goalActionFor(entry.name);
   if (goalAction) return goalUnavailable(goalAction, options);
-  if (entry.name === 'plan' && options.activeTurn) {
-    return '计划模式请在空闲会话中启动带说明的 /plan';
-  }
   return undefined;
 }
 

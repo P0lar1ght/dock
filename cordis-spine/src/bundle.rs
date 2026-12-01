@@ -43,7 +43,6 @@ use crate::tools::lsp::tool_lsp;
 use crate::tools::mcp::mcp_client;
 use crate::tools::memory::tool_memory;
 use crate::tools::monitor::tool_monitor;
-use crate::tools::plan_mode::{plan_commands, plan_mode_service, plan_mode_tool_registration};
 use crate::tools::registry::{tools, workspace_tools};
 use crate::tools::sched::{loop_command, tool_scheduler};
 use crate::tools::skills::{skills, tool_skills};
@@ -184,13 +183,10 @@ pub async fn install_app(ctx: &Context) -> Result<()> {
     // update_goal 工具只在全局工具表注册一份，靠执行期 ctx 派发到调用页。
     ctx.plugin(goal_tool_registration(), ())?.wait().await?;
     ctx.plugin(goal_command(), ())?.wait().await?;
-    // 根会话的 plan-mode 服务（`PLAN_MODE` 按页隔离：分页各自挂 plan_mode_service）。
-    ctx.plugin(plan_mode_service(), ())?.wait().await?;
-    // enter_plan_mode / exit_plan_mode 工具只在全局工具表注册一份，靠执行期 ctx 派发到调用页。
-    ctx.plugin(plan_mode_tool_registration(), ())?
+    // 根会话的 `"page"`（分页各自挂一份）：子代理经它找回所在那一页。
+    ctx.plugin(crate::session::page::page_service(), ())?
         .wait()
         .await?;
-    ctx.plugin(plan_commands(), ())?.wait().await?;
     // 画布：模型写 HTML，桌面端在会话旁渲染；落在会话目录 `canvas/` 下。
     ctx.plugin(tool_canvas(), ())?.wait().await?;
     ctx.plugin(tool_lsp(), ())?.wait().await?;

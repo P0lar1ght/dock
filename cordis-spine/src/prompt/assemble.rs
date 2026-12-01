@@ -206,53 +206,10 @@ pub fn system_prompt() -> Plugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::names::{GOAL, PLAN_MODE, PRE_STEP, SESSIONS};
+    use crate::names::{GOAL, PRE_STEP, SESSIONS};
     use crate::session::log::Sessions;
-    use crate::tools::plan_mode::PlanMode;
     use crate::Goal;
     use cordis_base::types::{LogEvent, PreStep};
-
-    #[tokio::test]
-    async fn assemble_omits_plan_when_active() {
-        let ctx = cordis::Context::new();
-        crate::install_without_llm(&ctx).await.unwrap();
-        ctx.plugin(crate::plan_mode(), ())
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
-        let system = SystemPrompt::fake(ctx.clone());
-        assert!(!system.assemble().contains("计划模式已开启"));
-        ctx.get::<PlanMode>(PLAN_MODE).unwrap().set(true);
-        let assembled = system.assemble();
-        assert!(!assembled.contains("计划模式已开启"), "{assembled}");
-        assert!(!assembled.contains("exit_plan_mode"), "{assembled}");
-    }
-
-    #[tokio::test]
-    async fn pre_step_injects_plan_reminder() {
-        let ctx = cordis::Context::new();
-        crate::install_without_llm(&ctx).await.unwrap();
-        ctx.plugin(crate::plan_mode(), ())
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
-        ctx.get::<PlanMode>(PLAN_MODE).unwrap().enter_pending();
-        ctx.waterfall(
-            PRE_STEP,
-            PreStep::new("探索仓库", true, crate::session::log::ROOT_IDENTITY),
-            || PreStep::new("探索仓库", true, crate::session::log::ROOT_IDENTITY),
-        );
-        let events = ctx.get::<Sessions>(SESSIONS).unwrap().events();
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("计划模式已开启"))),
-            "{events:?}"
-        );
-        assert!(ctx.get::<PlanMode>(PLAN_MODE).unwrap().gated());
-    }
 
     #[tokio::test]
     async fn assemble_omits_goal_offer_when_idle() {

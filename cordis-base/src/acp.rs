@@ -55,11 +55,6 @@ pub fn needs_permission(tool: &str) -> bool {
     gated_builtin(tool) || is_cua_driver_mcp(tool) || runs_browser_code(tool)
 }
 
-/// File/shell/computer mutations blocked while `"settings"` plan mode is on.
-pub fn blocked_in_plan(tool: &str) -> bool {
-    gated_builtin(tool) || is_cua_driver_mcp(tool) || runs_browser_code(tool)
-}
-
 impl PermissionOptionKind {
     pub fn is_allow(self) -> bool {
         matches!(self, Self::AllowOnce | Self::AllowAlways)
@@ -83,16 +78,12 @@ mod tests {
         assert!(!needs_permission("mcp_browser__browser_network_requests"));
         // 进程内的 browser_* 已经没了：同名的裸工具不再自动过门。
         assert!(!needs_permission("browser_evaluate"));
-        assert!(blocked_in_plan("cordis_plugin"));
-        assert!(!blocked_in_plan("cordis_inspect"));
-        assert!(blocked_in_plan("mcp_browser__browser_evaluate"));
-        assert!(!blocked_in_plan("mcp_browser__browser_console_messages"));
-        // browser_js 跑任意脚本：和 evaluate 一样过门、计划模式里挡。
+        assert!(needs_permission("cordis_plugin"));
+        assert!(!needs_permission("mcp_browser__browser_console_messages"));
+        // browser_js 跑任意脚本：和 evaluate 一样过门。
         assert!(needs_permission("mcp_browser__browser_js"));
-        assert!(blocked_in_plan("mcp_browser__browser_js"));
-        // 上传是把本机文件发给网站：同样过门、计划模式里挡。
+        // 上传是把本机文件发给网站：同样过门。
         assert!(needs_permission("mcp_browser__browser_file_upload"));
-        assert!(blocked_in_plan("mcp_browser__browser_file_upload"));
     }
 
     #[test]
@@ -104,7 +95,7 @@ mod tests {
         assert!(!is_cua_driver_mcp("browser_click"));
         assert!(needs_permission("mcp_cua-driver__click"));
         assert!(needs_permission("mcp_cua-driver__list_windows"));
-        assert!(blocked_in_plan("mcp_cua-driver__press_key"));
+        assert!(needs_permission("mcp_cua-driver__press_key"));
         assert!(!needs_permission("mcp_linear__save_issue"));
     }
 

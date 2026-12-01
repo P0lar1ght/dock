@@ -387,8 +387,6 @@ export type DockEvent = EventBase &
         browserHandoff: boolean;
       }
     | { method: 'interaction/resolved'; interactionId: string }
-    | { method: 'plan/requested'; planId: string; path: string; body: string; empty: boolean }
-    | { method: 'plan/resolved'; planId: string; decision: 'approve' | 'revise' | 'quit' }
     | {
         method: 'elicit/requested';
         elicitId: string;
@@ -575,22 +573,6 @@ export function parseEvent(method: string, params: Raw): DockEvent | null {
       };
     case 'interaction/resolved':
       return { ...base, method, interactionId: str(params.interactionId) };
-    case 'plan/requested':
-      return {
-        ...base,
-        method,
-        planId: str(params.planId),
-        path: str(params.path),
-        body: str(params.body),
-        empty: bool(params.empty),
-      };
-    case 'plan/resolved':
-      return {
-        ...base,
-        method,
-        planId: str(params.planId),
-        decision: oneOf(params.decision, ['approve', 'revise', 'quit'] as const, 'quit'),
-      };
     case 'elicit/requested':
       return {
         ...base,

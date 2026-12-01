@@ -6,7 +6,7 @@ export interface ElicitationInteractionState {
   error?: string;
 }
 
-/** MCP elicitation 的提交状态（同 PlanApprovalController）。 */
+/** MCP elicitation 的提交状态（同 PermissionController）。 */
 export class ElicitationController {
   private session?: AgentSession;
   private readonly resolving = new Set<string>();

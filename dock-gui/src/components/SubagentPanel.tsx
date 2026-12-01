@@ -576,7 +576,6 @@ function SubagentPending({ threadId, agentId, role }: { threadId: string; agentI
       subagentRole={role}
       onPermission={(allow, always) => store.resolvePermission(threadId, allow, always)}
       onAnswer={() => {}}
-      onPlan={() => {}}
       onElicit={() => {}}
       onElicitOpen={() => {}}
     />

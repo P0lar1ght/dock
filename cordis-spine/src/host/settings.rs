@@ -240,7 +240,7 @@ impl AppSettings {
     }
 
     /// 设置面板里循环：询问 → 智能授权 → 始终允许 → 询问。Shift+Tab 那一圈
-    /// （还夹着计划模式）在 TUI 的 `mode_cycle`。
+    /// 在 TUI 的 `mode_cycle`。
     pub fn cycle_permission_mode(&self) -> PermissionMode {
         let next = match self.permission_mode() {
             PermissionMode::Ask => PermissionMode::Smart,

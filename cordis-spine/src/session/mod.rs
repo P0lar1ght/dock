@@ -13,6 +13,7 @@ pub mod commands;
 pub mod compaction;
 pub mod cwd;
 pub mod log;
+pub mod page;
 pub mod persist;
 pub mod resume_preset;
 pub mod roster;

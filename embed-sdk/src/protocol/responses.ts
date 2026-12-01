@@ -164,10 +164,6 @@ export interface ThreadEnvironmentResult {
     /** 用户用 `/goal budget` 设的上限；不限为 `null`。 */
     budget?: { requests: number } | { ms: number } | null;
   };
-  plan: {
-    enabled: boolean;
-    canChange: boolean;
-  };
   memory: {
     read: boolean;
     write: boolean;

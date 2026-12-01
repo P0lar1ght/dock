@@ -68,22 +68,8 @@ fn workflow_stop_maps_to_a_stop_effect() {
 }
 
 #[test]
-fn slash_plan_tasks_mcps_map() {
+fn slash_tasks_mcps_map() {
     let prompt = PromptWidget::default();
-    let plan = dispatch(Action::SendPrompt("/plan".into()), &prompt);
-    assert!(matches!(
-        plan.as_slice(),
-        [Effect::RunCommand { name, args }] if name == "plan" && args.is_empty()
-    ));
-    assert!(matches!(
-        dispatch(Action::SendPrompt("/view-plan".into()), &prompt).as_slice(),
-        [Effect::ViewPlan]
-    ));
-    let plan_desc = dispatch(Action::SendPrompt("/plan refactor auth".into()), &prompt);
-    assert!(matches!(
-        plan_desc.as_slice(),
-        [Effect::RunCommand { name, args }] if name == "plan" && args == "refactor auth"
-    ));
     assert!(matches!(
         dispatch(Action::SendPrompt("/tasks".into()), &prompt).as_slice(),
         [Effect::ShowTasks]

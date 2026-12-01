@@ -9,7 +9,7 @@
 `glob` / `list_dir` 已删（2026-12，11 月起分别 78 / 93 次调用，bash 一万多次）：
 看目录、找文件用只读 bash（`ls`、`rg --files`、`git ls-files`、`find`），
 这类命令在任何权限档位都**不弹窗**（`tools::read_only::quiet_bash`：
-只读命令判定同计划模式，再排除智能授权的硬清单，碰 `~/.ssh` / `.env` 的照问）。
+只读命令判定同只读场景，再排除智能授权的硬清单，碰 `~/.ssh` / `.env` 的照问）。
 同 Claude Code。
 
 ## 源码布局
@@ -23,14 +23,14 @@ tools/fs_common.rs          # resolve / parse_args / 字段解析
 tools/workspace.rs          # 薄套件：specs / handles / execute_with（注册入口不变）
 ```
 
-`workspace_tools` / `handles` / `specs` / `execute_with` 仍从 `tools::workspace` 导出，权限门 / 计划门 / preset 不受影响。
+`workspace_tools` / `handles` / `specs` / `execute_with` 仍从 `tools::workspace` 导出，权限门 / preset 不受影响。
 
 
 ## 设计前提
 
 **模型总是绕回 `bash`，很大程度上是因为内置工具真的更弱。** 所以先把工具修到值得用，再谈引导。引导只加厚了工具描述，**没有**往系统提示里加段（`system-prompt/assemble` 只剩 `ORDER_PERSONA` 与 `ORDER_HOOKS`）。
 
-几颗的描述都是 Grok 那种 usage notes（不是一行字），且逐条点名对应的 shell 命令——`read_file` 之于 `cat`、`grep` 之于 `grep`/`rg`、`search_replace` 之于 `sed -i`——并说明为什么用工具更划算：不过权限门、计划模式下仍可用、会回报自己截断了多少。`bash` 描述里同一份清单写在**第一条**，用的是否定式（「文件检索别走 bash」），并点明 shell 的 `grep` 不读 `.gitignore`、会连 `target/` 一起读（同一趟仓库检索：工具几十 ms，bash 分钟级）。
+几颗的描述都是 Grok 那种 usage notes（不是一行字），且逐条点名对应的 shell 命令——`read_file` 之于 `cat`、`grep` 之于 `grep`/`rg`、`search_replace` 之于 `sed -i`——并说明为什么用工具更划算：不过权限门、会回报自己截断了多少。`bash` 描述里同一份清单写在**第一条**，用的是否定式（「文件检索别走 bash」），并点明 shell 的 `grep` 不读 `.gitignore`、会连 `target/` 一起读（同一趟仓库检索：工具几十 ms，bash 分钟级）。
 
 ### 为什么不学 codex 删掉 `grep`
 
@@ -39,9 +39,9 @@ codex 的模型侧文件面只有 `exec_command` + `apply_patch` + `view_image`�
 1. 它的 shell 强一档：PTY、session id + `write_stdin` 可续、`workdir`、`yield_time_ms` 10s 让出、按 token 计的 `max_output_tokens`。
 2. 它没有 tool-level 的只读预设。
 
-dock 的权限门 / 计划门 / preset allowlist **全是 tool-level 的**：`acp.rs` 的 `gated_builtin` 里有 `bash`、没有 `grep`；`presets/code/agents/explore.yml` 与 `plan.yml` 明确列 `grep`。搜索一旦归进 `bash`，只读场景里每搜一次都得先过只读命令判定（见下节），工具还是更顺。
+dock 的权限门 / preset allowlist **全是 tool-level 的**：`acp.rs` 的 `gated_builtin` 里有 `bash`、没有 `grep`；`presets/code/agents/explore.yml` 与 `plan.yml` 明确列 `grep`。搜索一旦归进 `bash`，只读场景里每搜一次都得先过只读命令判定（见下节），工具还是更顺。
 
-**只读场景里的 bash。** 计划模式开着、子会话能力档位是 `read-only`、或当前角色预设标了 `read_only: true`（内置 `explore` / `plan`、`/btw` 旁问页）——这些都给 `bash`，但不走普通的计划门 / 权限门，走 `tools::read_only`：`cordis_base::read_only_shell::is_read_only_command` 判为只读的（白名单程序、无写盘重定向、无命令替换 / 后台、无 `find -delete` `git commit` `sed -i` 这类改动参数）直接跑、不问；其余一律 `Permissions::request_strict` 问用户——**自动批准和「以后都允许」都不算数**，「以后都拒绝」照旧生效；例外是子代理落在自动批准上（单独设的或跟这一页的，见 `docs/tools/task.md`「权限」）时直接拒、不弹。用户拒了，模型收到一句说明哪些能直接跑。判定宁小勿大：误判成要问只是多弹一次框。切段和找重定向按 shell 的引号与反斜杠转义规则来：引号里、转义过的 `|` `;` `>` `&` 只是字面字符（`grep -n "=>"` 算只读），转义过的引号不开引号（`echo \"a | rm -rf x \"` 里的 `rm` 照样是一段，要问）；引号没闭合按不是只读；`$(` 和反引号在哪儿都算。`gh` 只认 `pr view|diff|list|checks|status`、`repo view`、`issue view|list`（不带 `--web`）。
+**只读场景里的 bash。** 子会话能力档位是 `read-only`、或当前角色预设标了 `read_only: true`（内置 `explore` / `plan`、`/btw` 旁问页）——这些都给 `bash`，但不走普通的权限门，走 `tools::read_only`：`cordis_base::read_only_shell::is_read_only_command` 判为只读的（白名单程序、无写盘重定向、无命令替换 / 后台、无 `find -delete` `git commit` `sed -i` 这类改动参数）直接跑、不问；其余一律 `Permissions::request_strict` 问用户——**自动批准和「以后都允许」都不算数**，「以后都拒绝」照旧生效；例外是子代理落在自动批准上（单独设的或跟这一页的，见 `docs/tools/task.md`「权限」）时直接拒、不弹。用户拒了，模型收到一句说明哪些能直接跑。判定宁小勿大：误判成要问只是多弹一次框。切段和找重定向按 shell 的引号与反斜杠转义规则来：引号里、转义过的 `|` `;` `>` `&` 只是字面字符（`grep -n "=>"` 算只读），转义过的引号不开引号（`echo \"a | rm -rf x \"` 里的 `rm` 照样是一段，要问）；引号没闭合按不是只读；`$(` 和反引号在哪儿都算。`gh` 只认 `pr view|diff|list|checks|status`、`repo view`、`issue view|list`（不带 `--web`）。
 
 ## 各颗的行为
 
@@ -137,7 +137,7 @@ dock 的权限门 / 计划门 / preset allowlist **全是 tool-level 的**：`ac
 - 关卡（`host::sandbox::gate`）判「沙箱里跑」后，经任务局部变量把档位交给工具体。
   工具体**一定**在沙箱里跑它，包不上就报
   `Error: 沙箱包不上这条命令，没有运行：…`，不退回沙箱外。
-- 只读场景（计划模式、只读子代理、`/btw`）用只读沙箱，替代只读命令分类。
+- 只读场景（只读子代理、`/btw`）用只读沙箱，替代只读命令分类。
 - 命令失败且输出像被沙箱拦了（`dock_sandbox::looks_like_denial`），
   结果末尾接一句 `[沙箱] …`，告诉模型可以带 `"sandbox": false` 重跑。
 - Linux 上命令改了 `.git/hooks` 等，跑完会被还原，结果里也有一句 `[沙箱]`。

@@ -21,6 +21,5 @@ export function turnHasPendingInteraction(state: Readonly<SessionState>, turnId:
   const pending = (item: { turnId: string; status: string }) => item.turnId === turnId && item.status === 'pending';
   return state.permissionRequests.some(pending)
     || state.userInputRequests.some(pending)
-    || state.planApprovals.some(pending)
     || state.elicitations.some(pending);
 }

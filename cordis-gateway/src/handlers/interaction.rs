@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use cordis_spine::{Ask, Mcp, PlanDecision, PlanMode, ASK, MCP, PLAN_MODE};
+use cordis_spine::{Ask, Mcp, ASK, MCP};
 
 use crate::handle::GatewayHandle;
 use crate::protocol::RpcError;
@@ -52,28 +52,6 @@ fn map_answer(a: &Value) -> Option<(String, Vec<String>, Option<String>)> {
     let value = a.get("value").and_then(Value::as_str)?.to_string();
     let notes = (a.get("kind").and_then(Value::as_str) == Some("other")).then(|| value.clone());
     Some((id, vec![value], notes))
-}
-
-pub fn plan_resolve(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
-    let decision = match params.get("decision").and_then(Value::as_str).unwrap_or("") {
-        "approve" | "Approve" => PlanDecision::Approve,
-        "revise" | "Revise" => PlanDecision::Revise,
-        "quit" | "Quit" | "deny" => PlanDecision::Quit,
-        _ => {
-            return Err(RpcError::invalid_params(
-                "decision must be approve, revise, or quit",
-            ))
-        }
-    };
-    let page = threads::resolve_param(gateway, &params)?;
-    let plan = page
-        .ctx
-        .get::<PlanMode>(PLAN_MODE)
-        .ok_or_else(|| RpcError::app("unavailable", "planMode service is not mounted"))?;
-    if !plan.resolve(decision) {
-        return Err(RpcError::app("empty_queue", "no pending plan approval"));
-    }
-    Ok(json!({ "ok": true, "resumed": true }))
 }
 
 pub fn elicit_resolve(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {

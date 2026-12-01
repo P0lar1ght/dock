@@ -181,7 +181,7 @@ pub enum Effect {
     },
     /// 关掉浮层，底栏闪一句。
     Flash(String),
-    /// 命令要把一段话作为用户消息发出去（`/goal <目标>`、`/plan <说明>`）；`note`
+    /// 命令要把一段话作为用户消息发出去（`/goal <目标>`）；`note`
     /// 先闪一句。不进提示词历史，不走输入框的拦截。
     SubmitCommand {
         text: String,
@@ -265,7 +265,6 @@ pub enum Effect {
     FillPrompt {
         text: String,
     },
-    ViewPlan,
     ShowGoal {
         editing: bool,
     },
@@ -521,8 +520,6 @@ pub fn effect_for_slash(cmd: SlashCmd, args: &str) -> Effect {
                 run("effort", args)
             }
         }
-        SlashCmd::Plan => run("plan", args),
-        SlashCmd::ViewPlan => Effect::ViewPlan,
         SlashCmd::Goal => goal_effect(args),
         SlashCmd::Tasks => Effect::ShowTasks,
         SlashCmd::Agents => Effect::ShowAgents,
@@ -968,7 +965,7 @@ mod tests {
             GoalComposer::Slash(_)
         ));
         assert!(matches!(
-            interpret_goal_composer("/plan"),
+            interpret_goal_composer("/tasks"),
             GoalComposer::Slash(_)
         ));
     }

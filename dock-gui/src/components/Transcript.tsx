@@ -577,7 +577,6 @@ function waitingForModel(turn: Turn): boolean {
 function isPending(item: TurnItem): boolean {
   switch (item.kind) {
     case "permission":
-    case "plan":
       return item.decision === null;
     case "question":
     case "elicit":
@@ -792,12 +791,6 @@ function formatDate(ms: number, divider: boolean): string {
 }
 
 const PERMISSION_TEXT: Record<string, string> = { approve: "已允许", deny: "已拒绝", cancelled: "未处理，本轮已结束" };
-const PLAN_TEXT: Record<string, string> = {
-  approve: "计划已批准",
-  revise: "计划要求修改",
-  quit: "计划已退出",
-  cancelled: "计划未处理，本轮已结束",
-};
 
 /** 按顺序画条目；挨着的几个子代理调用（一步里并行派的）合成一张组卡。 */
 function Items({ items }: { items: TurnItem[] }) {
@@ -869,8 +862,6 @@ const Item = memo(function Item({ item }: { item: TurnItem }) {
       );
     case "question":
       return <Note icon={CircleCheck}>已回答提问：{item.questions.map((q) => q.question).join(" / ")}</Note>;
-    case "plan":
-      return <Note icon={item.decision === "approve" ? CircleCheck : CircleSlash}>{PLAN_TEXT[item.decision ?? ""]}</Note>;
     case "elicit":
       return <Note icon={CircleCheck}>已处理 {item.server} 的请求</Note>;
     case "sideNote":

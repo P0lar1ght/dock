@@ -14,12 +14,11 @@ use crate::host::permissions::{Decision, Permissions};
 use crate::host::sandbox::Gate as SandboxGate;
 use crate::host::settings::PermissionMode;
 use crate::names::{
-    AGENT_PRESETS, CAPABILITY, CRON, JOBS, PERMISSIONS, PLAN_MODE, SESSIONS, TOOLS, TOOLS_EXECUTE,
+    AGENT_PRESETS, CAPABILITY, CRON, JOBS, PERMISSIONS, SESSIONS, TOOLS, TOOLS_EXECUTE,
     TOOLS_PRE_EXECUTE, TURN,
 };
 use crate::session::log::Sessions;
 use crate::tools::cron::Cron;
-use crate::tools::plan_mode::PlanMode;
 use crate::tools::workspace;
 use cordis_base::acp;
 use cordis_base::types::ApprovalBy;
@@ -448,7 +447,7 @@ impl Tools {
             );
         }
         // 改写 / 改道 / 拒绝的位点。**夹在允许名单的两次检查中间**：入站那次挡模型
-        // 越界，改道之后那次挡插件替它越界（见 `outside_allowlist`）。**在计划门与
+        // 越界，改道之后那次挡插件替它越界（见 `outside_allowlist`）。**在
         // 权限门之前**：改道必须换一套门——`bash` 改成 `read_file` 之后就该走
         // read-only 路径、不弹权限；在门之后改，它已经按 `bash` 弹过一次询问了，
         // 那毫无意义。
@@ -496,7 +495,7 @@ impl Tools {
         }
         // 插件要人点头（`tools/pre-execute` 返回 ask）：自动批准、「始终允许」都不算数，
         // 和只读场景里的 bash 一样走严格确认。问过了就不再走下面的普通权限门——同一次
-        // 调用不问两遍；计划门照查。没有权限服务（没人能点头）就当拒绝。
+        // 调用不问两遍；没有权限服务（没人能点头）就当拒绝。
         let plugin_cleared = match pre.ask_reason() {
             None => false,
             Some(reason) => {
@@ -540,7 +539,7 @@ impl Tools {
         };
 
         // 这一页开了沙箱时它对这次调用的意见（见 `host::sandbox`）。判成「沙箱里跑」的，
-        // 下面的只读关卡、计划门、权限门都不再拦，执行时经 `with_access` 交给工具体，
+        // 下面的只读关卡、权限门都不再拦，执行时经 `with_access` 交给工具体，
         // 工具体一定在沙箱里跑它。
         let sandbox_gate = if self.workspace {
             crate::host::sandbox::gate(exec, &call.name, &call.arguments)
@@ -554,7 +553,7 @@ impl Tools {
 
         if self.workspace {
             // 只读场景里的 bash 自己把关（见 `tools::read_only`）：只读命令直接跑，别的
-            // 一律问用户、自动批准也不算。过了这一关就不再走下面的计划门和普通权限门。
+            // 一律问用户、自动批准也不算。过了这一关就不再走下面的普通权限门。
             // 沙箱判「沙箱里跑」时（只读场景的命令改在只读沙箱里跑），不用这道关。
             let bash_cleared = if sandbox_access.is_some() {
                 true
@@ -597,47 +596,12 @@ impl Tools {
             } else {
                 false
             };
-            let plan_expected = crate::tools::plan_mode::expected_plan_path(
-                exec.get::<crate::session::log::Sessions>(SESSIONS)
-                    .as_deref(),
-            );
-            if let Some(plan) = exec.get::<PlanMode>(PLAN_MODE) {
-                if !bash_cleared && plan.gated() && acp::blocked_in_plan(&call.name) {
-                    let plan_file_edit = crate::tools::plan_mode::is_plan_file_edit(
-                        &call.name,
-                        &call.arguments,
-                        &plan_expected,
-                    );
-                    if !plan_file_edit {
-                        return finish(
-                            exec,
-                            &hook_args,
-                            ToolResult {
-                                call_id: call.id,
-                                name: call.name,
-                                content: "计划模式已阻止：用户批准计划后使用 exit_plan_mode".into(),
-                                is_error: true,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                }
-            }
-            let plan_file_edit = exec.get::<PlanMode>(PLAN_MODE).is_some_and(|p| {
-                p.gated()
-                    && crate::tools::plan_mode::is_plan_file_edit(
-                        &call.name,
-                        &call.arguments,
-                        &plan_expected,
-                    )
-            });
             // 只读 bash（`ls`、`rg`、`git status`…）不问：同 Claude Code。
             let quiet_bash =
                 call.name == "bash" && crate::tools::read_only::quiet_bash(&call.arguments);
             let needs_permission = (acp::needs_permission(&call.name) && !quiet_bash)
                 || sandbox_gate == SandboxGate::Ask;
             if needs_permission
-                && !plan_file_edit
                 && !bash_cleared
                 && !plugin_cleared
                 && sandbox_gate != SandboxGate::SkipPrompt
@@ -844,10 +808,7 @@ fn approval_timed_out(exec: &Context, call_id: &str, waited: std::time::Duration
         .get::<Permissions>(PERMISSIONS)
         .and_then(|p| p.run_approval());
     if let (Some(run), Some(cron)) = (run, exec.get::<Cron>(CRON)) {
-        let session = exec
-            .get::<PlanMode>(PLAN_MODE)
-            .and_then(|p| p.page_sessions())
-            .or_else(|| exec.get::<Sessions>(SESSIONS))
+        let session = crate::session::page::page_sessions(exec)
             .map(|s| s.live_session_id())
             .filter(|id| !id.is_empty());
         cron.note_approval_timeout(&run.task_id, session.as_deref());
@@ -1936,33 +1897,41 @@ mod pre_execute_tests {
 
     /// 门读的是**改写之后**的名字。
     ///
-    /// 这是位点卡在计划门 / 权限门之前的全部理由：`monitor` 改成一颗不受管的工具，
-    /// 就该跟着走不受管的路径；要是在门之后改，它已经按 `monitor` 被挡下了，改道
-    /// 毫无意义。这里用计划门验——它和权限门查的是同一张 `gated_builtin` 表，
-    /// 但同步、不需要有人去应答询问队列。
+    /// 这是位点卡在权限门之前的全部理由：`monitor` 改成一颗不受管的工具，就该跟着走
+    /// 不受管的路径；要是在门之后改，它已经按 `monitor` 去问人了，改道毫无意义。
     #[tokio::test]
     async fn gates_read_the_post_waterfall_name() {
-        assert!(acp::blocked_in_plan("monitor"), "前提：monitor 受计划门管");
-        assert!(!acp::blocked_in_plan("probe"), "前提：probe 不受管");
+        use crate::host::settings::{AppSettings, PermissionMode};
+        use crate::names::SETTINGS;
+        use cordis_base::acp::PermissionOptionKind;
 
-        // 计划门只在 workspace registry 上跑（`if self.workspace`），所以不能用
+        assert!(acp::needs_permission("monitor"), "前提：monitor 受权限门管");
+        assert!(!acp::needs_permission("probe"), "前提：probe 不受管");
+
+        // 权限门只在 workspace registry 上跑（`if self.workspace`），所以不能用
         // `install_without_llm` 那个 echo registry。
         let ctx = Context::new();
-        let plan = PlanMode::new(ctx.clone());
-        plan.enter_active();
-        let _p = ctx.provide(PLAN_MODE, plan).unwrap();
+        let settings = AppSettings::new("x");
+        settings.set_permission_mode(PermissionMode::Ask);
+        let _s = ctx.provide(SETTINGS, settings).unwrap();
+        let _perm = ctx
+            .provide(PERMISSIONS, Permissions::new(ctx.clone()))
+            .unwrap();
+        let perms = ctx.get::<Permissions>(PERMISSIONS).unwrap();
 
         let tools = Tools::workspace(ctx.clone());
         tools.register(spec("monitor"), echo_body()).unwrap();
         tools.register(spec("probe"), echo_body()).unwrap();
 
-        // 先确认不改道时确实被挡。
-        let blocked = tools.execute(call("monitor", "原样")).await;
+        // 先确认不改道时确实要问人。
+        let t = tools.clone();
+        let asked = tokio::spawn(async move { t.execute(call("monitor", "原样")).await });
         assert!(
-            blocked.content.contains("计划模式"),
-            "前提：不改道时 monitor 该被计划门挡下，实际 {}",
-            blocked.content
+            wait_front(&perms).await.is_some(),
+            "前提：不改道时 monitor 要问人"
         );
+        perms.resolve(PermissionOptionKind::RejectOnce);
+        assert!(asked.await.unwrap().is_error);
 
         let _h = ctx
             .on_waterfall(TOOLS_PRE_EXECUTE, |pre: PreExecute, args| {
@@ -1974,23 +1943,31 @@ mod pre_execute_tests {
             })
             .unwrap();
 
-        let out = tools.execute(call("monitor", "原样")).await;
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tools.execute(call("monitor", "原样")),
+        )
+        .await
+        .expect("改道后不该再问人");
         assert_eq!(out.content, "改道了", "改道后该按 probe 放行");
         assert_eq!(out.name, "probe");
     }
 
-    /// 计划模式下的 bash：只读命令直接跑；会改东西的一定问用户，自动批准也不算，
-    /// 用户拒了回给模型一句能照着改的话。计划模式以前把 bash 整个挡掉。
+    /// 只读场景（只读能力档位）下的 bash：只读命令直接跑；会改东西的一定问用户，自动批准
+    /// 也不算，用户拒了回给模型一句能照着改的话。
     #[tokio::test]
-    async fn plan_mode_runs_read_only_bash_and_asks_for_the_rest_even_on_auto() {
+    async fn read_only_scene_runs_read_only_bash_and_asks_for_the_rest_even_on_auto() {
         use crate::host::settings::{AppSettings, PermissionMode};
         use crate::names::SETTINGS;
         use cordis_base::acp::PermissionOptionKind;
 
         let ctx = Context::new();
-        let plan = PlanMode::new(ctx.clone());
-        plan.enter_active();
-        let _p = ctx.provide(PLAN_MODE, plan).unwrap();
+        let _c = ctx
+            .provide(
+                crate::names::CAPABILITY,
+                crate::agent::capability::CapabilityMode::ReadOnly,
+            )
+            .unwrap();
         let settings = AppSettings::new("x");
         settings.set_permission_mode(PermissionMode::Allow);
         let _s = ctx.provide(SETTINGS, settings).unwrap();

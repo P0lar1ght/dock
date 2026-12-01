@@ -1,7 +1,7 @@
 //! 工具注册表与全部工具插件。
 //!
 //! 对应 Grok 的 `xai-grok-tools`：那边同样把 `registry/` 和 `implementations/`
-//! 放在**一个** crate 里。注册表要问预设的允许名单、要查计划门与权限门，工具又
+//! 放在**一个** crate 里。注册表要问预设的允许名单、要查权限门，工具又
 //! 要往注册表里 register——这圈依赖是工具表这件事的固有形态，不是 dock 特有的
 //! 耦合，所以不拆。
 //!
@@ -31,7 +31,6 @@ pub mod lsp;
 pub mod mcp;
 pub mod memory;
 pub mod monitor;
-pub mod plan_mode;
 pub mod read_file;
 pub mod read_only;
 pub mod registry;
