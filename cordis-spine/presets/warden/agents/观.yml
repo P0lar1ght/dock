@@ -31,10 +31,8 @@ persona: |
   路径条目：`- [<id>] <who> | <open|abandoned> | <目录/文件/假设> | 原因`
   其他条目：`- [<id>] <who> | <一句> | path:line? | 摘录?`
 tools:
-  - list_dir
   - read_file
   - grep
-  - glob
   - bash
   - write_file
   - todo_write

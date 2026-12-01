@@ -2,17 +2,18 @@
 //! 模型已经拿到结果的不再通知。
 //!
 //! 以前模型只能拿 `job` 加长 `timeout_ms` 干等：本机 276 个会话里 436 次带等待的
-//! `job` 调用，timeout 中位数 240s，124 次等到点还没跑完。
+//! `job` 调用，timeout 中位数 240s，124 次等到点还没跑完。有了通知之后它照样主要拿来
+//! 干等，所以 `job` 删了：完整输出读 bash 返回的文件，进展用 `monitor` 的逐行事件。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cordis::Context;
 use cordis_spine::{
-    agent_loop, install_core, job_notify, jobs, tool_jobs, tool_task, turn, workspace_tools,
-    AgentPresets, BoxFuture, JobEnd, JobFinished, Jobs, Llm, LlmOutput, LogEvent, LoopHandle,
-    PromptRequest, Sampler, Sessions, StreamDelta, Subagents, TaskConfig, ToolCall, Tools,
-    AGENT_LOOP, AGENT_PRESETS, JOBS, JOB_FINISHED, LLM, SESSIONS, SUBAGENTS, TOOLS,
+    agent_loop, install_core, job_notify, jobs, tool_jobs, tool_monitor, tool_task, turn,
+    workspace_tools, AgentPresets, BoxFuture, JobEnd, JobFinished, Jobs, Llm, LlmOutput, LogEvent,
+    LoopHandle, PromptRequest, Sampler, Sessions, StreamDelta, Subagents, TaskConfig, ToolCall,
+    Tools, AGENT_LOOP, AGENT_PRESETS, JOBS, JOB_FINISHED, LLM, SESSIONS, SUBAGENTS, TOOLS,
 };
 
 /// 什么都不调、只回一句话的模型：这里只看信箱有没有进历史。
@@ -40,9 +41,12 @@ struct Harness {
     sub: Arc<Subagents>,
     jobs: Arc<Jobs>,
     _home: tempfile::TempDir,
+    _env: cordis_base::test_env::EnvScope,
 }
 
 async fn boot() -> Harness {
+    // 后台任务一起就写输出文件：别写进本机真的 `~/.dock/tool-output`。
+    let env = cordis_base::test_env::scoped().home();
     let root = Context::new();
     install_core(&root).await.unwrap();
     // 带工作区工具（bash）的那张工具表，同 `install_app`。
@@ -62,6 +66,11 @@ async fn boot() -> Harness {
         .unwrap();
     root.plugin(jobs(), ()).unwrap().wait().await.unwrap();
     root.plugin(tool_jobs(), ()).unwrap().wait().await.unwrap();
+    root.plugin(tool_monitor(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
     root.plugin(job_notify(), ()).unwrap().wait().await.unwrap();
     root.provide(LLM, Llm::from_sampler(root.clone(), Arc::new(Quiet)))
         .unwrap();
@@ -72,6 +81,7 @@ async fn boot() -> Harness {
         jobs: root.require::<Jobs>(JOBS).unwrap(),
         root,
         _home: home,
+        _env: env,
     }
 }
 
@@ -140,7 +150,7 @@ async fn past_the_batch_window() {
 }
 
 /// 后台任务跑完：通知进起它的那一页的信箱，并且叫醒那一页（闲着就开一轮）；正文带
-/// 退出码和输出结尾，不用模型再去 `job` 等。
+/// 退出码和输出结尾，不用模型再去等。
 #[tokio::test]
 async fn a_finished_background_job_wakes_the_page_that_started_it() {
     let h = boot().await;
@@ -161,66 +171,134 @@ async fn a_finished_background_job_wakes_the_page_that_started_it() {
     assert!(text.starts_with("<system-reminder>"), "{text}");
 }
 
-/// 模型已经用 `job` 等到了结果：不再为同一个结果叫醒这一页。以前没有通知，现在要防的
-/// 是「等到了又被叫醒一次」。
+/// 后台命令一起就有输出文件：bash 的返回给出路径，跑到一半就能用 read_file 读到已经
+/// 产出的部分（`job` 删了，这是看进度的途径）；读了不影响跑完的通知。
 #[tokio::test]
-async fn a_result_already_read_with_job_is_not_announced_again() {
+async fn a_background_commands_output_file_is_readable_while_it_runs() {
     let h = boot().await;
-    let id = background(&h.tools, &h.root, "sleep 0.3; echo waited-for").await;
     let out = call_on(
         &h.tools,
         &h.root,
-        "job",
-        serde_json::json!({ "job_ids": [id], "timeout_ms": 10_000 }),
+        "bash",
+        serde_json::json!({ "command": "echo early; sleep 0.8; echo late", "is_background": true }),
     )
     .await;
-    assert!(out.contains("waited-for"), "{out}");
-    past_the_batch_window().await;
-    assert!(!h.sub.has_parent_notices("main"), "读到了还叫醒");
-    assert!(h.sub.drain_parent_notices("main").is_empty());
-}
-
-/// 通知已经进了信箱、还没送到，模型先用 `job` 读了：撤掉那条。
-#[tokio::test]
-async fn reading_the_result_retracts_a_notice_not_yet_delivered() {
-    let h = boot().await;
-    let id = background(&h.tools, &h.root, "echo early").await;
-    until("通知进信箱", Duration::from_secs(10), || {
-        h.sub.has_parent_notices("main")
+    let path = out
+        .lines()
+        .find_map(|l| l.strip_prefix("output: "))
+        .and_then(|l| l.split(" (").next())
+        .unwrap_or_else(|| panic!("没给输出文件：{out}"))
+        .to_string();
+    until("文件里出现 early", Duration::from_secs(5), || {
+        std::fs::read_to_string(&path).is_ok_and(|s| s.contains("early"))
     })
     .await;
-    let out = call_on(
-        &h.tools,
-        &h.root,
-        "job",
-        serde_json::json!({ "job_ids": [id] }),
-    )
-    .await;
-    assert!(out.contains("early"), "{out}");
-    assert!(
-        !h.sub.has_parent_notices("main"),
-        "读到了还留着要叫醒的通知"
-    );
-    assert!(h.sub.drain_parent_notices("main").is_empty());
-}
-
-/// 只看了一眼还在跑的：不算拿到结果，跑完照常通知。
-#[tokio::test]
-async fn peeking_at_a_running_job_still_gets_the_notice() {
-    let h = boot().await;
-    let id = background(&h.tools, &h.root, "sleep 0.5; echo later").await;
-    let out = call_on(
-        &h.tools,
-        &h.root,
-        "job",
-        serde_json::json!({ "job_ids": [id] }),
-    )
-    .await;
-    assert!(out.contains("[running"), "{out}");
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("late"));
     until("跑完的通知", Duration::from_secs(10), || {
         h.sub.has_parent_notices("main")
     })
     .await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "early\nlate\n");
+}
+
+/// 起一个 monitor，返回 job id。
+async fn monitor(h: &Harness, command: &str, timeout_ms: Option<u64>) -> String {
+    let mut args = serde_json::json!({ "command": command, "description": "test watch" });
+    if let Some(ms) = timeout_ms {
+        args["timeout_ms"] = ms.into();
+    }
+    let out = call_on(&h.tools, &h.root, "monitor", args).await;
+    assert!(out.contains("Monitor started"), "{out}");
+    job_id(&out)
+}
+
+/// 收 `main` 的信箱直到 `done` 满足或超时，返回收到的全部正文。
+async fn collect_until(
+    h: &Harness,
+    timeout: Duration,
+    done: impl Fn(&[String]) -> bool,
+) -> Vec<String> {
+    let deadline = Instant::now() + timeout;
+    let mut got = Vec::new();
+    while !done(&got) {
+        assert!(Instant::now() < deadline, "等不到想要的通知：{got:?}");
+        got.extend(h.sub.drain_parent_notices("main"));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    got
+}
+
+/// monitor 的 stdout 每一行是一个事件，边跑边送、叫醒那一页；退出通知只说怎么结束的，
+/// 不再把这些行贴一遍。以前每行只记在任务上，跑完才通知一次。
+#[tokio::test]
+async fn a_monitor_pushes_each_line_as_it_happens() {
+    let h = boot().await;
+    let id = monitor(
+        &h,
+        "echo ready; sleep 0.6; echo 'ERROR boom' >&1; echo hidden >&2",
+        None,
+    )
+    .await;
+    let first = collect_until(&h, Duration::from_secs(5), |got| !got.is_empty()).await;
+    assert!(
+        first[0].contains(&format!("monitor {id}（test watch）的事件"))
+            && first[0].contains("ready"),
+        "{first:?}"
+    );
+    assert!(!first[0].contains("ERROR"), "第二行还没打出来：{first:?}");
+    let rest = collect_until(&h, Duration::from_secs(10), |got| {
+        got.iter().any(|t| t.contains("后台 monitor"))
+    })
+    .await;
+    let event = rest
+        .iter()
+        .find(|t| t.contains("ERROR boom"))
+        .expect("第二行的事件");
+    assert!(!event.contains("hidden"), "stderr 不是事件：{event}");
+    let exit = rest.iter().find(|t| t.contains("后台 monitor")).unwrap();
+    assert!(exit.contains("exit 0"), "{exit}");
+    assert!(
+        exit.contains("已经作为事件送过") && !exit.contains("\nERROR boom"),
+        "事件不该在退出通知里重贴：{exit}"
+    );
+}
+
+/// 每个 monitor 都会到期：到点停掉，发一条「到了 timeout_ms」的通知。以前 `timeout_ms`
+/// 只印在返回里，从来没生效。
+#[tokio::test]
+async fn a_monitor_expires_at_its_timeout() {
+    let h = boot().await;
+    let started = Instant::now();
+    let id = monitor(&h, "sleep 30", Some(1_000)).await;
+    let got = collect_until(&h, Duration::from_secs(8), |got| !got.is_empty()).await;
+    assert!(
+        got[0].contains(&format!("后台 monitor {id} 到了 timeout_ms")),
+        "{got:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    finished(&h.jobs, &id).await;
+}
+
+/// 刷屏的 monitor 被停掉，并说清楚为什么、怎么改；不再另发一条「被停掉了」。
+#[tokio::test]
+async fn a_flooding_monitor_is_stopped() {
+    let h = boot().await;
+    let id = monitor(&h, "while true; do echo spam; sleep 0.002; done", None).await;
+    let got = collect_until(&h, Duration::from_secs(10), |got| {
+        got.iter().any(|t| t.contains("已经停掉"))
+    })
+    .await;
+    finished(&h.jobs, &id).await;
+    past_the_batch_window().await;
+    let later = h.sub.drain_parent_notices("main");
+    assert!(
+        !later.iter().chain(&got).any(|t| t.contains("被停掉了")),
+        "停它的那条就是交代：{got:?} {later:?}"
+    );
 }
 
 /// 模型自己 `kill_task` 停的：它知道，不发通知。

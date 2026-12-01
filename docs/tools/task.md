@@ -9,7 +9,7 @@
 
 Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"sessions"`+`"turn"`+`"agentPresets"`。提供 named `"subagents"`。**只有一个 spawn 工具**：`task`。`subagent_type` = 当前模式 `agents/<id>.yml` 角色 id（模型侧参数 enum 即这份名册）。名册正文（角色 id、显示名、说明、写路径、`reload_roster` 用法）走 `agent/step-start` 的 `<system-reminder>`（槽位 `ORDER_STEP_START_ROSTER=13`），只在这一页叫得动 `task` 时发；工具 description 与 schema 保持静态（schema 只带 enum）。参数只有 prompt / description / subagent_type / run_in_background / resume_from / reload_roster；`cwd` / `isolation` / `model` 已删（dock 不实现，别再加回来当摆设）。子代理**每轮结束**都会 park idle 并把回合结束推到父级（`<system-reminder>`，本轮没给父级发过消息时带上回合正文）；前台 spawn 内联拿到结果时会消费掉自己那条通知。
 
-**子代理不是作业**：`job` / `kill_task` 只看后台命令，列不出、处置不了子代理。子代理只走 `send_message` / `list_agents` / `interrupt_agent`，结果靠回合结束通知送达，不轮询。整个撤掉一个子代理是用户的事（TUI `/tasks` 里 `x`，走 `Subagents::kill`），或随会话 Stop / 结束。
+**子代理不是作业**：`kill_task` 只看后台命令，列不出、处置不了子代理。子代理只走 `send_message` / `list_agents` / `interrupt_agent`，结果靠回合结束通知送达，不轮询。整个撤掉一个子代理是用户的事（TUI `/tasks` 里 `x`，走 `Subagents::kill`），或随会话 Stop / 结束。
 
 **回收**：普通角色跑完一轮 park idle，**空闲满 15 分钟**就被回收——`list_agents` 不再列它，`send_message` 报 `is done; message was not delivered`，但对话还在盘上，`task`（`resume_from: "<agent_id>"`）能把它复活接着聊。要整场会话都留着的角色，在 `agents/<id>.yml` 写 `keep_alive: true`（内置 `warden` 的 `观` 默认开着，见 [agent-presets](agent-presets.md)「常驻角色」）。常驻孩子不回收，所以**同一页最多 8 个**：超出的按普通孩子算。
 
@@ -45,4 +45,4 @@ Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"session
   直接拒、不弹，别的情况一定要人点头。
 - 把一个子代理切到自动批准时，它已经排着的请求一并处理掉（普通的放行、只读的拒绝）。
 
-id 参数一族一个名字：子代理这族（`send_message` / `interrupt_agent`，以及 `task` 返回的 `agent_id:`）叫 `agent_id`，作业那族叫 `job_id` / `job_ids`。parent session id = `session::ROOT_IDENTITY`，所以用户 Stop / 新会话会取消本会话子代理，下一次 prompt 重新开放准入
+id 参数一族一个名字：子代理这族（`send_message` / `interrupt_agent`，以及 `task` 返回的 `agent_id:`）叫 `agent_id`，作业那族叫 `job_id`。parent session id = `session::ROOT_IDENTITY`，所以用户 Stop / 新会话会取消本会话子代理，下一次 prompt 重新开放准入

@@ -138,17 +138,14 @@ impl Default for Todos {
 /// `<task_completion_discipline>` prompt block. Dock has no such block (the
 /// base prompt stays identity-only for prefix cache), so the rules live here —
 /// the description is the one place the model re-reads every step.
-const TODO_WRITE_DESC: &str = "Create and manage a structured task list. The user sees this list live — it is your primary way to show progress.\n\n\
-Use for any task with 3+ steps, or as soon as exploration shows the work is bigger than it looked. Skip it for trivial single-step work.\n\n\
-Rules:\n\
-- Write the list BEFORE starting the work, not after finishing it.\n\
-- Exactly one item is `in_progress` at a time — a write that would leave two is rejected. Mark the previous item `completed` / `cancelled` / `awaiting_user` first (in the same call is fine). Mark an item `in_progress` before you touch anything for it.\n\
-- Mark an item `completed` in the same turn you finish it — never batch completions at the end, and never mark something completed while its verification (tests, build, review) is still pending.\n\
-- When exploration changes the plan, update the list in the same turn you learn it: add the steps you discovered, drop the ones that turned out unnecessary (`cancelled`), re-word items that were wrong. A stale list is worse than no list.\n\
-- Send `todo_write` in the same reply as the next work calls, not as a reply by itself.\n\
-- Keep the list honest when a turn ends: finished items `completed`, items that wait on the user's answer or approval `awaiting_user`, dropped or blocked ones `cancelled`. Open items are not a reason to keep working — if the user asked to discuss, review or wait, stop and say so. When the user's next message answers an `awaiting_user` item, move it back to `pending` / `in_progress` or complete it.";
+const TODO_WRITE_DESC: &str = "Create and manage a task list the user sees live — your main way to show progress. Use it for any task with 3+ steps, or once exploration shows the work is bigger than it looked; skip trivial work.\n\
+- Write the list before starting the work, in the same reply as the next work calls.\n\
+- Exactly one item is `in_progress` (a write leaving two is rejected). Mark it before touching that step.\n\
+- Mark an item `completed` in the turn you finish it, never batched at the end, and not while its tests, build or review are pending.\n\
+- When the plan changes, update the list in that turn: add steps, `cancelled` the unneeded, reword the wrong. A stale list is worse than none.\n\
+- At turn end keep it honest: finished `completed`, waiting on the user `awaiting_user`, dropped or blocked `cancelled`. Open items are not a reason to keep working — if the user asked to discuss, review or wait, stop and say so. Once the user answers an `awaiting_user` item, move it on.";
 
-const PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"boolean","description":"When true (default), merge the given items into the list by id — send only what changed. When false, the given items replace the whole list."},"todos":{"type":"array","description":"Items to write. In merge mode, id + status is enough to flip an existing item.","items":{"type":"object","properties":{"id":{"type":"string","description":"Stable identifier, reused across calls to update the same item."},"content":{"type":"string","description":"Imperative one-liner describing the step. Optional when updating an existing item."},"status":{"type":"string","enum":["pending","in_progress","completed","cancelled","awaiting_user"],"description":"pending | in_progress (at most one) | completed (finished and verified) | cancelled (dropped or blocked) | awaiting_user (waiting on the user's answer or approval)."}},"required":["id"]}}},"required":["todos"]}"#;
+const PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"boolean","description":"Default true: merge items by id, send only what changed. false replaces the whole list."},"todos":{"type":"array","description":"In merge mode, id + status is enough to flip an item.","items":{"type":"object","properties":{"id":{"type":"string","description":"Stable id reused across calls."},"content":{"type":"string","description":"Imperative one-liner. Optional when updating."},"status":{"type":"string","enum":["pending","in_progress","completed","cancelled","awaiting_user"],"description":"completed = finished and verified; awaiting_user = waiting on the user's answer or approval."}},"required":["id"]}}},"required":["todos"]}"#;
 
 /// Named `"todos"` service + the waterfall wiring. Mounted once per isolate
 /// subtree that wants its own list: the root session and every tab page. The

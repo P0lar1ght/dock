@@ -133,14 +133,14 @@ fn class_of(tool: &str) -> Class {
 
         "read_file" | "memory_get" | "memory_search" | "canvas_read" => Class::Read,
 
-        "grep" | "glob" | "web_search" | "web_fetch" => Class::Search,
+        "grep" | "web_search" | "web_fetch" => Class::Search,
 
-        "list_dir" | "lsp" | "list_agents" | "cordis_inspect" => Class::Inspect,
+        "lsp" | "list_agents" | "cordis_inspect" => Class::Inspect,
 
         "search_replace" | "write_file" | "memory_write" | "canvas_create" | "canvas_edit"
         | "canvas_data" => Class::Edit,
 
-        "bash" | "monitor" | "task" | "interrupt_agent" | "job" | "kill_task" | "workflow"
+        "bash" | "monitor" | "task" | "interrupt_agent" | "kill_task" | "workflow"
         | "scheduler_create" | "scheduler_delete" | "scheduler_list" => Class::Execute,
 
         // 以宿主权限跑插件代码，对所有会话生效：和 bash 同级。
@@ -176,8 +176,6 @@ mod tests {
         for yes in [
             "read_file",
             "grep",
-            "glob",
-            "list_dir",
             "web_search",
             "web_fetch",
             "lsp",
@@ -240,8 +238,6 @@ mod tests {
         for allowed in [
             "read_file",
             "grep",
-            "glob",
-            "list_dir",
             "web_search",
             "web_fetch",
             "lsp",

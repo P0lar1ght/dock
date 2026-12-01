@@ -20,10 +20,8 @@ persona: |
   共享状态在 .dock/warden/（LOCALE、inbox、STATE.md、hints/）。不要自己改 STATE.md，那是观的看板。
   不要调用未提供的工具。不要再委派嵌套子代理（子代理工具集里没有 task）。
 tools:
-  - list_dir
   - read_file
   - grep
-  - glob
   - bash
   - todo_write
   - ask_user_question

@@ -469,13 +469,11 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         "handoff_to_user",
         "enter_plan_mode",
         "exit_plan_mode",
-        "job",
         "kill_task",
         "scheduler_create",
         "scheduler_list",
         "scheduler_delete",
         "bash",
-        "list_dir",
         "task",
         "send_message",
         "list_agents",
@@ -513,6 +511,19 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
             "{retired} was retired in favour of cordis_plugin: {names:?}"
         );
     }
+    // `job` 删了：后台任务跑完会通知，完整输出读输出文件，进展用 monitor（同 Claude
+    // Code）。加回来要是有意的决定——它绝大多数时候被拿来干等。
+    assert!(
+        !names.iter().any(|n| n == "job"),
+        "job was removed in favour of notices + output files + monitor: {names:?}"
+    );
+    // `glob` / `list_dir` 删了：看目录用只读 bash，免确认（同 Claude Code）。
+    for removed in ["glob", "list_dir"] {
+        assert!(
+            !names.iter().any(|n| n == removed),
+            "{removed} was removed in favour of read-only bash: {names:?}"
+        );
+    }
     let mcp = root
         .get::<cordis_spine::Mcp>(cordis_spine::MCP)
         .expect("mcp-client must provide even with no servers");
@@ -540,7 +551,6 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         "skill",
         "web_fetch",
         "web_search",
-        "job",
         "enter_plan_mode",
         "exit_plan_mode",
         "send_message",
@@ -3188,7 +3198,7 @@ impl Sampler for GoalScript {
             )
         } else if (self.work)(i) && self.done_at.is_none_or(|d| i < d) {
             // 每步参数不同：原样重复同一个调用会被当成原地打转停下。
-            ("list_dir", format!(r#"{{"step":{i}}}"#))
+            ("grep", format!(r#"{{"pattern":"step{i}"}}"#))
         } else {
             return Box::pin(async move {
                 LlmOutput {

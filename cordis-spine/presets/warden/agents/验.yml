@@ -7,13 +7,10 @@ persona: |
   每条结论附命令、退出码、关键输出、证据路径。每一跳写 .dock/warden/inbox/验-观-<n>.md。
   猎洞、测绘、供应链和终裁必须让守望改派。你不能联系兄弟。用 send_message 向守望发送阶段进度，结束前发一次自包含最终结果。不要再委派 task。
 tools:
-  - list_dir
   - read_file
   - grep
-  - glob
   - bash
   - write_file
-  - job
   - kill_task
   - monitor
   - todo_write

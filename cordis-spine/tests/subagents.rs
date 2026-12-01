@@ -1253,7 +1253,7 @@ async fn a_running_child_reads_a_parent_message_at_its_next_step() {
     );
 }
 
-/// 子代理不是作业：`job` 列不出它，`kill_task` 也处置不了它。
+/// 子代理不是作业：`kill_task` 列不出它，也处置不了它。
 #[tokio::test]
 async fn jobs_do_not_see_subagents() {
     let h = boot(Arc::new(LastUser)).await;
@@ -1287,15 +1287,12 @@ async fn jobs_do_not_see_subagents() {
                 .content
         }
     };
-    let listed = run("job", serde_json::json!({})).await;
-    assert!(
-        listed.contains("No background tasks") && !listed.contains(&id),
-        "{listed}"
-    );
-    let polled = run("job", serde_json::json!({"job_ids": [id]})).await;
-    assert!(polled.contains("not found"), "{polled}");
     let killed = run("kill_task", serde_json::json!({"job_id": id})).await;
     assert!(killed.contains("not found"), "{killed}");
+    assert!(
+        killed.contains("No background jobs are running"),
+        "子代理不该被列成作业：{killed}"
+    );
     assert!(!sub.snapshot(&id).unwrap().done, "kill_task 不该处置子代理");
 }
 

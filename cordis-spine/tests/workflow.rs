@@ -83,7 +83,7 @@ async fn boot(sampler: Arc<dyn Sampler>, cfg: TaskConfig) -> Harness {
     root.provide(AGENT_PRESETS, AgentPresets::load(home.path().to_path_buf()))
         .unwrap();
     root.plugin(tool_task(), cfg).unwrap().wait().await.unwrap();
-    // `job`：常驻的执行类工具，下面几条能力档位断言拿它当探针。
+    // `kill_task`：执行类工具，下面几条能力档位断言拿它当探针。
     root.plugin(jobs(), ()).unwrap().wait().await.unwrap();
     root.plugin(tool_jobs(), ()).unwrap().wait().await.unwrap();
     root.provide(LLM, Llm::from_sampler(root.clone(), sampler))
@@ -549,14 +549,14 @@ complete("done");
     let run = wait_terminal(&h, &run_id).await;
     assert_eq!(run.status, "complete", "{run:?}");
 
-    // 这个脚手架只挂了 `send_message` + `job`（没有 workspace 工具），所以断言
-    // 落在这两颗上：`job` 是执行类，`send_message` 是元工具。分类本身的覆盖在
+    // 这个脚手架只挂了 `send_message` + `kill_task`（没有 workspace 工具），所以断言
+    // 落在这两颗上：`kill_task` 是执行类，`send_message` 是元工具。分类本身的覆盖在
     // `agent::capability` 的单测里。
     let tools = seen.lock().unwrap().clone();
     assert!(!tools.is_empty(), "子代理那一轮应当看到过工具表");
     assert!(
-        !tools.iter().any(|t| t == "job"),
-        "只读子代理不该看到 job：{tools:?}"
+        !tools.iter().any(|t| t == "kill_task"),
+        "只读子代理不该看到 kill_task：{tools:?}"
     );
     assert!(
         tools.iter().any(|t| t == "send_message"),
@@ -579,7 +579,7 @@ complete("done");
 
     let tools = seen.lock().unwrap().clone();
     assert!(
-        tools.iter().any(|t| t == "job"),
+        tools.iter().any(|t| t == "kill_task"),
         "没指定档位就不该被收窄：{tools:?}"
     );
 }
@@ -1575,7 +1575,7 @@ complete("done");
         .map(|s| s.name)
         .collect();
     assert!(
-        names.iter().any(|n| n == "job"),
+        names.iter().any(|n| n == "kill_task"),
         "只读子代理把主会话一起收窄了：{names:?}"
     );
 

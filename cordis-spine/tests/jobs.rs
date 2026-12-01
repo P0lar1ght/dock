@@ -31,6 +31,7 @@ async fn until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
 /// 缺陷 1：任务还在跑的时候就该能看到已经产出的那部分。
 #[tokio::test]
 async fn snapshot_shows_output_while_still_running() {
+    let _env = cordis_base::test_env::scoped().home();
     let jobs = Jobs::new();
     // 每 200ms 一行，总共约 2s。第一行在 ~0ms 就该可见。
     let id = jobs.start("for i in 1 2 3 4 5 6 7 8 9 10; do echo tick-$i; sleep 0.2; done");
@@ -52,6 +53,7 @@ async fn snapshot_shows_output_while_still_running() {
 /// cargo / npm 的进度都走 stderr，这是日常路径不是边角。
 #[tokio::test]
 async fn large_stderr_does_not_deadlock() {
+    let _env = cordis_base::test_env::scoped().home();
     let jobs = Jobs::new();
     let id = jobs.start("yes ERRLINE0123456789 | head -20000 >&2; echo finished-on-stdout");
 
@@ -74,6 +76,7 @@ async fn large_stderr_does_not_deadlock() {
 /// 缺陷 2 的对称情形：stdout 侧写满也不能卡死。
 #[tokio::test]
 async fn large_stdout_does_not_deadlock() {
+    let _env = cordis_base::test_env::scoped().home();
     let jobs = Jobs::new();
     let id = jobs.start("yes OUTLINE0123456789 | head -20000; echo finished-on-stdout");
 
@@ -93,6 +96,7 @@ async fn large_stdout_does_not_deadlock() {
 /// 缺陷 3：输出要有上限，并且截断这件事要说出来。
 #[tokio::test]
 async fn output_is_capped_and_says_so() {
+    let _env = cordis_base::test_env::scoped().home();
     let jobs = Jobs::new();
     // 约 1MB，远超 20KB 上限。
     let id = jobs.start("yes PADDINGPADDINGPADDING | head -50000");
@@ -138,6 +142,7 @@ async fn output_is_capped_and_says_so() {
 /// 缺陷 4：`kill` 不能被运行中的 `wait` 挡住。
 #[tokio::test]
 async fn kill_returns_promptly_for_a_running_job() {
+    let _env = cordis_base::test_env::scoped().home();
     let jobs = Jobs::new();
     let id = jobs.start("sleep 30");
     // 让任务真的起来再杀。
@@ -163,6 +168,7 @@ async fn kill_returns_promptly_for_a_running_job() {
 /// 主界面任务条要的是「最新一行进度」，不是整份输出。
 #[tokio::test]
 async fn list_brief_carries_only_the_last_line() {
+    let _env = cordis_base::test_env::scoped().home();
     let jobs = Jobs::new();
     let id = jobs.start("echo 第一行; echo 第二行; echo 最后一行; sleep 5");
 
@@ -193,6 +199,7 @@ async fn list_brief_carries_only_the_last_line() {
 /// 任务条每 80ms 重绘一次，摘要绝不能把整份缓冲拼出来。
 #[tokio::test]
 async fn list_brief_does_not_render_the_whole_buffer() {
+    let _env = cordis_base::test_env::scoped().home();
     let jobs = Jobs::new();
     let id = jobs.start("yes PADDINGPADDINGPADDING | head -50000; echo 收尾行");
 
@@ -220,6 +227,7 @@ async fn list_brief_does_not_render_the_whole_buffer() {
 /// `live_count` 只数活着的后台任务：前台命令和已完成的都不算。
 #[tokio::test]
 async fn live_count_skips_foreground_and_finished() {
+    let _env = cordis_base::test_env::scoped().home();
     let jobs = Jobs::new();
     let bg = jobs.start("sleep 5");
     let fg = jobs.start_foreground("sleep 5");

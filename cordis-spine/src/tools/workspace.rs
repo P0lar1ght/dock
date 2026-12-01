@@ -5,10 +5,8 @@
 //! permissions / plan gate / preset allowlists keep using `workspace_tools`.
 
 use crate::tools::bash;
-use crate::tools::glob;
 use crate::tools::grep;
 use crate::tools::jobs::Jobs;
-use crate::tools::list_dir;
 use crate::tools::read_file;
 use crate::tools::search_replace;
 use crate::tools::write_file;
@@ -16,12 +14,10 @@ use cordis_base::types::{ToolCall, ToolResult, ToolSpec};
 
 pub fn specs() -> Vec<ToolSpec> {
     vec![
-        list_dir::spec(),
         read_file::spec(),
         grep::spec(),
         search_replace::spec(),
         bash::spec(),
-        glob::spec(),
         write_file::spec(),
     ]
 }
@@ -29,14 +25,7 @@ pub fn specs() -> Vec<ToolSpec> {
 pub fn handles(name: &str) -> bool {
     matches!(
         name,
-        "list_dir"
-            | "read_file"
-            | "grep"
-            | "search_replace"
-            | "bash"
-            | "run_terminal_cmd"
-            | "glob"
-            | "write_file"
+        "read_file" | "grep" | "search_replace" | "bash" | "run_terminal_cmd" | "write_file"
     )
 }
 
@@ -62,13 +51,11 @@ pub async fn execute_with(
         };
     }
     let content = match call.name.as_str() {
-        "list_dir" => list_dir::run(&call.arguments),
         "grep" => grep::run(&call.id, &call.arguments).await,
         "search_replace" => search_replace::run(&call.arguments),
         "bash" | "run_terminal_cmd" => {
             bash::run_with_yield(&call.arguments, &is_cancelled, &should_yield, jobs).await
         }
-        "glob" => glob::run(&call.arguments),
         "write_file" => write_file::run(&call.arguments),
         other => {
             return ToolResult {
@@ -96,22 +83,6 @@ mod tests {
     use crate::tools::bash::{self, FOREGROUND_MS_ENV};
     use crate::tools::jobs::Jobs;
     use cordis_base::types::ToolCall;
-
-    #[tokio::test]
-    async fn list_dir_json_name() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.txt"), "hi").unwrap();
-        let call = ToolCall {
-            id: "1".into(),
-            name: "list_dir".into(),
-            arguments: format!(
-                r#"{{"target_directory":{}}}"#,
-                serde_json::to_string(&dir.path().to_string_lossy()).unwrap()
-            ),
-        };
-        let out = execute(call).await;
-        assert!(out.content.contains("a.txt"), "{}", out.content);
-    }
 
     async fn replace(path: &std::path::Path, old: &str, new: &str, all: bool) -> String {
         let call = ToolCall {
@@ -183,135 +154,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha");
     }
 
-    async fn run_glob(pattern: &str, dir: &std::path::Path) -> String {
-        let call = ToolCall {
-            id: "1".into(),
-            name: "glob".into(),
-            arguments: serde_json::json!({
-                "glob_pattern": pattern,
-                "target_directory": dir,
-            })
-            .to_string(),
-        };
-        execute(call).await.content
-    }
-
-    fn glob_tree() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("src/deep")).unwrap();
-        std::fs::write(dir.path().join("root.rs"), "x").unwrap();
-        std::fs::write(dir.path().join("src/a.rs"), "x").unwrap();
-        std::fs::write(dir.path().join("src/deep/b.rs"), "x").unwrap();
-        dir
-    }
-
-    /// 原缺陷一：手搓 matcher 把 `**/*.rs` 翻成 `^.*.*/.*\.rs$`，强制要有一个
-    /// `/`，于是**根目录下的文件全被漏掉**——而 `**/*.rs` 正是模型最常打的模式。
-    #[tokio::test]
-    async fn glob_doublestar_includes_root_level_files() {
-        let dir = glob_tree();
-        let out = run_glob("**/*.rs", dir.path()).await;
-        assert!(out.contains("root.rs"), "根目录文件不该被漏掉：{out}");
-        assert!(out.contains("src/a.rs"), "{out}");
-        assert!(out.contains("src/deep/b.rs"), "{out}");
-    }
-
-    /// 原缺陷二：`*` 被翻成 `.*`，会跨过 `/`，于是 `src/*.rs` 把
-    /// `src/deep/b.rs` 也匹配进来。globset 的 `literal_separator` 修掉这个。
-    #[tokio::test]
-    async fn glob_single_star_does_not_cross_separators() {
-        let dir = glob_tree();
-        let out = run_glob("src/*.rs", dir.path()).await;
-        assert!(out.contains("src/a.rs"), "{out}");
-        assert!(!out.contains("deep/b.rs"), "`*` 不该跨过 `/`：{out}");
-    }
-
-    /// 无 `/` 的模式匹配任意深度的 basename（对齐 ripgrep / DSH）。
-    #[tokio::test]
-    async fn glob_bare_pattern_matches_basename_at_any_depth() {
-        let dir = glob_tree();
-        let out = run_glob("*.rs", dir.path()).await;
-        for expected in ["root.rs", "src/a.rs", "src/deep/b.rs"] {
-            assert!(out.contains(expected), "缺 {expected}：{out}");
-        }
-    }
-
-    /// 原缺陷三：旧实现在判 `is_dir` 之前就把条目推进结果，目录混在文件里。
-    #[tokio::test]
-    async fn glob_returns_files_only() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("target")).unwrap();
-        std::fs::write(dir.path().join("target/x.rs"), "x").unwrap();
-        let out = run_glob("target", dir.path()).await;
-        assert!(
-            out.contains("no matches"),
-            "`target` 是目录，不该作为结果返回：{out}"
-        );
-    }
-
-    #[tokio::test]
-    async fn glob_respects_gitignore() {
-        let dir = glob_tree();
-        std::fs::write(dir.path().join(".gitignore"), "src/deep/\n").unwrap();
-        let out = run_glob("**/*.rs", dir.path()).await;
-        assert!(out.contains("src/a.rs"), "{out}");
-        assert!(
-            !out.contains("deep/b.rs"),
-            "被 .gitignore 排除的不该出现：{out}"
-        );
-    }
-
-    /// 空结果要说清楚搜了什么，并点出 `*` 不跨 `/` 这条最常见的踩坑。
-    #[tokio::test]
-    async fn glob_empty_result_explains_itself() {
-        let dir = glob_tree();
-        let out = run_glob("*.zzz", dir.path()).await;
-        assert!(out.contains("no matches"), "{out}");
-        assert!(out.contains("*.zzz"), "要回显模式：{out}");
-    }
-
-    /// `list_dir` 不该再把 `.gitignore` 排除掉的构建产物吐出来。
-    #[tokio::test]
-    async fn list_dir_filters_gitignored_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(".gitignore"), "target/\n").unwrap();
-        std::fs::create_dir_all(dir.path().join("target")).unwrap();
-        std::fs::write(dir.path().join("keep.rs"), "x").unwrap();
-        let call = ToolCall {
-            id: "1".into(),
-            name: "list_dir".into(),
-            arguments: serde_json::json!({ "target_directory": dir.path() }).to_string(),
-        };
-        let out = execute(call).await.content;
-        assert!(out.contains("keep.rs"), "{out}");
-        assert!(
-            !out.contains("target/"),
-            "被 .gitignore 排除的不该出现：{out}"
-        );
-    }
-
-    /// 大目录收成计数 + 扩展名分布，不再逐条吐几千行。
-    #[tokio::test]
-    async fn list_dir_summarizes_large_directories() {
-        let dir = tempfile::tempdir().unwrap();
-        for i in 0..150 {
-            std::fs::write(dir.path().join(format!("f{i}.rs")), "x").unwrap();
-        }
-        let call = ToolCall {
-            id: "1".into(),
-            name: "list_dir".into(),
-            arguments: serde_json::json!({ "target_directory": dir.path() }).to_string(),
-        };
-        let out = execute(call).await.content;
-        assert!(out.contains("150 个文件"), "{out}");
-        assert!(out.contains("rs × 150"), "要给扩展名分布：{out}");
-        assert!(out.contains("另有 50 个文件未列出"), "{out}");
-    }
-
     /// `workdir` 让模型不必写 `cd x && ...`。
     #[tokio::test]
     async fn bash_runs_in_workdir() {
-        let _env = cordis_base::test_env::scoped().set(FOREGROUND_MS_ENV, "30000");
+        let _env = cordis_base::test_env::scoped()
+            .home()
+            .set(FOREGROUND_MS_ENV, "30000");
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("marker.txt"), "x").unwrap();
         let out = bash::run(
@@ -339,7 +187,9 @@ mod tests {
     /// `timeout_ms` 只能收紧：传一个很短的值应该提前收掉并带回已有输出。
     #[tokio::test]
     async fn bash_timeout_ms_tightens_the_budget() {
-        let _env = cordis_base::test_env::scoped().set(FOREGROUND_MS_ENV, "60000");
+        let _env = cordis_base::test_env::scoped()
+            .home()
+            .set(FOREGROUND_MS_ENV, "60000");
         let start = std::time::Instant::now();
         let out = bash::run(
             r#"{"command":"echo early; sleep 30","timeout_ms":600}"#,
@@ -358,7 +208,9 @@ mod tests {
     /// `timeout_ms` 不能放宽超过前台预算上限，否则一条命令能把整轮挂住。
     #[tokio::test]
     async fn bash_timeout_ms_cannot_exceed_the_ceiling() {
-        let _env = cordis_base::test_env::scoped().set(FOREGROUND_MS_ENV, "500");
+        let _env = cordis_base::test_env::scoped()
+            .home()
+            .set(FOREGROUND_MS_ENV, "500");
         let start = std::time::Instant::now();
         let jobs = Jobs::new();
         let out = bash::run(
@@ -373,25 +225,6 @@ mod tests {
             start.elapsed()
         );
         assert!(out.contains("转入后台"), "预算到点要转后台：{out}");
-    }
-
-    #[tokio::test]
-    async fn glob_finds_txt() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("keep.txt"), "x").unwrap();
-        std::fs::write(dir.path().join("skip.md"), "y").unwrap();
-        let call = ToolCall {
-            id: "1".into(),
-            name: "glob".into(),
-            arguments: serde_json::json!({
-                "glob_pattern": "*.txt",
-                "target_directory": dir.path(),
-            })
-            .to_string(),
-        };
-        let out = execute(call).await;
-        assert!(out.content.contains("keep.txt"), "{}", out.content);
-        assert!(!out.content.contains("skip.md"), "{}", out.content);
     }
 
     #[tokio::test]
@@ -544,7 +377,9 @@ mod tests {
     /// 一句错误字符串，从不读管道，模型什么都拿不到。
     #[tokio::test]
     async fn bash_timeout_keeps_partial_output() {
-        let _env = cordis_base::test_env::scoped().set(FOREGROUND_MS_ENV, "700");
+        let _env = cordis_base::test_env::scoped()
+            .home()
+            .set(FOREGROUND_MS_ENV, "700");
         let jobs = Jobs::new();
         let out = bash::run(
             r#"{"command":"echo early-line; sleep 30"}"#,
@@ -565,7 +400,9 @@ mod tests {
     /// 几分钟，杀掉等于把这几分钟扔了，重跑还要再花同样的时间、大概率再超时一次。
     #[tokio::test]
     async fn bash_timeout_backgrounds_instead_of_killing() {
-        let _env = cordis_base::test_env::scoped().set(FOREGROUND_MS_ENV, "500");
+        let _env = cordis_base::test_env::scoped()
+            .home()
+            .set(FOREGROUND_MS_ENV, "500");
         let jobs = Jobs::new();
         let out = bash::run(
             r#"{"command":"echo before-budget; sleep 1.2; echo after-budget"}"#,
@@ -607,7 +444,9 @@ mod tests {
     /// 取消（用户按 Esc）仍然是**杀掉**，不是转后台——那是明确要它停。
     #[tokio::test]
     async fn bash_cancel_still_kills() {
-        let _env = cordis_base::test_env::scoped().set(FOREGROUND_MS_ENV, "30000");
+        let _env = cordis_base::test_env::scoped()
+            .home()
+            .set(FOREGROUND_MS_ENV, "30000");
         let jobs = Jobs::new();
         let cancel_at = std::time::Instant::now() + Duration::from_millis(400);
         let out = bash::run(
@@ -630,7 +469,9 @@ mod tests {
     /// 等于取消，这条命令会被杀掉、已做的工作全丢。
     #[tokio::test]
     async fn bash_yields_to_a_steer_by_backgrounding() {
-        let _env = cordis_base::test_env::scoped().set(FOREGROUND_MS_ENV, "30000");
+        let _env = cordis_base::test_env::scoped()
+            .home()
+            .set(FOREGROUND_MS_ENV, "30000");
         let jobs = Jobs::new();
         let start = std::time::Instant::now();
         let out = bash::run_with_yield(
@@ -670,7 +511,9 @@ mod tests {
     /// 宽限期内跑完的命令照常带回结果，不为插话转后台。
     #[tokio::test]
     async fn bash_short_command_finishes_despite_a_steer() {
-        let _env = cordis_base::test_env::scoped().set(FOREGROUND_MS_ENV, "30000");
+        let _env = cordis_base::test_env::scoped()
+            .home()
+            .set(FOREGROUND_MS_ENV, "30000");
         let jobs = Jobs::new();
         let out = bash::run_with_yield(
             r#"{"command":"sleep 0.3; echo quick-done"}"#,
@@ -687,7 +530,9 @@ mod tests {
     /// 查得到。宁可退回 kill + 诚实报错，也不发空头支票。
     #[tokio::test]
     async fn bash_timeout_without_a_jobs_service_still_kills() {
-        let _env = cordis_base::test_env::scoped().set(FOREGROUND_MS_ENV, "500");
+        let _env = cordis_base::test_env::scoped()
+            .home()
+            .set(FOREGROUND_MS_ENV, "500");
         let out = bash::run(r#"{"command":"echo only-line; sleep 30"}"#, &|| false, None).await;
         assert!(out.contains("only-line"), "已产出的输出要带回：{out}");
         assert!(
@@ -703,7 +548,9 @@ mod tests {
     async fn bash_foreground_shows_live_progress_in_jobs() {
         // 同一进程里别的用例会改 DOCK_BASH_FOREGROUND_MS；不拿这把锁就会被它们的
         // 短预算污染，表现为本用例随机超时。
-        let _env = cordis_base::test_env::scoped().set(FOREGROUND_MS_ENV, "30000");
+        let _env = cordis_base::test_env::scoped()
+            .home()
+            .set(FOREGROUND_MS_ENV, "30000");
         let jobs = Jobs::new();
         let run = bash::run(
             r#"{"command":"for i in 1 2 3 4 5 6; do echo tick-$i; sleep 0.2; done"}"#,

@@ -6,11 +6,9 @@ persona: |
 # 只读角色：bash 只放行只读命令（ls/cat/grep/git log…），别的要用户批准。
 read_only: true
 tools:
-  - list_dir
   - read_file
   - grep
   - bash
-  - glob
   - web_search
   - web_fetch
   - lsp

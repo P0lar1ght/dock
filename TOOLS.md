@@ -29,12 +29,12 @@
 
 | 插件 | ctx | 模型工具 | 一句话 | 细节 |
 |---|---|---|---|---|
-| `tools`（`workspace_tools`） | `"tools"` | `list_dir` `read_file` `grep` `search_replace` `bash`（别名 `run_terminal_cmd`）`glob` `write_file` | 工作区内建七颗，不能被 register 盖掉 | [workspace](docs/tools/workspace.md) |
+| `tools`（`workspace_tools`） | `"tools"` | `read_file` `grep` `search_replace` `bash`（别名 `run_terminal_cmd`）`write_file` | 工作区内建五颗，不能被 register 盖掉；看目录用只读 bash | [workspace](docs/tools/workspace.md) |
 
-> 布局标准：一能力一顶层目录（`cordis-spine/src/tools/<tool_name>/`）。七颗文件工具各自一目录 + `fs_common.rs` + 薄 `workspace.rs` 套件调度；详见 [workspace](docs/tools/workspace.md#源码布局)。
+> 布局标准：一能力一顶层目录（`cordis-spine/src/tools/<tool_name>/`）。五颗文件工具各自一目录 + `fs_common.rs` + 薄 `workspace.rs` 套件调度；详见 [workspace](docs/tools/workspace.md#源码布局)。
 | `jobs` | `"jobs"` | — | 进程表；前台 bash 也在表上 | [jobs](docs/tools/jobs.md) |
-| `tool-jobs` | → `"tools"` | `job` `kill_task`（按需） | 列 / 查 / 等后台 bash 与 monitor，以及杀（不管子代理） | [jobs](docs/tools/jobs.md) |
-| `tool-monitor` | → `"tools"`（live `"jobs"`） | `monitor`（按需） | 长命令 stdout 盯梢 | [jobs](docs/tools/jobs.md) |
+| `tool-jobs` | → `"tools"` | `kill_task`（按需） | 停后台 bash 与 monitor（不管子代理）；不认识的 id 列出还在跑的 | [jobs](docs/tools/jobs.md) |
+| `tool-monitor` | → `"tools"`（live `"jobs"`） | `monitor`（按需） | 长命令 stdout 每行一个事件推给起它的那一页，会到期 | [jobs](docs/tools/jobs.md) |
 | `job-notify` | —（听 `job/finished`） | — | 后台任务跑完通知起它的那一页，闲着就叫醒 | [jobs](docs/tools/jobs.md) |
 | `slash` | `"slash"` | — | 斜杠命令表：各功能插件 `register_command` 登记命令（宿主无关的带 handler，TUI / 网关共用），附加命令不能盖掉它们。`kind`：`prompt` / `overlay` / `slot`（开已登记的 `tui.slots` id）/ `tool`（`text`=工具名，直接 `Tools::execute`，结果 Notice，权限门仍生效） | — |
 | `tui.slots` | `"tui.slots"` | — | 动态包登记的插槽（数据+回调，不是 ratatui widget），不分端：TUI 画成通用 `Overlay::Slot`，GUI 经网关 `surface/*` 拿正文与动作按钮；可交视图树（`docs/PLUGIN-VIEWS.md`），两端按视图画；动作点击即 `on_key(动作 id)`，增删 / 操作 / `host.slot_changed` 发 `tui.slots/changed` | — |
@@ -73,7 +73,7 @@
 
 **权限档位**：询问 / 智能授权 / 始终允许（每页一份，子代理可单独设）。智能授权下要过权限门的调用先过规则（`host::approval::rules`）：只读命令、项目里的编辑直接放行；硬清单（sudo、rm -rf、碰 `~/.ssh` / `.env`、写项目外或 `.git` / `.dock`、git push --force、往外传文件、桌面操作、加载插件、建条件命令 / 监听项目外文件的定时任务）一定问人；其余交给判断模型（`[approval] model`，没配用这一页的模型），它只看工具、参数、目录和用户最近一条消息，说安全才放行、理由挂到工具卡上，说有风险或没判成就问人。「始终允许 / 始终拒绝」过的照旧算数，只是定时任务那几轮（无人值守）里硬清单不吃「始终允许」；只读场景和插件要求的确认（严格请求）不吃智能授权。
 
-**权限门**（询问 overlay）：`bash` `search_replace` `write_file` `scheduler_create`（带 `watch` 时单独记作 `scheduler_create:watch`，监听项目外的文件时记作 `scheduler_create:files`） `kill_task` `monitor` `cordis_plugin`（按插件及其钩子 / HTTP host 记「始终允许」） `mcp_browser__browser_evaluate` `mcp_browser__browser_js` `mcp_browser__browser_file_upload`，以及全部 `mcp_cua-driver__*`。 这一页开了 `/sandbox` 时见 [SANDBOX](docs/SANDBOX.md)。
+**权限门**（询问 overlay）：`bash`（只读命令除外，任何档位都不问，见 [workspace](docs/tools/workspace.md)） `search_replace` `write_file` `scheduler_create`（带 `watch` 时单独记作 `scheduler_create:watch`，监听项目外的文件时记作 `scheduler_create:files`） `kill_task` `monitor` `cordis_plugin`（按插件及其钩子 / HTTP host 记「始终允许」） `mcp_browser__browser_evaluate` `mcp_browser__browser_js` `mcp_browser__browser_file_upload`，以及全部 `mcp_cua-driver__*`。 这一页开了 `/sandbox` 时见 [SANDBOX](docs/SANDBOX.md)。
 
 **计划门**：同上（`enter_plan_mode` 之后返回 blocked，直到 `exit_plan_mode`）。例外：对**本页**计划文件的 `search_replace` / `write_file` 自动放行（对齐 grok）。
 
@@ -90,7 +90,6 @@
 核心名字都已挂上。`workflow` 是 Rhai；`task` 走 Grok coordinator，child 仍是 dock isolate + `GrokStep`（无 worktree / MvpAgent）。补的时候改对应插件，不要新焊一层。
 
 - `read_file`：文本 + 图片压缩多模态 + PDF（`pages` / `format=image|text`）+ PPTX DrawingML；无 ipynb / docx；**无单行长度帽**；binary gate 拦 docx 等（NUL / 扩展名）；技能 / 指令文件在 25k **token** 上限内整读（显式 offset/limit 仍窗口）
-- `list_dir` 大目录摘要的头部采样：扩展名计数是对的，但「前 100 个文件名」对**同前缀爆炸**的目录信息量很低（`target/debug/deps` 下前 100 个几乎全是同一 crate 的 CGU 分片）。可考虑按公共前缀去重后再采样。实测踩到过
 - `tool-images/` 与 `screenshots/` 没有清理，无限增长（`tool-output/` 已有，见 [workspace](docs/tools/workspace.md)）
 - `web_search`：不是 xAI Responses API；结果是从 DuckDuckGo HTML 里扫出的**百分号编码**跳转链接，没有标题与摘要
 - `task`：无 worktree / ACP / MCP pool；子代理共用父模型、父工具集与父工作目录

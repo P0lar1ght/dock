@@ -1,17 +1,23 @@
-# 工作区七颗工具
+# 工作区五颗工具
 
 > 属于 [TOOLS.md](../../TOOLS.md) 的一部分。改这一块只需要读本文件。
 
 插件 `tools`（`workspace_tools`），ctx `"tools"`，工作区内建、不能被 register 盖掉。
 
-`list_dir` `read_file` `grep` `search_replace` `bash`（别名 `run_terminal_cmd`）`glob` `write_file`
+`read_file` `grep` `search_replace` `bash`（别名 `run_terminal_cmd`）`write_file`
+
+`glob` / `list_dir` 已删（2026-12，11 月起分别 78 / 93 次调用，bash 一万多次）：
+看目录、找文件用只读 bash（`ls`、`rg --files`、`git ls-files`、`find`），
+这类命令在任何权限档位都**不弹窗**（`tools::read_only::quiet_bash`：
+只读命令判定同计划模式，再排除智能授权的硬清单，碰 `~/.ssh` / `.env` 的照问）。
+同 Claude Code。
 
 ## 源码布局
 
-七颗各自一目录，挂在 `cordis-spine/src/tools/` 顶层（与 `ask_user/`、`browser/` 同级），**没有** `tools/workspace/` 伞目录：
+五颗各自一目录，挂在 `cordis-spine/src/tools/` 顶层（与 `ask_user/`、`browser/` 同级），**没有** `tools/workspace/` 伞目录：
 
 ```
-tools/read_file/   tools/bash/   tools/list_dir/   tools/glob/
+tools/read_file/   tools/bash/
 tools/write_file/  tools/search_replace/   tools/grep/   # grep 薄包装，引擎在 cordis-base
 tools/fs_common.rs          # resolve / parse_args / 字段解析
 tools/workspace.rs          # 薄套件：specs / handles / execute_with（注册入口不变）
@@ -24,7 +30,7 @@ tools/workspace.rs          # 薄套件：specs / handles / execute_with（注�
 
 **模型总是绕回 `bash`，很大程度上是因为内置工具真的更弱。** 所以先把工具修到值得用，再谈引导。引导只加厚了工具描述，**没有**往系统提示里加段（`system-prompt/assemble` 只剩 `ORDER_PERSONA` 与 `ORDER_HOOKS`）。
 
-七颗的描述都是 Grok 那种 usage notes（不是一行字），且逐条点名对应的 shell 命令——`read_file` 之于 `cat`、`grep` 之于 `grep`/`rg`、`glob` 之于 `find`、`list_dir` 之于 `ls`、`search_replace` 之于 `sed -i`——并说明为什么用工具更划算：不过权限门、计划模式下仍可用、会回报自己截断了多少。`bash` 描述里同一份清单写在**第一条**，用的是否定式（「文件检索别走 bash」），并点明 shell 的 `grep` 不读 `.gitignore`、会连 `target/` 一起读（同一趟仓库检索：工具几十 ms，bash 分钟级）。
+几颗的描述都是 Grok 那种 usage notes（不是一行字），且逐条点名对应的 shell 命令——`read_file` 之于 `cat`、`grep` 之于 `grep`/`rg`、`search_replace` 之于 `sed -i`——并说明为什么用工具更划算：不过权限门、计划模式下仍可用、会回报自己截断了多少。`bash` 描述里同一份清单写在**第一条**，用的是否定式（「文件检索别走 bash」），并点明 shell 的 `grep` 不读 `.gitignore`、会连 `target/` 一起读（同一趟仓库检索：工具几十 ms，bash 分钟级）。
 
 ### 为什么不学 codex 删掉 `grep`
 
@@ -43,7 +49,7 @@ dock 的权限门 / 计划门 / preset allowlist **全是 tool-level 的**：`ac
 
 **进程内 ripgrep**（`src/grep.rs`）：`ignore` 走目录、`grep-regex` 编译、`grep-searcher` 扫文件，**不 spawn `rg`**。旧的 `Command::new("rg")` + 手搓 `grep_walk` 兜底已删——那条兜底不读 `.gitignore`、regex 方言也不同，等于「装没装 rg 结果不一样」。
 
-- 参数面：`glob` `type` `-i` `-A` `-B` `-C` `output_mode`（`content`/`files_with_matches`/`count`）`head_limit` `multiline`
+- 参数面：`glob` `type` `-i` `-C` `output_mode`（`content`/`files_with_matches`/`count`）`head_limit` `multiline`；`-A` / `-B` 仍照收，只是不进 schema（省 token）
 - `type` 用 `ignore` 自带的 ripgrep 默认类型表（219 条，含 `rust`/`py`/`ts`/`go`…）；未知类型名降级成不过滤并在结果里说明
 - NUL 字节即判二进制并停搜；单行超 1000 字符按**字符**边界截断
 - 整趟 20s 墙钟预算，到点带回已扫到的部分并说明
@@ -76,16 +82,6 @@ dock 的权限门 / 计划门 / preset allowlist **全是 tool-level 的**：`ac
 
 `head_limit` 的额度由 `SearchAcc::absorb` 在**按序合并时**夹住，不能只靠传给单文件 `Collector` 的上限：那个上限是批开头取的，批内每颗命中文件都按它收，叠起来会冲破额度（head_limit=200 实收 300 行，页脚还照说 300）。回归用例是 `head_limit_holds_across_multiple_files`——单文件的用例盖不到，那时 `Collector` 自己的计数还管用。
 
-### `glob`
-
-换 `globset`（ripgrep 自己的 glob），修掉两个**反向**的错：旧的手搓 matcher 把 `*` 翻成 `.*`，导致 `**/*.rs` 漏掉根目录下所有文件（正则强制要有一个 `/`），而 `src/*.rs` 又会跨过 `/` 匹配进 `src/deep/b.rs`。
-
-现在 `literal_separator(true)`：`*` 不跨 `/`、`**` 才跨，无 `/` 的模式匹配任意深度 basename。另外：**files-only**（旧实现在判 `is_dir` 前就把条目推进结果，目录会混进来）、按 mtime 新→旧排序、走 `ignore` 读 `.gitignore`、上限 200 条且截断出声。
-
-### `list_dir`
-
-走 `ignore::WalkBuilder`（`max_depth(1)`）读 `.gitignore`，`target/` / `node_modules/` 不再刷屏。超过 100 条转摘要：子目录仍逐条列，文件收成计数 + 扩展名分布 + 前 100 个文件名 + 「另有 N 个未列出」。
-
 ### `search_replace`
 
 `replace_all: false` 且多处命中时**报错并回报命中数，文件一个字节不写**。旧实现 `replacen(..., 1)` 静默改第一处——模型以为改的是自己瞄准的那处，实际可能是另一处同名代码。对齐 Grok / DSH。
@@ -116,7 +112,7 @@ dock 的权限门 / 计划门 / preset allowlist **全是 tool-level 的**：`ac
   - 权限弹窗：首行 `$ 完整命令`，描述另起一行（`permission_summary`）。
   - 描述是模型写的：只作补充，不替代命令；命令永远完整显示在前。
 
-**前台预算到点 = 转后台，不是 kill。** `Jobs::detach` 把 `foreground` 翻成 `false`，进程一点不动，返回已产出的输出 + `job_id`。它跑完会自动通知模型（退出码和输出结尾，见 [jobs](jobs.md) 的 `job-notify`），不用拿 `job` 干等；要看中途的输出再用 `job` 读。
+**前台预算到点 = 转后台，不是 kill。** `Jobs::detach` 把 `foreground` 翻成 `false`，进程一点不动，返回已产出的输出 + `job_id`。它跑完会自动通知模型（退出码和输出结尾，见 [jobs](jobs.md) 的 `job-notify`），不用干等；返回里带输出文件路径（转后台那一刻起落盘），要看中途的输出用 `read_file` 读它。
 
 旧行为是 kill + 「需要跑完就用 `is_background: true` 重跑」，那是双重浪费：已经跑掉的几分钟扔了，重跑还要再花同样的时间，而且大概率**再超时一次**——`cargo build` 不会因为重跑就变快。命令已经过了权限门、进程还活着，留着它严格更优。
 
@@ -147,7 +143,7 @@ dock 的权限门 / 计划门 / preset allowlist **全是 tool-level 的**：`ac
 - Linux 上命令改了 `.git/hooks` 等，跑完会被还原，结果里也有一句 `[沙箱]`。
 
 沙箱开着时 `write_file` / `search_replace` 写在沙箱可写范围内不弹框；
-`read_file` / `grep` / `glob` / `list_dir` 的目标在拒读名单里（`~/.ssh` 等）要先问。
+`read_file` / `grep` 的目标在拒读名单里（`~/.ssh` 等）要先问。
 
 ### `read_file` / `write_file`
 
@@ -159,7 +155,7 @@ dock 的权限门 / 计划门 / preset allowlist **全是 tool-level 的**：`ac
 
 统一走 `src/tool_output.rs`（从 `mcp/discover.rs` 提出来的共享层，`use_tool` 与内置工具共用）。三层，缺一层就会丢信息：
 
-1. **语义分页**——grep 数匹配行、`list_dir` 数条目，不按字节切
+1. **语义分页**——grep 数匹配行，不按字节切
 2. **回报总数**——`showing N of M`；额度填满就停时说 `at least`，**绝不谎报精确总数**
 3. **溢出落盘** `$DOCK_HOME/tool-output/<call_id>.txt` 并在提示里回路径
 

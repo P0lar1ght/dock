@@ -24,19 +24,16 @@ use super::types::{
 };
 use super::{current_depth, Subagents, MAX_SUBAGENT_DEPTH};
 
-const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task for this role. The child does not see this conversation."},"description":{"type":"string","description":"Short (3-5 word) label for the delegated work."},"subagent_type":{"type":"string","description":"Role id from the live agents/ roster. The enum on this field is the callable set — extra YAML roles are included."},"run_in_background":{"type":"boolean","description":"Default true. Returns a durable agent_id immediately; you are notified when a turn ends. Set false only when the next action needs the result now."},"resume_from":{"type":"string","description":"A disposed agent_id: starts from that child's transcript with this prompt appended."},"reload_roster":{"type":"boolean","description":"If true, re-read this mode's agents/*.yml and return the live subagent_type ids. Does not spawn. Use after writing a new agents/<id>.yml so the next model step's enum includes it. Omit the spawn fields."}},"required":["prompt","description"]}"#;
+const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task. The child does not see this conversation."},"description":{"type":"string","description":"3-5 word label."},"subagent_type":{"type":"string","description":"Role id; the enum is the callable set."},"run_in_background":{"type":"boolean","description":"Default true: returns an agent_id now and notifies you when the turn ends. false only when the next action needs the result."},"resume_from":{"type":"string","description":"A disposed agent_id: continue its transcript with this prompt."},"reload_roster":{"type":"boolean","description":"Re-read agents/*.yml and return the live role ids, without spawning (omit the spawn fields). Use after writing a new agents/<id>.yml."}},"required":["prompt","description"]}"#;
 
-const TASK_DESC: &str = "Delegate work to a role from the current Agent mode agents/ roster \
-(a YAML file under this preset's agents/). The child runs in its own context, keeps a durable \
-agent_id, and stays idle between turns, so a delegation is a conversation rather than a \
-one-shot handoff. Subagents are not jobs: job / kill_task do not see them. A background \
-child's turn end reaches you as a notification, so never poll.\n\
-Talking to a child: send_message (a running child reads it at its next step; an idle one starts \
-its next turn), list_agents for state, interrupt_agent to stop the current turn. The child \
-messages you with the same send_message, and a turn that ends without one has its text \
-forwarded. After writing a new Agent mode directory, apply that id with \
-/preset before spawning its roles; reload_roster does not switch modes.\n\
-Max nesting depth is 1.";
+const TASK_DESC: &str = "Delegate work to a role from this mode's agents/ roster. \
+The child has its own context and a durable agent_id and stays idle between turns, so a \
+delegation is a conversation, not a one-shot handoff. Subagents are not jobs: kill_task \
+does not see them. A background child's turn end reaches you as a notification; never poll.\n\
+Talk to a child with send_message (a running child reads it next step; an idle one starts a \
+turn), list_agents for state, interrupt_agent to stop its turn. The child replies with \
+send_message, or its final text is forwarded. After writing a new Agent mode directory, apply \
+it with /preset before spawning its roles; reload_roster does not switch modes. Max nesting depth is 1.";
 
 pub(super) fn spec() -> cordis_base::types::ToolSpec {
     cordis_base::types::ToolSpec {

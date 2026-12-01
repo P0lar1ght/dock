@@ -138,14 +138,15 @@ pub fn spill_dir() -> PathBuf {
 /// `call-0`，同样会撞——所以这条前缀对所有落盘一视同仁地加。
 fn process_tag() -> &'static str {
     static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TAG.get_or_init(|| {
-        uuid::Uuid::now_v7()
-            .simple()
-            .to_string()
-            .chars()
-            .take(8)
-            .collect()
-    })
+    TAG.get_or_init(|| tag_of(uuid::Uuid::now_v7()))
+}
+
+/// 取 uuid **末尾** 8 位（v7 的随机段）。开头 8 位是毫秒时间戳的高位，约 65 秒才变一次：
+/// 同一段时间里起的两个 Dock（GUI 的 serve + TUI）会拿到同一个前缀，各自的 `job-1`
+/// 写进同一个文件。后台任务一起就落盘之后，这就不是罕见情况了。
+fn tag_of(id: uuid::Uuid) -> String {
+    let s = id.simple().to_string();
+    s[s.len() - 8..].to_string()
 }
 
 /// 把 `call_id` 映射成安全文件名：`/` 或 `..` 逃不出 `tool-output/`
@@ -312,6 +313,16 @@ pub fn footer(counts: &Counts, unit: &str, next_hint: &str, spill: Option<&str>)
 
 #[cfg(test)]
 mod tests {
+
+    /// 同一毫秒起的两个进程也要拿到不同前缀：不能取 v7 开头的时间戳段。
+    #[test]
+    fn process_tags_differ_for_processes_started_together() {
+        let a = tag_of(uuid::Uuid::now_v7());
+        let b = tag_of(uuid::Uuid::now_v7());
+        assert_eq!(a.len(), 8);
+        assert_ne!(a, b);
+    }
+
     use super::*;
 
     #[test]
