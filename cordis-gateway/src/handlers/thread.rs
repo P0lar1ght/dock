@@ -331,14 +331,19 @@ pub async fn fork(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcEr
         ),
         None => None,
     };
+    // 快照前后各看一眼「在不在跑」：只在之后看的话，来源恰好在两步之间跑完当前轮，快照里
+    // 是半截的回复，却不会回 `busy`。宁可多拒一次（用户再点一下），不带半截的轮次。
+    let working = || {
+        source
+            .ctx
+            .get::<SessionRef>(SESSION_PORT)
+            .is_some_and(|port| port.working())
+    };
+    let was_working = working();
     let snapshot = sessions
         .fork_snapshot(through)
         .ok_or_else(|| RpcError::app("invalid_params", "这个会话还没有对话，先说点什么再分叉"))?;
-    let working = source
-        .ctx
-        .get::<SessionRef>(SESSION_PORT)
-        .is_some_and(|port| port.working());
-    if working && snapshot.whole {
+    if (was_working || working()) && snapshot.whole {
         return Err(RpcError::app(
             "busy",
             "这一轮还在跑，等它停下再分叉，或者从更早的一轮分叉",
