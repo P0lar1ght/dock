@@ -104,7 +104,7 @@
 
 ### 🛠️ 工具与 MCP
 
-- 工作区七件套：`list_dir` `read_file` `grep` `search_replace` `bash` `glob` `write_file`
+- 工作区五件套：`read_file` `grep` `search_replace` `bash` `write_file`（看目录用只读 bash，免确认）
 - MCP：stdio 与 Streamable HTTP 都接。工具登记进同一张 `"tools"` 表，但经 `search_tool` / `use_tool` 渐进披露，**不进**模型采样工具表
 - 内置浏览器 MCP（chromiumoxide CDP，按会话分标签页，22 颗工具）与内置白板 MCP App（Excalidraw，你和 Agent 同画一张图）
 - MCP Apps：`io.modelcontextprotocol/ui` —— 服务器可以带自己的界面；服务器还能反过来向用户提问（elicitation），表单与链接模式都走 Dock 的弹窗

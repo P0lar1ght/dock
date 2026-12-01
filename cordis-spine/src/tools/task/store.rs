@@ -159,8 +159,10 @@ pub(super) enum ParentNotice {
         dropped_reports: usize,
     },
     /// 一条后台任务（后台 bash、转入后台的命令、monitor）跑完了。正文已经排好版
-    /// （`job-notify` 插件写的）；`job_id` 用来在模型先用 `job` 读到结果时撤掉它。
+    /// （`job-notify` 插件写的）；`job_id` 用来在模型自己 `kill_task` 停掉它时撤掉。
     JobDone { job_id: String, text: String },
+    /// `monitor` 的一批 stdout 行（正文已排好版）。不随 `kill_task` 撤：已经发生的事件照送。
+    JobEvent { text: String },
     /// 一颗插件主动送来的话（`host.followup`）：外部事件、定时检查、面板按钮。
     Plugin { plugin: String, text: String },
     /// One per finished child turn: the child is idle and can be continued.
@@ -896,6 +898,11 @@ impl ChildStore {
         self.enqueue(page, notice, wakes);
     }
 
+    /// `monitor` 的一批事件。`wakes` 才叫醒那一页。
+    pub fn push_job_event(&self, page: &str, text: String, wakes: bool) {
+        self.enqueue(page, ParentNotice::JobEvent { text }, wakes);
+    }
+
     /// 插件送来的话（`host.followup`）。`wakes` 才叫醒那一页。
     pub fn push_plugin_notice(&self, page: &str, plugin: &str, text: String, wakes: bool) {
         let notice = ParentNotice::Plugin {
@@ -905,7 +912,7 @@ impl ChildStore {
         self.enqueue(page, notice, wakes);
     }
 
-    /// 撤掉还没送到的 `job_id` 跑完通知：模型已经用 `job` 读到了结果。
+    /// 撤掉还没送到的 `job_id` 跑完通知：模型已经交代过它（见 `Jobs::mark_reported`）。
     pub fn retract_job_done(&self, job_id: &str) {
         self.inbox.lock().unwrap().notices.retain(
             |q| !matches!(&q.notice, ParentNotice::JobDone { job_id: queued, .. } if queued == job_id),

@@ -151,7 +151,7 @@ pub(crate) fn gate(exec: &Context, tool: &str, arguments: &str) -> Gate {
             }
             _ => Gate::Default,
         },
-        "read_file" | "list_dir" | "grep" | "glob" => {
+        "read_file" | "grep" => {
             let path = path_arg(&["target_file", "target_directory", "path"])
                 .unwrap_or_else(|| crate::session::cwd::session_cwd(exec));
             if policy(exec, Access::WorkspaceWrite).denies_read(&path) {

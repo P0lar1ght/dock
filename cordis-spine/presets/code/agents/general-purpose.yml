@@ -8,14 +8,11 @@ persona: |
   你是通用子代理。完成任务并返回简洁结果。
   不要调用未提供的工具。不要再委派 task。
 tools:
-  - list_dir
   - read_file
   - grep
   - search_replace
   - bash
-  - glob
   - write_file
-  - job
   - kill_task
   - monitor
   - todo_write

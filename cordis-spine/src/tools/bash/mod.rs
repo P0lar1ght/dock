@@ -9,22 +9,21 @@ use crate::tools::fs_common::{bool_field, int_field, parse_args, resolve, str_fi
 use crate::tools::jobs::Jobs;
 use cordis_base::types::ToolSpec;
 
-const BASH_PARAMS: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"The bash command to run."},"description":{"type":"string","description":"Clear, concise description of what this command does in active voice, 5-10 words (shown to the user in the permission prompt and the UI). Examples: \"git status\" -> \"Show working tree status\"; \"npm install\" -> \"Install package dependencies\"."},"workdir":{"type":"string","description":"Working directory for this command. Defaults to the session cwd; if you pass a relative workdir it resolves against the session cwd. Prefer this over a leading cd. Relative paths inside command then resolve against workdir: with workdir \"sub\", write \"src/file.txt\", not \"sub/src/file.txt\"."},"timeout_ms":{"type":"integer","description":"Foreground wait in ms. Default and cap 300000 (5 min)."},"is_background":{"type":"boolean","description":"Return a job id immediately instead of waiting (dev servers, long builds). You are notified when it exits, so do not poll it."},"sandbox":{"type":"boolean","description":"Only matters when the user has turned the sandbox on: commands then run sandboxed without a permission prompt. Leave it unset. Set false only to rerun a command the result says the sandbox blocked; that asks the user first."}},"required":["command"]}"#;
+const BASH_PARAMS: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"The bash command to run."},"description":{"type":"string","description":"5-10 word active-voice summary shown to the user, e.g. \"Show working tree status\"."},"workdir":{"type":"string","description":"Directory to run in, instead of a leading cd. Defaults to the session cwd; relative paths resolve against it, and paths in command then resolve against workdir."},"timeout_ms":{"type":"integer","description":"Foreground wait in ms. Default and cap 300000 (5 min)."},"is_background":{"type":"boolean","description":"Return a job id immediately (dev servers, long builds). You are notified when it exits, so do not poll it."},"sandbox":{"type":"boolean","description":"Leave unset. Set false only to rerun a command the result says the sandbox blocked; that asks the user first."}},"required":["command"]}"#;
 
 const BASH_DESC: &str = "Run a bash command in the workspace and return its output.\n\
-- Do not use bash for file work: `cat`/`head`/`sed -n` → read_file, `grep`/`rg` → grep, `find` → glob, `ls` → list_dir, `sed -i` → search_replace. The dedicated tools are cheaper, are not gated behind a permission prompt, keep working in plan mode, and report what they truncated. Shell `grep` also reads everything on disk including build output (`target/`), so a repo-wide search the grep tool finishes in tens of milliseconds can take bash minutes.\n\
-- Each call runs in a fresh shell: cwd, variables and functions do not persist between calls. Pass workdir instead of using `cd`.\n\
-- A foreground command that outlives timeout_ms is not killed: it moves to the background and you get a job id plus the output so far. Never re-run it.\n\
-- A background job (is_background, or one moved there) notifies you with its exit status and the end of its output when it exits, even after your turn has ended. Do not poll or wait on it with the job tool just to find out: continue with other work or end your turn. Read its full output with the job tool; stop it with kill_task.\n\
-- Piping command output into `grep` (e.g. `cargo test 2>&1 | grep FAILED`) is what bash is for.\n\
-- Output over 20KB is saved to a file and you get only the first 2KB: the end (exit status, test summary, errors) is not shown. The notice gives the file path, its line count, and the read_file offsets to continue from or to read the last lines.";
+- Read-only commands (`ls`, `rg --files`, `git ls-files`, `find`, `git status`/`log`/`diff`, no redirection) run without a permission prompt, also in plan mode. Use them to list and find files; `rg --files -g '*.rs'` respects .gitignore, while `find` also walks build output like `target/`.\n\
+- For file contents use the dedicated tools: `cat`/`head`/`sed -n` → read_file, `grep`/`rg` content search → grep (skips build output like `target/`), `sed -i` → search_replace. Piping command output into `grep` is fine.\n\
+- Each call is a fresh shell: cwd and variables do not persist. Pass workdir instead of `cd`.\n\
+- A command that outlives timeout_ms is not killed: it moves to the background and returns a job id plus output so far. Never re-run it. Background jobs notify you when they exit with the exit status and the end of the output; their full output is in a file read_file can read, even while they run. For a notification per matching output line, use monitor. Stop one with kill_task.\n\
+- Output over 20KB is saved to a file and only the first 2KB is shown, so the end (exit status, errors) is not. The notice gives the path and the read_file offsets for the rest and for the last lines.";
 
 /// 前台 bash 的阻塞预算。到点把命令**转入后台**并带回已产出的输出
 /// （见 [`detach_to_background`]），不是杀掉。
 ///
 /// Grok 这里是 30s（`block_until_ms` 的省略默认值），用意是催模型把长命令交后台。
 /// 在本仓库太短：一条 `cargo clippy -p cordis-spine` 就 1 分多钟，`cargo test` 全量
-/// 更久，30s 到点必然被收掉——模型只能反复「起后台 + `job` 轮询」，多花
+/// 更久，30s 到点必然被收掉——模型只能反复「起后台 + 轮询」，多花
 /// 的回合比省下的等待贵。放宽到 5 分钟：仍有上限（这一轮挂不死）。覆盖用的 env
 /// 对齐 Grok 的 `GROK_MAX_FOREGROUND_BLOCK_MS`。
 pub(crate) const FOREGROUND_MS_ENV: &str = "DOCK_BASH_FOREGROUND_MS";
@@ -120,13 +119,13 @@ pub(crate) async fn run_with_yield(
                 Some(run) => jobs.start_sandboxed(command, description, false, false, workdir, run),
                 None => jobs.start_ex_in(command, description, false, workdir),
             };
-            // Grok `format_default_prompt` backgrounded + `background_retrieval_hint`.
             return format!(
                 "[Command moved to background]\n\n\
-                 job_id: {id}\n\n\
+                 job_id: {id}\n\
+                 {}\n\n\
                  The command is still running in the background. You will be notified when it exits, \
-                 so do not poll it: continue with other tasks or end your turn.\n\
-                 Use the job tool with job_ids=[\"{id}\"] only if you need its output before then."
+                 so do not poll it: continue with other tasks or end your turn. Stop it with kill_task.",
+                output_line(jobs, &id)
             );
         }
     }
@@ -246,14 +245,24 @@ fn detach_to_background(jobs: &Jobs, id: &str, why: String) -> String {
     let head = format!(
         "[命令仍在运行，已转入后台]（{why}）\n\n\
          job_id: {id}\n\n\
+         {}\n\n\
          进程没有被终止，还在继续跑。不要重跑这条命令。它跑完会通知你（退出码和输出结尾），\
-         不用拿 job 工具干等：先做别的，或者结束这一轮。要停就用 kill_task。\n\
-         下面是转入后台前已产出的输出。"
+         不用干等：先做别的，或者结束这一轮。要停就用 kill_task。\n\
+         下面是转入后台前已产出的输出。",
+        output_line(jobs, id)
     );
     if out.trim().is_empty() || out.trim() == "(no output)" {
         head
     } else {
         format!("{head}\n{out}")
+    }
+}
+
+/// 后台任务的完整输出去哪读：一起就落盘的那个文件，写盘失败时如实说。
+fn output_line(jobs: &Jobs, id: &str) -> String {
+    match jobs.output_path(id) {
+        Some(path) => format!("output: {path} (complete output so far; read it with read_file)"),
+        None => "output: the output file could not be created; only the exit notice will show the end of it.".into(),
     }
 }
 

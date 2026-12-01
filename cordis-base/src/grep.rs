@@ -75,25 +75,24 @@ const BATCH_GROWTH: usize = 4;
 const PARALLEL_MIN_BATCH: usize = 8;
 
 pub const PARAMS: &str = r#"{"type":"object","properties":{
-"pattern":{"type":"string","description":"Regular expression to search for (ripgrep syntax). Escape literal special characters: `functionCall\\(`, or `interface\\{\\}` to match Go's interface{}."},
-"path":{"type":"string","description":"File or directory to search. Defaults to the current working directory; a relative path resolves against it."},
-"glob":{"type":"string","description":"Glob filter for which files to search, e.g. \"*.rs\" or \"*.{ts,tsx}\". Prefix with ! to exclude. Use when you know the filename shape."},
-"type":{"type":"string","description":"File type to search, e.g. rust, py, js, ts, go, java, md. More efficient than glob for standard types. Ignored if unknown."},
-"-i":{"type":"boolean","description":"Case insensitive search."},
-"-A":{"type":"integer","description":"Lines of context to show after each match."},
-"-B":{"type":"integer","description":"Lines of context to show before each match."},
-"-C":{"type":"integer","description":"Lines of context before and after each match. Overrides -A/-B."},
-"output_mode":{"type":"string","enum":["content","files_with_matches","count"],"description":"content (default) returns matching lines; files_with_matches returns only paths; count returns per-file match counts."},
-"head_limit":{"type":"integer","description":"Cap inline results, like | head -N. Defaults to 200 matching lines (content) or 500 entries (other modes)."},
-"multiline":{"type":"boolean","description":"Let . match newlines so a pattern can span lines."}
+"pattern":{"type":"string","description":"Regex (ripgrep syntax). Escape literal special characters: `functionCall\\(`, `interface\\{\\}`."},
+"path":{"type":"string","description":"File or directory. Defaults to the session cwd; relative paths resolve against it."},
+"glob":{"type":"string","description":"Filename filter, e.g. \"*.rs\" or \"*.{ts,tsx}\"; prefix ! to exclude."},
+"type":{"type":"string","description":"File type, e.g. rust, py, ts, md. Faster than glob."},
+"-i":{"type":"boolean","description":"Case insensitive."},
+"-C":{"type":"integer","description":"Context lines before and after each match."},
+"output_mode":{"type":"string","enum":["content","files_with_matches","count"],"description":"Default content (matching lines)."},
+"head_limit":{"type":"integer","description":"Cap results. Default 200 lines (content) or 500 entries."},
+"multiline":{"type":"boolean","description":"Let . match newlines."}
 },"required":["pattern"]}"#;
 
-pub const DESCRIPTION: &str = "Search file contents with regular expressions (ripgrep, in-process).
-- Use this instead of running `grep` or `rg` through bash: it is gated as read-only, works in plan mode, and reports how many matches it did not show.
-- Respects .gitignore and skips binary files. Hidden files are skipped.
-- Narrow with `glob` or `type` only when you are sure of the file type; import paths often do not match source extensions (.js vs .ts).
-- Start with `output_mode: \"files_with_matches\"` to locate code, then read the file or re-grep with `-C` for context.
-- Output is ripgrep-style: ':' marks match lines, '-' marks context lines, grouped by file. Capped results say so and report the full count.";
+/// 模型看到的说明。`-A` / `-B`（及 `before_context` / `after_context`）仍然照收，
+/// 只是不进 schema：`-C` 够用，少两条字段说明每一步都省 token。
+pub const DESCRIPTION: &str = "Search file contents with regex (ripgrep, in-process). Use it instead of `grep`/`rg` in bash: it is read-only, works in plan mode, and reports how many matches it did not show.
+- Respects .gitignore; skips binary and hidden files.
+- Narrow with `glob` or `type` only when sure of the file type: import paths often do not match source extensions (.js vs .ts).
+- Locate with `output_mode: \"files_with_matches\"`, then read the file or re-grep with `-C`.
+- Output is grouped by file: ':' marks match lines, '-' context lines. Capped results report the full count.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum OutputMode {

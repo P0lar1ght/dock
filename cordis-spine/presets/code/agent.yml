@@ -9,14 +9,11 @@ persona: |
 
   改动对齐周围代码：注释密度、命名、惯用写法和已有测试习惯都跟着仓库走。注释只写不明显的约束。追求解决问题并修根本原因；无关的问题只在结尾提一句。做完跑最贴近改动的检查。
 tools:
-  - list_dir
   - read_file
   - grep
   - search_replace
   - bash
-  - glob
   - write_file
-  - job
   - kill_task
   - monitor
   - enter_plan_mode

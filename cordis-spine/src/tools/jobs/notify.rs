@@ -1,7 +1,7 @@
 //! 后台任务跑完了，主动告诉起它的那一页（同 Claude Code 的后台命令完成通知）。
 //!
 //! 以前模型只能拿 `job` 加长 `timeout_ms` 干等，或者隔一会儿查一次：等的那几分钟这一轮
-//! 挂着，用户插话也进不来，等到点还常常没跑完。现在后台任务跑完时，通知进那一页的信箱
+//! 挂着，用户插话也进不来，等到点还常常没跑完。`job` 已经删了；后台任务跑完时，通知进那一页的信箱
 //! （和子代理回报同一个信箱）：
 //!
 //! - 那一页在跑：下一步开始、采样之前送到（`drain_parent_mailbox`，不夹在工具调用和
@@ -9,8 +9,7 @@
 //! - 那一页闲着：叫醒它开一轮（会话 actor 的信箱轮），不用用户再发话。
 //!
 //! 不叫醒的情况：
-//! - 模型已经拿到结果了（`job` 读到它跑完、自己 `kill_task` 停的）：根本不发；已经排进
-//!   信箱、还没送到的撤掉。
+//! - 模型自己 `kill_task` 停的：根本不发（它知道）。
 //! - 被别人停掉的（任务面板）：送，但不叫醒，等那一页下一次采样带上。
 //! - 子代理起的：送进子代理自己的信箱，在它下一步带上；不叫醒（子代理只由父级叫醒）。
 //!
@@ -89,7 +88,7 @@ fn hold(root: &Context, pending: &Pending, done: JobFinished) {
 }
 
 /// 把 `page` 攒着的这批送进它的信箱。送之前再看一眼：攒着的这一秒里模型可能已经
-/// 用 `job` 读到了结果。
+/// 交代过它（见 [`Jobs::mark_reported`]）。
 fn deliver(root: &Context, pending: &Pending, page: &str) {
     let batch = pending.lock().unwrap().remove(page).unwrap_or_default();
     let Some(sub) = root.get::<Subagents>(SUBAGENTS) else {
@@ -119,6 +118,7 @@ pub(crate) fn render_notice(done: &JobFinished) -> String {
         JobEnd::Signaled => "被信号终止了".to_string(),
         JobEnd::Killed => "被停掉了（不是你用 kill_task 停的）".to_string(),
         JobEnd::SpawnFailed => "没能启动".to_string(),
+        JobEnd::Expired => "到了 timeout_ms，已停掉（还要盯就重新起一个）".to_string(),
     };
     let mut text = format!(
         "{kind} {id} {how}，跑了 {}。这是后台任务的完成通知，不是用户发的消息。\n命令：{}",
@@ -127,6 +127,15 @@ pub(crate) fn render_notice(done: &JobFinished) -> String {
     );
     if let Some(desc) = done.description.as_deref().filter(|d| !d.trim().is_empty()) {
         text.push_str(&format!("（{}）", desc.trim()));
+    }
+    // monitor 的 stdout 每一行已经作为事件送过了，不在这里再贴一遍结尾。
+    if done.is_monitor {
+        if let Some(path) = &done.spill {
+            text.push_str(&format!(
+                "\nstdout 各行已经作为事件送过；完整输出（含 stderr）在 {path}。"
+            ));
+        }
+        return text;
     }
     let ending = done.ending.trim_end();
     if done.ending_is_all {
@@ -146,7 +155,7 @@ pub(crate) fn render_notice(done: &JobFinished) -> String {
         Some(path) => text.push_str(&format!(
             "\n完整输出在 {path}，用 read_file 读（要看前面就从 offset=1 起）。"
         )),
-        None => text.push_str(&format!("\n完整输出用 job 工具读：job_ids=[\"{id}\"]。")),
+        None => text.push_str("\n完整输出没能写进文件，能拿到的只有上面这段结尾。"),
     }
     text
 }
@@ -205,12 +214,13 @@ mod tests {
         assert!(text.contains("共 3021 行，下面是最后 1 行"), "{text}");
         assert!(text.contains("test result: FAILED"), "{text}");
         assert!(
-            text.contains("job_ids=[\"job-7\"]"),
-            "没落盘要指向 job 工具：{text}"
+            text.contains("没能写进文件"),
+            "写盘失败要如实说，不能指向已经删掉的 job：{text}"
         );
+        assert!(!text.contains("job_ids"), "{text}");
     }
 
-    /// 输出落了盘：指向文件，不指向 `job`（`job` 只给开头 2KB 预览，看不到全文）。
+    /// 输出落了盘：指向文件。
     #[test]
     fn a_spilled_output_points_at_the_file() {
         let mut done = finished(JobEnd::Exited(0), "ok\n", false);
@@ -219,6 +229,21 @@ mod tests {
         assert!(text.contains("exit 0，跑了"), "{text}");
         assert!(text.contains("/tmp/dock/tool-output/job-7.txt"), "{text}");
         assert!(!text.contains("job_ids"), "{text}");
+    }
+
+    /// monitor 的行已经作为事件送过：退出通知只说怎么结束的、去哪看全文，不再贴结尾。
+    #[test]
+    fn a_monitor_notice_does_not_repeat_its_events() {
+        let mut done = finished(JobEnd::Expired, "ERROR x\n", true);
+        done.is_monitor = true;
+        done.spill = Some("/tmp/dock/tool-output/job-7.txt".into());
+        let text = render_notice(&done);
+        assert!(
+            text.starts_with("后台 monitor job-7 到了 timeout_ms，已停掉"),
+            "{text}"
+        );
+        assert!(!text.contains("ERROR x"), "{text}");
+        assert!(text.contains("/tmp/dock/tool-output/job-7.txt"), "{text}");
     }
 
     /// 输出就这么点：整段给出，不提「完整输出」。

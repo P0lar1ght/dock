@@ -631,8 +631,11 @@ impl Tools {
                         &plan_expected,
                     )
             });
-            let needs_permission =
-                acp::needs_permission(&call.name) || sandbox_gate == SandboxGate::Ask;
+            // 只读 bash（`ls`、`rg`、`git status`…）不问：同 Claude Code。
+            let quiet_bash =
+                call.name == "bash" && crate::tools::read_only::quiet_bash(&call.arguments);
+            let needs_permission = (acp::needs_permission(&call.name) && !quiet_bash)
+                || sandbox_gate == SandboxGate::Ask;
             if needs_permission
                 && !plan_file_edit
                 && !bash_cleared
@@ -2025,6 +2028,48 @@ mod pre_execute_tests {
         assert!(!marker.exists(), "被拒的命令不该跑");
     }
 
+    /// 「询问」档下的只读 bash（`ls` / `find` / `rg` 这类）直接跑，不弹窗：`glob` /
+    /// `list_dir` 删掉之后看目录就靠它们。会改东西的、碰密钥的照样问。
+    #[tokio::test]
+    async fn ask_mode_runs_read_only_bash_without_asking() {
+        use crate::host::settings::{AppSettings, PermissionMode};
+        use crate::names::SETTINGS;
+        use cordis_base::acp::PermissionOptionKind;
+
+        let ctx = Context::new();
+        let settings = AppSettings::new("x");
+        settings.set_permission_mode(PermissionMode::Ask);
+        let _s = ctx.provide(SETTINGS, settings).unwrap();
+        let _perm = ctx
+            .provide(PERMISSIONS, Permissions::new(ctx.clone()))
+            .unwrap();
+        let tools = Tools::workspace(ctx.clone());
+        let perms = ctx.get::<Permissions>(PERMISSIONS).unwrap();
+
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tools.execute(call("bash", r#"{"command":"echo ls-ok | head -1"}"#)),
+        )
+        .await
+        .expect("只读命令卡在权限窗上了");
+        assert!(!read.is_error, "只读命令该直接跑：{}", read.content);
+        assert!(read.content.contains("ls-ok"), "{}", read.content);
+        assert!(perms.front().is_none(), "只读命令不该弹窗");
+
+        let marker = std::env::temp_dir().join(format!("dock-ask-gate-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let write = format!("echo x > {}", marker.display());
+        for command in [write.as_str(), "cat ~/.ssh/id_rsa"] {
+            let t = tools.clone();
+            let args = serde_json::json!({ "command": command }).to_string();
+            let run = tokio::spawn(async move { t.execute(call("bash", &args)).await });
+            assert!(wait_front(&perms).await.is_some(), "{command} 要问用户");
+            perms.resolve(PermissionOptionKind::RejectOnce);
+            assert!(run.await.unwrap().is_error, "{command} 被拒就不该跑");
+        }
+        assert!(!marker.exists(), "被拒的命令不该跑");
+    }
+
     /// 等队首出现一条权限请求（最多 1 秒）。
     async fn wait_front(perms: &Permissions) -> Option<crate::host::permissions::PermissionPrompt> {
         for _ in 0..200 {
@@ -2335,8 +2380,12 @@ mod pre_execute_tests {
         for (on, expected) in [(child.clone(), Some("kid-7")), (ctx.clone(), None)] {
             let t = tools.clone();
             let run = tokio::spawn(async move {
-                t.execute_on(&on, call("bash", r#"{"command":"echo never-runs"}"#))
-                    .await
+                // 只读命令不问了：用一条会写文件的（被拒就不跑）。
+                t.execute_on(
+                    &on,
+                    call("bash", r#"{"command":"echo never-runs > never-runs.txt"}"#),
+                )
+                .await
             });
             for _ in 0..100 {
                 if perms.front().is_some() {

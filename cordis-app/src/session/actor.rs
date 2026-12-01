@@ -1240,9 +1240,11 @@ mod tests {
     }
 
     /// 后台 bash 跑完：会话闲着也会被叫醒开一轮，把退出码和输出结尾交给模型——用户不发话、
-    /// 模型也不用 `job` 轮询。以前后台任务跑完没人知道，只能等模型自己去查。
+    /// 模型也不用轮询。以前后台任务跑完没人知道，只能等模型自己去查。
     #[tokio::test(flavor = "multi_thread")]
     async fn a_finished_background_job_wakes_the_idle_session() {
+        // 后台任务一起就写输出文件：别写进本机真的 `~/.dock/tool-output`。
+        let _env = cordis_base::test_env::scoped().home();
         let root = Context::new();
         install_core(&root).await.unwrap();
         root.plugin(workspace_tools(), ())

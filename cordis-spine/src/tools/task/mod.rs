@@ -6,7 +6,7 @@
 //!
 //! Every child is continuable: it runs a turn, parks idle, accepts
 //! `send_message`, and pushes a turn-end notice to the parent. The parent is
-//! never required to poll. Subagents are not jobs: `job` / `kill_task` only
+//! never required to poll. Subagents are not jobs: `kill_task` only
 //! see background commands.
 //!
 //! `send_message` is direction-neutral. Parent and child share one definition;
@@ -406,12 +406,18 @@ impl Subagents {
         self.store.push_job_done(page, job_id, text, wakes);
     }
 
+    /// `monitor` 的一批事件进起它的那一页 `page` 的信箱；`wakes` 才叫醒那一页。
+    /// 见 [`crate::tools::monitor`]。
+    pub fn notify_job_event(&self, page: &str, text: String, wakes: bool) {
+        self.store.push_job_event(page, text, wakes);
+    }
+
     /// 插件送来的话进 `page` 的信箱（`host.followup`）；`wakes` 才叫醒那一页开一轮。
     pub fn notify_from_plugin(&self, page: &str, plugin: &str, text: String, wakes: bool) {
         self.store.push_plugin_notice(page, plugin, text, wakes);
     }
 
-    /// 撤掉还没送到的 `job_id` 跑完通知：模型已经用 `job` 读到了结果。
+    /// 撤掉还没送到的 `job_id` 跑完通知：模型已经交代过它（见 `Jobs::mark_reported`）。
     pub fn retract_job_notice(&self, job_id: &str) {
         self.store.retract_job_done(job_id);
     }

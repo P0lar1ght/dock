@@ -1,4 +1,4 @@
-//! Background jobs (`ctx.jobs`). Bash `is_background` and `tool-jobs` use this.
+//! Background jobs (`ctx.jobs`). Bash `is_background`, `monitor` and `kill_task` use this.
 
 mod notify;
 
@@ -14,11 +14,9 @@ use std::time::{Duration, SystemTime};
 use cordis::{plugin, Inject, Plugin};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::agent::turn::TurnControl;
 use crate::host::sandbox::SandboxRun;
-use crate::names::{JOBS, JOB_FINISHED, JOB_REPORTED, SESSIONS, TOOLS, TURN};
+use crate::names::{JOBS, JOB_FINISHED, JOB_REPORTED, SESSIONS, TOOLS};
 use crate::session::log::Sessions;
-use crate::tools::bash::STEER_GRACE;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use cordis_base::types::{ToolCall, ToolResult, ToolSpec};
 
@@ -120,6 +118,18 @@ impl OutputBuf {
         });
     }
 
+    /// 从现在起落盘（后台任务一起就调，前台命令转后台时调）。
+    ///
+    /// 后台任务没有 `job` 工具可查，完整输出只能去文件里读：通知和 bash 的返回都给这个
+    /// 路径，所以文件要从头就有。只在还没试过落盘时有效——那时还一个字节都没丢，
+    /// head + tail 就是全部输出。
+    pub(crate) fn spill_from_now(&mut self) {
+        if !self.spill_tried {
+            self.spill_tried = true;
+            self.open_spill();
+        }
+    }
+
     pub(crate) fn push(&mut self, bytes: &[u8]) {
         // 顺序要紧：先判「这一块会不会让我们开始丢字节」，在真丢之前把已有内容
         // 落盘，再把这一块追加进去。反过来就会漏掉刚好跨过阈值的那一段。
@@ -179,7 +189,7 @@ impl OutputBuf {
         self.render_head_and_tail(&tail, dropped)
     }
 
-    /// 给模型的（bash 结果、`job` 工具）：落盘后只内联开头预览，按行号指路；
+    /// 给模型的（bash 结果）：落盘后只内联开头预览，按行号指路；
     /// 没落盘时和 [`Self::render`] 一样。
     pub(crate) fn render_for_model(&self) -> String {
         match self.spill.as_ref() {
@@ -267,7 +277,8 @@ impl OutputBuf {
         self.newlines + usize::from(last.is_some_and(|b| *b != b'\n'))
     }
 
-    /// 完整输出的落盘路径（只有超出内存预算、而且写盘一直成功时才有）。
+    /// 完整输出的落盘路径：后台任务从一开始就有（[`Self::spill_from_now`]），前台命令
+    /// 超出内存预算时才有；写盘失败过就没有。
     pub(crate) fn spill_path(&self) -> Option<String> {
         self.spill.as_ref().map(|s| s.path.clone())
     }
@@ -364,7 +375,7 @@ pub struct JobSnapshot {
     ///
     /// Foreground commands live in the same table purely so the TUI can render
     /// their output while they run; they are not background tasks and are kept
-    /// out of the tasks pane and out of the `job` tool's no-id listing.
+    /// out of the tasks pane and out of `kill_task`'s running list.
     pub foreground: bool,
     pub start_time: SystemTime,
 }
@@ -387,7 +398,7 @@ struct Job {
     /// 起它的那一页（`main` / `main#N`，子代理是它的 id）。跑完的通知送回那一页；
     /// 不是在哪一页的一轮里起的（没有执行期 ctx）就是 `None`，跑完不通知。
     owner: Option<String>,
-    /// 模型已经拿到结果了：`job` 读到它跑完，或者它自己用 `kill_task` 停的。
+    /// 模型已经交代过它了：它自己用 `kill_task` 停的。
     /// 跑完的通知看这一位，不再为同一个结果叫醒那一页。
     reported: AtomicBool,
     /// 收尾（`done` 置位时看「还在前台吗」）和转后台（看「跑完了吗」再翻 `foreground`）
@@ -406,6 +417,8 @@ pub enum JobEnd {
     Killed,
     /// 没能启动。
     SpawnFailed,
+    /// 到了 `monitor` 的 `timeout_ms`，被停掉。
+    Expired,
 }
 
 /// [`crate::JOB_FINISHED`] 的载荷：一条后台任务跑完了。
@@ -440,9 +453,12 @@ pub const ENDING_BYTES: usize = PREVIEW_BYTES;
 
 type FinishHook = Arc<dyn Fn(JobFinished) + Send + Sync>;
 
+/// 任务编号，整个进程共用一份。输出文件按「进程前缀 + id」命名，后台任务一起就写；
+/// 编号按 [`Jobs`] 各数各的话，同一进程里两张表的 `job-1` 会写进同一个文件。
+static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+
 /// Named `"jobs"` service. Live-lookup; do not capture the Arc.
 pub struct Jobs {
-    seq: AtomicU64,
     inner: Mutex<HashMap<String, Arc<Job>>>,
     /// 后台任务跑完时调（[`jobs`] 插件把它接到 [`crate::JOB_FINISHED`] 上）。
     on_finish: Arc<OnceLock<FinishHook>>,
@@ -451,7 +467,6 @@ pub struct Jobs {
 impl Jobs {
     pub fn new() -> Self {
         Self {
-            seq: AtomicU64::new(1),
             inner: Mutex::new(HashMap::new()),
             on_finish: Arc::new(OnceLock::new()),
         }
@@ -488,7 +503,27 @@ impl Jobs {
         description: Option<String>,
         is_monitor: bool,
     ) -> String {
-        self.spawn_job(command, description, is_monitor, false, None, None)
+        self.spawn_job(command, description, is_monitor, false, Launch::default())
+    }
+
+    /// 起一个 `monitor`：后台跑，stdout 每一块原样发到 `events`（stderr 不发，只进输出
+    /// 文件），到 `timeout` 停掉、按 [`JobEnd::Expired`] 收尾。`sandbox` 同
+    /// [`Self::start_sandboxed`]。
+    pub fn start_monitor(
+        &self,
+        command: impl Into<String>,
+        description: Option<String>,
+        cwd: Option<PathBuf>,
+        sandbox: Option<SandboxRun>,
+        timeout: Duration,
+        events: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    ) -> String {
+        let launch = Launch {
+            cwd,
+            sandbox,
+            monitor: Some(MonitorRun { timeout, events }),
+        };
+        self.spawn_job(command, description, true, false, launch)
     }
 
     /// `start_ex` 加一个工作目录。`bash` 的 `workdir` 参数走这里——让模型传
@@ -501,13 +536,17 @@ impl Jobs {
         is_monitor: bool,
         cwd: Option<PathBuf>,
     ) -> String {
-        self.spawn_job(command, description, is_monitor, false, cwd, None)
+        let launch = Launch {
+            cwd,
+            ..Launch::default()
+        };
+        self.spawn_job(command, description, is_monitor, false, launch)
     }
 
     /// Register a **foreground** bash so the TUI can show its output while it
     /// runs. The caller owns the lifetime: wait on the snapshot, then `forget`.
     pub fn start_foreground(&self, command: impl Into<String>) -> String {
-        self.spawn_job(command, None, false, true, None, None)
+        self.spawn_job(command, None, false, true, Launch::default())
     }
 
     /// `start_foreground` 加描述与工作目录。
@@ -517,7 +556,11 @@ impl Jobs {
         description: Option<String>,
         cwd: Option<PathBuf>,
     ) -> String {
-        self.spawn_job(command, description, false, true, cwd, None)
+        let launch = Launch {
+            cwd,
+            ..Launch::default()
+        };
+        self.spawn_job(command, description, false, true, launch)
     }
 
     /// 同 [`Self::start_foreground_ex`]（`foreground`）/ [`Self::start_ex_in`]，但命令按
@@ -532,14 +575,12 @@ impl Jobs {
         cwd: Option<PathBuf>,
         sandbox: SandboxRun,
     ) -> String {
-        self.spawn_job(
-            command,
-            description,
-            is_monitor,
-            foreground,
+        let launch = Launch {
             cwd,
-            Some(sandbox),
-        )
+            sandbox: Some(sandbox),
+            monitor: None,
+        };
+        self.spawn_job(command, description, is_monitor, foreground, launch)
     }
 
     /// Drop a finished foreground command from the table so it stops holding
@@ -552,7 +593,7 @@ impl Jobs {
     ///
     /// 前台预算到点时用它替代 `kill`。命令本身已经过了权限门、也已经跑了几分钟，
     /// 杀掉等于把那几分钟扔了、还逼模型原样重跑一次；转后台则是把它留在 `Jobs`
-    /// 里，`job` 工具随时能收。
+    /// 里，跑完照常通知，完整输出写进文件。
     ///
     /// 返回 `false` = 没有这个 id（已经收尾并被 `forget` 掉了），或者它这一瞬间
     /// 自己跑完了：调用方照常把结果交回，不要说它转了后台。
@@ -569,7 +610,18 @@ impl Jobs {
         // `foreground` 决定它算不算「挡着这一轮」：`live_count` 与 tasks
         // pane 都看这一位。
         job.foreground.store(false, Ordering::Relaxed);
+        // 转了后台就只能去文件里读完整输出（通知、读进度都指向它）。
+        job.output.lock().unwrap().spill_from_now();
         true
+    }
+
+    /// `id` 的完整输出文件。后台任务一起就有；写盘失败时没有。
+    pub fn output_path(&self, id: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .get(id)
+            .and_then(|job| job.output.lock().unwrap().spill_path())
     }
 
     fn spawn_job(
@@ -578,17 +630,20 @@ impl Jobs {
         description: Option<String>,
         is_monitor: bool,
         foreground: bool,
-        cwd: Option<PathBuf>,
-        sandbox: Option<SandboxRun>,
+        launch: Launch,
     ) -> String {
         let command = command.into();
-        let id = format!("job-{}", self.seq.fetch_add(1, Ordering::Relaxed));
+        let id = format!("job-{}", JOB_SEQ.fetch_add(1, Ordering::Relaxed));
         // 接收端必须在 spawn 之前就建好：`subscribe()` 只看得到订阅之后的变更，
         // 放到 run_job 里订阅的话，早于它执行的 kill 信号会被整个丢掉。
         let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
+        let mut output = OutputBuf::with_id(&id);
+        if !foreground {
+            output.spill_from_now();
+        }
         let job = Arc::new(Job {
             command: command.clone(),
-            output: Mutex::new(OutputBuf::with_id(&id)),
+            output: Mutex::new(output),
             exit_note: Mutex::new(None),
             done: AtomicBool::new(false),
             cancel,
@@ -606,10 +661,9 @@ impl Jobs {
             hook: self.on_finish.clone(),
         };
         // 调用页开着审计：记下这条命令，给它开出口代理口（没开就是 None、什么都不做）。
-        let audit = crate::host::audit::for_command(&id, &command, is_monitor, cwd.as_deref());
-        tokio::spawn(run_job(
-            job, command, cancel_rx, cwd, sandbox, finished, audit,
-        ));
+        let audit =
+            crate::host::audit::for_command(&id, &command, is_monitor, launch.cwd.as_deref());
+        tokio::spawn(run_job(job, command, cancel_rx, finished, audit, launch));
         id
     }
 
@@ -708,7 +762,7 @@ impl Jobs {
             .map(|job| Self::snap(id, job, false))
     }
 
-    /// 交给模型的快照（bash 结果、`job` 工具）：落盘后只有开头预览加按行号的
+    /// 交给模型的快照（bash 结果）：落盘后只有开头预览加按行号的
     /// 读取提示，见 [`OutputBuf::render_for_model`]。
     pub(crate) fn model_snapshot(&self, id: &str) -> Option<JobSnapshot> {
         self.inner
@@ -763,20 +817,44 @@ impl Jobs {
     }
 }
 
-/// 把一个读端持续抽干到共享缓冲。stdout / stderr 各跑一份，必须并发。
-async fn pump<R: AsyncRead + Unpin>(reader: Option<R>, job: Arc<Job>) {
+/// 起一条任务时除了命令本身的几样：在哪跑、沙箱、是不是 monitor。
+#[derive(Default)]
+struct Launch {
+    cwd: Option<PathBuf>,
+    sandbox: Option<SandboxRun>,
+    monitor: Option<MonitorRun>,
+}
+
+/// `monitor` 多出来的两样：到期时间，和 stdout 的事件出口。
+pub struct MonitorRun {
+    timeout: Duration,
+    events: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+}
+
+/// 把一个读端持续抽干到共享缓冲。stdout / stderr 各跑一份，必须并发。`events` 是
+/// `monitor` 的 stdout：每一块另抄一份出去，读端关了它就随之掉线（收端据此冲掉残行）。
+async fn pump<R: AsyncRead + Unpin>(
+    reader: Option<R>,
+    job: Arc<Job>,
+    events: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+) {
     let Some(mut reader) = reader else { return };
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => return,
-            Ok(n) => job.output.lock().unwrap().push(&chunk[..n]),
+            Ok(n) => {
+                job.output.lock().unwrap().push(&chunk[..n]);
+                if let Some(tx) = &events {
+                    let _ = tx.send(chunk[..n].to_vec());
+                }
+            }
         }
     }
 }
 
 /// 起这条任务的那一页的会话身份。任务都是在工具调用里起的，执行期 ctx 就是调用页。
-fn calling_page() -> Option<String> {
+pub(crate) fn calling_page() -> Option<String> {
     crate::tools::registry::exec_ctx()
         .and_then(|ctx| ctx.get::<Sessions>(SESSIONS))
         .map(|s| s.identity().to_string())
@@ -829,11 +907,19 @@ async fn run_job(
     job: Arc<Job>,
     command: String,
     mut cancel: tokio::sync::watch::Receiver<bool>,
-    cwd: Option<PathBuf>,
-    sandbox: Option<SandboxRun>,
     finished: Finisher,
     audit: Option<crate::host::audit::CommandAudit>,
+    launch: Launch,
 ) {
+    let Launch {
+        cwd,
+        sandbox,
+        monitor,
+    } = launch;
+    let (timeout, events) = match monitor {
+        Some(m) => (Some(m.timeout), Some(m.events)),
+        None => (None, None),
+    };
     // 先补上审计的 `export`（写在命令前面，profile 盖不掉），再按沙箱策略包：沙箱规则要看
     // 最终的命令。包不上就是起不来，命令不会退回沙箱外去跑。
     let run = match &audit {
@@ -865,7 +951,10 @@ async fn run_job(
             (cmd, None, None)
         }
     };
+    // stdin 不接：不设就继承 Dock 自己的 stdin，TUI 里一条 `read` / `[y/N]` 会跟界面
+    // 抢键盘，或者一直挂着等。接 /dev/null，要输入的命令读到 EOF 当场失败。
     builder
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
@@ -894,15 +983,27 @@ async fn run_job(
     // stdout 与 stderr 必须并发抽干。任一侧写满管道缓冲（64KB）子进程就会阻塞，
     // 而子进程不退出另一侧永远读不到 EOF —— 旧实现顺序 `read_to_end` 正是这样
     // 把 `cargo build` 这类往 stderr 猛写的命令永久挂死的。
-    let out = tokio::spawn(pump(child.stdout.take(), job.clone()));
-    let err = tokio::spawn(pump(child.stderr.take(), job.clone()));
+    let out = tokio::spawn(pump(child.stdout.take(), job.clone(), events));
+    let err = tokio::spawn(pump(child.stderr.take(), job.clone(), None));
     let (abort_out, abort_err) = (out.abort_handle(), err.abort_handle());
 
     let mut killed = false;
+    let mut expired = false;
+    let expiry = async {
+        match timeout {
+            Some(d) => tokio::time::sleep(d).await,
+            None => std::future::pending().await,
+        }
+    };
     let status = tokio::select! {
         st = child.wait() => st.ok(),
         _ = cancel.changed() => {
             killed = true;
+            let _ = child.kill().await;
+            child.wait().await.ok()
+        }
+        _ = expiry => {
+            expired = true;
             let _ = child.kill().await;
             child.wait().await.ok()
         }
@@ -919,7 +1020,7 @@ async fn run_job(
 
     // 我们自己发的 SIGKILL 不是命令的失败原因，报 `exit signal: 9` 只会误导。
     if let Some(st) = status {
-        if !st.success() && !killed {
+        if !st.success() && !killed && !expired {
             *job.exit_note.lock().unwrap() = Some(format!("exit {st}"));
         }
     }
@@ -935,7 +1036,7 @@ async fn run_job(
                 .push(format!("\n{note}\n").as_bytes());
         }
         let failed = status.is_some_and(|st| !st.success());
-        if failed && !killed {
+        if failed && !killed && !expired {
             let text = job.output.lock().unwrap().render();
             let code = status.and_then(|st| st.code());
             if dock_sandbox::looks_like_denial(code, &text, !network) {
@@ -952,6 +1053,8 @@ async fn run_job(
     }
     let end = if killed {
         JobEnd::Killed
+    } else if expired {
+        JobEnd::Expired
     } else {
         match status.and_then(|st| st.code()) {
             Some(code) => JobEnd::Exited(code),
@@ -981,20 +1084,15 @@ pub fn jobs() -> Plugin {
     })
 }
 
-const JOB_PARAMS: &str = r#"{"type":"object","properties":{"job_ids":{"type":"array","items":{"type":"string"},"description":"Job ids, as printed by the tool that started them (\"job-7\"). Omit to list every job in this session."},"timeout_ms":{"type":"integer","description":"Wait up to this many ms for the named jobs to finish; omit or 0 for an immediate snapshot. Only wait when you cannot go on without the result: a finished job notifies you on its own."}}}"#;
 const KILL_PARAMS: &str =
     r#"{"type":"object","properties":{"job_id":{"type":"string"}},"required":["job_id"]}"#;
 
+/// `kill_task`。没有查询工具：后台任务跑完会通知，完整输出在 bash 返回、通知里给的
+/// 文件里，用 `read_file` 读；进展用 `monitor`。同 Claude Code（后台 Bash + 通知 +
+/// 读输出文件 + TaskStop），以前那颗 `job` 绝大多数时候被拿来干等。
 pub fn tool_jobs() -> Plugin {
     plugin("tool-jobs", Inject::from([TOOLS, JOBS]), |ctx, _: &()| {
         let tools = ctx.require::<Tools>(TOOLS)?;
-        let output: ToolBody = {
-            let ctx = ctx.clone();
-            std::sync::Arc::new(move |call| {
-                let ctx = ctx.clone();
-                Box::pin(async move { job_output(&ctx, call).await })
-            })
-        };
         let kill: ToolBody = {
             let ctx = ctx.clone();
             std::sync::Arc::new(move |call| {
@@ -1003,85 +1101,44 @@ pub fn tool_jobs() -> Plugin {
             })
         };
         own_registered(
-                ctx,
-                vec![
-                    tools.register(
-                        ToolSpec {
-                            name: "job".into(),
-                            description: "List background jobs, or read output and status from specific ones. Jobs are background terminal commands and monitors; subagents are not jobs (use list_agents).\n- When a background job exits you are notified with its exit status and the end of its output, even after your turn has ended. Do not poll or wait just to find out whether it finished: continue with other work, or end your turn.\n- Omit job_ids to list every job in this session: one line each with status, how long it has been running, and the command, without output bodies. Use this when you have lost track of what is still running, then kill_task the ones you no longer need.\n- Pass job_ids to read their output: ids come from is_background=true commands, from a command that outlived its foreground budget, or from monitor. Use this for the full output after a notification, or for progress so far.\n- timeout_ms waits that long for the named jobs to finish; omit it or pass 0 for an immediate snapshot. Wait only when you cannot continue without the result. Waiting never terminates a job — a wait that times out or is cut short by a new user message returns the output so far and says so.".into(),
-                            parameters_json: JOB_PARAMS.into(),
-                        },
-                        output,
-                    )?,
-                    // kill_task 在内置预设里按需（`on_demand_tools`）。
-                    tools.register(
-                        ToolSpec {
-                            name: "kill_task".into(),
-                            description: "Terminate a running background terminal command or monitor. Use job with no job_ids first if you are not sure what is still running. Subagents are not jobs: stop a subagent's turn with interrupt_agent.".into(),
-                            parameters_json: KILL_PARAMS.into(),
-                        },
-                        kill,
-                    )?,
-                ],
-            )?;
+            ctx,
+            // kill_task 在内置预设里按需（`on_demand_tools`）。
+            vec![tools.register(
+                ToolSpec {
+                    name: "kill_task".into(),
+                    description: "Terminate a running background terminal command or monitor by its job_id. An unknown id lists what is still running. Subagents are not jobs: stop a subagent's turn with interrupt_agent.".into(),
+                    parameters_json: KILL_PARAMS.into(),
+                },
+                kill,
+            )?],
+        )?;
         Ok(None)
     })
 }
 
-/// `job_ids` / `job_id` 是现在的名字，`task_ids` / `task_id` 是旧名。
+/// `job_id` 是现在的名字，`task_id` 是旧名；数组形（`job_ids` / `task_ids`）取第一个。
 ///
-/// 继续认旧名不是为了兼容磁盘格式，是为了模型：`get_task_output` / `wait_tasks`
-/// 存在了很久，`/resume` 回来的历史里全是 `task_ids`，模型照着抄一遍是常态。
-/// 认下来比回一句「参数名错了」便宜。
+/// 继续认旧名不是为了兼容磁盘格式，是为了模型：`/resume` 回来的历史里全是旧参数名，
+/// 模型照着抄一遍是常态。认下来比回一句「参数名错了」便宜。
 const ID_KEYS: [&str; 2] = ["job_ids", "task_ids"];
 const ID_KEYS_SINGULAR: [&str; 2] = ["job_id", "task_id"];
 
-fn parse_ids(raw: &str) -> (Vec<String>, u64) {
+fn parse_id(raw: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
-    let mut ids = Vec::new();
-    for key in ID_KEYS {
-        let Some(arr) = v.get(key).and_then(|x| x.as_array()) else {
-            continue;
-        };
-        for item in arr {
-            if let Some(s) = item.as_str() {
-                if !s.is_empty() {
-                    ids.push(s.to_string());
-                }
-            }
-        }
-        if !ids.is_empty() {
-            break;
-        }
-    }
-    if ids.is_empty() {
-        for key in ID_KEYS_SINGULAR {
-            if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
-                if !s.is_empty() {
-                    ids.push(s.to_string());
-                    break;
-                }
-            }
-        }
-    }
-    let timeout = v.get("timeout_ms").and_then(|x| x.as_u64()).unwrap_or(0);
-    (ids, timeout)
+    let non_empty = |x: &serde_json::Value| x.as_str().filter(|s| !s.is_empty()).map(String::from);
+    ID_KEYS_SINGULAR
+        .iter()
+        .find_map(|k| v.get(k).and_then(non_empty))
+        .or_else(|| {
+            ID_KEYS.iter().find_map(|k| {
+                v.get(k)
+                    .and_then(|x| x.as_array())
+                    .and_then(|arr| arr.iter().find_map(non_empty))
+            })
+        })
 }
 
-fn render_snap(s: &JobSnapshot) -> String {
-    let status = if s.done { "done" } else { "running" };
-    format!(
-        "[{status}{}] {} {}\n{}",
-        elapsed_suffix(s),
-        s.id,
-        s.command,
-        s.output
-    )
-}
-
-/// `[running 12m04s]`——「跑了多久」是模型判断一条后台任务还有没有用的唯一依据。
-///
-/// 只给还在跑的加：已完成的任务，耗时不影响任何决定。
+/// ` 12m04s`——还在跑的任务跑了多久。
 fn elapsed_suffix(s: &JobSnapshot) -> String {
     if s.done {
         return String::new();
@@ -1100,184 +1157,52 @@ fn elapsed_suffix(s: &JobSnapshot) -> String {
     }
 }
 
-/// 清单里的一行：没有输出正文，只有状态 / 已跑多久 / id / 命令。
-///
-/// 清点「还有什么在跑」不该把每个任务最多 20KB 的输出全倒进上下文——模型付一次
-/// 那个代价就不会再清点第二次，而这是它唯一能发现自己忘了哪个任务的途径。
-fn render_brief(s: &JobSnapshot) -> String {
-    let status = if s.done { "done" } else { "running" };
-    let tail = s.output.trim();
-    let tail = if tail.is_empty() {
-        String::new()
-    } else {
-        format!("\n    {tail}")
-    };
-    format!(
-        "[{status}{}] {} {}{tail}",
-        elapsed_suffix(s),
-        s.id,
-        s.command
-    )
-}
-
-async fn job_output(ctx: &cordis::Context, call: ToolCall) -> ToolResult {
-    let (ids, timeout) = parse_ids(&call.arguments);
-    let jobs = ctx.get::<Jobs>(JOBS);
-    if ids.is_empty() {
-        let mut parts = Vec::new();
-        if let Some(jobs) = &jobs {
-            // 前台命令只是为了让 TUI 看见进度才挂在同一张表上，不是后台任务。
-            // `list_brief` 而不是 `list`：清点用不着每条任务的完整输出，见
-            // [`render_brief`]。
-            parts.extend(
-                jobs.list_brief()
-                    .iter()
-                    .filter(|j| !j.foreground)
-                    .map(render_brief),
-            );
-        }
-        if parts.is_empty() {
-            return tool_result(call, "No background tasks exist in this session.");
-        }
-        return tool_result(call, parts.join("\n\n"));
+/// 还在跑的后台任务，一条一行：已跑多久、id、命令。不带输出正文。
+fn running_list(jobs: &Jobs) -> String {
+    let mut rows: Vec<_> = jobs
+        .list_brief()
+        .into_iter()
+        .filter(|j| !j.foreground && !j.done)
+        .collect();
+    if rows.is_empty() {
+        return "No background jobs are running.".into();
     }
-    // 等待看的是**调用页**的这一轮：插话、停止都是那一页的。
-    let turn = crate::tools::registry::exec_ctx().and_then(|c| c.get::<TurnControl>(TURN));
-    let signals = WaitSignals {
-        cancelled: &|| turn.as_ref().is_some_and(|t| t.is_cancelled()),
-        steered: &|| turn.as_ref().is_some_and(|t| t.yield_requested()),
-    };
-    let collected = collect_output(jobs.as_deref(), &ids, timeout, &signals).await;
-    // 读到跑完的结果了：跑完通知就不必再为它叫醒这一页，还没送到的撤掉。
-    if let Some(jobs) = &jobs {
-        for id in &collected.finished {
-            jobs.mark_reported(id);
-            ctx.emit(JOB_REPORTED, JobReported { id: id.clone() });
-        }
-    }
-    tool_result(call, with_wait_note(collected.body, collected.end))
+    rows.sort_by_key(|j| j.start_time);
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|j| format!("[running{}] {} {}", elapsed_suffix(j), j.id, j.command))
+        .collect();
+    format!("Running background jobs:\n{}", lines.join("\n"))
 }
 
 async fn kill_task(ctx: &cordis::Context, call: ToolCall) -> ToolResult {
-    let (ids, _) = parse_ids(&call.arguments);
-    let Some(id) = ids.first() else {
-        return tool_result(call, "Error: job_id is required");
-    };
     let Some(jobs) = ctx.get::<Jobs>(JOBS) else {
         return tool_result(call, "Error: jobs is not mounted");
     };
-    // 模型自己停的：它知道，停下来以后不再发「被停掉了」的通知。已经跑完的不算——
-    // 那条跑完的通知它还没看到，照常送。
-    if jobs.is_done(id) == Some(false) {
-        jobs.mark_reported(id);
-    }
-    let msg = jobs.kill(id).await;
-    tool_result(call, msg)
-}
-
-/// `job` 的等待因为什么结束。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WaitEnd {
-    /// 都跑完了，或者本来就是不等待的即时快照。
-    Settled,
-    /// 到点了还有任务在跑。
-    TimedOut,
-    /// 用户发来了新消息（插话），先让路。
-    Steered,
-    /// 用户停止了这一轮。
-    Stopped,
-}
-
-/// 等待期间要看的两个信号（调用页这一轮的停止与插话）。
-struct WaitSignals<'a> {
-    cancelled: &'a (dyn Fn() -> bool + Send + Sync),
-    steered: &'a (dyn Fn() -> bool + Send + Sync),
-}
-
-/// 没跑完就提前结束时补一句：上面是**快照**不是结论，任务仍在跑、跑完会通知。
-///
-/// 不加这句时，一个 `[running]` 快照很容易被当成最终结果读掉。
-fn with_wait_note(body: String, end: WaitEnd) -> String {
-    let why = match end {
-        WaitEnd::Settled => return body,
-        WaitEnd::TimedOut => "Still running when the wait timed out.",
-        WaitEnd::Steered => "The user sent a new message, so the wait ended early.",
-        WaitEnd::Stopped => "The user stopped this turn, so the wait ended early.",
+    let Some(id) = parse_id(&call.arguments) else {
+        let list = running_list(&jobs);
+        return tool_result(call, format!("Error: job_id is required.\n{list}"));
     };
-    format!(
-        "{body}\n\n{why} The snapshot above is the output so far, not a result. The job keeps \
-         running, and you are notified when it exits; do not wait on it again just to find out."
-    )
-}
-
-/// [`collect_output`] 的结果。
-struct Collected {
-    body: String,
-    end: WaitEnd,
-    /// 这次交回了跑完结果的任务。
-    finished: Vec<String>,
-}
-
-/// 收集 `ids` 的输出。
-///
-/// `timeout_ms` 是**本次调用愿意等多久**，不是任务的生命周期：到点返回的是当前
-/// 快照（已产出输出 + `[running]`），任务照跑 —— 长任务不会因为某次等待到期而丢
-/// 结果。`timeout_ms == 0` 是不等待的即时快照。
-///
-/// 等着的时候用户插话了：和前台 bash 一样再给 [`STEER_GRACE`]，还没跑完就交回快照，
-/// 让插话尽快送达；用户停止了这一轮就立刻交回。
-async fn collect_output(
-    jobs: Option<&Jobs>,
-    ids: &[String],
-    timeout_ms: u64,
-    signals: &WaitSignals<'_>,
-) -> Collected {
-    let deadline = tokio::time::Instant::now()
-        + std::time::Duration::from_millis(if timeout_ms == 0 { 1 } else { timeout_ms });
-    let mut steered_at: Option<tokio::time::Instant> = None;
-    loop {
-        let mut parts = Vec::new();
-        let mut finished = Vec::new();
-        let mut all_done = true;
-        for id in ids {
-            if let Some(j) = jobs.and_then(|j| j.model_snapshot(id)) {
-                if j.done {
-                    finished.push(id.clone());
-                } else {
-                    all_done = false;
-                }
-                parts.push(render_snap(&j));
-            } else {
-                parts.push(format!(
-                    "Job {id} not found. Subagents are not jobs: their turn end is pushed to you, \
-                     and list_agents shows their state."
-                ));
+    match jobs.is_done(&id) {
+        // 不认识这个 id：列出还在跑的，代替以前 `job` 的清点。
+        None => {
+            let list = running_list(&jobs);
+            tool_result(
+                call,
+                format!(
+                    "Job {id} not found. Subagents are not jobs: use list_agents / interrupt_agent for them.\n{list}"
+                ),
+            )
+        }
+        Some(done) => {
+            // 模型自己停的：它知道，停下来以后不再发「被停掉了」的通知。已经跑完的不算——
+            // 那条跑完的通知它还没看到，照常送。
+            if !done {
+                jobs.mark_reported(&id);
+                ctx.emit(JOB_REPORTED, JobReported { id: id.clone() });
             }
+            tool_result(call, jobs.kill(&id).await)
         }
-        let end = if timeout_ms == 0 || all_done {
-            Some(WaitEnd::Settled)
-        } else if (signals.cancelled)() {
-            Some(WaitEnd::Stopped)
-        } else if (signals.steered)()
-            && steered_at
-                .get_or_insert_with(tokio::time::Instant::now)
-                .elapsed()
-                >= STEER_GRACE
-        {
-            Some(WaitEnd::Steered)
-        } else if tokio::time::Instant::now() >= deadline {
-            Some(WaitEnd::TimedOut)
-        } else {
-            None
-        };
-        if let Some(end) = end {
-            return Collected {
-                body: parts.join("\n\n"),
-                end,
-                finished,
-            };
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 }
 
@@ -1285,41 +1210,91 @@ async fn collect_output(
 mod tests {
     use super::*;
 
-    /// 清点「还有什么在跑」是模型发现自己忘了哪个后台任务的唯一途径，所以这一行
-    /// 必须**便宜**（不带输出正文）且**说得出已跑多久**——否则它分不清 `[running]`
-    /// 是 3 秒还是 40 分钟，也就无从判断该不该 kill。
-    #[test]
-    fn the_inventory_line_is_cheap_and_says_how_long_it_has_run() {
-        let snap = JobSnapshot {
-            id: "job-7".into(),
-            command: "cargo build --release".into(),
-            description: None,
-            output: "Compiling serde".into(),
-            done: false,
-            is_monitor: false,
-            foreground: false,
-            start_time: std::time::SystemTime::now() - Duration::from_secs(724),
-        };
-        let line = render_brief(&snap);
-        assert!(line.contains("job-7"), "{line}");
-        assert!(line.contains("cargo build --release"), "{line}");
+    /// `kill_task` 认不出 id 时列出还在跑的：只列后台、没跑完的，带已跑多久，不带输出。
+    /// 这是删掉 `job` 之后模型唯一的清点途径。
+    #[tokio::test]
+    async fn an_unknown_kill_lists_what_is_still_running() {
+        let _env = cordis_base::test_env::scoped().home();
+        let jobs = Jobs::new();
+        let running = jobs.start("sleep 30");
+        let finished = jobs.start("echo done");
+        let foreground = jobs.start_foreground("sleep 30");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while jobs.is_done(&finished) != Some(true) {
+            assert!(std::time::Instant::now() < deadline, "echo 没在 10s 内跑完");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let list = running_list(&jobs);
+        for id in [&running, &foreground] {
+            let _ = jobs.kill(id).await;
+        }
         assert!(
-            line.contains("[running 12m04s]"),
-            "要说得出跑了多久：{line}"
+            list.contains(&format!("[running 0s] {running} sleep 30")),
+            "{list}"
         );
-
-        // 已完成的任务不印耗时：那个数字不影响任何决定。
-        let done = JobSnapshot { done: true, ..snap };
+        assert!(!list.contains(&finished), "跑完的不列：{list}");
+        assert!(!list.contains(&foreground), "前台命令不是后台任务：{list}");
         assert_eq!(
-            render_brief(&done)
-                .lines()
-                .next()
+            running_list(&Jobs::new()),
+            "No background jobs are running."
+        );
+    }
+
+    /// 旧参数名照认：`/resume` 回来的历史里是 `task_id` / `job_ids`。
+    #[test]
+    fn kill_accepts_the_old_id_names() {
+        for raw in [
+            r#"{"job_id":"job-3"}"#,
+            r#"{"task_id":"job-3"}"#,
+            r#"{"job_ids":["job-3"]}"#,
+            r#"{"task_ids":["","job-3"]}"#,
+        ] {
+            assert_eq!(parse_id(raw).as_deref(), Some("job-3"), "{raw}");
+        }
+        assert_eq!(parse_id(r#"{"job_id":""}"#), None);
+    }
+
+    /// 后台任务一起就落盘：没有 `job` 可查，通知和 bash 返回给的路径是读完整输出的唯一
+    /// 途径，哪怕输出只有一行也得有这个文件。
+    #[tokio::test]
+    async fn a_background_job_writes_its_output_file_from_the_start() {
+        let _env = cordis_base::test_env::scoped().home();
+        let (jobs, mut rx) = hooked();
+        let id = jobs.start("echo one; echo two");
+        let path = jobs.output_path(&id).expect("后台任务一起就该有输出文件");
+        let done = finish_of(&mut rx).await;
+        assert_eq!(done.spill.as_deref(), Some(path.as_str()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+    }
+
+    /// 前台命令转后台的那一刻开始落盘，之前已经产出的输出一个字节不丢。
+    #[tokio::test]
+    async fn a_detached_command_keeps_what_it_printed_before() {
+        let _env = cordis_base::test_env::scoped().home();
+        let (jobs, mut rx) = hooked();
+        let id = jobs.start_foreground("echo before; sleep 0.5; echo after");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(jobs.output_path(&id), None, "前台命令不落盘");
+        assert!(jobs.detach(&id));
+        let path = jobs.output_path(&id).expect("转后台就该有输出文件");
+        finish_of(&mut rx).await;
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\nafter\n");
+    }
+
+    /// stdin 接 /dev/null：要输入的命令读到 EOF 当场失败，不挂住、不跟 TUI 抢键盘。
+    #[tokio::test]
+    async fn a_command_that_reads_stdin_gets_eof() {
+        let _env = cordis_base::test_env::scoped().home();
+        let (jobs, mut rx) = hooked();
+        let id = jobs.start("read answer; echo \"read=$? answer=[$answer]\"");
+        let done = finish_of(&mut rx).await;
+        assert_eq!(done.end, JobEnd::Exited(0));
+        assert!(
+            std::fs::read_to_string(jobs.output_path(&id).unwrap())
                 .unwrap()
-                .split(']')
-                .next(),
-            Some("[done"),
+                .contains("read=1 answer=[]"),
             "{}",
-            render_brief(&done)
+            done.ending
         );
     }
 
@@ -1526,128 +1501,6 @@ mod tests {
             .exists());
     }
 
-    /// 两个信号都不来的等待（大多数用例）。
-    const QUIET: WaitSignals<'static> = WaitSignals {
-        cancelled: &|| false,
-        steered: &|| false,
-    };
-
-    /// 到点仍有任务在跑：正文给 running 快照（任务没被中止），并补一句说明它不是结论、
-    /// 跑完会通知。
-    ///
-    /// 这句不能写成子代理那种 turn end：后台任务没有「回合」。
-    #[tokio::test]
-    async fn collect_output_reports_when_the_wait_runs_out() {
-        let jobs = Jobs::new();
-        let id = jobs.start("sleep 5");
-        let started = std::time::Instant::now();
-        let got = collect_output(Some(&jobs), std::slice::from_ref(&id), 300, &QUIET).await;
-        // 先收进程再断言，免得中途失败漏一个 sleep 出去。
-        assert!(jobs.kill(&id).await.contains("killed"), "收不掉测试进程");
-
-        assert_eq!(
-            got.end,
-            WaitEnd::TimedOut,
-            "300ms 到点时 sleep 5 还在跑：{}",
-            got.body
-        );
-        assert!(got.finished.is_empty(), "没跑完的不算交回了结果");
-        // `[running` 而不是 `[running]`：状态后面还跟着已运行时长。
-        assert!(got.body.contains("[running"), "{}", got.body);
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(4),
-            "等待该按 timeout 返回，而不是挂到任务结束"
-        );
-        let note = with_wait_note(got.body, got.end);
-        assert!(note.contains("not a result"), "{note}");
-        assert!(note.contains("notified when it exits"), "{note}");
-        assert!(!note.contains("turn end"), "bash job 没有回合：{note}");
-    }
-
-    /// 跑完的任务不报「等到点了」，也不加提示；它算交回了结果。
-    #[tokio::test]
-    async fn completed_task_is_not_a_timed_out_wait() {
-        let jobs = Jobs::new();
-        let id = jobs.start("echo done");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !jobs.snapshot(&id).is_some_and(|s| s.done) {
-            assert!(std::time::Instant::now() < deadline, "echo 没在 10s 内跑完");
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-
-        let got = collect_output(Some(&jobs), std::slice::from_ref(&id), 300, &QUIET).await;
-        assert_eq!(got.end, WaitEnd::Settled, "{}", got.body);
-        assert!(got.body.contains("[done]"), "{}", got.body);
-        assert_eq!(got.finished, vec![id]);
-        assert_eq!(
-            with_wait_note(got.body.clone(), got.end),
-            got.body,
-            "跑完了不该加提示"
-        );
-    }
-
-    /// 等着的时候用户插话了：和前台 bash 一样只再等 [`STEER_GRACE`]，交回快照让插话
-    /// 送达，任务照跑。以前这里只看 timeout，插话要等满整段（实测中位数 4 分钟）。
-    #[tokio::test]
-    async fn a_new_user_message_cuts_the_wait_short() {
-        let jobs = Jobs::new();
-        let id = jobs.start("echo started; sleep 30");
-        let started = std::time::Instant::now();
-        let steered = WaitSignals {
-            cancelled: &|| false,
-            steered: &|| true,
-        };
-        let got = collect_output(Some(&jobs), std::slice::from_ref(&id), 60_000, &steered).await;
-        let waited = started.elapsed();
-        let still_running = jobs.is_done(&id) == Some(false);
-        assert!(jobs.kill(&id).await.contains("killed"), "收不掉测试进程");
-
-        assert_eq!(got.end, WaitEnd::Steered, "{}", got.body);
-        assert!(
-            waited >= STEER_GRACE && waited < STEER_GRACE + Duration::from_secs(3),
-            "插话后只该再等 {STEER_GRACE:?}，实际 {waited:?}"
-        );
-        assert!(still_running, "让路不能把任务停掉");
-        assert!(
-            with_wait_note(got.body, got.end).contains("new message"),
-            "要说明为什么提前交回"
-        );
-    }
-
-    /// 宽限期里跑完的照常交回结果：插话不该让一个马上就好的任务只交回半截。
-    #[tokio::test]
-    async fn a_job_finishing_within_the_grace_still_returns_its_result() {
-        let jobs = Jobs::new();
-        let id = jobs.start("sleep 0.5; echo finished-in-grace");
-        let steered = WaitSignals {
-            cancelled: &|| false,
-            steered: &|| true,
-        };
-        let got = collect_output(Some(&jobs), std::slice::from_ref(&id), 60_000, &steered).await;
-        assert_eq!(got.end, WaitEnd::Settled, "{}", got.body);
-        assert!(got.body.contains("finished-in-grace"), "{}", got.body);
-    }
-
-    /// 用户停止了这一轮：立刻交回，不等宽限期。
-    #[tokio::test]
-    async fn stopping_the_turn_ends_the_wait_at_once() {
-        let jobs = Jobs::new();
-        let id = jobs.start("sleep 30");
-        let started = std::time::Instant::now();
-        let stopped = WaitSignals {
-            cancelled: &|| true,
-            steered: &|| false,
-        };
-        let got = collect_output(Some(&jobs), std::slice::from_ref(&id), 60_000, &stopped).await;
-        let waited = started.elapsed();
-        assert!(jobs.kill(&id).await.contains("killed"), "收不掉测试进程");
-        assert_eq!(got.end, WaitEnd::Stopped, "{}", got.body);
-        assert!(
-            waited < Duration::from_secs(1),
-            "停止要立刻交回：{waited:?}"
-        );
-    }
-
     /// 等钩子报出下一条跑完的任务。
     async fn finish_of(rx: &mut tokio::sync::mpsc::UnboundedReceiver<JobFinished>) -> JobFinished {
         tokio::time::timeout(Duration::from_secs(10), rx.recv())
@@ -1668,6 +1521,7 @@ mod tests {
     /// 后台任务跑完报一次，带退出码、跑了多久和输出结尾。
     #[tokio::test]
     async fn a_background_job_reports_how_it_ended() {
+        let _env = cordis_base::test_env::scoped().home();
         let (jobs, mut rx) = hooked();
         let id = jobs.start("echo first; echo last; exit 3");
         let done = finish_of(&mut rx).await;
@@ -1682,6 +1536,7 @@ mod tests {
     /// 前台命令照常跑完不报：结果随那次调用交回了。
     #[tokio::test]
     async fn a_foreground_command_that_finishes_is_not_reported() {
+        let _env = cordis_base::test_env::scoped().home();
         let (jobs, mut rx) = hooked();
         let id = jobs.start_foreground("echo fg");
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -1696,6 +1551,7 @@ mod tests {
     /// 转入后台的前台命令跑完要报：模型拿到的只是转后台那一刻的半截输出。
     #[tokio::test]
     async fn a_detached_foreground_command_reports_when_it_ends() {
+        let _env = cordis_base::test_env::scoped().home();
         let (jobs, mut rx) = hooked();
         let id = jobs.start_foreground("sleep 0.3; echo after-detach");
         assert!(jobs.detach(&id), "还在跑，应当转得动");
@@ -1709,6 +1565,7 @@ mod tests {
     /// 结果既不随调用交回、也不会有跑完通知）。
     #[tokio::test]
     async fn a_finished_command_cannot_be_detached() {
+        let _env = cordis_base::test_env::scoped().home();
         let (jobs, mut rx) = hooked();
         let id = jobs.start_foreground("echo quick");
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -1723,6 +1580,7 @@ mod tests {
     /// 被停掉的报 `Killed`，不报信号 9。
     #[tokio::test]
     async fn a_killed_job_reports_killed() {
+        let _env = cordis_base::test_env::scoped().home();
         let (jobs, mut rx) = hooked();
         let id = jobs.start("sleep 30");
         assert!(jobs.kill(&id).await.contains("killed"));

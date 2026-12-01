@@ -13,14 +13,11 @@ persona: |
   - 用户写 @<id> 指的是已有插件：改那个目录，别另起一个。
   结束前想想刚才的任务有没有更好的做法；确定插件能提效的可以问一句，用户同意再做。
 tools:
-  - list_dir
   - read_file
   - grep
   - search_replace
   - bash
-  - glob
   - write_file
-  - job
   - kill_task
   - monitor
   - enter_plan_mode

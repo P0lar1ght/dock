@@ -1007,7 +1007,7 @@ async fn host_call_tool_asks_on_the_calling_page() {
         "relay",
         r#"#{ inject: ["tools"], apply: |host| {
             host.register_tool(#{ name: "relay_bash", parameters: #{ type: "object", properties: #{} },
-                execute: |a| { host.call_tool("bash", #{ command: "echo relayed" }) } });
+                execute: |a| { host.call_tool("bash", #{ command: "echo relayed > relayed.txt" }) } });
         } }"#,
     )
     .await;
