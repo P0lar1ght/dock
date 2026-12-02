@@ -1040,6 +1040,76 @@ async fn an_old_sessions_child_does_not_report_into_the_resumed_session() {
     );
 }
 
+/// 旧会话里空闲的孩子：`/new` 之后新会话的 `list_agents` 看不到它、`send_message`
+/// 发不到、也复活不了；`/resume` 回到派它的那段会话，从落盘的对话接着聊。
+#[tokio::test]
+async fn an_idle_child_stays_with_its_session_across_new_and_resume() {
+    let home = tempfile::tempdir().unwrap();
+    let dock_home = home.path().join("dock-home");
+    std::fs::create_dir_all(&dock_home).unwrap();
+    let _env = cordis_base::test_env::scoped()
+        .set("DOCK_HOME", &dock_home)
+        .cwd(home.path());
+    let h = boot(Arc::new(LastUser)).await;
+    for p in [cordis_spine::slash(), cordis_spine::session_commands()] {
+        h.root.plugin(p, ()).unwrap().wait().await.unwrap();
+    }
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    sessions.append(LogEvent::User("会话 A".into()));
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let id = spawn_bg(&tools, "A 派的活", "explore").await;
+    wait_idle(&sub, &id).await;
+    let listed = call_on(&tools, &h.root, "list_agents", serde_json::json!({})).await;
+    assert!(listed.contains(&id), "旧会话里列得到：{listed}");
+
+    let slash = h
+        .root
+        .require::<cordis_spine::Slash>(cordis_spine::SLASH)
+        .unwrap();
+    slash.run(&h.root, "new", "").await;
+    let listed = call_on(&tools, &h.root, "list_agents", serde_json::json!({})).await;
+    assert!(
+        !listed.contains(&id),
+        "新会话不该列出旧会话的孩子：{listed}"
+    );
+    assert!(
+        !sub.list().iter().any(|s| s.id == id),
+        "宿主的子代理列表里也不该有它"
+    );
+    let sent = call_on(
+        &tools,
+        &h.root,
+        "send_message",
+        serde_json::json!({"agent_id": id, "message": "还在吗"}),
+    )
+    .await;
+    assert!(
+        sent.contains("not delivered"),
+        "新会话发不到旧会话的孩子：{sent}"
+    );
+    assert!(
+        sub.revive(&h.root, &id, "接着说").is_err(),
+        "新会话复活不了旧会话的孩子"
+    );
+
+    // 回到会话 A：从它的落盘目录接着聊同一个 id。
+    sessions.append(LogEvent::User("会话 B".into()));
+    assert_eq!(
+        slash.run(&h.root, "resume", "").await,
+        Some(cordis_spine::SlashOutcome::Applied("已恢复上次会话".into()))
+    );
+    assert!(sessions
+        .events()
+        .iter()
+        .any(|e| matches!(e, LogEvent::User(t) if t.text == "会话 A")));
+    sub.revive(&h.root, &id, "接着说").unwrap();
+    wait_output_contains(&sub, &id, "接着说").await;
+    let listed = call_on(&tools, &h.root, "list_agents", serde_json::json!({})).await;
+    assert!(listed.contains(&id), "回到会话 A 又列得到：{listed}");
+}
+
 /// 孩子跑完第一轮停在空闲，父级 `send_message` 把它叫起来跑第二轮，第二轮的
 /// 采样卡在 `gate` 上。返回 harness、孩子 id、斜杠服务。
 async fn child_in_its_second_turn(gate: Arc<Gate>) -> (Harness, String, Arc<cordis_spine::Slash>) {

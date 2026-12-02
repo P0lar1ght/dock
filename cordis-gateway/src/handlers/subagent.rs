@@ -305,9 +305,10 @@ fn service(gateway: &GatewayHandle) -> Result<std::sync::Arc<Subagents>, RpcErro
 fn resolve(gateway: &GatewayHandle, params: &Value) -> Result<(Page, SubagentSnap), RpcError> {
     let page = threads::resolve_param(gateway, params)?;
     let agent_id = agent_param(params)?;
-    let snap = service(gateway)?
+    let sub = service(gateway)?;
+    let snap = sub
         .snapshot(agent_id)
-        .filter(|snap| snap.parent == page.identity)
+        .filter(|snap| snap.parent == page.identity && !sub.is_detached(&snap.id))
         .ok_or_else(|| RpcError::app("not_found", format!("这个线程没有子代理 {agent_id}")))?;
     Ok((page, snap))
 }
