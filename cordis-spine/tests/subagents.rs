@@ -876,6 +876,172 @@ async fn new_session_command_stops_this_pages_children() {
     assert_ne!(again, id);
 }
 
+/// 只卡住最后一条用户消息含 `needle` 的那一次采样（只卡一次）。用来让孩子的
+/// **第二轮**停在半路：第一轮就被取消的孩子直接回收、不发通知，测不到信箱。
+struct GateOn {
+    needle: &'static str,
+    gate: Arc<Gate>,
+    armed: AtomicBool,
+}
+
+impl Sampler for GateOn {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        mut on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        let gate = self.gate.clone();
+        let text = last_user(&request.history);
+        let wait = text.contains(self.needle) && self.armed.swap(false, Ordering::SeqCst);
+        Box::pin(async move {
+            if wait {
+                let notified = gate.release.notified();
+                gate.started.store(true, Ordering::SeqCst);
+                notified.await;
+            }
+            if !text.is_empty() {
+                on_delta(StreamDelta::Text(text.clone()));
+            }
+            LlmOutput {
+                text,
+                ..LlmOutput::default()
+            }
+        })
+    }
+}
+
+/// 这一页现在这段会话的历史里，有没有提到孩子 `id` 的信箱提醒。
+fn page_history_mentions(ctx: &Context, id: &str) -> bool {
+    ctx.require::<Sessions>(SESSIONS)
+        .unwrap()
+        .events()
+        .iter()
+        .any(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains(id)))
+}
+
+/// 孩子跑完第一轮停在空闲，父级 `send_message` 把它叫起来跑第二轮，第二轮的
+/// 采样卡在 `gate` 上。返回 harness、孩子 id、斜杠服务。
+async fn child_in_its_second_turn(gate: Arc<Gate>) -> (Harness, String, Arc<cordis_spine::Slash>) {
+    let h = boot(Arc::new(GateOn {
+        needle: "SECOND_TURN",
+        gate: gate.clone(),
+        armed: AtomicBool::new(true),
+    }))
+    .await;
+    for p in [cordis_spine::slash(), cordis_spine::session_commands()] {
+        h.root.plugin(p, ()).unwrap().wait().await.unwrap();
+    }
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let id = spawn_bg(&tools, "FIRST_TURN", "general-purpose").await;
+    wait_idle(&sub, &id).await;
+    // 第一轮的通知旧会话自己取走了。
+    h.root
+        .require::<cordis_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .continue_mailbox()
+        .await
+        .unwrap();
+    assert!(page_history_mentions(&h.root, &id), "旧会话收到第一轮通知");
+
+    let sent = call_on(
+        &tools,
+        &h.root,
+        "send_message",
+        serde_json::json!({"agent_id": id, "message": "SECOND_TURN"}),
+    )
+    .await;
+    assert!(sent.contains(&id), "{sent}");
+    wait_flag(&gate.started).await;
+    wait_running(&sub, &id).await;
+    let slash = h
+        .root
+        .require::<cordis_spine::Slash>(cordis_spine::SLASH)
+        .unwrap();
+    (h, id, slash)
+}
+
+/// 在 2 秒内等孩子被标成取消 / 收掉；等不到返回 false（调用方先放行采样再断言，
+/// 免得卡住的采样拖住测试进程）。
+async fn stops_within(sub: &Subagents, id: &str, limit: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if sub.snapshot(id).is_some_and(|s| s.cancelled || s.done) {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+/// `/new` 要收掉的不只是第一轮的孩子：被 `send_message` 叫起来的后续轮同样属于
+/// 旧会话。原有的 `new_session_command_stops_this_pages_children` 只测了第一轮。
+#[tokio::test(flavor = "multi_thread")]
+async fn new_session_command_stops_a_child_in_a_later_turn() {
+    let gate = Arc::new(Gate {
+        started: AtomicBool::new(false),
+        release: Notify::new(),
+    });
+    let (h, id, slash) = child_in_its_second_turn(gate.clone()).await;
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    assert_eq!(
+        slash.run(&h.root, "new", "").await,
+        Some(cordis_spine::SlashOutcome::Applied("已开始新会话".into()))
+    );
+    let stopped = stops_within(&sub, &id, Duration::from_secs(2)).await;
+    gate.release.notify_waiters();
+    assert!(stopped, "/new 没收掉第二轮里的孩子 {id}");
+}
+
+/// 停止按钮（`cancel_session` 按页收孩子）同样要停得住后续轮的孩子。
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_cancels_a_child_in_a_later_turn() {
+    let gate = Arc::new(Gate {
+        started: AtomicBool::new(false),
+        release: Notify::new(),
+    });
+    let (h, id, _slash) = child_in_its_second_turn(gate.clone()).await;
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    sub.cancel_session("main");
+    let stopped = stops_within(&sub, &id, Duration::from_secs(2)).await;
+    gate.release.notify_waiters();
+    assert!(stopped, "停止没收掉第二轮里的孩子 {id}");
+}
+
+/// 子代理认的父级是页身份（`main`），不是会话：`/new` 之后旧会话孩子那一轮的
+/// 回合结束通知照样投进这一页，落进新会话的历史。
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_sessions_child_does_not_report_into_the_new_session() {
+    let gate = Arc::new(Gate {
+        started: AtomicBool::new(false),
+        release: Notify::new(),
+    });
+    let (h, id, slash) = child_in_its_second_turn(gate.clone()).await;
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    slash.run(&h.root, "new", "").await;
+    gate.release.notify_waiters();
+    // 通知在孩子停下（空闲 / 收掉）之前就写进信箱了。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while sub.snapshot(&id).is_some_and(|s| s.running()) {
+        assert!(tokio::time::Instant::now() < deadline, "{id} 没停下");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    h.root
+        .require::<cordis_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .continue_mailbox()
+        .await
+        .unwrap();
+    let history = h.root.require::<Sessions>(SESSIONS).unwrap().events();
+    assert!(
+        !page_history_mentions(&h.root, &id),
+        "旧会话的孩子 {id} 的通知进了新会话：{history:?}"
+    );
+}
+
 /// An idle child frees its concurrent slot: with a limit of 1, the second
 /// spawn must start once the first parks.
 #[tokio::test]

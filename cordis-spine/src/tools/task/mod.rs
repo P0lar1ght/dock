@@ -318,7 +318,11 @@ impl Subagents {
     ///
     /// 分页是并列主线：第 2 页按 Stop 不该把第 1 页的子代理一起收了，所以取消
     /// 按会话身份走，而不是 backend 上绑的那个缺省 id。
+    ///
+    /// 协调器只管第一轮；被 `send_message` 叫起来的后续轮要在槽位上直接停
+    /// （[`ChildStore::cancel_running_children_of`]），跟 [`Self::kill`] 一样两头都收。
     pub fn cancel_session(&self, parent_session_id: &str) {
+        self.store.cancel_running_children_of(parent_session_id);
         let (respond_to, _rx) = oneshot::channel();
         let _ = self
             .backend

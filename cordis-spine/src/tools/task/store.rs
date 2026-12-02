@@ -669,6 +669,29 @@ impl ChildStore {
         true
     }
 
+    /// 收掉 `parent` 派的、正在跑的孩子（Stop / 新会话）。返回收掉的 id。
+    ///
+    /// 协调器只管孩子的**第一轮**：第一轮交回结果后它就从协调器的账上下来了，被
+    /// `send_message` 叫起来的后续轮只在 `drive_child` 里跑，按会话取消够不着。
+    /// 这里按槽位直接停。与协调器同一口径：workflow 派的归那次 run 管，不收；
+    /// 空闲的没在干活，不收。
+    pub fn cancel_running_children_of(&self, parent: &str) -> Vec<String> {
+        let running: Vec<String> = self
+            .inner
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, s)| {
+                s.parent == parent && s.life() == SubagentLife::Running && !s.owner.is_workflow()
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        running
+            .into_iter()
+            .filter(|id| self.request_dispose(id))
+            .collect()
+    }
+
     pub fn request_interrupt(&self, id: &str) -> InterruptOutcome {
         let Some(slot) = self.get(id) else {
             return InterruptOutcome::Missing;
