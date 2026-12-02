@@ -4,7 +4,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Bot, ChevronRight, LoaderCircle } from "lucide-react";
-import { elapsedMs } from "dock-core";
+import { elapsedMs, subagentHandle } from "dock-core";
 import type { SessionSummary } from "../model";
 import { store, useSubagents } from "../dock/store";
 import { WindowControls, type SidebarProps } from "./Sidebar";
@@ -130,7 +130,7 @@ export function SubagentPage({
             )}
           </div>
         ) : (
-          <Conversation sub={sub} running={running} wide />
+          <Conversation sub={sub} running={running} wide handle={subagentHandle(state, sub.info.agentId)} />
         )}
       </PathLinkContext.Provider>
 

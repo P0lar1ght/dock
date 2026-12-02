@@ -15,7 +15,7 @@ use cordis::{plugin, Inject, Plugin};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::host::sandbox::SandboxRun;
-use crate::names::{JOBS, JOB_FINISHED, JOB_REPORTED, SESSIONS, TOOLS};
+use crate::names::{JOBS, JOB_CHANGED, JOB_FINISHED, JOB_REPORTED, SESSIONS, TOOLS};
 use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use cordis_base::types::{ToolCall, ToolResult, ToolSpec};
@@ -404,7 +404,37 @@ struct Job {
     /// 收尾（`done` 置位时看「还在前台吗」）和转后台（看「跑完了吗」再翻 `foreground`）
     /// 要互斥：两边交错时，一条刚转后台的命令会既不随调用交回、也不发跑完通知。
     settle: Mutex<()>,
+    /// 怎么结束的、什么时候。跑着时是 `None`。
+    ended: Mutex<Option<(JobEnd, SystemTime)>>,
 }
+
+/// 给宿主（网关、界面）看的一条任务：比 [`JobSnapshot`] 多起它的页、怎么结束的、
+/// 结束时刻，输出只带最后一行（全文按 [`Jobs::output_path`] 读，或取快照）。
+#[derive(Clone, Debug)]
+pub struct JobInfo {
+    pub id: String,
+    pub command: String,
+    pub description: Option<String>,
+    pub is_monitor: bool,
+    /// 还挡着这一轮的前台命令（转入后台之前）。宿主一般不列它们。
+    pub foreground: bool,
+    pub done: bool,
+    /// 起它的那一页（`main` / `main#N`，子代理起的是子代理的 id）。
+    pub owner: Option<String>,
+    pub start_time: SystemTime,
+    pub end: Option<JobEnd>,
+    pub ended_at: Option<SystemTime>,
+    /// 输出的最后一行（至多 200 字节）。
+    pub last_line: String,
+}
+
+/// [`crate::JOB_CHANGED`] 的载荷：一条后台任务起了、转入后台了，或者结束了。
+#[derive(Clone, Debug)]
+pub struct JobChanged {
+    pub id: String,
+}
+
+type ChangeHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// 一条后台任务是怎么结束的。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -462,6 +492,8 @@ pub struct Jobs {
     inner: Mutex<HashMap<String, Arc<Job>>>,
     /// 后台任务跑完时调（[`jobs`] 插件把它接到 [`crate::JOB_FINISHED`] 上）。
     on_finish: Arc<OnceLock<FinishHook>>,
+    /// 后台任务起了 / 转入后台 / 结束时调（[`jobs`] 插件把它接到 [`crate::JOB_CHANGED`] 上）。
+    on_change: Arc<OnceLock<ChangeHook>>,
 }
 
 impl Jobs {
@@ -469,6 +501,54 @@ impl Jobs {
         Self {
             inner: Mutex::new(HashMap::new()),
             on_finish: Arc::new(OnceLock::new()),
+            on_change: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// 设「后台任务变了」的钩子（只认第一次）：起了、前台命令转入后台、结束。
+    /// 前台命令不报（它们的进展在工具卡上）。
+    pub fn set_on_change(&self, hook: Arc<dyn Fn(&str) + Send + Sync>) {
+        let _ = self.on_change.set(hook);
+    }
+
+    fn changed(&self, id: &str) {
+        if let Some(hook) = self.on_change.get() {
+            hook(id);
+        }
+    }
+
+    /// 给宿主看的全部任务（含前台的，由宿主自己挑）。
+    pub fn infos(&self) -> Vec<JobInfo> {
+        self.inner
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, job)| Self::info_of(id, job))
+            .collect()
+    }
+
+    pub fn info(&self, id: &str) -> Option<JobInfo> {
+        self.inner
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|job| Self::info_of(id, job))
+    }
+
+    fn info_of(id: &str, job: &Job) -> JobInfo {
+        let ended = job.ended.lock().unwrap().clone();
+        JobInfo {
+            id: id.to_string(),
+            command: job.command.clone(),
+            description: job.description.clone(),
+            is_monitor: job.is_monitor,
+            foreground: job.foreground.load(Ordering::Relaxed),
+            done: job.done.load(Ordering::Relaxed),
+            owner: job.owner.clone(),
+            start_time: job.start_time,
+            end: ended.as_ref().map(|(end, _)| end.clone()),
+            ended_at: ended.map(|(_, at)| at),
+            last_line: job.output.lock().unwrap().last_line(TAIL_LINE_BYTES),
         }
     }
 
@@ -612,6 +692,8 @@ impl Jobs {
         job.foreground.store(false, Ordering::Relaxed);
         // 转了后台就只能去文件里读完整输出（通知、读进度都指向它）。
         job.output.lock().unwrap().spill_from_now();
+        drop(_settle);
+        self.changed(id);
         true
     }
 
@@ -654,12 +736,17 @@ impl Jobs {
             owner: calling_page(),
             reported: AtomicBool::new(false),
             settle: Mutex::new(()),
+            ended: Mutex::new(None),
         });
         self.inner.lock().unwrap().insert(id.clone(), job.clone());
         let finished = Finisher {
             id: id.clone(),
             hook: self.on_finish.clone(),
+            changed: self.on_change.clone(),
         };
+        if !foreground {
+            self.changed(&id);
+        }
         // 调用页开着审计：记下这条命令，给它开出口代理口（没开就是 None、什么都不做）。
         let audit =
             crate::host::audit::for_command(&id, &command, is_monitor, launch.cwd.as_deref());
@@ -864,6 +951,7 @@ pub(crate) fn calling_page() -> Option<String> {
 struct Finisher {
     id: String,
     hook: Arc<OnceLock<FinishHook>>,
+    changed: Arc<OnceLock<ChangeHook>>,
 }
 
 impl Finisher {
@@ -873,15 +961,19 @@ impl Finisher {
     fn settle(self, job: &Job, end: JobEnd) {
         let background = {
             let _settle = job.settle.lock().unwrap();
+            *job.ended.lock().unwrap() = Some((end.clone(), SystemTime::now()));
             job.done.store(true, Ordering::Relaxed);
             !job.foreground.load(Ordering::Relaxed)
-        };
-        let Some(hook) = self.hook.get() else {
-            return;
         };
         if !background {
             return;
         }
+        if let Some(changed) = self.changed.get() {
+            changed(&self.id);
+        }
+        let Some(hook) = self.hook.get() else {
+            return;
+        };
         let (ending, ending_is_all, lines, spill) = {
             let buf = job.output.lock().unwrap();
             let (ending, all) = buf.ending(ENDING_BYTES);
@@ -1079,6 +1171,10 @@ pub fn jobs() -> Plugin {
         let emit = ctx.clone();
         jobs.set_on_finish(Arc::new(move |done: JobFinished| {
             emit.emit(JOB_FINISHED, done);
+        }));
+        let emit = ctx.clone();
+        jobs.set_on_change(Arc::new(move |id: &str| {
+            emit.emit(JOB_CHANGED, JobChanged { id: id.to_string() });
         }));
         Ok(Some(ctx.provide(JOBS, jobs)?))
     })
@@ -1531,6 +1627,47 @@ mod tests {
         assert!(done.ending.contains("first\nlast"), "{done:?}");
         assert_eq!(done.lines, 2, "退出码不在输出里，不算一行：{done:?}");
         assert_eq!(done.owner, None, "不在哪一页的一轮里起的，没有归属");
+    }
+
+    /// 「变了」的钩子：后台任务起了报一次、结束报一次，结束后 `info` 带着怎么结束的、
+    /// 什么时候；前台命令不报，转入后台那一刻报。宿主（网关）靠它推任务条。
+    #[tokio::test]
+    async fn the_change_hook_reports_background_starts_detaches_and_ends() {
+        let _env = cordis_base::test_env::scoped().home();
+        let (jobs, mut finished) = hooked();
+        let (tx, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        jobs.set_on_change(Arc::new(move |id: &str| {
+            let _ = tx.send(id.to_string());
+        }));
+        let id = jobs.start("echo hi; exit 2");
+        assert_eq!(
+            changes.recv().await.as_deref(),
+            Some(id.as_str()),
+            "起了报一次"
+        );
+        let started = jobs.info(&id).unwrap();
+        assert!(!started.foreground && started.end.is_none());
+        finish_of(&mut finished).await;
+        assert_eq!(
+            changes.recv().await.as_deref(),
+            Some(id.as_str()),
+            "结束报一次"
+        );
+        let ended = jobs.info(&id).unwrap();
+        assert!(ended.done);
+        assert_eq!(ended.end, Some(JobEnd::Exited(2)));
+        assert!(ended.ended_at.is_some_and(|at| at >= ended.start_time));
+
+        let fg = jobs.start_foreground("sleep 30");
+        assert!(changes.try_recv().is_err(), "前台命令起了不报");
+        assert!(jobs.detach(&fg));
+        assert_eq!(
+            changes.recv().await.as_deref(),
+            Some(fg.as_str()),
+            "转入后台报一次"
+        );
+        assert!(!jobs.info(&fg).unwrap().foreground);
+        jobs.kill(&fg).await;
     }
 
     /// 前台命令照常跑完不报：结果随那次调用交回了。

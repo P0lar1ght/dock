@@ -10,6 +10,7 @@ import {
   reduceThread,
   seedSubagents,
   subagentForToolCall,
+  subagentHandle,
   taskPrompt,
   toolCallCount,
   withHistory,
@@ -192,4 +193,16 @@ test('没带模型时是 null', () => {
   const state = reduceSubagents(EMPTY_SUBAGENTS, updated('running'));
   assert.equal(state.byId.kid.info.model, null);
   assert.equal(state.byId.kid.info.effort, null);
+});
+
+test('对话里叫子代理：角色 id 加同角色里的序号，不认识的退回 id 前 8 位', () => {
+  const s = seedSubagents(EMPTY_SUBAGENTS, [
+    agent('idle', { agentId: 'a1', subagentType: 'explore' }),
+    agent('running', { agentId: 'b1', subagentType: 'plan' }),
+    agent('running', { agentId: 'a2', subagentType: 'explore' }),
+  ]);
+  assert.equal(subagentHandle(s, 'a1'), 'explore-1');
+  assert.equal(subagentHandle(s, 'b1'), 'plan-1');
+  assert.equal(subagentHandle(s, 'a2'), 'explore-2');
+  assert.equal(subagentHandle(s, '01a2349b-92e4-7400'), '01a2349b');
 });

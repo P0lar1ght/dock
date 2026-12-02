@@ -18,6 +18,8 @@ pub const JOB_FINISHED: &str = "job/finished";
 /// 模型已经交代过某条后台任务（自己用 `kill_task` 停的），载荷
 /// [`crate::JobReported`]。跑完的通知还没送到就撤掉，免得同一个结果再叫醒一次。
 pub const JOB_REPORTED: &str = "job/reported";
+/// 一条后台任务起了、前台命令转入后台、或者结束了。载荷 [`crate::JobChanged`]。
+pub const JOB_CHANGED: &str = "job/changed";
 /// `ask_user_question` seam (`ctx.userQuestions`).
 pub const ASK: &str = "ask";
 /// MCP connection status for `/mcps`. Tools register into `"tools"`.

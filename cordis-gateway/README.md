@@ -737,6 +737,16 @@ MCP 服务器给工具挂的 `ui://` 界面（见 `docs/tools/mcp.md`「MCP Apps
 | `subagent/approval/set { threadId?, agentId, mode }` | 单独设它的审批档位（见下），回 `{ approval }`；只认受信连接（`trusted_only`） |
 | 推送 `subagent/updated { agent }` | 子代理出现了或状态变了 |
 | 推送 `subagent/event { agentId, event }` | 子代理对话里的一条事件，`event` 同 `subagent/history` 的条目 |
+| 推送 `item/agent_message { itemId, from, kind, text, interrupted?, durationMs? }` | 主会话信箱里子代理发来的一条（见下），进 `thread/history` |
+
+- `item/agent_message`：主会话里子代理和主代理之间的对话。
+  - `from` 是子代理的 `agentId`；收件人总是这个主会话。
+  - `kind: "message"`：子代理用 `send_message` 发来的话，`text` 是正文。
+  - `kind: "turn_end"`：子代理跑完一轮（`interrupted` 为真是被打断的）。
+  - `turn_end` 的 `text` 是它这一轮的正文；这一轮已经发过话的为空串。
+  - `durationMs`：那一轮的用时（只在 `turn_end` 上）。
+  - 闲着时信箱续跑的那一轮由它开轮，没有 `item/user_message`。
+  - 老网关不推它（这两种在主会话里不投）。
 
 - `Agent` 的字段：
   - `agentId`、`toolCallId`（派它的那次 `task` 调用；workflow 派的是 `null`）；
@@ -774,6 +784,27 @@ MCP 服务器给工具挂的 `ui://` 界面（见 `docs/tools/mcp.md`「MCP Apps
   - 切到自动批准时，它已经排着的请求一并处理掉（普通的放行、只读的拒绝）；
   - 只在内存里：同一页里同 id 接着聊还认，Dock 重启后回到 `inherit`；只在盘上的子代理也能设（线程得开着）；
   - 设成 `auto` 是在放宽权限门，所以只认受信连接，配对来的网页回 `forbidden`。
+
+### 后台任务（能力 `jobs`，`handlers/job.rs`）
+
+一个线程的后台任务：后台 bash、转入后台的命令、`monitor`，含它派的子代理起的。
+只认那一页（`threadId`），别的线程拿着任务 id 也查不到、停不了。只在 Dock 内存里。
+
+| 方法 / 推送 | 作用 |
+|---|---|
+| `job/list { threadId? }` | `{ jobs: [Job] }`，先起的在前（在跑的和这次 Dock 里已经结束的） |
+| `job/output { threadId?, jobId, maxBytes? }` | `{ output, truncated, totalBytes, job }`：输出（落盘文件的结尾，默认 256KB） |
+| `job/kill { threadId?, jobId }` | 停下在跑的任务；已经结束的回 `stopped: false` |
+| 推送 `job/updated { job }` | 任务起了、转入后台了或者结束了（只推不记） |
+
+- `Job` 的字段：
+  - `jobId`、`command`、`description`（调用时写的说明，没有是 `null`）；
+  - `kind`：`bash` / `monitor`；
+  - `status`：`running` / `completed` / `failed` / `killed` / `expired`（monitor 到时）；
+  - `exitCode`（自己退出时才有）、`startedAt`、`endedAt`（毫秒）；
+  - `lastLine`：输出的最后一行；推送只在起止时来，要跟进度就重拉 `job/list`；
+  - `agentId`：子代理起的是它的 id，主会话自己起的是 `null`。
+- 还挡着这一轮的前台命令不列（它们在工具卡上）；转入后台那一刻推一条。
 
 ### 工作流（能力 `workflows`）
 
@@ -860,8 +891,9 @@ bash 里改的不算。轮次用投影里的 `turnId`（和 `item/user_message` 
 | `item/system_prompt { text, chars, tokens?, truncated? }` | 这一轮组装好的系统提示 | 进 `thread/history` 与实时推送 |
 | `item/system_reminder { text, chars, tokens?, placement?, truncated? }` | 一条注入块 | 同上 |
 
-- **不是聊天消息**：客户端自己决定怎么渲染（轨迹面板画成「系统提示 / 注入」两类记录；
-  普通对话流该忽略）。
+- **不是聊天消息**：客户端自己决定怎么渲染。
+  - 轨迹面板画成「系统提示 / 注入」两类记录。
+  - GUI 把注入块收在每轮折叠的过程里，一行一条，点开看全文。
 - 系统提示前缀字节稳定：内容没变就不重复投（历史里只留一份，变了才多一条）。
 - 正文最长 20000 字符，超出截断、`truncated` 置真，`chars` 给原长度。
 - `tokens`（可选，新增）：按原文全文估的 token 数，和 `context/usage`（左侧上下文面板）同一个
@@ -875,7 +907,7 @@ bash 里改的不算。轮次用投影里的 `turnId`（和 `item/user_message` 
   `preamble`、记在即将开的那一轮上，刷新前后不变。同一轮的 `item/system_prompt` 只有第一次模型
   输出之前到的那份是开轮用的，中途变了才推的那份留在原位。没有这个字段的（老网关）按到达顺序、当尾部。
 - 已经各有投影的不重复投：插话提示（`turn/completed` 的 `steered`）、侧边笔记
-  （`item/side_note`）；子代理之间的消息在主会话里照旧不投（那是对话，不是注入）。
+  （`item/side_note`）、子代理发给主会话的话与回合结束通知（`item/agent_message`）。
 - 与 `thread/context/get` 分工：那处给窗口的**分片统计**（规约 / 记忆只作 `includes`
   列出），这里给**正文**。
 - **只投主会话**：子代理会话的注入块本来就不投（那一支只取父级发来的消息），系统提示也不投，

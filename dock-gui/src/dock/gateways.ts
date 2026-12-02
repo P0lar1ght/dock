@@ -14,7 +14,7 @@ import {
   type CanvasState,
 } from "./store";
 import type { ComposerSettings } from "../model";
-import type { SubagentsState, ThreadState, TurnChangesState, WorkflowsState } from "dock-core";
+import type { JobsState, SubagentsState, ThreadState, TurnChangesState, WorkflowsState } from "dock-core";
 
 /** 后台需要看一眼：出错优先，其次有人在等，其次有一轮在跑。 */
 export type GatewayAttention = "error" | "waiting" | "running" | null;
@@ -393,6 +393,11 @@ export function useTurnChanges(id: string | null): TurnChangesState {
 export function useWorkflows(id: string | null): WorkflowsState {
   const s = useForegroundStore();
   return useSyncExternalStore(s.subscribe, () => s.getWorkflows(id));
+}
+
+export function useJobs(id: string | null): JobsState {
+  const s = useForegroundStore();
+  return useSyncExternalStore(s.subscribe, () => s.getJobs(id));
 }
 
 export function useEnv(id: string | null): ComposerSettings {
