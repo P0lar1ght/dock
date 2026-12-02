@@ -417,7 +417,7 @@ fn build_client(
         }
     }
     let _ = url;
-    reqwest::Client::builder()
+    crate::net::client_builder()
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()

@@ -47,8 +47,9 @@ config.toml.example  用户 / 项目模型目录样例
 cargo run -p cordis-app                      # 起 TUI
 cargo run -p cordis-app -- --resume          # 恢复本 cwd 最近一次会话（--resume <id> 指定）
 
-# 默认回归集合（改行为的常规验证）
-cargo test -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
+# 默认回归集合（改行为的常规验证）。推荐 nextest：快得多、挂住的用例 2 分钟就杀掉报名（docs/DEVELOPMENT.md「构建速度」）
+cargo nextest run -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
+cargo test -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox   # 没装 nextest 时
 cargo test -p cordis                         # 内核单独跑（包名是 cordis，目录是 cordis-rust）
 # 单文件 / 单测
 cargo test -p cordis-tui --test dispatch

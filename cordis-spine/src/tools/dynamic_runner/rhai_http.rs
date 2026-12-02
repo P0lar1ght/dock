@@ -386,7 +386,7 @@ async fn send_allowing(
     }
 
     // 与 web_fetch 一致：不自动跟重定向。SSRF 只校验初始 URL，跟跳会绕过。
-    let mut builder = reqwest::Client::builder()
+    let mut builder = crate::net::client_builder()
         .timeout(spec.timeout)
         .redirect(reqwest::redirect::Policy::none());
     if let Some(proxy) = params.proxy_endpoint.as_deref() {

@@ -164,22 +164,42 @@ pub(super) async fn run(
         agent_runs: Mutex::new(0),
         slots,
     });
-    loop {
-        let req = tokio::select! {
+    let cancelled = loop {
+        tokio::select! {
             req = rx.recv() => match req {
-                Some(req) => req,
+                Some(req) => host.clone().dispatch(req),
+                None => break false,
+            },
+            _ = host.params.cancel.cancelled() => break true,
+        }
+    };
+    if !cancelled {
+        host.cancel_and_drain_children().await;
+        return;
+    }
+    // 取消之后引擎还会发请求：被取消的 agent 调用要归还预留的名额（`ReleaseAgentCalls`），
+    // 它在引擎线程上阻塞等回复。以前只回绝取消那一刻排着的就不再收，之后来的那条没人回：
+    // 引擎一直卡着，跑它的阻塞线程不结束，测试的运行时关不掉（挂过几个小时）。所以一边收掉
+    // 孩子，一边照样回复，直到引擎收尾关掉通道。
+    let drain = host.cancel_and_drain_children();
+    tokio::pin!(drain);
+    let mut drained = false;
+    loop {
+        tokio::select! {
+            req = rx.recv() => match req {
+                Some(WorkflowHostRequest::ReleaseAgentCalls { count, reply }) => {
+                    host.release(count);
+                    let _ = reply.send(Ok(()));
+                }
+                Some(req) => reply_cancelled(req),
                 None => break,
             },
-            _ = host.params.cancel.cancelled() => {
-                while let Ok(req) = rx.try_recv() {
-                    reply_cancelled(req);
-                }
-                break;
-            }
-        };
-        host.clone().dispatch(req);
+            _ = &mut drain, if !drained => drained = true,
+        }
     }
-    host.cancel_and_drain_children().await;
+    if !drained {
+        drain.await;
+    }
 }
 
 impl WorkflowHost {

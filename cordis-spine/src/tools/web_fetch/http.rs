@@ -49,7 +49,7 @@ impl HttpClient {
             .map(reqwest::Proxy::all)
             .transpose()
             .map_err(|e| WebFetchError::ProxyConfigError(e.to_string()))?;
-        let mut builder = reqwest::Client::builder()
+        let mut builder = crate::net::client_builder()
             .timeout(params.timeout_secs())
             .connect_timeout(std::time::Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())

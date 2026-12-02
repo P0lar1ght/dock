@@ -139,6 +139,13 @@ struct Harness {
     http: reqwest::Client,
 }
 
+/// 测试里的 HTTP 客户端走 `cordis_base::http::client_builder`：nextest 的 setup 脚本设了
+/// `DOCK_TEST_NO_PROXY` 时不读系统代理（macOS 上每个进程都去找 configd，十几个进程一起排队，
+/// 每条用例在 `Harness::boot` 里白等 5 秒以上）。
+fn http_client() -> reqwest::Client {
+    cordis_base::http::client_builder().build().unwrap()
+}
+
 /// 这个测试二进制共用一个隔离的 `DOCK_HOME`：多线程用例的分页会落盘，
 /// 不能写进本机 `~/.dock`，也不能读到本机的模型配置。
 fn isolated_home() {
@@ -360,7 +367,7 @@ impl Harness {
             .require::<cordis_spine::GatewayRef>(GATEWAY)
             .unwrap()
             .is_listening());
-        let http = reqwest::Client::new();
+        let http = http_client();
         let harness = Self {
             ctx: root,
             addr,
@@ -2252,7 +2259,7 @@ async fn gateway_idle_until_start_listen() {
     assert!(gw.is_listening());
     assert_ne!(addr.port(), 0);
 
-    let http = reqwest::Client::new();
+    let http = http_client();
     let mut ready = false;
     for _ in 0..80 {
         if http
@@ -2597,7 +2604,7 @@ async fn serve_hands_the_parent_a_working_ticket() {
     let init = rpc.call("initialize", json!({})).await;
     assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
 
-    let via_http = reqwest::Client::new()
+    let via_http = http_client()
         .post(format!("http://{addr}/v1/connection/tickets"))
         .header("Origin", GUI_ORIGIN)
         .json(&json!({ "application": "dock-gui" }))
@@ -5040,7 +5047,7 @@ async fn mcp_app_view_tools_round_trip_through_the_trusted_gui_only() {
     let h = Harness {
         ctx: root.clone(),
         addr,
-        http: reqwest::Client::new(),
+        http: http_client(),
     };
     let page_ticket = h.pair_ticket().await;
     let mut page = Rpc::connect(addr, &page_ticket).await;
@@ -6485,7 +6492,7 @@ async fn auth_status_is_for_the_trusted_gui_only() {
     assert!(usage["result"]["usage"].is_null(), "{usage}");
 
     // 配对来的网页：GUI 批准一次配对，拿网页的 ticket。
-    let http = reqwest::Client::new();
+    let http = http_client();
     let created: Value = http
         .post(format!("http://{addr}/v1/pairing/requests"))
         .header("Origin", PAGE_ORIGIN)
@@ -6541,7 +6548,7 @@ async fn settings_methods_only_answer_the_trusted_gui_ticket() {
     let (addr, ticket, _serve) = serve_trusted(&root).await;
 
     // 网页走配对拿到的 ticket：读写都挡（连接内的和另起任务的两条路都要挡）。
-    let http = reqwest::Client::new();
+    let http = http_client();
     let created: Value = http
         .post(format!("http://{addr}/v1/pairing/requests"))
         .header("Origin", PAGE_ORIGIN)
