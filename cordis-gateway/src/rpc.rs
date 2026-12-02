@@ -34,6 +34,7 @@ pub async fn dispatch(
         }
         protocol::THREAD_START => thread::start(&gateway, params).await,
         protocol::THREAD_OPEN => thread::open(&gateway, params).await,
+        protocol::THREAD_FORK => thread::fork(&gateway, params).await,
         protocol::THREAD_CLOSE => thread::close(&gateway, params).await,
         protocol::THREAD_RENAME => thread::rename(&gateway, params),
         protocol::THREAD_ARCHIVE => thread::archive(&gateway, params).await,
@@ -107,6 +108,7 @@ fn opens_on_demand(method: &str) -> bool {
             | protocol::TURN_ENQUEUE
             | protocol::TURN_STEER
             | protocol::SLASH_EXECUTE
+            | protocol::THREAD_FORK
     )
 }
 
@@ -148,6 +150,7 @@ pub const CORE_METHODS: &[&str] = &[
     protocol::THREAD_REWIND,
     protocol::THREAD_START,
     protocol::THREAD_OPEN,
+    protocol::THREAD_FORK,
     protocol::THREAD_CLOSE,
     protocol::THREAD_RENAME,
     protocol::THREAD_ARCHIVE,

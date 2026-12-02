@@ -491,10 +491,44 @@ impl Tabs {
         if let Some(index) = archived.and_then(|id| self.index_of_session(id)) {
             return Ok(self.inner.tabs.lock().unwrap()[index].ctx.clone());
         }
+        self.open_at_from(self.active_ctx(), cwd, archived).await
+    }
+
+    /// 把开着的会话 `source_session_id` 分叉成一张新的常驻页，**不切过去**：新页在
+    /// `cwd` 下落盘成一份新会话，设置（模型、权限模式）和预设从来源页继承，历史种
+    /// `snapshot`（[`Sessions::fork_snapshot`]）。来源页不动。网关 `thread/fork` 用。
+    pub async fn fork_session(
+        &self,
+        source_session_id: &str,
+        cwd: &Path,
+        snapshot: crate::ForkSnapshot,
+    ) -> Result<Context, String> {
+        let source = {
+            let index = self
+                .index_of_session(source_session_id)
+                .ok_or_else(|| format!("会话 {source_session_id} 没有开着"))?;
+            let tabs = self.inner.tabs.lock().unwrap();
+            if tabs[index].kind == TabKind::Aside {
+                return Err("侧边聊天不能分叉".into());
+            }
+            tabs[index].ctx.clone()
+        };
+        let ctx = self.open_at_from(source, cwd, None).await?;
+        if let Some(sessions) = ctx.get::<Sessions>(SESSIONS) {
+            sessions.seed_fork(snapshot);
+        }
+        Ok(ctx)
+    }
+
+    /// [`Self::open_at`] 的本体：设置、预设从 `source` 那一页继承。
+    async fn open_at_from(
+        &self,
+        source: Context,
+        cwd: &Path,
+        archived: Option<&str>,
+    ) -> Result<Context, String> {
         // 不设上限（见 MAX_TABS）：页号是稳定编号，过了 9 照样往上数。
-        let (id, child, fiber) = self
-            .mount_page(TabKind::Normal, None, self.active_ctx())
-            .await?;
+        let (id, child, fiber) = self.mount_page(TabKind::Normal, None, source).await?;
         let opened = (|| {
             // 建页时继承的是当前页的工作区；换到 `cwd` 上的原地工作区（选定的项目目录），
             // 再按它重新挂盘。

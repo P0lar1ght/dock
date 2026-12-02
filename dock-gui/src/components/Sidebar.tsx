@@ -410,6 +410,7 @@ export function Sidebar(props: SidebarProps) {
           x={menu.x}
           y={menu.y}
           canDisconnect={canDisconnect(props.groups, menu.id)}
+          canFork={canFork(props.groups, menu.id)}
           onClose={closeMenu}
           onAction={(action) => (action === "rename" ? setRenaming(menu.id) : props.onSessionAction(menu.id, action))}
         />
@@ -618,6 +619,16 @@ function emptyGroup(props: SidebarProps): PresetGroup | null {
 }
 
 /** 「断开」只给开着、有对话的会话：空会话 Dock 关掉不落盘，断开就等于删了。 */
+/** 有对话才能分叉（关着的都落过盘，有对话；开着的空会话标题还是「新对话」）。 */
+function canFork(groups: PresetGroup[], id: string): boolean {
+  for (const g of groups)
+    for (const p of g.projects) {
+      const s = p.sessions.find((x) => x.id === id);
+      if (s) return !s.open || s.title !== "新对话";
+    }
+  return false;
+}
+
 function canDisconnect(groups: PresetGroup[], id: string): boolean {
   for (const g of groups)
     for (const p of g.projects) {

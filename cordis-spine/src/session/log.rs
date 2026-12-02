@@ -113,6 +113,20 @@ pub struct Sampling {
     pub effort: String,
 }
 
+/// 分叉用的快照（[`Sessions::fork_snapshot`] 取、[`Sessions::seed_fork`] 种）：显示日志
+/// 截到某一轮结束，压缩状态在截断点之前的才带上。值传递，分叉之后两边各写各的。
+#[derive(Clone, Debug)]
+pub struct ForkSnapshot {
+    pub events: Vec<LogEvent>,
+    pub times: Vec<SystemTime>,
+    pub compact_prefix: Option<Vec<LogEvent>>,
+    pub compact_from: usize,
+    /// 截到了日志末尾：后面没有被切掉的轮次（来源还在跑时，这份带着半截的那一轮）。
+    pub whole: bool,
+    /// 来源会话的标题（用户起过的名字，没起过是 `None`）。
+    pub title: Option<String>,
+}
+
 /// 这条事件进不进模型上下文。
 ///
 /// [`LogEvent::Notice`] 和 [`LogEvent::TurnEnd`] 是**只给用户看**的：滚动区 / GUI
@@ -1688,6 +1702,89 @@ impl Sessions {
         Some((text.text, images))
     }
 
+    /// 分叉快照：显示日志截到第 `through_user` 条用户消息（从 0 数，和
+    /// [`Self::rewind_to_user`] 同一套数法）那一轮结束——也就是下一条用户消息（连同它前面
+    /// 的插话提示）之前；`None` 是整份。没有这条用户消息、或截出来没有对话时回 `None`。
+    ///
+    /// 压缩只在它的截断点不晚于分叉点时带上（摘要里没有分叉点之后的内容）；否则模型
+    /// 历史回到截出来的完整显示日志，太长时下一轮照常自动压缩。
+    pub fn fork_snapshot(&self, through_user: Option<usize>) -> Option<ForkSnapshot> {
+        let events = self.events.lock().unwrap();
+        let cut = match through_user {
+            None => events.len(),
+            Some(n) => {
+                let mut users = events
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| matches!(e, LogEvent::User(_)))
+                    .map(|(i, _)| i)
+                    .skip(n);
+                users.next()?;
+                match users.next() {
+                    Some(next) => with_steer_note(&events, next),
+                    None => events.len(),
+                }
+            }
+        };
+        let head = events[..cut].to_vec();
+        let whole = cut == events.len();
+        drop(events);
+        if !crate::session::persist::has_conversation(&head) {
+            return None;
+        }
+        let times = {
+            let times = self.times.lock().unwrap();
+            times[..cut.min(times.len())].to_vec()
+        };
+        let (prefix, from) = self.compact_snapshot();
+        let (compact_prefix, compact_from) = match prefix {
+            Some(prefix) if from <= cut => (Some(prefix), from),
+            _ => (None, 0),
+        };
+        Some(ForkSnapshot {
+            events: head,
+            times,
+            compact_prefix,
+            compact_from,
+            whole,
+            title: self.live_title(),
+        })
+    }
+
+    /// 把分叉快照种成这一页的会话（这一页应当是刚开的空页）并落盘。图片槽按事件重建，
+    /// 压缩状态照快照恢复。
+    pub fn seed_fork(&self, snapshot: ForkSnapshot) {
+        let ForkSnapshot {
+            mut events,
+            times,
+            mut compact_prefix,
+            compact_from,
+            ..
+        } = snapshot;
+        crate::session::attachments::hydrate_events(&mut events);
+        if let Some(prefix) = compact_prefix.as_mut() {
+            crate::session::attachments::hydrate_events(prefix);
+        }
+        let n = events.len();
+        let times = if times.len() == n {
+            times
+        } else {
+            vec![SystemTime::now(); n]
+        };
+        let last = events.last().cloned();
+        *self.user_images.lock().unwrap() = user_image_rows(&events);
+        *self.events.lock().unwrap() = events;
+        *self.times.lock().unwrap() = times;
+        self.pending_images.lock().unwrap().clear();
+        *self.pending_call.lock().unwrap() = None;
+        self.apply_compact_snapshot(compact_prefix, compact_from);
+        *self.context_anchor.lock().unwrap() = None;
+        *self.compaction.lock().unwrap() = None;
+        self.bump_events_rev();
+        self.emit_session(last.unwrap_or(LogEvent::PreStep));
+        self.persist_live();
+    }
+
     /// Drop the in-flight user turn when it has no model/tool output yet.
     /// Returns the restored prompt (Grok cancel-rewind).
     pub fn rewind_inflight_user(&self) -> Option<(String, Vec<cordis_base::types::UserImage>)> {
@@ -2956,6 +3053,59 @@ mod tests {
         assert!(
             matches!(&history[0], LogEvent::User(t) if t == "one"),
             "{history:?}"
+        );
+    }
+
+    /// 分叉快照截到第 n 轮结束：下一条用户消息（连同它前面的插话提示）之前；种进新会话
+    /// 后两边各走各的。压缩点不晚于分叉点才带上压缩。
+    #[tokio::test]
+    async fn fork_snapshot_cuts_after_that_turn_and_keeps_an_earlier_compaction() {
+        let source = Sessions::new(Context::new());
+        three_turns(&source);
+        assert!(Sessions::new(Context::new()).fork_snapshot(None).is_none());
+        assert!(source.fork_snapshot(Some(3)).is_none(), "没有第 4 条");
+
+        let whole = source.fork_snapshot(None).unwrap();
+        assert!(whole.whole);
+        assert_eq!(whole.events.len(), 6);
+        let last = source.fork_snapshot(Some(2)).unwrap();
+        assert!(last.whole, "截到最后一轮就是整份");
+
+        let first = source.fork_snapshot(Some(0)).unwrap();
+        assert!(!first.whole);
+        assert_eq!(first.events.len(), 2);
+        assert_eq!(first.times.len(), 2);
+        assert!(matches!(&first.events[1], LogEvent::LlmStream(out) if out.text == "r1"));
+
+        // 第 4 条是插话：提示属于下一轮，截在提示之前。
+        source.append(LogEvent::SystemReminder(STEER_REMINDER.into()));
+        source.append(LogEvent::User("four".into()));
+        let through_three = source.fork_snapshot(Some(2)).unwrap();
+        assert_eq!(through_three.events.len(), 6, "{:?}", through_three.events);
+
+        // 压缩在第 3 轮之后：截到第 3 轮带不上（摘要概括了不该带的），截到最后带上。
+        source.replace_compacted(vec![LogEvent::SystemReminder("summary".into())]);
+        source.append(LogEvent::User("five".into()));
+        assert!(source
+            .fork_snapshot(Some(2))
+            .unwrap()
+            .compact_prefix
+            .is_none());
+        let fork = Sessions::new(Context::new());
+        fork.seed_fork(source.fork_snapshot(None).unwrap());
+        assert_eq!(fork.events(), source.events());
+        assert_eq!(fork.model_history(), source.model_history());
+        assert!(
+            matches!(&fork.model_history()[0], LogEvent::SystemReminder(t) if t == "summary"),
+            "{:?}",
+            fork.model_history()
+        );
+
+        fork.append(LogEvent::User("only in fork".into()));
+        assert_eq!(
+            source.events().len() + 1,
+            fork.events().len(),
+            "来源不受影响"
         );
     }
 

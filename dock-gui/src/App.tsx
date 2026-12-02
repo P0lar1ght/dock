@@ -359,6 +359,9 @@ export default function App() {
     [activeSessionId, split],
   );
 
+  // 分叉出来的新会话（侧栏右键、对话里「从这里分叉」）：切过去。
+  useEffect(() => store.onOpenThread(navigate), [navigate]);
+
   // 对话流里的画布卡「打开」：开画布面板，切到那个会话（卡片在分屏里时）和那块画布。
   useEffect(
     () =>
@@ -688,6 +691,8 @@ export default function App() {
       } else if (action === "window")
         invoke("open_chat_window", { sessionId: id, gateway: gatewayArg(), x: 0, y: 0 }).catch(store.reportError);
       else if (action === "copy-id") navigator.clipboard.writeText(id);
+      else if (action === "fork")
+        void store.fork(id).then((error) => error && store.reportError(new Error(`分叉失败：${error}`)));
       else if (action === "finder") session && !dock.remote && openPath(session.cwd).catch(() => {});
       else if (action === "disconnect") store.disconnect(id);
       else if (action === "delete") setDeleting(id);
