@@ -71,6 +71,11 @@ pub(super) struct ChildSlot {
     /// 这一轮是用户（界面 / TUI）发话开的：结束通知送进父信箱但不叫醒父级。
     /// 父级发来话就清掉。
     pub user_turn: AtomicBool,
+    /// 派它的那段会话已经从这一页换走了（`/new`、`/resume`、网关换线程）。`parent`
+    /// 是页身份，换会话后它不变，所以要单独记：脱离的孩子不再列给这一页、不再往
+    /// 这一页的信箱投通知，复活只能从派它的那段会话的落盘目录接。见
+    /// [`ChildStore::detach_children_of`]。
+    pub(crate) detached: AtomicBool,
 }
 
 impl ChildSlot {
@@ -276,6 +281,7 @@ impl ChildStore {
                 s.keep_alive.load(Ordering::Relaxed)
                     && s.parent == parent
                     && s.life() != super::SubagentLife::Done
+                    && !s.detached.load(Ordering::Relaxed)
             })
             .count();
         kept < super::MAX_KEEP_ALIVE_PER_PARENT
@@ -519,6 +525,7 @@ impl ChildStore {
             transcript_dir: Mutex::new(None),
             started_wall: Mutex::new(std::time::SystemTime::now()),
             user_turn: AtomicBool::new(false),
+            detached: AtomicBool::new(false),
         });
         map.insert(id.to_owned(), slot.clone());
         drop(map);
@@ -530,22 +537,24 @@ impl ChildStore {
         self.inner.lock().unwrap().get(id).cloned()
     }
 
+    /// 全部没脱离的孩子（不分页；按页取用 [`Self::children_of`]）。
     pub fn list(&self) -> Vec<SubagentSnap> {
         self.inner
             .lock()
             .unwrap()
             .iter()
+            .filter(|(_, s)| !s.detached.load(Ordering::Relaxed))
             .map(|(id, s)| snap(id, s))
             .collect()
     }
 
-    /// `parent` 启动的孩子（不论死活）。
+    /// `parent` 启动的孩子（不论死活；脱离的不列）。
     pub fn children_of(&self, parent: &str) -> Vec<SubagentSnap> {
         self.inner
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, s)| s.parent == parent)
+            .filter(|(_, s)| s.parent == parent && !s.detached.load(Ordering::Relaxed))
             .map(|(id, s)| snap(id, s))
             .collect()
     }
@@ -669,6 +678,95 @@ impl ChildStore {
         true
     }
 
+    /// 收掉 `parent` 派的、正在跑的孩子（Stop / 新会话）。返回收掉的 id。
+    ///
+    /// 协调器只管孩子的**第一轮**：第一轮交回结果后它就从协调器的账上下来了，被
+    /// `send_message` 叫起来的后续轮只在 `drive_child` 里跑，按会话取消够不着。
+    /// 这里按槽位直接停。与协调器同一口径：workflow 派的归那次 run 管，不收；
+    /// 空闲的没在干活，不收。
+    pub fn cancel_running_children_of(&self, parent: &str) -> Vec<String> {
+        let running: Vec<String> = self
+            .inner
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, s)| {
+                s.parent == parent && s.life() == SubagentLife::Running && !s.owner.is_workflow()
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        running
+            .into_iter()
+            .filter(|id| self.request_dispose(id))
+            .collect()
+    }
+
+    /// 页 `page` 换了会话：它派的孩子跟旧会话走，从这一页脱离。返回脱离的 id。
+    ///
+    /// `parent` 记的是页身份，换会话后不变，不脱离的话旧会话的孩子会接着往这一页的
+    /// 信箱投通知、出现在新会话的 `list_agents` 和子代理列表里。在跑的停掉、空闲的
+    /// 收掉（对话已落在旧会话的 `subagents/<id>/`，回到那段会话还能接着聊），信箱里
+    /// 它们还没送到的通知一起丢掉。workflow 派的归那次 run 管，不动。
+    pub fn detach_children_of(&self, page: &str) -> Vec<String> {
+        let ids: Vec<String> = self
+            .inner
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, s)| {
+                s.parent == page
+                    && !s.owner.is_workflow()
+                    && !s.detached.swap(true, Ordering::Relaxed)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ids {
+            let Some(slot) = self.get(id) else { continue };
+            match slot.life() {
+                SubagentLife::Running => {
+                    self.request_dispose(id);
+                }
+                SubagentLife::Idle => {
+                    let output = slot.output.lock().unwrap().clone();
+                    self.dispose(id, output, false);
+                }
+                SubagentLife::Done => {}
+            }
+        }
+        if !ids.is_empty() {
+            self.inbox.lock().unwrap().notices.retain(|q| {
+                q.to != page || !notice_child(&q.notice).is_some_and(|c| ids.iter().any(|i| i == c))
+            });
+        }
+        ids
+    }
+
+    /// `id` 跟着旧会话从页上脱离了（见 [`Self::detach_children_of`]）。
+    pub fn is_detached(&self, id: &str) -> bool {
+        self.get(id)
+            .is_some_and(|s| s.detached.load(Ordering::Relaxed))
+    }
+
+    /// 复活前丢掉一份已脱离、已收完尾的槽位：它属于别的会话（或这段会话的上一次打开），
+    /// 内存里那份不作数，要从当前会话的落盘目录接。
+    ///
+    /// 还在收尾的不删（返回 `Err`）：它这一轮的采样还没回来，手上可能正在送回报——槽位
+    /// 没了，回报就退回第 1 页的信箱；复活也会改走「从盘上接」，而内存里那个还活着。
+    pub fn forget_detached(&self, id: &str) -> Result<(), String> {
+        let mut map = self.inner.lock().unwrap();
+        let Some(slot) = map.get(id) else {
+            return Ok(());
+        };
+        if !slot.detached.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if slot.life() != SubagentLife::Done {
+            return Err(format!("子代理 {id} 正在收尾，稍后再接着聊"));
+        }
+        map.remove(id);
+        Ok(())
+    }
+
     pub fn request_interrupt(&self, id: &str) -> InterruptOutcome {
         let Some(slot) = self.get(id) else {
             return InterruptOutcome::Missing;
@@ -789,6 +887,10 @@ impl ChildStore {
     /// 就会在半份结果上开一轮。它们攒进 run 自己的队列，由 workflow host 取走
     /// 折进快照和滚动区 `Notice`。
     pub fn push_report(&self, from: &str, output: &str) {
+        // 跟着旧会话脱离了：这一页现在是别的会话，不收它的话。
+        if self.is_detached(from) {
+            return;
+        }
         let owner = self.get(from).map(|slot| {
             slot.reported_this_turn.store(true, Ordering::Relaxed);
             slot.owner.clone()
@@ -806,7 +908,8 @@ impl ChildStore {
             return;
         }
         let parent = self.parent_of(from);
-        self.enqueue(
+        self.enqueue_from(
+            self.get(from).as_deref(),
             &parent,
             ParentNotice::Report {
                 from: from.to_string(),
@@ -872,6 +975,9 @@ impl ChildStore {
         let Some(slot) = self.get(id) else {
             return;
         };
+        if slot.detached.load(Ordering::Relaxed) {
+            return;
+        }
         let notice = ParentNotice::TurnEnd {
             id: id.to_string(),
             subagent_type: slot.subagent_type.clone(),
@@ -886,7 +992,7 @@ impl ChildStore {
                 && !cancelled
                 && !slot.failed.load(Ordering::Relaxed));
         let parent = slot.parent.clone();
-        self.enqueue(&parent, notice, !quiet);
+        self.enqueue_from(Some(&slot), &parent, notice, !quiet);
     }
 
     /// 后台任务 `job_id` 跑完的通知，进起它的那一页 `page` 的信箱；`wakes` 才叫醒那一页。
@@ -917,6 +1023,33 @@ impl ChildStore {
         self.inbox.lock().unwrap().notices.retain(
             |q| !matches!(&q.notice, ParentNotice::JobDone { job_id: queued, .. } if queued == job_id),
         );
+    }
+
+    /// 孩子 `from` 发给 `parent` 的一条：同 [`Self::enqueue`]，但拿着信箱锁再认一次
+    /// 「脱离了没有」。[`Self::detach_children_of`] 先打标、再拿信箱锁清掉它们的通知；这里
+    /// 前面那次检查之后、入箱之前正好换了会话的话，要么入箱在清理之前（被清掉），要么在
+    /// 之后（这里看得到标记，不入箱）。两把锁不同时拿，不会互锁。
+    fn enqueue_from(
+        &self,
+        from: Option<&ChildSlot>,
+        parent: &str,
+        notice: ParentNotice,
+        wakes: bool,
+    ) {
+        {
+            let mut inbox = self.inbox.lock().unwrap();
+            if from.is_some_and(|slot| slot.detached.load(Ordering::Relaxed)) {
+                return;
+            }
+            inbox.notices.push_back(Queued {
+                to: parent.to_string(),
+                notice,
+                wakes,
+            });
+        }
+        if wakes {
+            self.notify_parent(parent);
+        }
     }
 
     /// 放进 `parent` 的信箱；`wakes` 才叫醒它。
@@ -1001,6 +1134,15 @@ fn notify_inbox(slot: &ChildSlot) {
     // `notify_waiters` does not store a permit. `notify_one` covers the
     // window where `wait_next` has not registered yet.
     slot.wake.notify_one();
+}
+
+/// 这条通知是哪个孩子发的（回报 / 回合结束）；后台任务、插件、workflow 收尾不算。
+fn notice_child(notice: &ParentNotice) -> Option<&str> {
+    match notice {
+        ParentNotice::Report { from, .. } => Some(from),
+        ParentNotice::TurnEnd { id, .. } => Some(id),
+        _ => None,
+    }
 }
 
 pub(super) fn snap(id: &str, s: &ChildSlot) -> SubagentSnap {

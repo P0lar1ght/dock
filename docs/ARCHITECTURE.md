@@ -193,7 +193,14 @@ MCP App、智能授权经 `page_sessions` 拿到调用者那一页的会话（�
 `Tools::execute_on` 用 task-local `EXEC_CTX` 把它递进工具体，`caller_session_id()`
 读出来。只认主线身份（`main` / `main#N`）：子代理再 spawn 的孙代理照旧挂在 `main`
 上，不动既有的取消语义。Stop 与新会话都走 `Subagents::cancel_session(identity)` /
-`open_admission_for(identity)`，所以第 2 页按 Stop 不会收掉第 1 页的孩子。
+`open_admission_for(identity)`，所以第 2 页按 Stop 不会收掉第 1 页的孩子。协调器只管
+孩子的第一轮，`cancel_session` 另按槽位停掉被 `send_message` 叫起来的后续轮。
+
+页身份不等于会话：同一页 `/new`、`/resume`、网关换线程后身份不变。`tool-task` 听
+`session/reset`，把这一页旧会话派的孩子**脱离**（`Subagents::end_page_session`）：在跑的
+停掉、空闲的收掉、信箱里没送到的通知丢掉；脱离的不再出现在 `list()` / `children_of`、
+`list_agents` 和网关的子代理投影里，复活只从当前会话的 `subagents/<id>/` 接。workflow
+派的归那次 run 管，不脱离。
 
 ## 一轮怎么跑
 
