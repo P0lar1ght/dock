@@ -16,13 +16,18 @@ use serde_json::{json, Value};
 pub const OUTPUT_BYTES: usize = 256 * 1024;
 
 /// 这条任务归哪一页：主会话起的就是那一页；子代理起的归派它的那一页。不是在哪一页里
-/// 起的（没有归属）返回 `None`。
+/// 起的（没有归属）、或者起它的子代理已经跟着换走的会话脱离了，返回 `None`。
 pub fn page_of(ctx: &Context, info: &JobInfo) -> Option<String> {
     let owner = info.owner.as_deref()?;
     if is_main_identity(owner) {
         return Some(owner.to_string());
     }
-    let parent = ctx.get::<Subagents>(SUBAGENTS)?.snapshot(owner)?.parent;
+    let sub = ctx.get::<Subagents>(SUBAGENTS)?;
+    // 脱离的子代理属于换走的那段会话：它起的任务不再列给这一页、不再往这一页推。
+    if sub.is_detached(owner) {
+        return None;
+    }
+    let parent = sub.snapshot(owner)?.parent;
     is_main_identity(&parent).then_some(parent)
 }
 

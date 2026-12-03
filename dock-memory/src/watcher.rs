@@ -167,7 +167,7 @@ fn collect_notes(dir: &Path, out: &mut Vec<PathBuf>) {
 /// 新建目录也算：Linux 上 inotify 的递归监听是看到「建了目录」才给它补监听，补上之前目录里
 /// 已经写下的笔记（`create_dir_all` 后紧跟着写文件，比如一个项目的第一条观察
 /// `observations/_inbox/…`）一个事件都收不到。叫一声，界面重读一遍图就看见了。
-pub fn is_change_event(event: &Event) -> bool {
+fn is_change_event(event: &Event) -> bool {
     match event.kind {
         EventKind::Create(CreateKind::Folder) => true,
         EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {
