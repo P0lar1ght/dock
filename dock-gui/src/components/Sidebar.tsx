@@ -347,7 +347,9 @@ export function Sidebar(props: SidebarProps) {
             ))}
           </nav>
 
-          <div className="thin-scroll mt-3 flex min-h-0 flex-1 flex-col gap-px overflow-y-auto">
+          {/* 滚动区伸进侧栏右边的内边距（-mr-2 pr-2）：macOS 的浮动滚动条画在那条空当里，
+              不盖住项目行悬停出来的「…」「新对话」和「项目」旁的 +。 */}
+          <div className="thin-scroll -mr-2 mt-3 flex min-h-0 flex-1 flex-col gap-px overflow-y-auto pr-2">
             <SectionHeader label="项目">
               <IconButton icon={Plus} label="创建项目" size={14} onClick={props.onCreateProject} className="size-6 text-ink-4" />
             </SectionHeader>
