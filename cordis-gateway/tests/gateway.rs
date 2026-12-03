@@ -2930,6 +2930,117 @@ async fn preset_editor_reads_and_writes_the_whole_definition() {
     let _ = rpc.call("preset/delete", json!({ "id": id })).await;
 }
 
+/// 预设页的「创建」：`preset/create { preset }` 一次写下整份定义（含技能 / MCP / 插件 /
+/// hooks / 开场示例）；校验不过回 `invalid_params`、列表不多一项；老客户端整份写回不带
+/// 这些新字段时保持原样；`preset/list` 带开场示例；能力 `presetScopes`。
+#[tokio::test]
+async fn preset_create_writes_the_whole_definition_and_scopes_survive_old_clients() {
+    let _presets = presets_disk().await;
+    let h = Harness::boot_with_pages().await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let init = rpc.call("initialize", json!({})).await;
+    assert_eq!(
+        init["result"]["capabilities"]["presetScopes"], true,
+        "{init}"
+    );
+    let before = rpc.call("preset/list", json!({})).await["result"]["presets"]
+        .as_array()
+        .unwrap()
+        .len();
+
+    let body = json!({
+        "name": "审查员",
+        "description": "只读审代码",
+        "icon": "shield",
+        "persona": "你审代码。",
+        "tools": ["read_file", "grep"],
+        "skills": ["review-*"],
+        "mcpServers": ["github"],
+        "plugins": ["guard"],
+        "hooks": false,
+        "starters": ["审一下最新的提交", "  "],
+        "agents": [
+            { "id": "explore", "description": "只读找代码", "persona": "你只读。",
+              "tools": ["read_file"], "readOnly": true }
+        ]
+    });
+    for (field, wrong) in [
+        ("name", json!(" ")),
+        ("skills", json!(["*"])),
+        ("hooks", json!("off")),
+        ("starters", json!(["1", "2", "3", "4", "5", "6", "7"])),
+    ] {
+        let mut bad = body.clone();
+        bad[field] = wrong;
+        let refused = rpc.call("preset/create", json!({ "preset": bad })).await;
+        assert!(refused.get("error").is_some(), "{field}: {refused}");
+    }
+    let still = rpc.call("preset/list", json!({})).await["result"]["presets"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(still, before, "校验不过不留半成品");
+
+    let made = rpc.call("preset/create", json!({ "preset": body })).await;
+    let id = made["result"]["preset"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        made["result"]["preset"]["starters"],
+        json!(["审一下最新的提交"]),
+        "{made}"
+    );
+    let got = rpc.call("preset/get", json!({ "id": id })).await;
+    let p = got["result"]["preset"].clone();
+    assert_eq!(p["name"], "审查员", "{got}");
+    assert_eq!(p["skills"], json!(["review-*"]));
+    assert_eq!(p["mcpServers"], json!(["github"]));
+    assert_eq!(p["plugins"], json!(["guard"]));
+    assert_eq!(p["hooks"], false);
+    assert_eq!(p["agents"][0]["readOnly"], true);
+    let listed = rpc.call("preset/list", json!({})).await;
+    let row = listed["result"]["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == json!(id))
+        .cloned()
+        .unwrap();
+    assert_eq!(row["starters"], json!(["审一下最新的提交"]), "{row}");
+
+    // 老客户端：整份写回但不认识新字段。
+    let old = json!({
+        "name": "审查员 2", "description": "", "persona": "你审代码。", "tools": null,
+        "agents": [ { "id": "explore", "persona": "你只读。", "readOnly": true } ]
+    });
+    let saved = rpc
+        .call("preset/update", json!({ "id": id, "preset": old }))
+        .await;
+    assert!(saved.get("result").is_some(), "{saved}");
+    let kept = rpc.call("preset/get", json!({ "id": id })).await;
+    let k = &kept["result"]["preset"];
+    assert_eq!(k["name"], "审查员 2");
+    assert_eq!(k["skills"], json!(["review-*"]), "{kept}");
+    assert_eq!(k["mcpServers"], json!(["github"]));
+    assert_eq!(k["plugins"], json!(["guard"]));
+    assert_eq!(k["hooks"], false);
+
+    // 显式 `null`：回到「全部」/ 默认。
+    let mut open = p.clone();
+    for key in ["skills", "mcpServers", "plugins", "hooks"] {
+        open[key] = Value::Null;
+    }
+    open["starters"] = json!([]);
+    let _ = rpc
+        .call("preset/update", json!({ "id": id, "preset": open }))
+        .await;
+    let cleared = rpc.call("preset/get", json!({ "id": id })).await;
+    let c = &cleared["result"]["preset"];
+    for key in ["skills", "mcpServers", "plugins", "hooks"] {
+        assert!(c[key].is_null(), "{key}: {cleared}");
+    }
+    let _ = rpc.call("preset/delete", json!({ "id": id })).await;
+}
+
 /// 常驻工具：`residentTools` 写得进、读得回（预设和子代理各一份）；不带这个字段整份写回
 /// 时保持原样（老客户端不清掉它）；写法不对回 `invalid_params`。`tool/catalog
 /// {includeMcp:true}` 才带 MCP 行。
@@ -3129,91 +3240,23 @@ async fn an_old_user_layer_role_file_keeps_the_built_in_keep_alive() {
     std::fs::remove_dir_all(home.join("presets").join("warden")).ok();
 }
 
-/// AI 辅助写预设：走 `"llm"`，结果只回不写盘。测试装配的 echo 只回工具调用、没有正文，
-/// 三个方法都报 `draft_failed`（成功路径见 spine `tests/preset_assist.rs`）；参数错是
-/// `invalid_params`；另起任务回帧之后连接照常可用。
+/// AI 辅助写预设（起草 / 润色 / 推荐工具 / 侧聊）已经删掉：四个方法都是未知方法，
+/// 老客户端调到会拿到 -32601，而不是悄悄采样一次。
 #[tokio::test]
-async fn preset_assist_calls_the_model_and_never_writes() {
-    let _presets = presets_disk().await;
+async fn preset_assist_methods_are_gone() {
     let h = Harness::boot_with_pages().await;
     let ticket = h.pair_ticket().await;
     let mut rpc = Rpc::connect(h.addr, &ticket).await;
     let _ = rpc.call("initialize", json!({})).await;
-    let before = rpc.call("preset/list", json!({})).await;
-
-    let drafted = rpc
-        .call(
-            "preset/draft",
-            json!({ "description": "帮我审代码，只读", "icons": ["shield"] }),
-        )
-        .await;
-    assert_eq!(
-        drafted["error"]["details"]["code"], "draft_failed",
-        "{drafted}"
-    );
-    assert!(
-        drafted["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("JSON"),
-        "{drafted}"
-    );
-
-    let empty = rpc
-        .call("preset/draft", json!({ "description": "  " }))
-        .await;
-    assert_eq!(empty["error"]["details"]["code"], "draft_failed", "{empty}");
-
-    let polished = rpc
-        .call(
-            "preset/rewrite",
-            json!({ "persona": "你审代码", "mode": "polish" }),
-        )
-        .await;
-    assert_eq!(
-        polished["error"]["details"]["code"], "draft_failed",
-        "{polished}"
-    );
-
-    let bad_mode = rpc
-        .call("preset/rewrite", json!({ "persona": "x", "mode": "shout" }))
-        .await;
-    assert_eq!(
-        bad_mode["error"]["details"]["code"], "invalid_params",
-        "{bad_mode}"
-    );
-
-    let asked = rpc
-        .call(
-            "preset/ask",
-            json!({
-                "question": "代码审查员要哪些工具？",
-                "history": [
-                    { "role": "user", "text": "我在做代码审查员" },
-                    { "role": "assistant", "text": "好的" }
-                ],
-                "draft": { "name": "审查员", "persona": "你审代码", "tools": ["read_file"] },
-                "step": "tools"
-            }),
-        )
-        .await;
-    // 测试的假模型不回话：走到采样、再按「没回答」回错（成功路径见 spine 单测）。
-    assert_eq!(asked["error"]["details"]["code"], "draft_failed", "{asked}");
-    let bad_role = rpc
-        .call(
-            "preset/ask",
-            json!({ "question": "x", "history": [{ "role": "system", "text": "x" }] }),
-        )
-        .await;
-    assert_eq!(bad_role["error"]["code"], -32602, "{bad_role}");
-    let tools = rpc
-        .call("preset/suggestTools", json!({ "description": "搜代码" }))
-        .await;
-    assert_eq!(tools["error"]["details"]["code"], "draft_failed", "{tools}");
-
-    // 另起任务回帧之后，这条连接照常能用。
-    let after = rpc.call("preset/list", json!({})).await;
-    assert_eq!(after["result"], before["result"], "起草不写盘");
+    for method in [
+        "preset/draft",
+        "preset/rewrite",
+        "preset/suggestTools",
+        "preset/ask",
+    ] {
+        let got = rpc.call(method, json!({ "description": "x" })).await;
+        assert_eq!(got["error"]["code"], -32601, "{method}: {got}");
+    }
 }
 
 /// 关着的会话落在别的目录（GUI 每个项目一个 cwd）：改名、删除要按名册找，
@@ -8476,41 +8519,6 @@ async fn side_chat_forks_answers_and_merges_back() {
         gone["error"].is_object(),
         "主会话关了，侧边聊天也关：{gone}"
     );
-}
-
-/// 有图形界面在听（网关在监听）时，`propose_preset` 只回草稿等用户审，不写盘；
-/// 桌面端按这次调用画草稿卡（终端那一支见 spine 单测）。
-#[tokio::test]
-async fn propose_preset_waits_for_review_when_a_gui_is_attached() {
-    let _presets = presets_disk().await;
-    let h = Harness::boot_with_pages().await;
-    h.ctx
-        .plugin(cordis_spine::tool_propose_preset(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
-    let before = std::fs::read_dir(cordis_base::config::dock_home().join("presets"))
-        .map(|d| d.count())
-        .unwrap_or(0);
-    let out = h
-        .ctx
-        .require::<cordis_spine::Tools>(cordis_spine::TOOLS)
-        .unwrap()
-        .execute(cordis_spine::ToolCall {
-            id: "p".into(),
-            name: cordis_spine::PROPOSE_PRESET_TOOL.into(),
-            arguments: json!({ "name": "审查员", "persona": "你审代码。" }).to_string(),
-        })
-        .await
-        .content;
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
-    assert_eq!(v["status"], "awaiting_review", "{out}");
-    assert_eq!(v["draft"]["name"], "审查员", "{out}");
-    let after = std::fs::read_dir(cordis_base::config::dock_home().join("presets"))
-        .map(|d| d.count())
-        .unwrap_or(0);
-    assert_eq!(before, after, "起草不写盘");
 }
 
 /// 用户说「改」：先 `search_replace` 把 a.txt 里的 hello 改成 HELLO（相对路径，按线程目录展开），

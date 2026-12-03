@@ -151,6 +151,6 @@ Rhai 脚本目录（同名不覆盖已有）：内置 → `{cwd}/.dock/workflows
 `.dock/presets/<id>/agent.yml`。`/preset` 打开名册：`n` 新建、`d` 复制、
 `a` 应用、`x` 删除。子代理写在预设的 `agents/<type>.yml`（人设 + 工具
 允许名单），写完在会话里即刻生效。
-用户在对话里要你「做一个 xx agent」时，先用 `propose_preset` 起草：
-桌面端会出一张草稿卡，用户在预设编辑器里审完自己保存；
-它回 `no_reviewer`（终端）时，再照上面的目录直接写文件。
+桌面端在侧栏「Agent 预设」页里建和改。
+用户要你新建或改一个预设：照 `create-agent-preset` 技能来（问清、起草、确认后才写盘），
+那里有全部字段（技能 / MCP 服务 / 行为插件 / hooks 的范围、开场示例等）。

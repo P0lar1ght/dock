@@ -3334,6 +3334,50 @@ async fn disk_rhai_plugin_can_refuse_a_tool_call() {
     assert!(out.contains("脚本不让跑 shell"), "{out}");
 }
 
+/// 预设的 `plugins` 名单：没绑这颗插件的页上它的钩子不跑，绑了的页照常拦。插件是
+/// 进程级装的，按发起调用的那一页的预设判断（不在一轮里调也一样）。
+#[tokio::test]
+async fn a_disk_plugin_only_hooks_pages_whose_preset_binds_it() {
+    let root = boot().await;
+    let _dir = boot_disk_rhai(&root, "hookdeny", RHAI_DISK_DENY).await;
+    let page = |plugins: Option<Vec<String>>| {
+        let page = root.isolate(AGENT_PRESETS);
+        let mut preset = cordis_spine::AgentPreset::new("scoped");
+        preset.plugins = plugins;
+        let _ = page
+            .provide(AGENT_PRESETS, AgentPresets::overlay(preset))
+            .unwrap();
+        page
+    };
+    let run = |exec: Context| async move {
+        tools_of(&exec)
+            .execute_on(
+                &exec,
+                ToolCall {
+                    id: "t".into(),
+                    name: "bash".into(),
+                    arguments: r#"{"command":"echo hi"}"#.into(),
+                },
+            )
+            .await
+            .content
+    };
+    let bound = run(page(Some(vec!["hookdeny".into()]))).await;
+    assert!(bound.contains("脚本不让跑 shell"), "绑了照常拦：{bound}");
+    let everyone = run(page(None)).await;
+    assert!(
+        everyone.contains("脚本不让跑 shell"),
+        "不写名单 = 全部：{everyone}"
+    );
+    let unbound = run(page(Some(vec!["other".into()]))).await;
+    assert!(!unbound.contains("脚本不让跑 shell"), "没绑不拦：{unbound}");
+    let none = run(page(Some(Vec::new()))).await;
+    assert!(
+        !none.contains("脚本不让跑 shell"),
+        "[] = 一个都不挂：{none}"
+    );
+}
+
 /// 同一个钩子还能**改道**：模型要 bash，实际跑的是 `cordis_inspect`。改道之后
 /// 仍按新名字过允许名单与权限门。
 #[tokio::test]
@@ -4037,6 +4081,47 @@ async fn a_user_pre_tool_use_hook_blocks_with_its_stderr() {
     assert!(out.contains("不许删东西（PreToolUse hook）"), "{out}");
     let ok = exec(&root, "bash", r#"{"command":"echo ok"}"#).await;
     assert!(ok.contains("ok") && !ok.contains("hook"), "{ok}");
+}
+
+/// 预设写了 `hooks: false`：这个预设的页上 command hook 一条都不跑；别的页照常拦。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preset_can_switch_command_hooks_off() {
+    let _env = cordis_base::test_env::scoped().home();
+    let root = boot_gated().await;
+    mount_hooks(&root).await;
+    write_user_hooks(
+        r#"{ "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [
+            { "type": "command", "command": "echo '这里不让跑' >&2; exit 2" } ] } ] } }"#,
+    );
+    let page = |hooks: Option<bool>| {
+        let page = root.isolate(AGENT_PRESETS);
+        let mut preset = cordis_spine::AgentPreset::new("quiet");
+        preset.hooks = hooks;
+        let _ = page
+            .provide(AGENT_PRESETS, AgentPresets::overlay(preset))
+            .unwrap();
+        page
+    };
+    let run = |exec: Context| async move {
+        tools_of(&exec)
+            .execute_on(
+                &exec,
+                ToolCall {
+                    id: "t".into(),
+                    name: "bash".into(),
+                    arguments: r#"{"command":"echo ok"}"#.into(),
+                },
+            )
+            .await
+            .content
+    };
+    let on = run(page(None)).await;
+    assert!(on.contains("这里不让跑（PreToolUse hook）"), "默认跑：{on}");
+    let off = run(page(Some(false))).await;
+    assert!(
+        off.contains("ok") && !off.contains("hook"),
+        "关了不跑：{off}"
+    );
 }
 
 /// 项目里的 hooks 文件第一次要跑时在这一页问；点了头按内容指纹记下，之后不再问。

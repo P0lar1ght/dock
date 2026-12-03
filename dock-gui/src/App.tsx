@@ -22,10 +22,9 @@ import {
 import { prefs, usePrefs } from "./dock/prefs";
 import { matches } from "./dock/shortcuts";
 import { pairingAccept } from "./dock/settingsApi";
-import type { AiPresetDraft, ImageInput, SessionSummary } from "./model";
+import type { ImageInput, SessionSummary } from "./model";
 import { LaunchSplash } from "./components/LaunchSplash";
-import { PresetEditor } from "./components/PresetEditor";
-import { PresetStudio } from "./components/preset/PresetStudio";
+import { PresetsPage, type PresetPageIntent } from "./components/preset/PresetsPage";
 import { Settings, type SettingsSection } from "./components/settings/index";
 import { DEFAULT_SPLIT, SplitDivider } from "./components/SplitDivider";
 import { FloatingWindowControls, Sidebar, type SidebarProps } from "./components/Sidebar";
@@ -133,41 +132,24 @@ export default function App() {
   const [searching, setSearching] = useState(false);
   // 设置页开着时占满窗口；`null` = 没开。
   const [settings, setSettings] = useState<SettingsSection | null>(null);
-  const [presetEditor, setPresetEditor] = useState(false);
   /** 侧栏导航打开的整页（Pull Request / 定时任务）：盖住会话区，去看会话就收起。 */
   const [navPage, setNavPage] = useState<NavPage | null>(null);
-  // 预设编辑器（人设 / 工具 / 子代理）：盖在设置页上面，关掉回到设置页。
-  // `id: null` = 还没保存的 AI 草稿。
-  // `origin`：从会话里的草稿卡（`propose_preset`）打开的，保存后告诉那张卡。
-  const [studio, setStudio] = useState<{
-    id: string | null;
-    ai?: { draft: AiPresetDraft; description: string };
-    origin?: string;
-    /** 每次打开一个号：同一个预设再点「编辑」也要重挂、现读盘，不能沿用上一次没关掉的草稿。 */
-    opened?: number;
-  } | null>(null);
-  // 设置页「预设管理」的新建按钮：关掉设置、打开新建框；「编辑」打开预设编辑器。
+  // 「Agent 预设」整页要打开谁（`dock:open-presets { id?, create? }`）。
+  const [presetIntent, setPresetIntent] = useState<PresetPageIntent | null>(null);
   useEffect(() => {
-    const open = () => {
+    const openPresets = (e: Event) => {
+      const d = (e as CustomEvent<{ id?: string; create?: boolean } | undefined>).detail ?? {};
       setSettings(null);
-      setPresetEditor(true);
-    };
-    const edit = (e: Event) => setStudio({ id: (e as CustomEvent<string>).detail, opened: Date.now() });
-    // 会话里的预设草稿卡「在编辑器中打开」：草稿不写盘，进编辑器审。
-    const review = (e: Event) => {
-      const d = (e as CustomEvent<{ draft: AiPresetDraft; description: string; origin: string }>).detail;
-      setStudio({ id: null, ai: { draft: d.draft, description: d.description }, origin: d.origin, opened: Date.now() });
+      setBenchOpen(false);
+      setPresetIntent({ ...d, key: Date.now() });
+      setNavPage("presets");
     };
     // 连接横条「连接设置」：令牌失效时去网关页换一个。
     const openSection = (e: Event) => setSettings((e as CustomEvent<SettingsSection>).detail);
-    window.addEventListener("dock:new-preset", open);
-    window.addEventListener("dock:edit-preset", edit);
-    window.addEventListener("dock:review-preset-draft", review);
+    window.addEventListener("dock:open-presets", openPresets);
     window.addEventListener("dock:open-settings", openSection);
     return () => {
-      window.removeEventListener("dock:new-preset", open);
-      window.removeEventListener("dock:edit-preset", edit);
-      window.removeEventListener("dock:review-preset-draft", review);
+      window.removeEventListener("dock:open-presets", openPresets);
       window.removeEventListener("dock:open-settings", openSection);
     };
   }, []);
@@ -275,8 +257,6 @@ export default function App() {
     setNewChatSeed(next.newChatSeed);
     setSavedPreset(next.savedPreset);
     setSettings(null);
-    setPresetEditor(false);
-    setStudio(null);
     setCreatingProject(false);
     setRemovingProject(null);
     setDeleting(null);
@@ -726,7 +706,6 @@ export default function App() {
       const cwd = activeSession?.cwd ?? lastCwd ?? prProjects[0]?.path;
       if (page === "pull-requests" && cwd) prefetchPrList(cwd);
     },
-    onNewPreset: () => setPresetEditor(true),
     searching,
     onSearch: (open) => {
       if (open) setSidebarCollapsed(false);
@@ -738,7 +717,7 @@ export default function App() {
   const FeaturePage = navPageFor(navPage);
   // 整页（Pull Request、定时任务、记忆图谱）只盖会话列：开着时右侧那一栏收起，整页照旧占满到窗口右边，
   // 底部终端照旧露在下面。进整页直接收（整页自己淡入），回会话时右栏照常展开。
-  const fullPage = navPage === "pull-requests" || navPage === "schedules" || !!FeaturePage;
+  const fullPage = navPage === "pull-requests" || navPage === "schedules" || navPage === "presets" || !!FeaturePage;
   const sideShown = panelOpen && !fullPage;
 
   return (
@@ -748,31 +727,6 @@ export default function App() {
       {settings && (
         <div className="settings-layer absolute inset-0 z-40">
           <Settings section={settings} onSection={setSettings} onClose={() => setSettings(null)} />
-        </div>
-      )}
-      {studio && (
-        // glass-page：玻璃材质下编辑器是半透的，后面的侧栏、会话区先藏起来。
-        <div className="glass-page absolute inset-0 z-50">
-          <PresetStudio
-            key={`${studio.id ?? "ai-draft"}:${studio.opened ?? 0}`}
-            presetId={studio.id}
-            aiDraft={studio.ai}
-            onClose={() => setStudio(null)}
-            onSaved={(id) => {
-              if (studio.origin) {
-                // 会话里起草的：留在会话里，只让那张草稿卡变成「已保存」。
-                window.dispatchEvent(new CustomEvent("dock:preset-draft-saved", { detail: { origin: studio.origin, id } }));
-                return;
-              }
-              // AI 草稿存成了新预设：设成新对话默认（同手动新建）。
-              pickNewChatPreset(id);
-              navigate(null);
-            }}
-            onOpenMcp={() => {
-              setStudio(null);
-              setSettings("mcp");
-            }}
-          />
         </div>
       )}
       {/* 侧栏：折叠 = 整列收起（宽度过渡到 0），收起的部分不再参与交互（inert）。
@@ -854,6 +808,21 @@ export default function App() {
               insetLeft={sidebarCollapsed}
             />
           )}
+          {navPage === "presets" && (
+            <PresetsPage
+              key={gw}
+              insetLeft={sidebarCollapsed}
+              intent={presetIntent}
+              defaultPreset={newChatPreset}
+              onOpenMcp={() => setSettings("mcp")}
+              onStartChat={(id) => {
+                // 用这个预设开新对话：设成新对话默认，回到新对话页就是选中它。
+                pickNewChatPreset(id);
+                setNewChatSeed({ cwd: activeSession?.cwd ?? (lastCwd || null), presetId: id, key: Date.now() });
+                navigate(null);
+              }}
+            />
+          )}
           {FeaturePage && (
             <FeaturePage.Page
               key={navPage}
@@ -924,7 +893,7 @@ export default function App() {
                       remoteName={dock.remote?.name ?? null}
                       canChat={dock.connection !== "open" || store.canChat()}
                       onStart={startWith}
-                      onNewPreset={() => setPresetEditor(true)}
+                      onManagePresets={() => window.dispatchEvent(new CustomEvent("dock:open-presets", { detail: {} }))}
                     />
                   }
                 />
@@ -959,32 +928,8 @@ export default function App() {
             onClose={() => setTerminalOpen(false)}
           />
         </div>
-        {/* 盖在整行上的对话框（新建预设），和右侧那一栏一起跟着网关换。 */}
+        {/* 右侧那一栏跟着网关换。 */}
         <Fragment key={gw}>
-          {presetEditor && (
-            <PresetEditor
-              presets={dock.presets}
-              defaultBase={newChatPreset}
-              onClose={() => setPresetEditor(false)}
-              onCreated={(id) => {
-                setPresetEditor(false);
-                // 新预设设成新对话默认，回到新对话页就是选中它。
-                pickNewChatPreset(id);
-                navigate(null);
-                // 建好直接进编辑器配人设、工具和子代理。
-                setStudio({ id });
-              }}
-              onDrafted={(draft, description) => {
-                // AI 起草的还没写盘：进编辑器审，保存时才建。
-                setPresetEditor(false);
-                setStudio({ id: null, ai: { draft, description } });
-              }}
-              onOpenModels={() => {
-                setPresetEditor(false);
-                setSettings("models");
-              }}
-            />
-          )}
           {/* 右侧区域：没开具体面板时是快捷面板，开了是面板栈。收起 = 这一栏宽度过渡到 0、
               内容淡出（窗口右上角那个「侧边面板」按钮统一管，见 docs/MOTION.md「面板」）。 */}
           {!benchOpen && (

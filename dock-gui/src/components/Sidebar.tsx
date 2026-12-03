@@ -87,7 +87,6 @@ export interface SidebarProps {
   /** 打开 / 关闭搜索；侧栏收起时点搜索会先展开侧栏。 */
   onSearch: (open: boolean) => void;
   /** 打开「新建自定义预设」。 */
-  onNewPreset: () => void;
   /** 打开设置页（⌘,）。 */
   onOpenSettings: () => void;
   /** 侧栏「插件」：打开设置页的「插件与技能」。 */
@@ -103,7 +102,7 @@ export interface SidebarProps {
 interface NavItem {
   icon: LucideIcon;
   label: string;
-  action?: "new-chat" | "new-preset" | "plugins" | NavPage;
+  action?: "new-chat" | "plugins" | NavPage;
 }
 
 const NAV: NavItem[] = [
@@ -111,11 +110,11 @@ const NAV: NavItem[] = [
   { icon: GitPullRequest, label: "Pull Request", action: "pull-requests" },
   { icon: Clock, label: "定时任务", action: "schedules" },
   { icon: SquareDashed, label: "插件", action: "plugins" },
-  { icon: Bot, label: "Agent 预设", action: "new-preset" },
+  { icon: Bot, label: "Agent 预设", action: "presets" },
 ];
 
 /** 侧栏导航能打开的整页（盖住会话区，侧栏留着）。`feature:<id>` 是功能登记的页（features/registry）。 */
-export type NavPage = "pull-requests" | "schedules" | `feature:${string}`;
+export type NavPage = "pull-requests" | "schedules" | "presets" | `feature:${string}`;
 
 /** 功能登记的整页排在内置两页后面、「插件」前面。 */
 const PAGES_END = 3;
@@ -126,15 +125,14 @@ function navItems(): NavItem[] {
 }
 
 const isPage = (action: NavItem["action"]): action is NavPage =>
-  action === "pull-requests" || action === "schedules" || !!action?.startsWith("feature:");
+  action === "pull-requests" || action === "schedules" || action === "presets" || !!action?.startsWith("feature:");
 
 /** 导航项点了做什么。 */
 function navAction(
-  props: Pick<SidebarProps, "onNewChat" | "onNewPreset" | "onOpenPlugins" | "onOpenPage">,
+  props: Pick<SidebarProps, "onNewChat" | "onOpenPlugins" | "onOpenPage">,
   action: NavItem["action"],
 ) {
   if (action === "new-chat") return props.onNewChat;
-  if (action === "new-preset") return props.onNewPreset;
   if (action === "plugins") return props.onOpenPlugins;
   if (isPage(action)) return () => props.onOpenPage(action);
   return undefined;
@@ -226,8 +224,12 @@ function BrandMenu(props: SidebarProps) {
       footer={
         <div className="flex flex-col gap-1">
           <span className="text-[11px] text-ink-4">新对话默认用这个预设，输入框里也能换</span>
-          <button type="button" onClick={props.onNewPreset} className="text-left text-xs font-medium text-accent hover:underline">
-            新建自定义预设…
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("dock:open-presets", { detail: {} }))}
+            className="text-left text-xs font-medium text-accent hover:underline"
+          >
+            管理 Agent 预设…
           </button>
         </div>
       }

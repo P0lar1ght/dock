@@ -219,7 +219,8 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 | `thread/fork { threadId, turnId?, title? }`（能力 `threadFork`） | 把会话分叉成一份新会话，回 `{ thread }`（新会话摘要，`open: true`）；见下「分叉会话」 |
 | 推送 `thread/closed { threadId }` | **连接级**：某一页关掉了，不管是谁关的（`thread/close`、终端 `/tab close`、定时任务驱动收闲页）。网关同时丢掉那一页的投影；界面把它当关着的，再发消息前先 `thread/open`。监听 `tabs/page-closed`（`PageClosed { identity, session }`） |
 | `preset/list`（能力 `presets`） | 可选的 Agent 预设（顺序同 TUI `/preset`）：`id` / `label` / `description` / `icon`（客户端图标名，没写为 `null`）/ `builtin`（内置预设的 id；`origin` 为 user/project 时是改过的覆盖层，删掉即恢复内置）/ `origin`（`shipped`/`user`/`project`）/ `available`（坏掉的为 `false` 并带 `error`），外加 `defaultId`。只读：预设在 `thread/start` 时定下，没有中途切换的方法。每次现读盘（会话里写的预设下次列就在）。可选 `cwd`：列那个项目能选的（内置 + 用户层 + `cwd/.dock/presets`）；不给是进程 cwd 的项目层。`cwd` 不限定在已知项目里（任意路径的 `.dock/presets` 都会读；网关只听回环、要配对）。`thread/start` 按目标 `cwd` 的项目层校验 |
-| `preset/create { name, icon?, description?, basedOn? }` | 新建用户层预设（`~/.dock/presets/<id>/`），**不改**默认预设；`basedOn` 照它复制人设、工具名单和子代理。`icon` 只收小写字母、数字、`-`。回 `preset`（同列表的一项） |
+| `preset/create { preset }` | 新建用户层预设，一次写下整份定义（字段同 `preset/update`，见下）；校验不过回 `invalid_params`、盘上不留东西。**不改**默认预设。回 `preset`（同列表的一项） |
+| `preset/create { name, icon?, description?, basedOn? }` | 旧写法：先建一份（`basedOn` 照它复制人设、工具名单和子代理），客户端再 `preset/update`。`icon` 只收小写字母、数字、`-` |
 | `preset/get { id }` | 整份定义，编辑器用（见下） |
 | `preset/update { id, preset }` | 整份写回（见下） |
 | `tool/catalog { includeMcp? }` | 预设能选的工具（见下） |
@@ -229,7 +230,10 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 
 - `preset/get`：列表那几项，外加 `name` / `order` / `persona` / `replacePrompt`。
 - `tools`：`null` = 全部已注册工具，`[]` = 不用工具，数组 = 允许名单。
-- `agents[]`：`id` / `name` / `description` / `persona` / `tools` / `replacePrompt` / `listings`。
+- `agents[]`：`id` / `name` / `description` / `persona` / `tools` / `replacePrompt` / `listings` / `readOnly` / `keepAlive`。
+- `skills` / `mcpServers` / `plugins`：`null` = 全部，数组 = 名单（能力 `presetScopes`）。
+- `hooks`：`null` = 默认（跑），`false` = 不跑。
+- `starters`：开场示例（最多 6 条，每条 ≤300 字）；`preset/list` 每项也带。
 - `residentTools`（预设与 `agents[]` 各一份）：常驻工具，全名或以 `*` 结尾的前缀。
   - 让本来藏在 `search_tool` 后面的工具（MCP、按需、动态包）直接进模型工具表。
 - `onDemandTools`（预设与 `agents[]` 各一份）：按需工具，写法同上，见 `docs/tools/agent-presets.md`。
@@ -239,6 +243,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 - 损坏的预设照样回：`available: false` + `error`。
 - `preset/update`：字段同 `preset/get`，整份写回。
 - `residentTools` 不传（或 `null`）= 保持原样：老客户端整份写回不会把它清掉。
+- `skills` / `mcpServers` / `plugins` / `hooks` / `starters` 不传 = 保持原样；传 `null` = 回到默认（全部 / 跑 / 没有）。
 - `onDemandTools` 不传 = 保持原样；`null` = 清掉名单（改回不设）；数组 = 新名单。
 - 按需工具写法不对同样回 `invalid_params`；另外不收会盖住 `search_tool` / `use_tool` 的条目。
 - 内置预设写成 `~/.dock/presets/<id>/` 覆盖层。
@@ -250,21 +255,6 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 - `includeMcp: true` 另带 MCP 行：`kind: "mcp"` + `server`（给常驻工具选）。
 - 每项 `name` / `summary`（描述第一句）/ `kind`。
 - `kind`：`resident` 常驻、`deferred` 按需（按这一页当前预设的 `on_demand_tools` 与登记方式）、`dynamic` 运行中的动态包（不受允许名单限制）。
-
-#### AI 辅助起草（`preset/draft` / `preset/rewrite` / `preset/suggestTools` / `preset/ask`）
-
-- 用默认模型采样一次；不开会话、不进会话历史、**不写盘**，只回草稿。
-- `preset/draft { description, icons? }` → `draft`：字段同 `preset/get`，另带 `toolReasons[]`。
-- `draft.tools` 为 `null` = 模型没挑出目录里有的工具（按全部工具）。
-- 工具只留 `tool/catalog` 里有的；图标只留 `icons`（客户端图标库）里有的；子代理 id 照规矩校验，最多 3 个。
-- `preset/rewrite { persona, mode: "polish" | "expand", description? }` → `persona`。
-- `preset/suggestTools { description, persona? }` → `tools[]`（`name` / `reason`）。
-- 模型没配好、调用失败、回得不能用：`draft_failed`，`message` 是中文原因。
-- `preset/ask { question, history?, draft?, step? }` → `answer`（Markdown）：编辑器旁的侧聊。
-  - 无状态：`history` 是之前的 `[{ role: "user" | "assistant", text }]`，只带最近 20 条。
-  - `draft` 是编辑器里那份（未保存，≤32KB）；`step` 是 `basic` / `prompt` / `tools` / `agents`。
-  - 只给参考，不改草稿、不写盘；`role` 不对回 `invalid_params`。
-- 这几个方法不占连接锁：鉴权后另起任务，跑完再回帧，期间推送和其它请求照常。
 
 其它线程级方法（`turn/*`、`thread/environment/*` 与各种 `set`、`thread/subscribe`、`permission/resolve`、`interaction/respond`、`elicit/resolve`、`elicit/open`、`slash/execute`）接受任意线程的 id。关着的会话**按需开页**（同 `thread/open`，客户端不用先 open；同时来的请求只开一页）：`turn/start` / `enqueue` / `steer`、`thread/subscribe`、`thread/environment/*` 与各种 `set`、`slash/execute`。`turn/cancel` 与 `turn/queue/*` 对关着的会话回空结果（`cancelled: false`、空队列、`removed: false`），不开页；`permission/resolve`、`interaction/respond`、`elicit/resolve`、`elicit/open` 只对开着的页有意义，仍回 `thread_not_open`；认不得的 id 回 `not_found`。`thread/history` 例外：关着的会话也给，`events` 由落盘事件按真实时间回放（`Transcript::replay`，和重开会话重建投影同一条路），每轮都以 `turn/completed` 收尾（结果照落盘的 `turn-end` 行报，停止、出错也看得出；更早的会话没有这一行，一律补成完成，最后一次采样带错误的补成失败），客户端开着关着只要一条路径。开页走 `"tabs"` 的 `Tabs::open_at`（不切终端里正在看的页）；没挂分页服务时只有第 1 页。
 

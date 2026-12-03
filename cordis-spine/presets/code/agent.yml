@@ -35,7 +35,6 @@ tools:
   - interrupt_agent
   - workflow
   - handoff_to_user
-  - propose_preset
   - project_task
   - search_tool
   - use_tool
@@ -54,5 +53,4 @@ on_demand_tools:
   - interrupt_agent
   - workflow
   - handoff_to_user
-  - propose_preset
   - project_task

@@ -144,6 +144,10 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     // `$DOCK_HOME/chats/` 下给它建一个空目录；会话摘要（`thread/list` / `thread/start`）
     // 里这种会话带 `chat: true`。
     ("chatThreads", true),
+    // `preset/get` / `preset/update` 带 `skills` / `mcpServers` / `plugins` / `hooks` /
+    // `starters`（预设管技能、MCP 服务、行为插件、hooks 的范围和开场示例），`preset/list`
+    // 每项带 `starters`；`preset/create { preset }` 一次写下整份定义。
+    ("presetScopes", true),
 ];
 
 pub fn capabilities_object() -> Value {
@@ -226,10 +230,6 @@ pub const PLUGIN_SETTINGS_GET: &str = "plugin/settings/get";
 pub const PLUGIN_SETTINGS_SET: &str = "plugin/settings/set";
 /// 连接级推送：插件的设置卡登记 / 卸下了或值改了（`{ pluginId }`）。
 pub const PLUGIN_SETTINGS_CHANGED: &str = "plugin/settings/changed";
-pub const PRESET_DRAFT: &str = "preset/draft";
-pub const PRESET_REWRITE: &str = "preset/rewrite";
-pub const PRESET_SUGGEST_TOOLS: &str = "preset/suggestTools";
-pub const PRESET_ASK: &str = "preset/ask";
 pub const THREAD_START: &str = "thread/start";
 pub const THREAD_OPEN: &str = "thread/open";
 pub const THREAD_CLOSE: &str = "thread/close";

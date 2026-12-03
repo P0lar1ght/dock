@@ -6,6 +6,8 @@ import {
   Bot,
   ChartColumn,
   Check,
+  ChevronDown,
+  Eye,
   FileText,
   Globe,
   Lock,
@@ -17,17 +19,19 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import type { CatalogTool, PresetDetail, PresetDraft, SubagentDraft } from "../../model";
+import type { CatalogTool, PresetDetail, PresetDraft, PresetOption, SubagentDraft } from "../../model";
+import { MenuButton } from "../Popover";
 import { ICON_LIBRARY, iconLabel, presetIcon, type IconCategory } from "../presetIcon";
 import { PromptEditor } from "./PromptEditor";
-import { PromptRewrite, SuggestButton, SuggestPanel, type Suggestions } from "./ai";
-import { ToolModeSwitch, ToolPicker } from "./ToolPicker";
+import { ToolModeSwitch, ToolPicker, type TierControl } from "./ToolPicker";
 import { Field, SectionHeader, Segmented, Switch } from "./ui";
-import { input, inputError, inputLocked, toolCountLabel } from "./util";
+import { input, inputError, inputLocked, tierLock, tierOf, toolCountLabel, withTier } from "./util";
 
 export interface Errors {
   name?: string;
   persona?: string;
+  /** 开场示例太多 / 太长。 */
+  starters?: string;
   /** 按子代理下标。 */
   agents: Record<number, { id?: string; persona?: string }>;
 }
@@ -43,19 +47,32 @@ const ICON_TABS: { id: IconCategory | "all"; label: string }[] = [
   { id: "meaning", label: "语义" },
 ];
 
+/** 新建时的起点：空白，或照某个预设复制一份再改。 */
+export interface StartFrom {
+  base: string | null;
+  presets: PresetOption[];
+  onPick: (base: string | null) => void;
+  /** 正在读那个预设。 */
+  loading: boolean;
+}
+
 export function BasicSection({
   detail,
   draft,
   patch,
   errors,
+  start,
 }: {
   detail: PresetDetail;
   draft: PresetDraft;
   patch: Patch;
   errors: Errors | null;
+  /** 只在新建时给。 */
+  start?: StartFrom;
 }) {
   const [tab, setTab] = useState<IconCategory | "all">("all");
   const builtin = detail.builtin;
+  const creating = !!start;
   const Current = (draft.icon && ICON_LIBRARY.find((i) => i.name === draft.icon)?.icon) || presetIcon(detail.id);
   return (
     <>
@@ -64,13 +81,16 @@ export function BasicSection({
         subtitle={
           builtin
             ? `内置预设「${detail.name}」的基础信息，支持定制说明并覆盖保存`
-            : "配置预设的名称、展示图标、简介描述以及在 Dock 目录中的保存位置"
+            : creating
+              ? "先定起点、名字和图标。之后每一步都能回来改，点「创建」之前不会写盘"
+              : "配置预设的名称、展示图标、简介描述以及在 Dock 目录中的保存位置"
         }
       />
       <div className="flex max-w-[800px] flex-col gap-5">
+        {start && <StartPicker start={start} />}
         <Field
           label={builtin ? "预设显示名称 (内置只读)" : "预设显示名称"}
-          hint={`ID: ${detail.id}${builtin ? " (built-in)" : ""}`}
+          hint={creating ? "ID 创建时自动编号" : `ID: ${detail.id}${builtin ? " (built-in)" : ""}`}
           error={errors?.name}
         >
           {builtin ? (
@@ -180,23 +200,15 @@ export function BasicSection({
               </label>
             </Field>
             <Field label="保存位置">
-              <Segmented
-                value={detail.origin === "project" ? "project" : "user"}
-                onChange={() => {}}
-                options={[
-                  {
-                    id: "user",
-                    label: "全局 (~/.dock/presets)",
-                    disabled: detail.origin === "project",
-                  },
-                  {
-                    id: "project",
-                    label: "当前项目 (.dock/presets)",
-                    disabled: detail.origin !== "project",
-                    title: "即将推出：桌面端现在只写全局预设",
-                  },
-                ]}
-              />
+              <div className={`${input} ${inputLocked} flex items-center text-[12.5px]`}>
+                <span className="truncate">
+                  {detail.origin === "project"
+                    ? (detail.path ?? "当前项目 (.dock/presets)")
+                    : creating
+                      ? "全局：~/.dock/presets/<自动编号>/"
+                      : (detail.path ?? `~/.dock/presets/${detail.id}/`)}
+                </span>
+              </div>
             </Field>
           </div>
         )}
@@ -205,20 +217,47 @@ export function BasicSection({
   );
 }
 
+function StartPicker({ start }: { start: StartFrom }) {
+  const usable = start.presets.filter((p) => p.available);
+  const base = usable.find((p) => p.id === start.base);
+  const BaseIcon = presetIcon(start.base);
+  return (
+    <div className="flex items-center justify-between gap-4 rounded-xl border border-line-strong bg-[#fafafc] p-3.5">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-[13px] font-semibold text-ink">起点</span>
+        <span className="text-xs text-ink-4">
+          {base
+            ? `照「${base.label}」复制提示词、工具、技能、子代理等，再按需改；名字和图标用你填的`
+            : "从空白开始：全部工具、全部技能与 MCP 服务，没有子代理"}
+        </span>
+      </div>
+      <MenuButton
+        title="从空白开始，或照一个已有预设复制"
+        side="bottom"
+        align="right"
+        header="以这个为起点"
+        options={[
+          { id: "", label: "空白", hint: "全部工具、不带子代理" },
+          ...usable.map((p) => ({ id: p.id, label: p.label, hint: p.description, icon: presetIcon(p.id) })),
+        ]}
+        value={start.base ?? ""}
+        onPick={(id) => start.onPick(id || null)}
+        className="motion-colors flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-white px-3 text-[12.5px] font-medium text-ink shadow-sm hover:bg-hover"
+        trigger={
+          <>
+            {start.loading ? <span className="size-3 animate-spin rounded-full border-2 border-line-strong border-t-accent" /> : <BaseIcon size={13} />}
+            {base?.label ?? "空白"}
+            <ChevronDown size={12} className="text-ink-4" />
+          </>
+        }
+      />
+    </div>
+  );
+}
+
 // ---- 角色提示词 ----
 
-export function PromptSection({
-  draft,
-  patch,
-  errors,
-  context,
-}: {
-  draft: PresetDraft;
-  patch: Patch;
-  errors: Errors | null;
-  /** 给 AI 润色 / 扩写的背景（预设的一句话说明，AI 草稿用用户的原描述）。 */
-  context: string;
-}) {
+export function PromptSection({ draft, patch, errors }: { draft: PresetDraft; patch: Patch; errors: Errors | null }) {
   const on = draft.replacePrompt;
   return (
     <>
@@ -248,7 +287,6 @@ export function PromptSection({
         value={draft.persona}
         onChange={(persona) => patch({ persona })}
         invalid={!!errors?.persona}
-        actions={<PromptRewrite persona={draft.persona} context={context} onApply={(persona) => patch({ persona })} />}
         placeholder="写下这个 Agent 的角色、做事方式和边界，例如：你是一名代码审查员，只读仓库……"
         footer={
           <>
@@ -270,60 +308,36 @@ export function PromptSection({
 
 // ---- 工具 ----
 
+/** 预设草稿上的常驻 / 按需控制（预设 YAML 的 resident_tools / on_demand_tools）。 */
+export function presetTiers(draft: PresetDraft, patch: Patch): TierControl {
+  return {
+    of: (name) => tierOf(name, draft.residentTools, draft.onDemandTools),
+    lock: (name) => tierLock(name, draft.residentTools),
+    set: (name, tier) => patch(withTier(name, tier, draft.residentTools, draft.onDemandTools)),
+  };
+}
+
 export function ToolsSection({
   draft,
   patch,
   catalog,
   onOpenMcp,
-  reasons,
-  suggest,
-  onSuggest,
-  onSuggestAccept,
-  onSuggestDismiss,
-  onSuggestClose,
 }: {
   draft: PresetDraft;
   patch: Patch;
   catalog: CatalogTool[] | null;
   onOpenMcp: () => void;
-  /** AI 草稿里挑工具的理由。 */
-  reasons?: Record<string, string>;
-  suggest: Suggestions | null;
-  onSuggest: () => void;
-  onSuggestAccept: (names: string[]) => void;
-  onSuggestDismiss: (name: string) => void;
-  onSuggestClose: () => void;
 }) {
   const [picking, setPicking] = useState(false);
-  const noContext = !draft.description.trim() && !draft.persona.trim();
   const tools = { value: draft.tools, onChange: (t: string[] | null) => patch({ tools: t }), catalog, picking, onPicking: setPicking };
   return (
     <>
       <SectionHeader
         title="可用工具配置"
-        subtitle="为该预设授权调用的核心系统工具与能力接口"
-        actions={
-          <span className="flex shrink-0 items-center gap-2.5">
-            <SuggestButton
-              loading={!!suggest?.loading}
-              disabled={draft.tools === null || noContext}
-              reason={
-                draft.tools === null
-                  ? "现在是「全部工具」，切到自选后再让 AI 推荐"
-                  : noContext
-                    ? "先写一句话描述或角色提示词"
-                    : "按描述和角色提示词推荐工具"
-              }
-              onClick={onSuggest}
-            />
-            <ToolModeSwitch {...tools} />
-          </span>
-        }
+        subtitle="给哪些工具，以及每个工具常驻工具表还是按需调用"
+        actions={<ToolModeSwitch {...tools} />}
       />
-      {suggest && (
-        <SuggestPanel s={suggest} onAccept={onSuggestAccept} onDismiss={onSuggestDismiss} onClose={onSuggestClose} />
-      )}
-      <ToolPicker {...tools} onOpenMcp={onOpenMcp} modeSwitch={false} reasons={reasons} />
+      <ToolPicker {...tools} onOpenMcp={onOpenMcp} modeSwitch={false} tier={presetTiers(draft, patch)} />
     </>
   );
 }
@@ -402,6 +416,12 @@ export function AgentsSection({
                     <span className="rounded-sm bg-[#f2f2f7] px-2 py-0.5 text-[11px] font-medium text-ink-3">
                       {a.builtin ? "内置角色" : "预设专属"}
                     </span>
+                    {a.readOnly && (
+                      <span className="flex items-center gap-1 rounded-sm bg-[#f0fdf4] px-2 py-0.5 text-[11px] font-medium text-[#15803d]">
+                        <Eye size={11} />
+                        只读
+                      </span>
+                    )}
                   </div>
                   <span className={`truncate text-[12.5px] ${bad ? "text-[#ff3b30]" : "text-ink-4"}`}>
                     {bad ? (bad.id ?? bad.persona) : a.description || "（没有职责说明）"}
@@ -583,7 +603,48 @@ export function AgentEditor({
             <span className="text-[11px] text-ink-4">关着省上下文：窄职责的子代理很少用得上技能。</span>
           )}
         </div>
-        {/* 两列栅格里的第三张卡：横跨整行，不留半格空白。 */}
+        <div className="flex flex-col justify-between gap-2 rounded-xl border border-line-strong bg-white p-4 shadow-[0px_1px_0px_rgba(0,0,0,0.05)]">
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex flex-col">
+              <span className="text-[13px] font-semibold text-ink">只读角色</span>
+              <span className="mt-0.5 text-[11.5px] text-ink-4">给了 bash 也只放行只读命令，改东西一律问你</span>
+            </span>
+            <Switch color="green" on={agent.readOnly ?? false} onChange={(v) => onChange({ readOnly: v })} label="只读角色" />
+          </div>
+          {agent.readOnly ? (
+            <span className="enter-fade flex items-center gap-1 rounded-md border border-[#bbf7d0] bg-[#f0fdf4] px-2.5 py-1 text-[11px] text-[#15803d]">
+              <Check size={11} /> 已开启：自动批准也不算数；它的工具表上没有 use_tool，按需名单对它不生效
+            </span>
+          ) : (
+            <span className="text-[11px] text-ink-4">探索、规划、审查这类只看不改的角色建议打开。</span>
+          )}
+        </div>
+        <div className="flex flex-col justify-between gap-2 rounded-xl border border-line-strong bg-white p-4 shadow-[0px_1px_0px_rgba(0,0,0,0.05)]">
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex flex-col">
+              <span className="text-[13px] font-semibold text-ink">按需工具</span>
+              <span className="mt-0.5 text-[11.5px] text-ink-4">低频工具不进它的工具表，用时再找</span>
+            </span>
+            <Segmented
+              size="sm"
+              value={agent.onDemandTools == null ? "inherit" : agent.onDemandTools.length ? "own" : "resident"}
+              onChange={(v) => v !== "own" && onChange({ onDemandTools: v === "inherit" ? null : [] })}
+              options={[
+                { id: "inherit", label: "跟预设" },
+                { id: "resident", label: "全部常驻" },
+                ...(agent.onDemandTools?.length ? [{ id: "own" as const, label: "自定" }] : []),
+              ]}
+            />
+          </div>
+          <span className="text-[11px] text-ink-4">
+            {agent.onDemandTools && agent.onDemandTools.length > 0
+              ? `角色文件里写了自己的名单：${agent.onDemandTools.join("、")}`
+              : agent.onDemandTools
+                ? "它的工具都常驻在工具表上。"
+                : "照所属预设的按需名单（「工具」那一步里标了「按需」的）。"}
+          </span>
+        </div>
+        {/* 两列栅格里的第五张卡：横跨整行，不留半格空白。 */}
         <div className="col-span-2 flex flex-col justify-between gap-2 rounded-xl border border-line-strong bg-white p-4 shadow-[0px_1px_0px_rgba(0,0,0,0.05)]">
           <div className="flex items-center justify-between gap-3">
             <span className="flex flex-col">

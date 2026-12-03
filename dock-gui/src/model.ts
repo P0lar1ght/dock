@@ -54,6 +54,8 @@ export interface PresetOption {
   builtin?: boolean;
   available: boolean;
   error?: string | null;
+  /** 新对话页选中它时给的示例提问（Dock `presetScopes` 起才有）。 */
+  starters?: string[];
 }
 
 /** 预设编辑器里的一个子代理（`agents/<id>.yml`）。`tools`：`null` = 全部工具，`[]` = 不用。 */
@@ -65,8 +67,12 @@ export interface SubagentDraft {
   tools: string[] | null;
   replacePrompt: boolean;
   listings: boolean;
-  /** 只读角色（explore / plan）：bash 只放行只读命令，别的问用户。编辑器不改它，原样写回。 */
+  /** 只读角色（explore / plan）：给了 bash 也只放行只读命令，别的问用户，自动批准也不算。 */
   readOnly?: boolean;
+  /** 常驻工具（全名或 `前缀*`）：本来按需的工具直接进它的工具表。不传 = 保持原样。 */
+  residentTools?: string[];
+  /** 按需工具；`null` = 继承所属预设的。不传 = 保持原样。 */
+  onDemandTools?: string[] | null;
   /** 常驻角色：空闲下来也不参与 15 分钟回收清扫。观察者一类的角色要整场会话保持可继续。 */
   keepAlive?: boolean;
   /** 内置预设自带的角色：删不掉、id 不能改。 */
@@ -84,6 +90,20 @@ export interface PresetDraft {
   persona: string;
   replacePrompt: boolean;
   tools: string[] | null;
+  /** 常驻工具（全名或 `前缀*`）：按需工具、MCP 工具直接进工具表。 */
+  residentTools?: string[];
+  /** 按需工具：不进工具表，经 search_tool / use_tool 调。`null` = 不设名单。 */
+  onDemandTools?: string[] | null;
+  /** 看得到的技能（名字或 `前缀*`）；`null` = 全部。 */
+  skills?: string[] | null;
+  /** 能用的 MCP 服务；`null` = 全部开着的。 */
+  mcpServers?: string[] | null;
+  /** 生效的行为插件（`.dock/plugins/<id>`）；`null` = 全部已加载的。 */
+  plugins?: string[] | null;
+  /** Claude Code / Codex 格式的 hooks；`null` = 默认（跑），`false` = 不跑。 */
+  hooks?: boolean | null;
+  /** 新对话页的示例提问（最多 6 条）。 */
+  starters?: string[];
   agents: SubagentDraft[];
 }
 
@@ -95,12 +115,6 @@ export interface PresetDetail extends PresetDraft {
   error: string | null;
   /** 落盘的 agent.yml；内置没改过为 null。 */
   path: string | null;
-}
-
-/** `preset/draft` 的草稿：同 PresetDraft，另带挑工具的理由。不写盘。 */
-export interface AiPresetDraft extends Omit<PresetDraft, "order" | "agents"> {
-  toolReasons: { name: string; reason: string }[];
-  agents: Omit<SubagentDraft, "builtin" | "fresh">[];
 }
 
 /** `tool/catalog` 的一项：预设能选的工具（不含 MCP）。 */

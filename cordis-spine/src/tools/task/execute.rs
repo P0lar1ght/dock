@@ -107,7 +107,7 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
         return tool_result(
             call,
             format!(
-                "Error: this Agent mode has no subagents. Add agents/<type>.yml under {agents} (not ~/.dock unless the user asked to save globally). To add a new Agent mode, write {presets_root}/<id>/agent.yml (id [a-z0-9][a-z0-9-]*), then /preset apply that id."
+                "Error: this Agent mode has no subagents. Add agents/<type>.yml under {agents} (not ~/.dock unless the user asked to save globally). To add a new Agent mode, follow the create-agent-preset skill (confirm the draft with the user, then write {presets_root}/<id>/agent.yml, id [a-z0-9][a-z0-9-]*), then /preset apply that id."
             ),
         );
     }

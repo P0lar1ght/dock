@@ -484,7 +484,6 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         "use_tool",
         "cordis_inspect",
         "cordis_plugin",
-        "propose_preset",
         "project_task",
     ] {
         assert!(
@@ -517,7 +516,14 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
     );
     // `glob` / `list_dir` 删了：看目录用只读 bash，免确认（同 Claude Code）。计划模式也删了：
     // 先出方案就直接说，或派只读的 plan 子代理。
-    for removed in ["glob", "list_dir", "enter_plan_mode", "exit_plan_mode"] {
+    // `propose_preset` 也删了：预设在桌面端的预设页里建，会话里要建就照技能写 YAML。
+    for removed in [
+        "glob",
+        "list_dir",
+        "enter_plan_mode",
+        "exit_plan_mode",
+        "propose_preset",
+    ] {
         assert!(
             !names.iter().any(|n| n == removed),
             "{removed} was removed: {names:?}"
@@ -553,7 +559,6 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         );
     }
     for hidden in [
-        "propose_preset",
         "project_task",
         "scheduler_create",
         "monitor",

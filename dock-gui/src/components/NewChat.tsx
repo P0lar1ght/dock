@@ -31,7 +31,7 @@ export function NewChat({
   remoteName,
   canChat,
   onStart,
-  onNewPreset,
+  onManagePresets,
 }: {
   presets: PresetOption[];
   /** 选了项目时默认用的预设（品牌行 / 设置里的「默认预设」）。 */
@@ -50,7 +50,8 @@ export function NewChat({
   canChat: boolean;
   /** 开会话并发出这一条；成功回 true（页面随后切到新会话）。 */
   onStart: (cwd: string | null, presetId: string, text: string, images: ImageInput[]) => Promise<boolean>;
-  onNewPreset: () => void;
+  /** 去「Agent 预设」整页。 */
+  onManagePresets: () => void;
 }) {
   const [cwd, setCwd] = useState<string | null>(initialCwd);
   const [picked, setPicked] = useState<string | null>(initialPreset);
@@ -93,6 +94,8 @@ export function NewChat({
     [picked, fallback, defaultPreset].find((id) => id && shown.some((p) => p.id === id)) ?? shown[0]?.id ?? null;
   const preset = shown.find((p) => p.id === presetId) ?? null;
   const PresetIcon = presetIcon(presetId);
+  // 预设的开场示例：点了填进输入框（不直接发），可以先改。
+  const starters = (preset?.starters ?? []).filter((t) => t.trim());
 
   const project = cwd ? (projects.find((p) => p.path === cwd)?.name ?? basename(cwd)) : null;
   const needsProject = !cwd && !canChat;
@@ -159,6 +162,24 @@ export function NewChat({
               ? "不选项目就是日常聊天：适合先头脑风暴、理清需求，Dock 给它单独建一个目录。"
               : "这个 Dock 版本还不支持日常聊天，先在下面选一个项目。"}
         </p>
+        {starters.length > 0 && (
+          <div key={presetId} className="enter-up flex max-w-[560px] flex-wrap justify-center gap-1.5 pt-1">
+            {starters.map((t, i) => (
+              <button
+                key={i}
+                type="button"
+                title="填进输入框，可以先改再发"
+                onClick={() => {
+                  setText(t.trim());
+                  ref.current?.focus();
+                }}
+                className="motion-colors max-w-[360px] truncate rounded-full border border-line-strong bg-white px-3 py-1.5 text-xs text-ink-2 shadow-sm hover:border-accent hover:text-accent"
+              >
+                {t.trim()}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className={`mx-auto flex w-full shrink-0 flex-col ${COMPOSER_WIDTH}`}>
@@ -284,8 +305,8 @@ export function NewChat({
                 }}
                 className="motion-colors flex h-7 min-w-0 items-center gap-1.5 rounded-full bg-[#f5f5f7] px-2.5 text-xs font-medium text-ink-3 hover:bg-[#ececf0]"
                 footer={
-                  <button type="button" onClick={onNewPreset} className="text-left text-xs font-medium text-accent hover:underline">
-                    新建自定义预设…
+                  <button type="button" onClick={onManagePresets} className="text-left text-xs font-medium text-accent hover:underline">
+                    管理 Agent 预设…
                   </button>
                 }
                 trigger={
