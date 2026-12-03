@@ -1257,6 +1257,33 @@ impl Sessions {
             })
     }
 
+    /// 模型下一次采样看得到的历史（[`Self::model_history`] 那一份）里满足 `pred` 的系统
+    /// 提醒，按先后。撤回、压缩之后旧提醒可能已经不在了。只拷命中的那几条。
+    pub fn model_reminders(&self, pred: impl Fn(&str) -> bool) -> Vec<String> {
+        let pick = |e: &LogEvent| match e {
+            LogEvent::SystemReminder(t) if pred(t) => Some(t.clone()),
+            _ => None,
+        };
+        let prefix = self.compact_prefix.lock().unwrap();
+        let Some(prefix) = prefix.as_ref() else {
+            return self
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(pick)
+                .collect();
+        };
+        let from = *self.compact_from.lock().unwrap();
+        let events = self.events.lock().unwrap();
+        let start = from.min(events.len());
+        prefix
+            .iter()
+            .chain(events[start..].iter())
+            .filter_map(pick)
+            .collect()
+    }
+
     /// History sent to the sampler. After compact this is the summary prefix
     /// plus turns that landed after the visible notice — not the pager log.
     pub fn model_history(&self) -> Vec<LogEvent> {
@@ -2341,12 +2368,6 @@ impl Sessions {
     /// 里再出现一次。
     pub fn live_session_id(&self) -> String {
         self.live_id.lock().unwrap().clone()
-    }
-
-    /// 测试用：不落盘也给这一页一个会话 id（模拟同一段会话在另一页上重开）。
-    #[cfg(test)]
-    pub(crate) fn set_live_session_id_for_test(&self, id: &str) {
-        *self.live_id.lock().unwrap() = id.to_string();
     }
 
     /// 给上游当会话 id 用的（`prompt_cache_key`、订阅通道的会话路由头）：这一页的
