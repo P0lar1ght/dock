@@ -44,7 +44,7 @@ cargo run -p cordis-app
 
 # 测试：默认回归集合（推荐 nextest，见下「构建速度」第 4 条）
 cargo nextest run -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
-cargo test -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory   # 没装 nextest 时
+cargo test -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox   # 没装 nextest 时
 cargo test -p cordis                      # 内核（目录 cordis-rust/，包名 cordis）
 cargo test -p cordis-markdown             # markdown 渲染
 
