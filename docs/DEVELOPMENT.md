@@ -108,27 +108,41 @@ cargo test -p cordis-spine --test instructions          # 只链这一个集成�
 
 ## CI
 
-`.github/workflows/ci.yml` 在 `main` 的 push 与所有 PR 上跑，结构参照 openai/codex：
-- `changes`：`dorny/paths-filter` 判断这次碰没碰 Rust（见下面的路径）。
-- `lint`：fmt + clippy。和测试**并行**，不再排在测试前面。
-- `rust-tests`：默认回归集合，**一次** `cargo nextest run` 编完、跑完（`ci` profile）。
-- `test`：汇总门禁。`lint` / `rust-tests` 任何一个失败它就失败；没碰 Rust 时整体算过。
-- `dock-core`：`dock-core/**` 有改动时跑 npm test / typecheck；否则 echo 跳过。
+验证流程只有一份：`.github/workflows/verify.yml`（`workflow_call`），结构参照 openai/codex。
+- `ci.yml`：PR 调快速档（`full: false`），push 到 `main` 调完整档（`full: true`）。
+- `release.yml`：`v*` tag 调完整档，过了才构建产物。
 
-job 名 `test` / `dock-core` 固定：以后开分支保护时 required checks 认名字。
+`verify.yml` 的 job（快速档按改动区域起，完整档全起）：
+- `changes`：`dorny/paths-filter` 判断碰了哪些区域（完整档不看，当作全碰了）。
+- `lint`：fmt + clippy。和测试**并行**。
+- `rust-tests`：默认回归集合 8 个 crate，**一次** `cargo nextest run --profile ci`。
+- `gui`：`dock-gui` 的 `npm run build`（`tsc && vite build`）。
+- `sdk`：`embed-sdk` 的 `npm test` + `npm run build`。
+- `dock-core`：`npm test` + `npm run typecheck`。
+- `rust-full`（只完整档）：内核 `cordis`、`cordis-markdown`、`xai-grok-mermaid` 的测试。
+- `macos`（只完整档）：macOS 上整组回归，`DOCK_SANDBOX_REQUIRE=1`（Seatbelt）。
+- `required`：汇总门禁。任何 job 失败就失败；没碰的区域按跳过算过。
+  分支保护只需要要求这一个检查：「CI / required」。
+
+区域与路径（`verify.yml` 自己改了，所有区域都跑）：
+- Rust：`**/*.rs`、`**/*.sbpl`、`**/Cargo.toml`、`Cargo.lock`、`rust-toolchain*`、`.cargo/**`、
+  `.config/nextest.toml`、`install.sh`、`ci.yml`。
+- GUI：`dock-gui/**`、`dock-core/**`（GUI 依赖 dock-core）。
+- SDK：`embed-sdk/**`。dock-core：`dock-core/**`。
+- 只改文档（`*.md` 等）时什么都不跑，`required` 直接过。
 
 为什么这样排（2026-12 实测，一次 12 分钟的 PR 运行）：
 - 时间几乎全在编译，真正跑测试不到 2 分钟。
 - 以前按 crate 分四步各跑 `cargo test -p …`：每步 -p 组合不同、依赖 feature 合并结果不同，
   ring / rustls / reqwest / cordis-spine 每步重编一遍。所以现在全部 -p 一次传给 nextest。
+- 也因此 Rust 内部**不按 crate 再切**：几乎都依赖 cordis-spine；只编一部分会换一套 feature、
+  对不上 main 的缓存，反而更慢。
 - `DOCK_SANDBOX_REQUIRE=1` 只有 spine 和 dock-sandbox 的用例读，对整组设上不改语义。
 - rust-cache 只在 `main` 上存（`save-if`）：PR 各存一份 1.5GB 会把仓库 10GB 的缓存挤满、
-  淘汰掉 main 那份。PR 照样读 main 的缓存。
-- `rust-tests` 设 `CARGO_PROFILE_{DEV,TEST}_DEBUG=0`：测试二进制不带调试信息，链接和缓存都快。
-
-Rust 路径：`**/*.rs`、`**/*.sbpl`、`**/Cargo.toml`、`Cargo.lock`、`rust-toolchain*`、
-`.cargo/**`、`.config/nextest.toml`、`install.sh`、`.github/workflows/ci.yml`。
-不按单个 crate 再切（workspace 耦合高）。Release 的 tag 门禁仍是全量，不受这里影响。
+  淘汰掉 main 那份。PR 和发版照样读 main 的缓存。
+- Rust 测试 job 设 `CARGO_PROFILE_{DEV,TEST}_DEBUG=0`：测试二进制不带调试信息，链接和缓存都快。
+- macOS 整组只在合并后跑：configd、FSEvents、Security.framework、Seatbelt 这些路径只有 macOS 有，
+  但编译慢，放进 PR 会拖慢每一个 PR（同 openai/codex：重的放 postmerge）。
 
 有 Rust 改动时本地等价于：
 
@@ -136,12 +150,15 @@ Rust 路径：`**/*.rs`、`**/*.sbpl`、`**/Cargo.toml`、`Cargo.lock`、`rust-t
 cargo fmt --check -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
 cargo clippy --locked -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox --all-targets --no-deps -- -D warnings
 DOCK_SANDBOX_REQUIRE=1 cargo nextest run --locked --profile ci -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
+cargo nextest run --locked --profile ci -p cordis -p cordis-markdown -p xai-grok-mermaid   # 完整档另加
 ```
 
-有 dock-core 改动时：
+前端：
 
 ```bash
 cd dock-core && npm ci && npm test && npm run typecheck
+cd dock-gui && npm ci && npm run build
+cd embed-sdk && npm ci && npm test && npm run build
 ```
 
 工具链下限由 `[workspace.package].rust-version` 兜底；CI / release 钉 `1.94.0`（对齐 live xai-org/grok-build `rust-toolchain.toml`）。本地用 rustup 的 1.94+ 即可。代理环境要放行回环地址（见上文 `no_proxy`）。
@@ -149,7 +166,7 @@ cd dock-core && npm ci && npm test && npm run typecheck
 改 workflow 后先本地校验：
 
 ```bash
-actionlint .github/workflows/ci.yml
+actionlint .github/workflows/ci.yml .github/workflows/verify.yml .github/workflows/release.yml
 ```
 
 `env` 的 key 大小写不敏感，`no_proxy` 与 `NO_PROXY` 同时写会被判重复 key，workflow 整体解析失败。
@@ -179,8 +196,8 @@ let _env = crate::test_env::scoped().set("CHROME_PATH", "/x"); // 设 / 删单�
 
 ## 发布
 
-`.github/workflows/release.yml` 在 `v*` tag 上跑：先复述 CI 的四道门禁并校验 tag 与
-`[workspace.package].version` 一致，再矩阵构建三个平台（macOS Apple Silicon + Linux x86_64/aarch64），最后把 `dock-<target>.tar.gz` 与
+`.github/workflows/release.yml` 在 `v*` tag 上跑：`version` job 校验 tag 与
+`[workspace.package].version` 一致，`verify` 跑 `verify.yml` 的完整档（同 CI 在 main 上那一份），再矩阵构建三个平台（macOS Apple Silicon + Linux x86_64/aarch64），最后把 `dock-<target>.tar.gz` 与
 `<...>.sha256` 挂到同名 Release（`gh release create --generate-notes`）。`install.sh` 只认这套
 产物名与 `tar` 里的 `dock` 二进制，改任意一边都要同步另一边。
 
@@ -201,7 +218,7 @@ found`」。同理，`cordis-spine` 的 reqwest 走 `default-tls`（Linux 上即
 ### 版本号
 
 遵循[语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。tag 只有两种形状，`release.yml` 的
-verify 会拦掉其它写法：
+`version` job 会拦掉其它写法：
 
 | 种类 | tag | 例子 |
 |---|---|---|
@@ -232,7 +249,7 @@ verify 会拦掉其它写法：
 本地校验与干跑：
 
 ```bash
-actionlint .github/workflows/release.yml
+actionlint .github/workflows/release.yml .github/workflows/verify.yml .github/workflows/ci.yml
 shellcheck install.sh
 
 # 安装脚本干跑：把产物与 .sha256 放进一个目录，让它当 Release 用

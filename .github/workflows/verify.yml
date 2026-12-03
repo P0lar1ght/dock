@@ -1,0 +1,272 @@
+name: Verify
+
+# CI 与 Release 共用的验证流程（参照 openai/codex 的 blocking-ci / postmerge-ci）。
+# - full: false（PR）：快速档。按改动区域起 job，Rust 只跑默认回归集合。
+# - full: true（push main、发版 tag）：完整档。不看改动全跑，另加：
+#     rust-full  内核 / markdown / mermaid 的测试（PR 不跑）
+#     macos      macOS 上整组回归：Seatbelt 沙箱、configd、FSEvents、Security.framework
+#                这些只有 macOS 才有的路径，Linux CI 覆盖不到。
+# 汇总门禁是 `required`：任何一个 job 失败就失败，没碰的区域按跳过算过。
+on:
+  workflow_call:
+    inputs:
+      full:
+        description: 完整档（main / 发版）：不看改动全跑，另加 rust-full 与 macos
+        type: boolean
+        default: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # gateway 测试打 loopback HTTP；代理环境必须放行回环地址，否则会成片 502。
+  # 注意 env 的 key 大小写不敏感，不能同时写 no_proxy 和 NO_PROXY。
+  NO_PROXY: "127.0.0.1,localhost,[::1]"
+
+jobs:
+  # 改动碰了哪些区域。完整档一律当作全碰了（不跑 paths-filter：tag 推送没有可比的基线）。
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ inputs.full && 'true' || steps.filter.outputs.rust }}
+      gui: ${{ inputs.full && 'true' || steps.filter.outputs.gui }}
+      sdk: ${{ inputs.full && 'true' || steps.filter.outputs.sdk }}
+      dock_core: ${{ inputs.full && 'true' || steps.filter.outputs.dock_core }}
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ !inputs.full }}
+      - uses: dorny/paths-filter@v3
+        if: ${{ !inputs.full }}
+        id: filter
+        with:
+          filters: |
+            rust:
+              - '**/*.rs'
+              # Seatbelt 规则是 include_str! 进 dock-sandbox 的，只改它也要跑。
+              - '**/*.sbpl'
+              - '**/Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain*'
+              - '.cargo/**'
+              - '.config/nextest.toml'
+              - 'install.sh'
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/verify.yml'
+            # GUI 依赖 dock-core（file:../dock-core）。
+            gui:
+              - 'dock-gui/**'
+              - 'dock-core/**'
+              - '.github/workflows/verify.yml'
+            sdk:
+              - 'embed-sdk/**'
+              - '.github/workflows/verify.yml'
+            dock_core:
+              - 'dock-core/**'
+              - '.github/workflows/verify.yml'
+
+  # fmt + clippy。和测试并行：以前排在测试前面串行，多等 1–2.5 分钟。
+  lint:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+          components: rustfmt, clippy
+      # 只在 main 上存缓存：PR 各存一份 1.5GB，会把仓库 10GB 的 Actions 缓存挤满、
+      # 把 main 那份淘汰掉，之后的 PR 只能冷编。PR 和发版照样读 main 的缓存。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # 格式门禁：只覆盖第一方 crate，vendor/ 是冻结副本，不要格式化。
+      - name: Format
+        run: "cargo fmt --check -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox"
+
+      # lint 门禁：第一方 crate 已清零，这里挡住新增。vendor/ 冻结副本不参与。
+      - name: Clippy
+        # `--no-deps` 必须有：--locked 下的 workspace 成员含 vendor/ 冻结副本，
+        # 不排除的话它们会一起被 lint，`-D warnings` 会被上游的既有 warning 打红
+        # （2026-09 那次就是在 vendor/xai/workflow 上挂的）。
+        run: cargo clippy --locked -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox --all-targets --no-deps -- -D warnings
+
+  # 默认回归集合（Linux）。
+  rust-tests:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # 测试二进制不带调试信息：小得多，链接和缓存存取都快（openai/codex 的 ci-test
+      # profile 同理）。panic 的「文件:行」不靠调试信息，照样有。
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
+      # **一次** cargo 调用编完全部测试。以前按 crate 分四步各跑 `cargo test -p …`，
+      # 每步的 -p 组合不同、依赖的 feature 合并结果不同，ring / rustls / reqwest /
+      # cordis-spine 每步重编一遍（编译占了测试步骤九成时间）。所以也不按 crate 再切：
+      # 只编一部分会换一套 feature、对不上 main 的缓存，反而更慢。
+      # nextest：每条测试一个进程、各测试二进制并行；超过 2 分钟没完的杀掉并报出用例名，
+      # 不重试（.config/nextest.toml 的 ci profile）。这几个 crate 没有文档测试。
+      # 需要真实 Chrome 的浏览器冒烟（cordis-browser/tests/real_chrome.rs）已标 #[ignore]。
+      - name: Test
+        env:
+          # 沙箱后端（Linux 上是 Landlock + seccomp）不可用时端到端用例会自己跳过、照样绿；
+          # CI 上要它真跑，不可用就失败。只有 spine 和 dock-sandbox 的用例读这个变量。
+          DOCK_SANDBOX_REQUIRE: "1"
+        run: cargo nextest run --locked --profile ci -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
+
+  # 完整档：PR 不跑的那几个 crate（内核、markdown、mermaid）。
+  rust-full:
+    needs: changes
+    if: inputs.full
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Test (kernel / markdown / mermaid)
+        run: cargo nextest run --locked --profile ci -p cordis -p cordis-markdown -p xai-grok-mermaid
+
+  # 完整档：macOS 上整组回归。Seatbelt 沙箱端到端、configd 系统代理、FSEvents 文件监听、
+  # Security.framework 首次握手——这些路径只有 macOS 有，2026-12 的几条偶发失败都出在这里。
+  macos:
+    needs: changes
+    if: inputs.full
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Test (macOS)
+        env:
+          # macOS 上的后端是 Seatbelt（sandbox-exec），不可用就失败。
+          DOCK_SANDBOX_REQUIRE: "1"
+        run: cargo nextest run --locked --profile ci -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
+
+  # 桌面端前端：类型检查 + 构建（`tsc && vite build`）。没有单测。
+  gui:
+    needs: changes
+    if: needs.changes.outputs.gui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: dock-gui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: dock-gui/package-lock.json
+      - run: npm ci
+      - name: Typecheck + build
+        run: npm run build
+
+  # 宿主页 SDK：测试 + 构建 dist/dock-embed.js。
+  sdk:
+    needs: changes
+    if: needs.changes.outputs.sdk == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: embed-sdk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: embed-sdk/package-lock.json
+      - run: npm ci
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  # dock.1 协议核心（TS）：线程事件契约 + reducer。几十秒跑完。
+  # 测试直接跑 .ts（Node 22.18+ 默认剥类型），所以 Node 不能低于 22.18。
+  dock-core:
+    needs: changes
+    if: needs.changes.outputs.dock_core == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: dock-core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: dock-core/package-lock.json
+      - run: npm ci
+      - name: Test
+        run: npm test
+      - name: Typecheck
+        run: npm run typecheck
+
+  # 汇总门禁：分支保护只需要要求这一个检查（在调用方里显示为「CI / required」）。
+  # 没有 `always()` 的话，依赖失败时它会被跳过，看起来像通过了。
+  required:
+    needs: [changes, lint, rust-tests, rust-full, macos, gui, sdk, dock-core]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass (skipped = area untouched)
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | python3 -c '
+          import json, sys
+          needs = json.load(sys.stdin)
+          bad = []
+          for name, job in needs.items():
+              print(name + ": " + job["result"])
+              if job["result"] in ("failure", "cancelled"):
+                  bad.append(name)
+          if needs["changes"]["result"] != "success":
+              bad.append("changes")
+          if bad:
+              print("没过：" + ", ".join(sorted(set(bad))))
+              sys.exit(1)
+          '

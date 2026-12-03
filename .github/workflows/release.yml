@@ -1,7 +1,7 @@
 name: Release
 
 # tag 即发布点：v0.1.0 → Release v0.1.0。
-# 先跑与 CI 同款的门禁 + tag/版本一致性，再矩阵构建三个平台的产物（macOS Apple Silicon + Linux x86_64/aarch64），
+# 先查 tag/版本一致性、跑 verify.yml 的完整档门禁（与 CI 的 main 同一份），再矩阵构建三个平台的产物（macOS Apple Silicon + Linux x86_64/aarch64），
 # 最后把 tar.gz + sha256 传上去（install.sh 从这里取）。
 on:
   push:
@@ -18,17 +18,12 @@ env:
   NO_PROXY: "127.0.0.1,localhost,[::1]"
 
 jobs:
-  verify:
-    name: 门禁 + 版本一致性
+  version:
+    name: 版本一致性
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.94.0"
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
 
       # tag 与 Cargo.toml 的 workspace 版本必须同源，否则会发出版本号对不上的产物。
       # 必须把 version 限定在 [workspace.package] 段里取：根 Cargo.toml 以后加
@@ -58,61 +53,17 @@ jobs:
             exit 1
           fi
 
-      - name: Format
-        run: "cargo fmt --check -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox"
-
-      - name: Clippy
-        run: cargo clippy --locked -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox --all-targets --no-deps -- -D warnings
-
-      # 默认回归集合里除 spine 之外的部分。
-      # 需要真实 Chrome 的浏览器冒烟（cordis-browser/tests/real_chrome.rs）已标 #[ignore]。
-      - name: Test (gateway / tui / app / browser)
-        run: cargo test --locked -p cordis-gateway -p cordis-tui -p cordis-app -p cordis-browser -p cordis-apps
-
-      - name: Test (dock-memory)
-        run: cargo test --locked -p dock-memory
-
-      - name: Test (dock-sandbox)
-        env:
-          DOCK_SANDBOX_REQUIRE: "1"
-        run: cargo test --locked -p dock-sandbox
-
-      # 进程级 DOCK_HOME / cwd 由 test_env::scoped() 串行化，可以并行跑。见 docs/DEVELOPMENT.md「CI」。
-      - name: Test (spine)
-        env:
-          DOCK_SANDBOX_REQUIRE: "1"
-        run: cargo test --locked -p cordis-spine
-
-      # 内核单列（AGENTS.md 的「Commands」把它写成独立一条）。clippy --all-targets
-      # 只编译不运行它的用例，不补这步就等于发版从没跑过 Context / inject / fiber 的测试。
-      - name: Test (kernel)
-        run: cargo test --locked -p cordis
-
-  # dock.1 协议核心（TS）：与 CI 同款。测试直接跑 .ts（Node 22.18+ 默认剥类型），
-  # 与上面的 Rust 门禁并行，几十秒跑完。
-  dock-core:
-    name: 协议核心 (dock-core)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: dock-core
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: dock-core/package-lock.json
-      - run: npm ci
-      - name: Test
-        run: npm test
-      - name: Typecheck
-        run: npm run typecheck
+  # 门禁：与 CI 在 main 上跑的完整档同一份（fmt / clippy / 默认回归 / 内核等 /
+  # macOS 整组 / GUI / SDK / dock-core），只维护一处。
+  verify:
+    name: 门禁
+    uses: ./.github/workflows/verify.yml
+    with:
+      full: true
 
   build:
     name: ${{ matrix.target }}
-    needs: verify
+    needs: [version, verify]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -169,7 +120,7 @@ jobs:
 
   release:
     name: 发布
-    needs: [verify, build, dock-core]
+    needs: [version, verify, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
