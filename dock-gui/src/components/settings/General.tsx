@@ -28,7 +28,7 @@ export function GeneralPane() {
     <Page title="常规" subtitle="新对话、启动与通知">
       <Section title="新对话">
         <Card>
-          <Row label="默认预设" desc="侧栏品牌行的下拉也改这一项">
+          <Row label="默认预设" desc="选了项目的新对话用它；侧栏品牌行的下拉也改这一项">
             <Select
               value={preset}
               options={app.presets.filter((x) => x.available).map((x) => ({ value: x.id, label: x.label }))}
@@ -37,6 +37,16 @@ export function GeneralPane() {
                 window.dispatchEvent(new CustomEvent("dock:new-chat-preset", { detail: id }));
                 flashSaved();
               }}
+            />
+          </Row>
+          <Row label="日常聊天预设" desc="不选项目开的会话用它；也可以在输入框里换">
+            <Select
+              value={app.presets.some((x) => x.id === p.chatPreset && x.available) ? p.chatPreset : ""}
+              options={[
+                { value: "", label: "跟默认预设" },
+                ...app.presets.filter((x) => x.available).map((x) => ({ value: x.id, label: x.label })),
+              ]}
+              onChange={(id) => set("chatPreset", id)}
             />
           </Row>
           <Row
@@ -72,7 +82,7 @@ export function GeneralPane() {
           <Row label="启动时恢复上次打开的会话">
             <Toggle on={p.restoreSession} onChange={(v) => set("restoreSession", v)} />
           </Row>
-          <Row label="默认项目目录" desc="新对话没有最近会话可跟时，归到这个目录">
+          <Row label="默认项目目录" desc="新对话页默认选中这个项目；不指定就是日常聊天">
             <TextInput
               value={p.projectDir}
               onCommit={(v) => set("projectDir", v.trim())}

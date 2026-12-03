@@ -140,6 +140,10 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     // `memory/link|unlink` + 推送 `memory/changed`：记忆笔记的关系图（`[[链接]]` 与相似建议）
     // 和在界面里管理笔记。只认受信连接。
     ("memoryGraph", true),
+    // `thread/start { chat: true, presetId? }`：不选项目开日常聊天，网关在
+    // `$DOCK_HOME/chats/` 下给它建一个空目录；会话摘要（`thread/list` / `thread/start`）
+    // 里这种会话带 `chat: true`。
+    ("chatThreads", true),
 ];
 
 pub fn capabilities_object() -> Value {

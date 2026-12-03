@@ -11,7 +11,8 @@ import {
   gatewayArg,
   lastSessionKey,
   presetKey,
-  projectId,
+  mergeProjects,
+  type DirProject,
   store,
   useApp,
   useForegroundStore,
@@ -21,7 +22,7 @@ import {
 import { prefs, usePrefs } from "./dock/prefs";
 import { matches } from "./dock/shortcuts";
 import { pairingAccept } from "./dock/settingsApi";
-import type { AiPresetDraft, Project, SessionSummary } from "./model";
+import type { AiPresetDraft, ImageInput, SessionSummary } from "./model";
 import { LaunchSplash } from "./components/LaunchSplash";
 import { PresetEditor } from "./components/PresetEditor";
 import { PresetStudio } from "./components/preset/PresetStudio";
@@ -82,8 +83,15 @@ interface WorkspaceSnap {
   canvasTarget: { canvasId: string | null; seq: number } | null;
   fileTarget: (PathTarget & { threadId: string; seq: number }) | null;
   subagentTarget: { agentId: string | null; seq: number } | null;
-  newChatSeed: { presetId: string; cwd: string; key: number } | null;
+  newChatSeed: NewChatSeed | null;
   savedPreset: string | null;
+}
+
+/** 新对话页预选的项目 / 预设（侧栏某个项目「新对话」进来）；`key` 让新对话页按新值重来。 */
+interface NewChatSeed {
+  cwd: string | null;
+  presetId: string | null;
+  key: number;
 }
 
 const workspaceSnaps = new Map<string, WorkspaceSnap>();
@@ -212,17 +220,16 @@ export default function App() {
   /** 文件面板的快速打开（⌘P）开着没有。 */
   const [finding, setFinding] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(true);
-  const [starting, setStarting] = useState(false);
   // 侧栏「+」创建项目的对话框。
   const [creatingProject, setCreatingProject] = useState(false);
-  // 从项目进新对话：新对话页预填这个预设和目录（`key` 让新对话页按新值重来）。
-  const [newChatSeed, setNewChatSeed] = useState<{ presetId: string; cwd: string; key: number } | null>(null);
-  const newChatIn = (presetId: string, cwd: string) => {
-    setNewChatSeed({ presetId, cwd, key: Date.now() });
+  // 从项目进新对话：新对话页预选这个目录（和预设）。
+  const [newChatSeed, setNewChatSeed] = useState<NewChatSeed | null>(null);
+  const newChatIn = (cwd: string, presetId: string | null = null) => {
+    setNewChatSeed({ cwd, presetId, key: Date.now() });
     navigate(null);
   };
   // 侧栏项目右键「移除项目…」等确认的项目。
-  const [removingProject, setRemovingProject] = useState<{ groupId: string; project: Project } | null>(null);
+  const [removingProject, setRemovingProject] = useState<DirProject | null>(null);
   // 侧栏右键「删除…」等确认的会话。
   const [deleting, setDeleting] = useState<string | null>(null);
 
@@ -274,7 +281,6 @@ export default function App() {
     setRemovingProject(null);
     setDeleting(null);
     setPoppingPanel(null);
-    setStarting(false);
     setBoundGw(gw);
   }
   const newChatPreset =
@@ -284,10 +290,9 @@ export default function App() {
     localStorage.setItem(presetKey(gw), id);
     setSavedPreset(id);
   };
-  /** 切到会话 / 项目所在的预设（侧栏才看得到它）；没登记 / 不可用的预设不切。 */
-  const followPreset = (id: string | null | undefined) => {
-    if (id && id !== newChatPreset && dock.presets.some((p) => p.id === id && p.available)) pickNewChatPreset(id);
-  };
+  // 日常聊天的预设（设置「常规 › 日常聊天预设」）：空 = 跟默认预设。
+  const chatPresetPref = usePrefs().chatPreset;
+  const chatPreset = dock.presets.some((p) => p.id === chatPresetPref && p.available) ? chatPresetPref : newChatPreset;
   // 设置页「常规 › 默认预设」改的是同一个 key。
   useEffect(() => {
     const onPick = (e: Event) => setSavedPreset((e as CustomEvent<string>).detail);
@@ -303,17 +308,15 @@ export default function App() {
   // 最近看过的会话的目录：新对话页默认归到这里。
   const [lastCwdSeen, setLastCwd] = useState("");
   useEffect(() => {
-    if (activeSession) setLastCwd(activeSession.cwd);
+    // 日常聊天的目录是 Dock 建的临时目录，不当「最近的项目」。
+    if (activeSession && !activeSession.chat) setLastCwd(activeSession.cwd);
   }, [activeSession]);
   // 没有最近会话可跟时用「常规 › 默认项目目录」。
   const projectDir = usePrefs().projectDir;
   const lastCwd = lastCwdSeen || projectDir;
   /** PR 页的项目下拉：侧栏「项目」里的目录（所有预设），同一目录只算一个。 */
-  const prProjects = useMemo(() => {
-    const seen = new Map<string, { name: string; path: string }>();
-    for (const g of dock.groups) for (const p of g.projects) if (!seen.has(p.path)) seen.set(p.path, { name: p.name, path: p.path });
-    return [...seen.values()];
-  }, [dock.groups]);
+  const dirProjects = useMemo(() => mergeProjects(dock.groups), [dock.groups]);
+  const prProjects = useMemo(() => dirProjects.map((p) => ({ name: p.name, path: p.path })), [dirProjects]);
 
   // 记住在看的会话；启动拿到会话列表后按偏好回到它（只做一次）。
   useEffect(() => {
@@ -333,15 +336,12 @@ export default function App() {
     if (gw === "local" && dock.connection === "open" && !prefs.get().acceptPairing) void pairingAccept(false).catch(() => {});
   }, [dock.connection, gw]);
 
-  // 选中的会话：切到它的预设、展开它的项目。放在 effect 里：新开的会话要等
-  // `thread/list` 刷新后才出现在树里。只跟着换会话走，之后在下拉里换预设不会被拽回来。
-  const revealKey = activeSession ? `${activeSession.presetId ?? ""}\n${activeSession.projectId}` : "";
+  // 选中的会话：展开它所在的项目（侧栏「项目」按目录合成一行）。放在 effect 里：新开的会话要等
+  // `thread/list` 刷新后才出现在树里。日常聊天只在「最近」里，没有要展开的。
+  const revealKey = activeSession && !activeSession.chat ? `dir:${activeSession.home}` : "";
   useEffect(() => {
     if (!revealKey) return;
-    const [group, project] = revealKey.split("\n");
-    followPreset(group);
-    setExpanded((prev) => (prev.has(project) ? prev : new Set(prev).add(project)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setExpanded((prev) => (prev.has(revealKey) ? prev : new Set(prev).add(revealKey)));
   }, [revealKey]);
 
   const navigate = useCallback(
@@ -459,11 +459,13 @@ export default function App() {
     await store.send(id, prompt);
   };
 
-  const start = async (presetId: string, cwd: string) => {
-    setStarting(true);
+  /** 新对话页发第一条：开会话（`cwd` 为 `null` 是日常聊天），切过去，再把这一条发进去。 */
+  const startWith = async (cwd: string | null, presetId: string, text: string, images: ImageInput[]) => {
     const id = await store.startThread(cwd, presetId);
-    setStarting(false);
-    if (id) navigate(id);
+    if (!id) return false;
+    navigate(id);
+    await store.send(id, text, images);
+    return true;
   };
 
   const toggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), []);
@@ -699,13 +701,17 @@ export default function App() {
     },
     onRenameSession: (id, title) => store.rename(id, title),
     onCreateProject: () => setCreatingProject(true),
-    onRenameProject: (groupId, project, name) => store.renameProject(groupId, project.path, name),
-    onProjectAction: (groupId, project, action) => {
-      if (action === "pin" || action === "unpin") store.pinProject(project.id, action === "pin");
-      else if (action === "copy-path") navigator.clipboard.writeText(project.path);
+    // 一行是一个目录：各预设下的同目录项目一起改。
+    onRenameProject: (project, name) => {
+      for (const m of project.members) store.renameProject(m.groupId, project.path, name);
+    },
+    onProjectAction: (project, action) => {
+      if (action === "pin" || action === "unpin") {
+        for (const m of project.members) store.pinProject(m.project.id, action === "pin");
+      } else if (action === "copy-path") navigator.clipboard.writeText(project.path);
       else if (action === "finder") !dock.remote && openPath(project.path).catch(store.reportError);
-      else if (action === "disconnect-all") store.disconnectProject(project.id);
-      else if (action === "remove") setRemovingProject({ groupId, project });
+      else if (action === "disconnect-all") for (const m of project.members) void store.disconnectProject(m.project.id);
+      else if (action === "remove") setRemovingProject(project);
     },
     onNewChatIn: newChatIn,
     splitSessionId: split,
@@ -791,22 +797,21 @@ export default function App() {
           onCreate={(p) => {
             setCreatingProject(false);
             store.addProject(p);
-            // 切到它的预设、展开到这个项目，新对话页预填好，直接能发第一条。
-            followPreset(p.presetId);
-            setExpanded((prev) => new Set(prev).add(projectId(p.presetId, p.cwd)));
-            newChatIn(p.presetId, p.cwd);
+            // 展开到这个项目，新对话页预选好它和建时选的预设，直接能发第一条。
+            setExpanded((prev) => new Set(prev).add(`dir:${p.cwd}`));
+            newChatIn(p.cwd, p.presetId);
           }}
         />
       )}
       {removingProject && (
         <RemoveProjectConfirm
-          name={removingProject.project.name}
-          sessions={removingProject.project.sessions.length}
+          name={removingProject.name}
+          sessions={removingProject.sessions.length}
           onCancel={() => setRemovingProject(null)}
           onConfirm={async () => {
-            const { groupId, project } = removingProject;
+            const project = removingProject;
             setRemovingProject(null);
-            await store.removeProject(groupId, project.path);
+            for (const m of project.members) await store.removeProject(m.groupId, project.path);
             // 正在看的会话属于这个项目：回新对话页；分屏里的收起。
             if (project.sessions.some((s) => s.id === activeSessionId)) navigate(null);
             if (project.sessions.some((s) => s.id === split)) setSplit(null);
@@ -909,12 +914,16 @@ export default function App() {
                   }
                   empty={
                     <NewChat
-                      key={newChatSeed?.key ?? 0}
+                      key={`${gw}:${newChatSeed?.key ?? 0}`}
                       presets={dock.presets}
-                      defaultPreset={newChatSeed?.presetId ?? newChatPreset}
-                      defaultCwd={newChatSeed?.cwd ?? lastCwd}
-                      busy={starting}
-                      onStart={start}
+                      defaultPreset={newChatPreset}
+                      chatPreset={chatPreset}
+                      projects={dirProjects}
+                      initialCwd={newChatSeed ? newChatSeed.cwd : projectDir || null}
+                      initialPreset={newChatSeed?.presetId ?? null}
+                      remoteName={dock.remote?.name ?? null}
+                      canChat={dock.connection !== "open" || store.canChat()}
+                      onStart={startWith}
                       onNewPreset={() => setPresetEditor(true)}
                     />
                   }

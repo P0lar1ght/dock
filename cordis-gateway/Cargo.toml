@@ -9,6 +9,7 @@ license = "Apache-2.0"
 [dependencies]
 base64 = "0.22"
 axum = { version = "0.8", features = ["ws", "json"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 cordis = { path = "../cordis-rust" }
 cordis-base = { path = "../cordis-base" }
 cordis-browser = { path = "../cordis-browser" }

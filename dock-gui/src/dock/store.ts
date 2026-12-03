@@ -54,6 +54,7 @@ import type {
   PresetDetail,
   PresetDraft,
   PresetGroup,
+  Project,
   PresetOption,
   SessionSummary,
   SlashCommand,
@@ -89,6 +90,8 @@ interface WireThread {
   updatedAt?: number;
   subagentCount?: number;
   subagentsRunning?: number;
+  /** 日常聊天（不选项目开的，目录是网关在 `$DOCK_HOME/chats/` 下建的）。 */
+  chat?: boolean;
 }
 
 interface Environment {
@@ -818,7 +821,7 @@ export class DockStore {
       .map((t) => ({
         id: t.id,
         // 按项目分组：换进工作树（`/sandbox worktree`）的页 `cwd` 是工作树，项目还是原来那个。
-        projectId: projectId(t.presetId ?? null, t.sandbox?.home ?? t.cwd!),
+        projectId: t.chat ? chatProjectId(t.presetId ?? null) : projectId(t.presetId ?? null, t.sandbox?.home ?? t.cwd!),
         // 还没说过话的会话，网关给的是占位标题「当前会话」。
         title: t.title && t.title !== "当前会话" ? t.title : "新对话",
         preset: label(t.presetId),
@@ -830,6 +833,7 @@ export class DockStore {
         updatedAt: t.open && !t.updatedAt ? Number.MAX_SAFE_INTEGER : t.updatedAt ?? 0,
         subagentCount: t.subagentCount ?? 0,
         subagentsRunning: t.subagentsRunning ?? 0,
+        chat: !!t.chat,
       }));
     this.setApp({ sessions, groups: groupSessions(sessions, this.app.presets, {
         projects: this.projects,
@@ -964,15 +968,22 @@ export class DockStore {
   /** 这个会话从什么时候开始等用户；没在等为 `null`。 */
   waitingSince = (id: string) => this.waitingAt.get(id) ?? null;
 
-  startThread = async (cwd: string, presetId: string): Promise<string | null> => {
+  /** 网关认不认日常聊天（`thread/start { chat: true }`）；旧版 Dock 只能选了项目再开。 */
+  canChat = () => !!this.client.capabilities.chatThreads;
+
+  /** 开新会话：`cwd` 是项目目录；`null` = 日常聊天（目录由网关建）。 */
+  startThread = async (cwd: string | null, presetId: string): Promise<string | null> => {
     try {
-      const r = await this.client.call<{ thread: WireThread }>("thread/start", { cwd, presetId });
+      const r = await this.client.call<{ thread: WireThread }>(
+        "thread/start",
+        cwd === null ? { chat: true, presetId } : { cwd, presetId },
+      );
       // 新对话默认值（常规 › 新对话）：和 Dock 默认一样的就不发。
       const p = prefs.get();
       if (p.approval !== "ask") await this.client.call("thread/approval/set", { threadId: r.thread.id, mode: p.approval }).catch(() => {});
       if (!p.thinking) await this.client.call("thread/reasoning/set", { threadId: r.thread.id, effort: "none" }).catch(() => {});
       // 在移除过的项目里开了新对话：项目回到侧栏，不然新会话看不见。
-      if (this.removed.delete(projectId(presetId, cwd))) localStorage.setItem(this.scoped(REMOVED_KEY), JSON.stringify([...this.removed]));
+      if (cwd !== null && this.removed.delete(projectId(presetId, cwd))) localStorage.setItem(this.scoped(REMOVED_KEY), JSON.stringify([...this.removed]));
       await this.refreshThreads();
       await this.load(r.thread.id);
       void this.trimIdlePages();
@@ -1857,7 +1868,10 @@ export function groupSessions(
     }
     let p = g.projects.find((x) => x.id === s.projectId);
     if (!p) {
-      p = { id: s.projectId, name: basename(s.home), path: s.home, sessions: [] };
+      // 日常聊天：这个预设的都收进一个「日常聊天」，路径空着（各会话目录各不相同）。
+      p = s.chat
+        ? { id: s.projectId, name: CHAT_LABEL, path: "", sessions: [], chat: true }
+        : { id: s.projectId, name: basename(s.home), path: s.home, sessions: [] };
       g.projects.push(p);
     }
     p.sessions.push(s);
@@ -1878,6 +1892,55 @@ export function groupSessions(
 /** 会话树里项目节点的 id（同 `rebuildSessions` 给会话的 `projectId`）。 */
 export function projectId(presetId: string | null, cwd: string): string {
   return `${presetId ?? ""}:${cwd}`;
+}
+
+/** 没选项目的会话归到这一类。 */
+export const CHAT_LABEL = "日常聊天";
+
+/** 一个预设下所有日常聊天合成的那个节点的 id（项目目录都是绝对路径，撞不上）。 */
+function chatProjectId(presetId: string | null): string {
+  return `${presetId ?? ""}:#chat`;
+}
+
+/** 侧栏「项目」的一行：同一个目录在各个预设下的项目合成一行（会话按更新时间混排）。 */
+export interface DirProject {
+  /** `dir:<目录>`：展开状态按它记。 */
+  key: string;
+  name: string;
+  path: string;
+  sessions: SessionSummary[];
+  pinned: boolean;
+  /** 合进来的预设级项目：置顶、改名、移除、断开都对它们逐个做。 */
+  members: { groupId: string; project: Project }[];
+}
+
+/** 把预设 → 项目的树按目录合并成侧栏「项目」那一列；日常聊天不在里面（它在「最近」）。 */
+export function mergeProjects(groups: PresetGroup[]): DirProject[] {
+  const byPath = new Map<string, DirProject>();
+  for (const g of groups)
+    for (const p of g.projects) {
+      if (p.chat) continue;
+      let d = byPath.get(p.path);
+      if (!d) {
+        d = { key: `dir:${p.path}`, name: p.name, path: p.path, sessions: [], pinned: false, members: [] };
+        byPath.set(p.path, d);
+      }
+      // 自己起过名字的那个优先（文件夹名是兜底）。
+      if (d.name === basename(p.path) && p.name !== d.name) d.name = p.name;
+      d.pinned ||= !!p.pinned;
+      d.sessions.push(...p.sessions);
+      d.members.push({ groupId: g.id, project: p });
+    }
+  const list = [...byPath.values()];
+  for (const d of list) d.sessions.sort((a, b) => b.updatedAt - a.updatedAt);
+  const newest = (d: DirProject) => d.sessions[0]?.updatedAt ?? Number.MAX_SAFE_INTEGER;
+  list.sort((a, b) => Number(b.pinned) - Number(a.pinned) || newest(b) - newest(a));
+  return list;
+}
+
+/** 侧栏「最近」：所有会话（含日常聊天）按更新时间新到旧；移除了的项目不在 `groups` 里，也不列。 */
+export function recentSessions(groups: PresetGroup[]): SessionSummary[] {
+  return groups.flatMap((g) => g.projects.flatMap((p) => p.sessions)).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export function basename(path: string): string {

@@ -82,6 +82,7 @@ fn list_all(gateway: &GatewayHandle) -> Result<Value, RpcError> {
         item["sandbox"] = json!(session_space(&page.ctx));
         item["open"] = json!(true);
         item["presetId"] = page_preset(&page);
+        stamp_chat(&mut item);
         if page.is_root() {
             item["alias"] = json!(LIVE_THREAD_ID);
         }
@@ -266,8 +267,18 @@ pub async fn restore(gateway: &GatewayHandle, params: Value) -> Result<Value, Rp
 /// `thread/start { cwd, title?, presetId? }`：在 `cwd` 另开一页（不动第 1 页、不切
 /// 终端里正在看的页），回它的会话 id。预设在创建时定下：给了 `presetId` 就只在这一
 /// 页切过去并记进这份会话的 `meta.json`（不改全局默认）；不给就沿用新页继承来的。
+/// `{ chat: true }` 不给 `cwd`：日常聊天，目录由网关新建（见 [`super::chat`]）。
 pub async fn start_at(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
-    let cwd = PathBuf::from(text(&params, "cwd")?);
+    let chat = params.get("chat").and_then(Value::as_bool) == Some(true);
+    if chat && params.get("cwd").is_some() {
+        return Err(RpcError::invalid_params("chat 和 cwd 只能给一个"));
+    }
+    // 预设先验（下面），通过了才建日常聊天目录：校验失败不留空目录。
+    let mut cwd = if chat {
+        super::chat::chats_dir()
+    } else {
+        PathBuf::from(text(&params, "cwd")?)
+    };
     let preset = params
         .get("presetId")
         .and_then(Value::as_str)
@@ -284,6 +295,9 @@ pub async fn start_at(gateway: &GatewayHandle, params: Value) -> Result<Value, R
         if presets.get_at(&cwd, id).is_none() {
             return Err(RpcError::invalid_params(format!("没有预设 {id}")));
         }
+    }
+    if chat {
+        cwd = super::chat::new_chat_dir()?;
     }
     let page = open_page(gateway, &cwd, None).await?;
     if let Some(id) = preset {
@@ -805,7 +819,7 @@ fn roster_summary(entry: &RosterEntry) -> Value {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    json!({
+    let mut item = json!({
         "id": entry.id,
         "title": entry.title,
         "workspaceId": protocol::DEFAULT_WORKSPACE_ID,
@@ -815,7 +829,21 @@ fn roster_summary(entry: &RosterEntry) -> Value {
         "createdAt": 0,
         "updatedAt": updated,
         "archivedAt": 1
-    })
+    });
+    stamp_chat(&mut item);
+    item
+}
+
+/// 日常聊天（cwd 是 `chats/` 下它自己的目录）的摘要带 `chat: true`。按项目目录判：
+/// 换进工作树的页 `cwd` 是工作树，项目还是 `sandbox.home`。
+fn stamp_chat(item: &mut Value) {
+    let home = item
+        .pointer("/sandbox/home")
+        .and_then(Value::as_str)
+        .or_else(|| item.get("cwd").and_then(Value::as_str));
+    if home.is_some_and(|h| super::chat::is_chat_dir(std::path::Path::new(h))) {
+        item["chat"] = json!(true);
+    }
 }
 
 pub(crate) fn open_summary(page: &Page) -> Result<Value, RpcError> {
@@ -826,6 +854,7 @@ pub(crate) fn open_summary(page: &Page) -> Result<Value, RpcError> {
     item["sandbox"] = json!(session_space(&page.ctx));
     item["open"] = json!(true);
     item["presetId"] = page_preset(page);
+    stamp_chat(&mut item);
     Ok(item)
 }
 

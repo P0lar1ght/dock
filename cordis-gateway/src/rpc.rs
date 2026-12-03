@@ -29,7 +29,10 @@ pub async fn dispatch(
         protocol::THREAD_LIST => thread::list(&gateway, params),
         protocol::THREAD_SEARCH => thread::search(params),
         protocol::THREAD_REWIND => dispatch_detached(gateway, method, params).await,
-        protocol::THREAD_START if params.get("cwd").is_some() => {
+        protocol::THREAD_START
+            if params.get("cwd").is_some()
+                || params.get("chat").and_then(serde_json::Value::as_bool) == Some(true) =>
+        {
             thread::start_at(&gateway, params).await
         }
         protocol::THREAD_START => thread::start(&gateway, params).await,

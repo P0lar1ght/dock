@@ -1,5 +1,6 @@
 pub mod browser_view;
 pub mod canvas;
+pub mod chat;
 pub mod connection;
 pub mod context;
 pub mod desktop_view;

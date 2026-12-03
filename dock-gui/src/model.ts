@@ -19,6 +19,8 @@ export interface SessionSummary {
   subagentCount: number;
   /** 正在跑的子代理数（只有开着的页才可能不为 0）。 */
   subagentsRunning: number;
+  /** 日常聊天：没选项目开的（目录是 Dock 给它建的空目录）。 */
+  chat: boolean;
 }
 
 export interface Project {
@@ -30,6 +32,8 @@ export interface Project {
   sessions: SessionSummary[];
   /** 置顶（GUI 本地记的）：排在同组最上面。 */
   pinned?: boolean;
+  /** 这个预设下所有日常聊天合成的节点（`path` 为空）：侧栏「项目」不列它。 */
+  chat?: boolean;
 }
 
 /** 侧栏最外层：预设 → 项目 → 会话。 */

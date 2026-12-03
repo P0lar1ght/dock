@@ -3,7 +3,7 @@
 // 设计：wonder-ui/shell/{SidebarHeader,SidebarNav,SidebarTree,SidebarFooter,
 // SidebarSessionsState,BrandDefaultPresetMenu}。
 
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -25,7 +25,8 @@ import {
   SquarePen,
   type LucideIcon,
 } from "lucide-react";
-import type { PresetGroup, PresetOption, Project } from "../model";
+import type { PresetGroup, PresetOption, SessionSummary } from "../model";
+import { mergeProjects, recentSessions, type DirProject } from "../dock/store";
 import { COMING_SOON, IconButton, TrafficLights } from "./chrome";
 import { HelpButton, ProfileButton } from "./ProfileMenu";
 import { SessionWithSubagents, type SubagentTarget } from "./SubagentRows";
@@ -74,11 +75,11 @@ export interface SidebarProps {
   onRenameSession: (sessionId: string, title: string) => void;
   /** 「项目」右边的 +：创建项目（预设 + 目录）。 */
   onCreateProject: () => void;
-  /** 在某个项目下开新对话（新对话页预填预设和目录）。 */
-  onNewChatIn: (presetId: string, cwd: string) => void;
-  /** 项目行右键菜单里的动作（改名、新对话走各自的回调）。 */
-  onProjectAction: (groupId: string, project: Project, action: Exclude<ProjectAction, "rename" | "new-chat">) => void;
-  onRenameProject: (groupId: string, project: Project, name: string) => void;
+  /** 在某个项目下开新对话（新对话页预选这个目录）。 */
+  onNewChatIn: (cwd: string) => void;
+  /** 项目行右键菜单里的动作（改名、新对话走各自的回调）。一行是一个目录（各预设合起来）。 */
+  onProjectAction: (project: DirProject, action: Exclude<ProjectAction, "rename" | "new-chat">) => void;
+  onRenameProject: (project: DirProject, name: string) => void;
   /** 右侧分屏里开着的会话（侧栏里一样标成选中）。 */
   splitSessionId: string | null;
   /** 侧栏搜索开着（替换导航和会话树）。 */
@@ -182,12 +183,14 @@ export function FloatingWindowControls(props: Pick<SidebarProps, "onToggleSideba
 }
 
 /** 品牌标。源图是仓库 `assets/logo/mark.png`，这里是去白底后的裁切，颜色跟文字走。 */
-function BrandMark() {
+export function BrandMark({ size = 20 }: { size?: number }) {
   return (
     <span
       aria-hidden
-      className="inline-block size-5 shrink-0 bg-current"
+      className="inline-block shrink-0 bg-current"
       style={{
+        width: size,
+        height: size,
         maskImage: `url("${markUrl}")`,
         WebkitMaskImage: `url("${markUrl}")`,
         maskSize: "contain",
@@ -208,7 +211,7 @@ function BrandMenu(props: SidebarProps) {
       title="切换预设"
       side="bottom"
       align="left"
-      header="当前预设"
+      header="默认预设"
       options={props.presets
         .filter((p) => p.available)
         .map((p) => ({ id: p.id, label: p.label, icon: presetIcon(p.id) }))}
@@ -224,7 +227,7 @@ function BrandMenu(props: SidebarProps) {
       }
       footer={
         <div className="flex flex-col gap-1">
-          <span className="text-[11px] text-ink-4">侧栏只列这个预设的会话，新对话也用它</span>
+          <span className="text-[11px] text-ink-4">新对话默认用这个预设，输入框里也能换</span>
           <button type="button" onClick={props.onNewPreset} className="text-left text-xs font-medium text-accent hover:underline">
             新建自定义预设…
           </button>
@@ -239,15 +242,55 @@ export function Sidebar(props: SidebarProps) {
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
-  // 项目行的右键菜单与改名（id 是会话树里的项目 id）。
-  const [projectMenu, setProjectMenu] = useState<{ groupId: string; project: Project; x: number; y: number } | null>(
-    null,
-  );
+  // 项目行的右键菜单与改名（按目录合起来的一行，id 是它的 key）。
+  const [projectMenu, setProjectMenu] = useState<{ project: DirProject; x: number; y: number } | null>(null);
   const [renamingProject, setRenamingProject] = useState<string | null>(null);
   const closeProjectMenu = useCallback(() => setProjectMenu(null), []);
   const { groups, activeSessionId, expanded, notifications } = props;
-  // 树里只列当前预设（品牌行下拉选的）的项目和会话；别的预设的会话在搜索里找。
-  const current = groups.find((g) => g.id === props.newChatPreset) ?? emptyGroup(props);
+  // 「项目」：同一目录在各预设下的合成一行（日常聊天不在里面）；「最近」：所有会话按时间。
+  const projects = useMemo(() => mergeProjects(groups), [groups]);
+  const recent = useMemo(() => recentSessions(groups), [groups]);
+  const [recentShown, setRecentShown] = useState(RECENT_PAGE);
+  // 每个项目展开后先列几条（大项目几百个会话会把「最近」挤到底）；正在看的那个总在里面。
+  const [projectShown, setProjectShown] = useState<Record<string, number>>({});
+  const shownIn = (project: DirProject) => {
+    const base = projectShown[project.key] ?? PROJECT_PAGE;
+    const at = project.sessions.findIndex((x) => x.id === activeSessionId || x.id === props.splitSessionId);
+    return Math.max(base, at + 1);
+  };
+  const [recentOpen, setRecentOpen] = useState(() => localStorage.getItem(RECENT_FOLD_KEY) !== "0");
+  const toggleRecent = () => {
+    localStorage.setItem(RECENT_FOLD_KEY, recentOpen ? "0" : "1");
+    setRecentOpen(!recentOpen);
+  };
+
+  const sessionRow = (session: SessionSummary) => (
+    <SessionWithSubagents
+      key={session.id}
+      session={session}
+      active={props.activeSubagent}
+      onSelect={props.onSelectSubagent}
+      row={{
+        title: session.title,
+        active: (session.id === activeSessionId && !props.activeSubagent) || session.id === props.splitSessionId,
+        running: props.runningIds.has(session.id),
+        waiting: props.waitingIds.has(session.id),
+        finished: props.finished.get(session.id)?.status,
+        open: session.open,
+        menuOpen: menu?.id === session.id,
+        renaming: renaming === session.id,
+        onRename: (title) => {
+          setRenaming(null);
+          if (title && title !== session.title) props.onRenameSession(session.id, title);
+        },
+        onClick: (e) => props.onSelectSession(session.id, e.metaKey),
+        onContextMenu: (e) => {
+          e.preventDefault();
+          setMenu({ id: session.id, x: e.clientX, y: e.clientY });
+        },
+      }}
+    />
+  );
 
   return (
     <aside
@@ -306,86 +349,73 @@ export function Sidebar(props: SidebarProps) {
             ))}
           </nav>
 
-          <div className="mt-3 flex min-h-0 flex-1 flex-col gap-1">
-            <div className="flex h-6 shrink-0 items-center justify-between pl-2.5 pr-1 text-[11px] font-semibold tracking-[0.275px] text-ink-4">
-              项目
+          <div className="thin-scroll mt-3 flex min-h-0 flex-1 flex-col gap-px overflow-y-auto">
+            <SectionHeader label="项目">
               <IconButton icon={Plus} label="创建项目" size={14} onClick={props.onCreateProject} className="size-6 text-ink-4" />
-            </div>
+            </SectionHeader>
             {props.status && <div className="enter-fade px-2.5 text-[11px] leading-[1.4] text-ink-4">{props.status}</div>}
-            {/* 换预设时整列按 key 重挂，带进场淡入。 */}
-            <div key={current?.id} className="thin-scroll enter-fade flex min-h-0 flex-1 flex-col gap-px overflow-y-auto">
-              {current && current.projects.length === 0 && (
-                <div className="px-2.5 py-1 text-[11px] leading-[1.4] text-ink-4">「{current.label}」下还没有会话</div>
-              )}
-              {current?.projects.map((project) => {
-                const open = expanded.has(project.id);
-                return (
-                  <div key={project.id} className="flex flex-col gap-px">
-                    {renamingProject === project.id ? (
-                      <RowRename
-                        title={project.name}
-                        onDone={(name) => {
-                          setRenamingProject(null);
-                          if (name !== null && name !== project.name) props.onRenameProject(current.id, project, name);
-                        }}
-                      />
-                    ) : (
-                      <ProjectRow
-                        project={project}
-                        open={open}
-                        menuOpen={projectMenu?.project.id === project.id}
-                        onToggle={() => props.onToggle(project.id)}
-                        onNewChat={() => props.onNewChatIn(current.id, project.path)}
-                        onMenu={(x, y) => setProjectMenu({ groupId: current.id, project, x, y })}
-                      />
-                    )}
-                    <Fold open={open}>
-                      <div className="flex flex-col gap-px pl-3">
-                        {project.sessions.length === 0 && (
-                          <button
-                            type="button"
-                            onClick={() => props.onNewChatIn(current.id, project.path)}
-                            className="motion-colors flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2.5 text-left text-[12.5px] text-ink-4 hover:bg-hover hover:text-ink-2"
-                          >
-                            <PenLine size={12} className="shrink-0" />
-                            新对话
-                          </button>
-                        )}
-                        {project.sessions.map((session) => (
-                          <SessionWithSubagents
-                            key={session.id}
-                            session={session}
-                            active={props.activeSubagent}
-                            onSelect={props.onSelectSubagent}
-                            row={{
-                              title: session.title,
-                              active:
-                                (session.id === activeSessionId && !props.activeSubagent) ||
-                                session.id === props.splitSessionId,
-                              running: props.runningIds.has(session.id),
-                              waiting: props.waitingIds.has(session.id),
-                              finished: props.finished.get(session.id)?.status,
-                              open: session.open,
-                              menuOpen: menu?.id === session.id,
-                              renaming: renaming === session.id,
-                              onRename: (title) => {
-                                setRenaming(null);
-                                if (title && title !== session.title) props.onRenameSession(session.id, title);
-                              },
-                              onClick: (e) => props.onSelectSession(session.id, e.metaKey),
-                              onContextMenu: (e) => {
-                                e.preventDefault();
-                                setMenu({ id: session.id, x: e.clientX, y: e.clientY });
-                              },
-                            }}
-                          />
-                        ))}
-                      </div>
-                    </Fold>
-                  </div>
-                );
-              })}
-            </div>
+            {projects.length === 0 && (
+              <div className="px-2.5 py-1 text-[11px] leading-[1.4] text-ink-4">还没有项目：新对话里选一个文件夹，或点 +</div>
+            )}
+            {projects.map((project) => {
+              const open = expanded.has(project.key);
+              return (
+                <div key={project.key} className="flex flex-col gap-px">
+                  {renamingProject === project.key ? (
+                    <RowRename
+                      title={project.name}
+                      onDone={(name) => {
+                        setRenamingProject(null);
+                        if (name !== null && name !== project.name) props.onRenameProject(project, name);
+                      }}
+                    />
+                  ) : (
+                    <ProjectRow
+                      project={project}
+                      open={open}
+                      menuOpen={projectMenu?.project.key === project.key}
+                      onToggle={() => props.onToggle(project.key)}
+                      onNewChat={() => props.onNewChatIn(project.path)}
+                      onMenu={(x, y) => setProjectMenu({ project, x, y })}
+                    />
+                  )}
+                  <Fold open={open}>
+                    <div className="flex flex-col gap-px pl-3">
+                      {project.sessions.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => props.onNewChatIn(project.path)}
+                          className="motion-colors flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2.5 text-left text-[12.5px] text-ink-4 hover:bg-hover hover:text-ink-2"
+                        >
+                          <PenLine size={12} className="shrink-0" />
+                          新对话
+                        </button>
+                      )}
+                      {project.sessions.slice(0, shownIn(project)).map(sessionRow)}
+                      {project.sessions.length > shownIn(project) && (
+                        <MoreButton
+                          left={project.sessions.length - shownIn(project)}
+                          onClick={() =>
+                            setProjectShown((m) => ({ ...m, [project.key]: shownIn(project) + RECENT_MORE }))
+                          }
+                        />
+                      )}
+                    </div>
+                  </Fold>
+                </div>
+              );
+            })}
+
+            <SectionHeader label="最近" open={recentOpen} onToggle={toggleRecent} className="mt-3" />
+            <Fold open={recentOpen}>
+              <div className="flex flex-col gap-px">
+                {recent.length === 0 && <div className="px-2.5 py-1 text-[11px] leading-[1.4] text-ink-4">还没有会话</div>}
+                {recent.slice(0, recentShown).map(sessionRow)}
+                {recent.length > recentShown && (
+                  <MoreButton left={recent.length - recentShown} onClick={() => setRecentShown((n) => n + RECENT_MORE)} />
+                )}
+              </div>
+            </Fold>
           </div>
         </>
       )}
@@ -398,10 +428,10 @@ export function Sidebar(props: SidebarProps) {
           openCount={projectMenu.project.sessions.filter((s) => s.open).length}
           onClose={closeProjectMenu}
           onAction={(action) => {
-            const { groupId, project } = projectMenu;
-            if (action === "rename") setRenamingProject(project.id);
-            else if (action === "new-chat") props.onNewChatIn(groupId, project.path);
-            else props.onProjectAction(groupId, project, action);
+            const { project } = projectMenu;
+            if (action === "rename") setRenamingProject(project.key);
+            else if (action === "new-chat") props.onNewChatIn(project.path);
+            else props.onProjectAction(project, action);
           }}
         />
       )}
@@ -424,6 +454,63 @@ export function Sidebar(props: SidebarProps) {
         </div>
       </div>
     </aside>
+  );
+}
+
+/** 「最近」一开始列几条、展开的项目一开始列几条，「显示更多」每次再加几条。 */
+const RECENT_PAGE = 12;
+const PROJECT_PAGE = 8;
+const RECENT_MORE = 20;
+
+function MoreButton({ left, onClick }: { left: number; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="motion-colors flex h-7 shrink-0 items-center rounded-[7px] px-2.5 text-left text-[12px] text-ink-4 hover:bg-hover hover:text-ink-2"
+    >
+      显示更多（还有 {left} 个）
+    </button>
+  );
+}
+/** 「最近」收起来没有（跨重启记住）。 */
+const RECENT_FOLD_KEY = "dock-gui.sidebar.recentOpen";
+
+/** 侧栏分组标题（「项目」「最近」）；给了 `onToggle` 就能点着收起 / 展开。 */
+function SectionHeader({
+  label,
+  open,
+  onToggle,
+  className = "",
+  children,
+}: {
+  label: string;
+  open?: boolean;
+  onToggle?: () => void;
+  className?: string;
+  children?: ReactNode;
+}) {
+  const title = (
+    <>
+      {label}
+      {onToggle && (
+        <ChevronRight size={11} data-open={open} className="rotate-open shrink-0 text-ink-5" />
+      )}
+    </>
+  );
+  return (
+    <div
+      className={`flex h-6 shrink-0 items-center justify-between pl-2.5 pr-1 text-[11px] font-semibold tracking-[0.275px] text-ink-4 ${className}`}
+    >
+      {onToggle ? (
+        <button type="button" onClick={onToggle} aria-expanded={open} className="flex items-center gap-1 hover:text-ink-2">
+          {title}
+        </button>
+      ) : (
+        <span>{title}</span>
+      )}
+      {children}
+    </div>
   );
 }
 
@@ -533,7 +620,7 @@ function ProjectRow({
   onNewChat,
   onMenu,
 }: {
-  project: Project;
+  project: Pick<DirProject, "name" | "path" | "pinned">;
   open: boolean;
   menuOpen: boolean;
   onToggle: () => void;
@@ -610,12 +697,6 @@ function RowRename({ title, onDone }: { title: string; onDone: (title: string | 
       className="pop-in h-7 w-full shrink-0 rounded-[7px] border border-accent bg-white px-2.5 text-[12.5px] font-medium text-ink shadow-sm outline-none selection:bg-[#0a84ff33] select-text"
     />
   );
-}
-
-/** 当前预设还没有项目时的空组：树里出空提示，「+」照样建在这个预设下。 */
-function emptyGroup(props: SidebarProps): PresetGroup | null {
-  const preset = props.presets.find((p) => p.id === props.newChatPreset);
-  return preset ? { id: preset.id, label: preset.label, projects: [] } : null;
 }
 
 /** 「断开」只给开着、有对话的会话：空会话 Dock 关掉不落盘，断开就等于删了。 */
