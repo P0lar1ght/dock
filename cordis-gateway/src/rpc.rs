@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::handle::GatewayHandle;
 use crate::handlers::{
-    connection, context, environment, image_inputs, interaction, permission, slash, subagent,
+    connection, context, environment, image_inputs, interaction, job, permission, slash, subagent,
     thread, turn, workflow,
 };
 use crate::methods;
@@ -77,6 +77,9 @@ pub async fn dispatch(
         protocol::SUBAGENT_SEND => subagent::send(&gateway, params),
         protocol::SUBAGENT_INTERRUPT => subagent::interrupt(&gateway, params),
         protocol::SUBAGENT_STOP => subagent::stop(&gateway, params),
+        protocol::JOB_LIST => job::list(&gateway, params),
+        protocol::JOB_OUTPUT => job::output(&gateway, params),
+        protocol::JOB_KILL => job::kill(&gateway, params).await,
         protocol::WORKFLOW_LIST => workflow::list(&gateway, params),
         protocol::WORKFLOW_STOP => workflow::stop(&gateway, params),
         // 功能插件登记的方法（`"gateway.methods"`）。
@@ -194,6 +197,9 @@ pub const CORE_METHODS: &[&str] = &[
     protocol::SUBAGENT_STOP,
     protocol::WORKFLOW_LIST,
     protocol::WORKFLOW_STOP,
+    protocol::JOB_LIST,
+    protocol::JOB_OUTPUT,
+    protocol::JOB_KILL,
     protocol::CONNECTION_AUTHENTICATE,
     protocol::INITIALIZE,
     protocol::IMAGE_INPUTS_SYNC,

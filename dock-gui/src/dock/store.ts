@@ -17,6 +17,9 @@ import {
   EMPTY_SUBAGENTS,
   EMPTY_THREAD,
   EMPTY_WORKFLOWS,
+  EMPTY_JOBS,
+  reduceJobs,
+  seedJobs,
   codeReviewOf,
   isRunning,
   parseEvent,
@@ -39,6 +42,7 @@ import {
   type ThreadState,
   type TurnChangesState,
   type WorkflowsState,
+  type JobsState,
 } from "dock-core";
 import type {
   AiPresetDraft,
@@ -395,6 +399,8 @@ export class DockStore {
   private subagentOpeners = new Set<(threadId: string, agentId: string | null) => void>();
   /** 每个会话起的工作流 run（只在 Dock 内存里，会话开着才有）。 */
   private workflows = new Map<string, WorkflowsState>();
+  /** 每个会话的后台任务（后台 bash、monitor；只在 Dock 内存里，会话开着才有）。 */
+  private jobs = new Map<string, JobsState>();
   /** 每个会话每轮改了哪些文件（Dock 落盘；会话开着才拉）。 */
   private turnChanges = new Map<string, TurnChangesState>();
 
@@ -410,6 +416,7 @@ export class DockStore {
   getEnv = (id: string | null) => (id && this.env.get(id)) || NO_ENV;
   getSubagents = (id: string | null) => (id && this.subagents.get(id)) || EMPTY_SUBAGENTS;
   getWorkflows = (id: string | null) => (id && this.workflows.get(id)) || EMPTY_WORKFLOWS;
+  getJobs = (id: string | null) => (id && this.jobs.get(id)) || EMPTY_JOBS;
   getTurnChanges = (id: string | null) => (id && this.turnChanges.get(id)) || EMPTY_TURN_CHANGES;
 
   private emit() {
@@ -545,6 +552,10 @@ export class DockStore {
         this.applyWorkflow(id, event);
         return;
       }
+      if (event.method === "job/updated") {
+        this.applyJob(id, event);
+        return;
+      }
       // 还在写的工具参数只给 MCP App 面板实时看（features/mcp-apps/live.ts 自己订），不进会话。
       if (event.method === "item/tool_input_delta") return;
       if (event.method === "turn/changes/updated") {
@@ -599,6 +610,14 @@ export class DockStore {
     const after = reduceSubagents(before, event);
     if (after === before) return;
     this.subagents.set(id, after);
+    this.emit();
+  }
+
+  private applyJob(id: string, event: DockEvent) {
+    const before = this.getJobs(id);
+    const after = reduceJobs(before, event);
+    if (after === before) return;
+    this.jobs.set(id, after);
     this.emit();
   }
 
@@ -664,6 +683,28 @@ export class DockStore {
     }
     return { restored: r.restored, conflicts: r.conflicts };
   };
+
+  /** 开着的会话铺一次后台任务的现状。旧 Dock 没有这个方法就当没有任务。 */
+  private async loadJobs(id: string) {
+    if (!this.client.capabilities.jobs) return;
+    try {
+      const r = await this.client.call<{ jobs: Record<string, unknown>[] }>("job/list", { threadId: id });
+      this.jobs.set(id, seedJobs(this.getJobs(id), r.jobs));
+      this.emit();
+    } catch {
+      // 页刚关掉：保持原样。
+    }
+  }
+
+  /** 重拉一次后台任务（在跑的命令最后一行只在 `job/list` 里跟着走，推送只报起止）。 */
+  refreshJobs = (threadId: string) => this.loadJobs(threadId);
+
+  /** 一条后台任务的输出（落盘文件的结尾）。`truncated`：太长，只给了结尾。 */
+  jobOutput = (threadId: string, jobId: string) =>
+    this.client.call<{ output: string; truncated: boolean; totalBytes: number }>("job/output", { threadId, jobId });
+
+  /** 停下一条在跑的后台任务；停下后 Dock 推 `job/updated`。 */
+  killJob = (threadId: string, jobId: string) => this.client.call("job/kill", { threadId, jobId }).catch(this.fail);
 
   /** 开着的会话铺一次工作流 run 的现状。旧 Dock 没有这个方法就当没有 run。 */
   private async loadWorkflows(id: string) {
@@ -826,7 +867,8 @@ export class DockStore {
       this.loading.delete(id);
       this.setApp({ loadingIds: new Set(this.loading.keys()) });
     }
-    if (open) await Promise.all([this.loadEnv(id), this.loadSubagents(id), this.loadWorkflows(id), this.loadTurnChanges(id)]);
+    if (open)
+      await Promise.all([this.loadEnv(id), this.loadSubagents(id), this.loadWorkflows(id), this.loadJobs(id), this.loadTurnChanges(id)]);
   }
 
   private async loadEnv(id: string) {
@@ -884,6 +926,7 @@ export class DockStore {
         // 子代理只活在 Dock 内存里：重启过就全没了，断线期间的变化也可能漏了。整份重铺。
         this.subagents.clear();
         this.workflows.clear();
+        this.jobs.clear();
         return Promise.all([...this.threads.keys()].map((id) => this.load(id)));
       })
       .catch(this.fail);
@@ -957,6 +1000,7 @@ export class DockStore {
         this.threads.delete(id);
         this.subagents.delete(id);
         this.workflows.delete(id);
+        this.jobs.delete(id);
         await this.load(id);
         void this.trimIdlePages();
       })().finally(() => this.opening.delete(id));
@@ -1194,6 +1238,7 @@ export class DockStore {
       this.threads.delete(id);
       this.subagents.delete(id);
       this.workflows.delete(id);
+      this.jobs.delete(id);
       this.turnChanges.delete(id);
       await this.load(id);
       const images = await Promise.all(
@@ -1447,6 +1492,7 @@ export class DockStore {
     this.threads.delete(id);
     this.subagents.delete(id);
     this.workflows.delete(id);
+    this.jobs.delete(id);
     this.subscribed.delete(id);
     this.forgetAside(id, true);
     const finished = new Map(this.app.finished);
@@ -1758,6 +1804,7 @@ export {
   useSubagents,
   useTurnChanges,
   useWorkflows,
+  useJobs,
   useEnv,
   useGatewayId,
   useGateways,

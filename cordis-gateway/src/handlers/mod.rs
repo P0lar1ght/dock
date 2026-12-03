@@ -7,6 +7,7 @@ pub mod environment;
 pub mod fs;
 pub mod image_inputs;
 pub mod interaction;
+pub mod job;
 pub mod mcp_app;
 pub mod memory;
 pub mod permission;

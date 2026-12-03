@@ -8,6 +8,7 @@ import type { SessionSummary } from "../model";
 import { firstPending, runningSince, store, useApp, useEnv, useSubagents, useThread, useThreadSelector } from "../dock/store";
 import { Composer } from "./Composer";
 import { GoalBar } from "./GoalBar";
+import { BackgroundTasks } from "./BackgroundTasks";
 import { ConnectionBanner } from "./ConnectionBanner";
 import { formatElapsed, IconButton } from "./chrome";
 import { Pending } from "./Pending";
@@ -217,6 +218,8 @@ export function SessionPane(props: SessionPaneProps) {
             onEdit={(content) => store.editGoal(id, content)}
           />
         )}
+
+        {id && <BackgroundTasks threadId={id} />}
 
         {id && (
           <Composer

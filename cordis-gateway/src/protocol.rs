@@ -70,6 +70,9 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     // 推送 `item/tool_input_delta`：模型还在写工具调用的参数时，参数一段段推过来（只推不记）。
     // 收尾的 `item/tool_started` 才算数。
     ("toolInputStream", true),
+    // `job/list` / `output` / `kill` + 推送 `job/updated`：一个线程的后台任务（后台 bash、
+    // 转入后台的命令、`monitor`，含它派的子代理起的）。只在 Dock 内存里。
+    ("jobs", true),
     // `subagent/list` / `history` / `send` / `interrupt` / `stop` + 推送 `subagent/updated`
     // （状态）与 `subagent/event`（子代理自己的对话事件，包在父线程上）。
     ("subagents", true),
@@ -347,6 +350,13 @@ pub const SUBAGENT_INTERRUPT: &str = "subagent/interrupt";
 pub const SUBAGENT_STOP: &str = "subagent/stop";
 /// 单独给一个子代理设审批档位（inherit / ask / auto）。
 pub const SUBAGENT_APPROVAL_SET: &str = "subagent/approval/set";
+
+/// 一个线程的后台任务（当前状态，和推送 `job/updated` 的 `job` 同形）。
+pub const JOB_LIST: &str = "job/list";
+/// 一条后台任务的输出（落盘文件的结尾）。
+pub const JOB_OUTPUT: &str = "job/output";
+/// 停下一条在跑的后台任务。
+pub const JOB_KILL: &str = "job/kill";
 
 /// 一个线程起的工作流 run（当前状态，和推送 `workflow/updated` 的 `run` 同形）。
 pub const WORKFLOW_LIST: &str = "workflow/list";

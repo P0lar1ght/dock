@@ -6,10 +6,11 @@
 // 子代理只活在 Dock 的内存里：Dock 重启过就只剩卡片，这里如实说。
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ArrowUp, Bot, ChevronDown, CornerUpRight, Hand, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, Bot, ChevronDown, Hand, X } from "lucide-react";
 import {
   currentActivity,
   elapsedMs,
+  subagentHandle,
   taskPrompt,
   toolCallCount,
   type Subagent,
@@ -27,6 +28,7 @@ import { PathLinkContext } from "./markdown/pathLink";
 import { usePathLinker } from "./markdown/usePathLinker";
 import { activityText, clock, RolePill, SETTLED_LABEL, usageOf, useNow } from "./SubagentCard";
 import { ToolCard } from "./ToolCard";
+import { AgentBubble, MAIN_HANDLE } from "./AgentMessage";
 import { COMPOSER_WIDTH, READING_WIDTH } from "./Transcript";
 import { MenuButton } from "./Popover";
 import { Pending } from "./Pending";
@@ -207,6 +209,7 @@ function Detail({
   const now = useNow(running);
   const [loading, setLoading] = useState(!sub.complete);
   const status = STATUS_TEXT[info.status];
+  const handle = subagentHandle(useSubagents(threadId), info.agentId);
 
   // 中途接入的子代理对话不全：打开时拉一次完整的。
   useEffect(() => {
@@ -262,7 +265,7 @@ function Detail({
           )}
         </div>
       ) : (
-        <Conversation sub={sub} running={running} />
+        <Conversation sub={sub} running={running} handle={handle} />
       )}
 
       <Composer threadId={threadId} agentId={info.agentId} ended={ended || info.persisted} />
@@ -283,7 +286,19 @@ function SmallButton({ onClick, children }: { onClick: () => void; children: Rea
 }
 
 /** 子代理自己的对话，跟着底部走（用户往上翻了就不打扰）。`wide`：主区域整页用，居中阅读列。 */
-export function Conversation({ sub, running, wide = false }: { sub: Subagent; running: boolean; wide?: boolean }) {
+export function Conversation({
+  sub,
+  running,
+  wide = false,
+  handle,
+}: {
+  sub: Subagent;
+  running: boolean;
+  wide?: boolean;
+  /** 对话里叫它的名字（`explore-1`，见 `subagentHandle`）；没给就用角色 id。 */
+  handle?: string;
+}) {
+  const name = handle ?? sub.info.subagentType;
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   useLayoutEffect(() => {
@@ -305,7 +320,7 @@ export function Conversation({ sub, running, wide = false }: { sub: Subagent; ru
     >
       <div className={`flex flex-col gap-3 ${wide ? `mx-auto w-full ${READING_WIDTH}` : ""}`}>
         {turns.map((turn, t) => (
-          <TurnBlock key={turn.id} turn={turn} sub={sub} first={t === 0} />
+          <TurnBlock key={turn.id} turn={turn} sub={sub} first={t === 0} handle={name} />
         ))}
         {running && last && waiting(last) && (
           <div className="enter-fade flex h-6 items-center text-[13px]">
@@ -325,11 +340,11 @@ function waiting(turn: Turn): boolean {
   return false;
 }
 
-function TurnBlock({ turn, sub, first }: { turn: Turn; sub: Subagent; first: boolean }) {
+function TurnBlock({ turn, sub, first, handle }: { turn: Turn; sub: Subagent; first: boolean; handle: string }) {
   return (
     <>
       {turn.items.map((item, i) => (
-        <Entry key={item.id} item={item} sub={sub} task={first && i === 0 && item.kind === "user"} />
+        <Entry key={item.id} item={item} sub={sub} task={first && i === 0 && item.kind === "user"} handle={handle} />
       ))}
       {turn.status === "failed" && (
         <div className="enter-up whitespace-pre-wrap break-words rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-xs leading-relaxed text-[#c0392b]">
@@ -340,14 +355,14 @@ function TurnBlock({ turn, sub, first }: { turn: Turn; sub: Subagent; first: boo
   );
 }
 
-function Entry({ item, sub, task }: { item: TurnItem; sub: Subagent; task: boolean }) {
+function Entry({ item, sub, task, handle }: { item: TurnItem; sub: Subagent; task: boolean; handle: string }) {
   switch (item.kind) {
     case "user":
       if (task) return <TaskCard text={taskPrompt(sub, item.text)} />;
       if (item.origin !== "parent" && store.sentByUser(sub.info.agentId, item.text)) {
         return <Bubble label="你说" tone="gray" text={item.text} />;
       }
-      return <Bubble label="主代理说" tone="blue" text={item.text} />;
+      return <AgentBubble from={MAIN_HANDLE} to={handle} text={item.text} outgoing />;
     case "text":
       return (
         <div className="enter-up shrink-0 text-[13px]">
@@ -358,7 +373,7 @@ function Entry({ item, sub, task }: { item: TurnItem; sub: Subagent; task: boole
       return <Reasoning item={item} compact />;
     case "tool":
       if (item.name === "send_message" && typeof item.arguments.message === "string") {
-        return <ReportCard text={item.arguments.message} />;
+        return <AgentBubble from={handle} to={MAIN_HANDLE} text={item.arguments.message} outgoing={false} />;
       }
       return (
         <ToolCard
@@ -402,21 +417,6 @@ function Bubble({ label, tone, text }: { label: string; tone: "blue" | "gray"; t
     <div className={`enter-up flex shrink-0 flex-col gap-1 rounded-[10px] border px-3 py-2 ${box}`}>
       <span className={`text-[11px] font-medium ${tone === "blue" ? "text-accent" : "text-[#8e8e93]"}`}>{label}</span>
       <span className="whitespace-pre-wrap break-words text-[13px] leading-[1.55] text-ink">{text}</span>
-    </div>
-  );
-}
-
-function ReportCard({ text }: { text: string }) {
-  return (
-    <div className="enter-up flex shrink-0 flex-col gap-1 rounded-[10px] border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2.5">
-      <span className="flex items-center justify-between">
-        <span className="text-[11px] font-medium text-[#8e8e93]">回报给主代理</span>
-        <CornerUpRight size={14} className="text-[#8e8e93]" />
-      </span>
-      {/* 回报通常是 markdown（清单、代码路径）。 */}
-      <div className="min-w-0 text-[13px]">
-        <Markdown text={text} />
-      </div>
     </div>
   );
 }

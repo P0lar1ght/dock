@@ -13,6 +13,7 @@ pub mod devices;
 mod handle;
 mod http;
 mod image_store;
+mod jobs;
 mod methods;
 mod pairing;
 mod plugin;

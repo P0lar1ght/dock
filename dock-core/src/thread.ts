@@ -80,6 +80,28 @@ export type TurnItem =
     }
   /** 侧边聊天写进主线的笔记（主会话里画成一张可折叠的卡）。 */
   | { kind: 'sideNote'; id: string; text: string; at: number }
+  /** 子代理发给主会话的一条（`item/agent_message`）：它说的话，或它跑完一轮。 */
+  | {
+      kind: 'agentMessage';
+      id: string;
+      /** 子代理的 agent id。 */
+      from: string;
+      type: 'message' | 'turn_end';
+      text: string;
+      interrupted: boolean;
+      durationMs: number | null;
+      at: number;
+    }
+  /** harness 注入、模型看得见的一块（`item/system_reminder`）。不是聊天消息。 */
+  | {
+      kind: 'systemReminder';
+      id: string;
+      text: string;
+      truncated: boolean;
+      chars: number;
+      placement: 'preamble' | 'tail';
+      at: number;
+    }
   /**
    * 上下文在这里压缩过。谁发起的、前后占用、用时只有实时看着它压完才有
    * （`context/compacted` 带来的）；回放历史时是 `null`。
@@ -129,7 +151,7 @@ export function replayHistory(events: readonly Record<string, unknown>[]): Threa
 export function reduceThread(state: ThreadState, event: DockEvent): ThreadState {
   // 子代理、工作流 run 的推送不属于这个线程自己的时间线（各有自己的 reducer）。
   // 还在写的工具参数只是实时预览，不进时间线（随后的 item/tool_started 才算数，见 toolInput.ts）。
-  if (event.method === 'subagent/updated' || event.method === 'subagent/event' || event.method === 'workflow/updated' || event.method === 'turn/changes/updated' || event.method === 'item/tool_input_delta') return state;
+  if (event.method === 'subagent/updated' || event.method === 'subagent/event' || event.method === 'workflow/updated' || event.method === 'job/updated' || event.method === 'turn/changes/updated' || event.method === 'item/tool_input_delta') return state;
   if (event.seq && event.seq <= state.seq) return state;
   const seq = event.seq || state.seq;
 
@@ -271,6 +293,31 @@ export function reduceThread(state: ThreadState, event: DockEvent): ThreadState 
       case 'item/side_note':
         if (turn.items.some((i) => i.kind === 'sideNote' && i.id === event.itemId)) return turn;
         return push(turn, { kind: 'sideNote', id: event.itemId, text: event.text, at: event.at });
+
+      case 'item/agent_message':
+        if (turn.items.some((i) => i.kind === 'agentMessage' && i.id === event.itemId)) return turn;
+        return push(turn, {
+          kind: 'agentMessage',
+          id: event.itemId,
+          from: event.from,
+          type: event.kind,
+          text: event.text,
+          interrupted: event.interrupted,
+          durationMs: event.durationMs,
+          at: event.at,
+        });
+
+      case 'item/system_reminder':
+        if (turn.items.some((i) => i.kind === 'systemReminder' && i.id === event.itemId)) return turn;
+        return push(turn, {
+          kind: 'systemReminder',
+          id: event.itemId,
+          text: event.text,
+          truncated: event.truncated,
+          chars: event.chars,
+          placement: event.placement,
+          at: event.at,
+        });
 
       case 'item/compaction':
         if (turn.items.some((i) => i.kind === 'compaction' && i.id === event.itemId)) return turn;

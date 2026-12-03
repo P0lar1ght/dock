@@ -409,3 +409,41 @@ test('这一轮有用户消息 / 正文 / 工具：照旧算在跑', () => {
   );
   assert.equal(isRunning(s), true, '用户刚发出去，这一轮在跑');
 });
+
+test('子代理发给主会话的话与回合结束：item/agent_message 落成一条，信箱续跑的那一轮由它开轮', () => {
+  seq = 0;
+  const started = note('turn/started', {}, 't2');
+  const message = note('item/agent_message', { itemId: 'agent-message-2', from: 'kid', kind: 'message', text: '仓库只有 README' }, 't2');
+  const done = note(
+    'item/agent_message',
+    { itemId: 'agent-message-3', from: 'kid', kind: 'turn_end', text: '', interrupted: true, durationMs: 1200 },
+    't2',
+  );
+  const s = run(started, message, done, note('item/message_delta', { delta: '收到' }, 't2'));
+  const [turn] = s.turns;
+  const [first, second] = turn.items;
+  assert.deepEqual(first.kind === 'agentMessage' && [first.from, first.type, first.text], ['kid', 'message', '仓库只有 README']);
+  assert.deepEqual(
+    second.kind === 'agentMessage' && [second.type, second.interrupted, second.durationMs],
+    ['turn_end', true, 1200],
+  );
+  assert.equal(turn.items[2].kind, 'text');
+  const again = reduceThread(s, { ...message, seq: s.seq + 1 });
+  assert.equal(again.turns[0].items.length, 3, '同一条不重复');
+  assert.equal(parseEvent('item/agent_message', { seq: 9, threadId: 'th', turnId: 't2', text: 'x' }), null, '没有 from 不认');
+});
+
+test('注入块：item/system_reminder 落成 systemReminder，没有 itemId 时按序号起', () => {
+  seq = 0;
+  const s = run(
+    note('item/system_reminder', { text: '规约', chars: 2, placement: 'preamble' }, 't1'),
+    note('turn/started', {}, 't1'),
+    note('item/user_message', { content: '你好' }, 't1'),
+    note('item/system_reminder', { text: '很长…', chars: 30000, truncated: true }, 't1'),
+  );
+  const reminders = s.turns[0].items.filter((i) => i.kind === 'systemReminder');
+  assert.equal(reminders.length, 2);
+  const [rules, long] = reminders;
+  assert.deepEqual(rules.kind === 'systemReminder' && [rules.id, rules.placement], ['system-reminder-1', 'preamble']);
+  assert.deepEqual(long.kind === 'systemReminder' && [long.truncated, long.chars, long.placement], [true, 30000, 'tail']);
+});

@@ -9602,3 +9602,141 @@ async fn turn_cards_from_a_project_plugin_list_push_and_act() {
         .await;
     assert!(bad["error"].is_object(), "{bad}");
 }
+
+/// 后台任务（`job/*`）：在一页里起的后台 bash 推成那个线程上的 `job/updated`，`job/list`
+/// 列得到、`job/output` 读得到，`job/kill` 停下后再推一条 `killed`；别的线程查不到、停不了。
+#[tokio::test]
+async fn background_jobs_project_onto_the_thread_that_started_them() {
+    let root = harness_root_tools(Some(Arc::new(EchoLastUser)), true).await;
+    root.plugin(cordis_spine::jobs(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(
+        cordis_spine::tabs(),
+        cordis_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let h = Harness::boot_on(root).await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let init = rpc.call("initialize", json!({})).await;
+    assert_eq!(init["result"]["capabilities"]["jobs"], true, "{init}");
+    let dir = project_dir("job-page");
+    let started = rpc
+        .call("thread/start", json!({ "cwd": dir.display().to_string() }))
+        .await;
+    let id = started["result"]["thread"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started}"))
+        .to_string();
+    let _ = rpc
+        .call("thread/subscribe", json!({ "threadId": id }))
+        .await;
+    let page = h
+        .ctx
+        .require::<cordis_spine::Tabs>(cordis_spine::TABS)
+        .unwrap()
+        .contexts()
+        .into_iter()
+        .find(|c| {
+            c.get::<Sessions>(SESSIONS)
+                .is_some_and(|s| s.identity() != "main")
+        })
+        .expect("thread/start 开出的那一页");
+    // `sleep` 不是只读命令：这一页设成自动批准，别让权限门等人。
+    let approved = rpc
+        .call(
+            "thread/approval/set",
+            json!({ "threadId": id, "mode": "auto" }),
+        )
+        .await;
+    assert!(approved.get("error").is_none(), "{approved}");
+
+    let tools = h.ctx.require::<Tools>(TOOLS).unwrap();
+    let launched = tools
+        .execute_on(
+            &page,
+            ToolCall {
+                id: "call-bg".into(),
+                name: "bash".into(),
+                arguments: json!({
+                    "command": "echo job-started; sleep 30",
+                    "description": "等半分钟",
+                    "is_background": true
+                })
+                .to_string(),
+            },
+        )
+        .await;
+    assert!(launched.content.contains("job-"), "{}", launched.content);
+
+    let notes = notes_until(&mut rpc, Duration::from_secs(10), |n| {
+        n["method"] == "job/updated"
+    })
+    .await;
+    let pushed = &notes.last().unwrap()["params"];
+    assert_eq!(pushed["threadId"], id.as_str(), "推给起它的那个线程");
+    let job = &pushed["job"];
+    assert_eq!(job["status"], "running", "{job}");
+    assert_eq!(job["kind"], "bash");
+    assert_eq!(job["description"], "等半分钟");
+    assert!(job["agentId"].is_null(), "主会话自己起的：{job}");
+    let job_id = job["jobId"].as_str().unwrap().to_string();
+
+    let listed = rpc.call("job/list", json!({ "threadId": id })).await;
+    let jobs = listed["result"]["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1, "{listed}");
+    assert_eq!(jobs[0]["jobId"], job_id.as_str());
+    let other = rpc.call("job/list", json!({ "threadId": "live" })).await;
+    assert_eq!(
+        other["result"]["jobs"],
+        json!([]),
+        "第 1 页不该看到别的线程的任务"
+    );
+    let foreign = rpc
+        .call("job/kill", json!({ "threadId": "live", "jobId": job_id }))
+        .await;
+    assert_eq!(
+        foreign["error"]["details"]["code"], "not_found",
+        "{foreign}"
+    );
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let out = rpc
+            .call("job/output", json!({ "threadId": id, "jobId": job_id }))
+            .await;
+        if out["result"]["output"]
+            .as_str()
+            .is_some_and(|o| o.contains("job-started"))
+        {
+            assert_eq!(out["result"]["truncated"], false, "{out}");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "读不到输出：{out}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let stopped = rpc
+        .call("job/kill", json!({ "threadId": id, "jobId": job_id }))
+        .await;
+    assert_eq!(stopped["result"]["stopped"], true, "{stopped}");
+    let notes = notes_until(&mut rpc, Duration::from_secs(10), |n| {
+        n["method"] == "job/updated" && n["params"]["job"]["status"] == "killed"
+    })
+    .await;
+    let ended = &notes.last().unwrap()["params"]["job"];
+    assert!(ended["endedAt"].as_u64().unwrap() >= ended["startedAt"].as_u64().unwrap());
+    let again = rpc
+        .call("job/kill", json!({ "threadId": id, "jobId": job_id }))
+        .await;
+    assert_eq!(
+        again["result"]["stopped"], false,
+        "已经结束的不再停：{again}"
+    );
+}

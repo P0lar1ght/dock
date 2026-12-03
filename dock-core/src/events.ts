@@ -283,6 +283,44 @@ export interface WorkflowRun {
 }
 
 /** `workflow/updated` 的 `run`（或 `workflow/list` 的一项）→ run。没有 id 返回 `null`。 */
+/** 一条后台任务（后台 bash、转入后台的命令、`monitor`）：`job/updated` 的 `job`、`job/list` 的一项。 */
+export interface JobInfo {
+  jobId: string;
+  command: string;
+  /** 调用时写的说明（「等半分钟」）；没写是 `null`。 */
+  description: string | null;
+  kind: 'bash' | 'monitor';
+  status: JobStatus;
+  /** 自己退出时的退出码；被停掉、被信号结束的是 `null`。 */
+  exitCode: number | null;
+  startedAt: number;
+  /** 跑着时是 `null`。 */
+  endedAt: number | null;
+  /** 输出的最后一行（实时进展）。 */
+  lastLine: string;
+  /** 子代理起的：它的 agent id；主会话自己起的是 `null`。 */
+  agentId: string | null;
+}
+
+export type JobStatus = 'running' | 'completed' | 'failed' | 'killed' | 'expired';
+
+export function parseJob(raw: Record<string, unknown>): JobInfo | null {
+  const jobId = str(raw.jobId);
+  if (!jobId) return null;
+  return {
+    jobId,
+    command: str(raw.command),
+    description: str(raw.description) || null,
+    kind: oneOf(raw.kind, ['bash', 'monitor'] as const, 'bash'),
+    status: oneOf(raw.status, ['running', 'completed', 'failed', 'killed', 'expired'] as const, 'running'),
+    exitCode: typeof raw.exitCode === 'number' ? raw.exitCode : null,
+    startedAt: num(raw.startedAt),
+    endedAt: typeof raw.endedAt === 'number' ? raw.endedAt : null,
+    lastLine: str(raw.lastLine),
+    agentId: str(raw.agentId) || null,
+  };
+}
+
 export function parseWorkflowRun(raw: Record<string, unknown>): WorkflowRun | null {
   const runId = str(raw.runId);
   if (!runId) return null;
@@ -405,6 +443,35 @@ export type DockEvent = EventBase &
     | { method: 'item/compaction'; itemId: string }
     /** 侧边聊天写进主线的笔记（能力 `sideChat`）。挂在它落下时的那一轮上。 */
     | { method: 'item/side_note'; itemId: string; text: string }
+    /**
+     * 主会话信箱里子代理发来的一条：`message` = 它用 `send_message` 说的话；
+     * `turn_end` = 它跑完一轮（`text` 是那一轮的正文，已经发过话的为空）。老网关不推。
+     */
+    | {
+        method: 'item/agent_message';
+        itemId: string;
+        /** 子代理的 agent id。收件人总是这个主会话。 */
+        from: string;
+        kind: 'message' | 'turn_end';
+        text: string;
+        /** `turn_end`：那一轮是被打断的。 */
+        interrupted: boolean;
+        /** `turn_end`：那一轮的用时。没有就是 `null`。 */
+        durationMs: number | null;
+      }
+    /**
+     * harness 注入、模型看得见的一块（规约副本、记忆索引、todo 提醒、后台任务结束…）。
+     * 不是聊天消息；`preamble` = 在模型历史里排在这一轮首条用户消息之前。
+     */
+    | {
+        method: 'item/system_reminder';
+        itemId: string;
+        text: string;
+        truncated: boolean;
+        /** 原文字符数（`text` 可能被截断）。 */
+        chars: number;
+        placement: 'preamble' | 'tail';
+      }
     /** 压缩进展。只推不记（`seq` 为 0），不进 `thread/history`。 */
     | { method: 'context/compacted'; progress: CompactionProgress }
     /** 子代理出现了或状态变了。只推不记（`seq` 为 0）。 */
@@ -413,6 +480,8 @@ export type DockEvent = EventBase &
     | { method: 'subagent/event'; agentId: string; event: DockEvent }
     /** 工作流 run 出现了或变了。只推不记（`seq` 为 0）。 */
     | { method: 'workflow/updated'; run: WorkflowRun }
+    /** 一条后台任务起了、转入后台了或者结束了。只推不记（`seq` 为 0）。老网关不推。 */
+    | { method: 'job/updated'; job: JobInfo }
     /** 一轮的文件改动变了（又改了、撤销了）。只推不记（`seq` 为 0）。 */
     | { method: 'turn/changes/updated'; changes: TurnChanges }
   );
@@ -591,6 +660,32 @@ export function parseEvent(method: string, params: Raw): DockEvent | null {
       return { ...base, method, itemId: str(params.itemId) || `compaction-${base.seq}` };
     case 'item/side_note':
       return { ...base, method, itemId: str(params.itemId) || `side-note-${base.seq}`, text: str(params.text) };
+    case 'item/agent_message': {
+      const from = str(params.from);
+      if (!from) return null;
+      const duration = num(params.durationMs);
+      return {
+        ...base,
+        method,
+        itemId: str(params.itemId) || `agent-message-${base.seq}`,
+        from,
+        kind: oneOf(params.kind, ['message', 'turn_end'] as const, 'message'),
+        text: str(params.text),
+        interrupted: params.interrupted === true,
+        durationMs: typeof params.durationMs === 'number' ? duration : null,
+      };
+    }
+    case 'item/system_reminder':
+      return {
+        ...base,
+        method,
+        // 网关不带 itemId：按序号起一个（同一份历史回放出来是同一个）。
+        itemId: str(params.itemId) || `system-reminder-${base.seq}`,
+        text: str(params.text),
+        truncated: params.truncated === true,
+        chars: num(params.chars),
+        placement: oneOf(params.placement, ['preamble', 'tail'] as const, 'tail'),
+      };
     case 'context/compacted': {
       const progress = parseCompaction(params);
       return progress ? { ...base, method, progress } : null;
@@ -598,6 +693,10 @@ export function parseEvent(method: string, params: Raw): DockEvent | null {
     case 'subagent/updated': {
       const agent = parseSubagent(obj(params.agent));
       return agent ? { ...base, method, agent } : null;
+    }
+    case 'job/updated': {
+      const job = parseJob(obj(params.job));
+      return job ? { ...base, method, job } : null;
     }
     case 'workflow/updated': {
       const run = parseWorkflowRun(obj(params.run));

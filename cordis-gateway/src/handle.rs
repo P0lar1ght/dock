@@ -489,6 +489,7 @@ fn listen_events(inner: &Arc<GatewayInner>) {
         });
     listen_subagents(inner);
     listen_workflows(inner);
+    listen_jobs(inner);
     listen_turn_changes(inner);
     listen_turn_cards(inner);
     // 某一页的实时日志被整份换掉（终端 `/new` / 恢复会话，或网关自己的
@@ -748,6 +749,37 @@ fn listen_turn_cards(inner: &Arc<GatewayInner>) {
                     let cards = crate::handlers::turn_cards::cards_json(&cards);
                     t.turn_cards_updated(&turn_id, cards);
                 }
+            });
+        },
+    );
+}
+
+/// 后台任务的变化推成它归的那一页上的 `job/updated`（子代理起的归派它的那一页）；
+/// 那一页关了就不推。
+fn listen_jobs(inner: &Arc<GatewayInner>) {
+    let for_changes = inner.clone();
+    let _ = inner.ctx.on(
+        cordis_spine::JOB_CHANGED,
+        move |changed: &cordis_spine::JobChanged| {
+            let Some(info) = for_changes
+                .ctx
+                .get::<cordis_spine::Jobs>(cordis_spine::JOBS)
+                .and_then(|jobs| jobs.info(&changed.id))
+            else {
+                return;
+            };
+            let Some(owner) = crate::jobs::page_of(&for_changes.ctx, &info) else {
+                return;
+            };
+            let Some(page) = pages(&for_changes)
+                .into_iter()
+                .find(|p| p.identity == owner)
+            else {
+                return;
+            };
+            let job = crate::jobs::info(&info);
+            with_transcript(&for_changes, &page.identity, Some(page.thread_id()), |t| {
+                t.job_updated(job)
             });
         },
     );

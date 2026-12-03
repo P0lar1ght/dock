@@ -80,6 +80,22 @@ export function subagentForToolCall(state: SubagentsState, toolCallId: string): 
   return null;
 }
 
+/**
+ * 对话里叫它的名字：角色 id 加同角色里的序号（`explore-1`、`explore-2`），按出现顺序。
+ * 不认识的 id（还没收到它的状态）退回 id 的前 8 位。
+ */
+export function subagentHandle(state: SubagentsState, agentId: string): string {
+  const me = state.byId[agentId];
+  if (!me) return agentId.slice(0, 8);
+  const type = me.info.subagentType || 'agent';
+  let n = 0;
+  for (const id of state.order) {
+    if ((state.byId[id].info.subagentType || 'agent') === type) n++;
+    if (id === agentId) return `${type}-${n}`;
+  }
+  return `${type}-${n + 1}`;
+}
+
 export function isActive(s: Subagent): boolean {
   return s.info.status === 'running';
 }

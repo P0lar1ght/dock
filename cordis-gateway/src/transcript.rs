@@ -498,6 +498,34 @@ impl Transcript {
                     );
                 }
             }
+            // 主会话的信箱：子代理发来的话（`send_message`）和它跑完一轮的通知。那是
+            // 子代理和主代理之间的对话，投成 `item/agent_message`，客户端画成一条
+            // 「@主代理 …」的消息；一条 reminder 里不是这两种的，交给下面的注入块。
+            LogEvent::SystemReminder(text)
+                if self.agent.is_none() && !agent_notices(&text).is_empty() =>
+            {
+                for notice in agent_notices(&text) {
+                    if !self.projector.turn_open {
+                        self.ensure_turn();
+                    }
+                    self.projector.last_text.clear();
+                    self.projector.last_reasoning.clear();
+                    let item_id = format!("agent-message-{}", self.projector.seq + 1);
+                    let mut payload = json!({
+                        "itemId": item_id,
+                        "from": notice.from,
+                        "kind": notice.kind,
+                        "text": notice.text,
+                    });
+                    if notice.kind == "turn_end" {
+                        payload["interrupted"] = json!(notice.interrupted);
+                        if let Some(ms) = notice.duration_ms {
+                            payload["durationMs"] = json!(ms);
+                        }
+                    }
+                    self.push("item/agent_message", payload);
+                }
+            }
             // 系统提示（每轮 assemble 一次）：不是对话，但「这一轮模型到底被喂了什么」
             // 要看得见它。前缀字节稳定，内容没变就不重复投（历史里不必每轮存一份）。
             // 只投主会话：子代理的注入块在上面那支里不投，系统提示也不投，两边对称
@@ -823,6 +851,23 @@ impl Transcript {
         });
     }
 
+    /// 一条后台任务起了、转入后台了或者结束了（`job/updated`，载荷 `{ job }`）。只推不记。
+    pub fn job_updated(&mut self, job: Value) {
+        let _ = self.tx.send(ProjectedEvent {
+            seq: 0,
+            method: "job/updated".into(),
+            page: self.page.clone(),
+            thread_id: self.thread_id.clone(),
+            turn_id: self.projector.turn_id.clone(),
+            timestamp: iso_now(),
+            payload: json!({
+                "job": job,
+                "threadId": self.thread_id,
+                "turnId": self.projector.turn_id,
+            }),
+        });
+    }
+
     /// 一轮的插件卡片变了（`turn/cards/updated`，载荷 `{ turnId, cards }`）。只推不记。
     pub fn turn_cards_updated(&mut self, turn_id: &str, cards: Vec<Value>) {
         let _ = self.tx.send(ProjectedEvent {
@@ -1010,9 +1055,83 @@ pub(crate) fn compaction_value(p: &CompactProgress) -> Value {
     v
 }
 
+/// 主会话信箱里子代理那一头的一条：回报（`Agent <id> sent a message:`）或回合结束
+/// （`Background subagent "<id>" (…) finished its turn / was interrupted …`）。
+/// 格式见 `cordis-spine` 的 `format::format_parent_notice`。
+#[derive(Debug, PartialEq)]
+struct AgentNotice {
+    from: String,
+    /// `message` | `turn_end`。
+    kind: &'static str,
+    /// 回报正文；回合结束时是它这一轮的正文（已经回报过的那轮没有，空串）。
+    text: String,
+    interrupted: bool,
+    duration_ms: Option<u64>,
+}
+
+/// 一条 reminder 里子代理发给主代理的那几段。不是这两种的段落不算。
+fn agent_notices(text: &str) -> Vec<AgentNotice> {
+    reminder_bodies(text)
+        .into_iter()
+        .filter_map(|body| {
+            let body = body.trim();
+            let (header, rest) = body.split_once('\n').unwrap_or((body, ""));
+            if let Some(from) = header
+                .strip_prefix("Agent ")
+                .and_then(|h| h.strip_suffix(" sent a message:"))
+            {
+                return Some(AgentNotice {
+                    from: from.to_string(),
+                    kind: "message",
+                    text: rest.trim().to_string(),
+                    interrupted: false,
+                    duration_ms: None,
+                });
+            }
+            let tail = header.strip_prefix("Background subagent \"")?;
+            let (from, status) = tail.split_once('"')?;
+            let interrupted = if status.ends_with(" was interrupted and is idle.") {
+                true
+            } else if status.ends_with(" finished its turn and is idle.") {
+                false
+            } else {
+                return None;
+            };
+            let duration_ms = rest
+                .lines()
+                .find_map(|l| l.strip_prefix("Duration: "))
+                .and_then(|d| d.trim().strip_suffix('s'))
+                .and_then(|d| d.parse::<f64>().ok())
+                .map(|secs| (secs * 1000.0).round() as u64);
+            let output = rest.split_once("\n\n").map(|(_, o)| o.trim()).unwrap_or("");
+            Some(AgentNotice {
+                from: from.to_string(),
+                kind: "turn_end",
+                text: output.to_string(),
+                interrupted,
+                duration_ms,
+            })
+        })
+        .collect()
+}
+
+/// `<system-reminder>…</system-reminder>` 里的各段；没包的就是整段。
+fn reminder_bodies(text: &str) -> Vec<&str> {
+    const OPEN: &str = "<system-reminder>";
+    const CLOSE: &str = "</system-reminder>";
+    if text.contains(OPEN) {
+        text.split(OPEN)
+            .skip(1)
+            .map(|seg| seg.split(CLOSE).next().unwrap_or_default())
+            .collect()
+    } else {
+        vec![text]
+    }
+}
+
 /// 子代理给父级的话（`Agent <id> sent a message:`，见 `cordis-spine` 的
-/// `format::wrap_reminder`）：那是对话，不是 harness 注入 —— 不投成注入块，
-/// 也不投成聊天消息（主会话照旧看不见它）。
+/// `format::wrap_reminder`）：那是对话，不是 harness 注入 —— 不投成注入块。主会话里
+/// 它投成 `item/agent_message`（见上面 [`agent_notices`]）。
 fn is_agent_message(text: &str) -> bool {
     let body = text
         .split_once("<system-reminder>")
@@ -1609,12 +1728,69 @@ mod tests {
         assert_eq!(pushed.payload["agentId"], "kid-1");
         assert_eq!(pushed.payload["event"]["method"], "turn/started");
 
+        // 主会话里子代理发来的话不是注入块，投成 `item/agent_message`（见下一条用例）。
         let mut main = Transcript::new();
         main.ingest_log(LogEvent::User("hi".into()));
         main.ingest_log(LogEvent::SystemReminder(
             "<system-reminder>\nAgent kid sent a message:\nx\n</system-reminder>".into(),
         ));
-        assert_eq!(methods(&main), ["turn/started", "item/user_message"]);
+        assert_eq!(
+            methods(&main),
+            ["turn/started", "item/user_message", "item/agent_message"]
+        );
+    }
+
+    /// 主会话信箱里子代理的回报与回合结束通知投成 `item/agent_message`：回报带正文，
+    /// 回合结束带它这一轮的正文、是否被打断、用时。别的注入块照旧是 `item/system_reminder`。
+    /// 闲着时信箱续跑的那一轮由这条消息开轮。
+    #[test]
+    fn main_projects_agent_messages_from_its_mailbox() {
+        let mut main = Transcript::new();
+        main.ingest_log(LogEvent::SystemReminder(
+            "<system-reminder>\nAgent kid-1 sent a message:\n仓库只有 README\n\n- 第二行\n</system-reminder>"
+                .into(),
+        ));
+        main.ingest_log(LogEvent::SystemReminder(
+            "<system-reminder>\nBackground subagent \"kid-2\" (explore: \"看目录\") finished its turn and is idle.\n\
+             Duration: 12.3s\n\
+             Follow up with send_message (agent_id=\"kid-2\"); it starts the next turn immediately. \
+             Use list_agents if you lost the id.\n\n找到 3 个文件\n</system-reminder>"
+                .into(),
+        ));
+        main.ingest_log(LogEvent::SystemReminder(
+            "<system-reminder>\nBackground subagent \"kid-1\" (explore: \"x\") was interrupted and is idle.\n\
+             Duration: 0.0s\nFollow up with send_message (agent_id=\"kid-1\"); …\n</system-reminder>"
+                .into(),
+        ));
+        main.ingest_log(LogEvent::SystemReminder(
+            "<system-reminder>\n后台任务 job-1 结束了\n</system-reminder>".into(),
+        ));
+        let events = main.history_since(0);
+        let seen: Vec<_> = events.iter().map(|e| e.method.as_str()).collect();
+        assert_eq!(
+            seen,
+            [
+                "turn/started",
+                "item/agent_message",
+                "item/agent_message",
+                "item/agent_message",
+                "item/system_reminder"
+            ]
+        );
+        let msg = &events[1].payload;
+        assert_eq!(msg["from"], "kid-1");
+        assert_eq!(msg["kind"], "message");
+        assert_eq!(msg["text"], "仓库只有 README\n\n- 第二行");
+        let done = &events[2].payload;
+        assert_eq!(done["from"], "kid-2");
+        assert_eq!(done["kind"], "turn_end");
+        assert_eq!(done["text"], "找到 3 个文件");
+        assert_eq!(done["interrupted"], false);
+        assert_eq!(done["durationMs"], 12300);
+        let cut = &events[3].payload;
+        assert_eq!(cut["interrupted"], true);
+        assert_eq!(cut["text"], "");
+        assert_ne!(msg["itemId"], done["itemId"]);
     }
 
     /// 子代理会话不投系统提示（和它不投注入块对称）。

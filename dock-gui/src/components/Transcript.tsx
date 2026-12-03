@@ -48,6 +48,8 @@ import { toolCardFeatures, useToolCardRevision, useTurnFooters } from "../featur
 import { CanvasChip, CanvasIndexContext } from "./CanvasChip";
 import { CompactionCard } from "./CompactionCard";
 import { SideNoteCard } from "./SideNoteCard";
+import { AgentBubble, AgentTurnEnd, handleOf, MAIN_HANDLE, SystemReminderRow } from "./AgentMessage";
+import { useSubagents } from "../dock/store";
 import { canvasEventOf, canvasEvents, canvasIndex } from "./canvasDoc";
 import { isSubagentCall, SubagentCard, SubagentGroup } from "./SubagentCard";
 import { RewindConfirm } from "./SessionMenu";
@@ -453,7 +455,10 @@ const TurnView = memo(function TurnView({
   const users = turn.items.filter((i): i is UserItem => i.kind === "user");
   // 侧边聊天写进来的笔记不是这一轮的工作：单独排在回复后面，不参与「哪段是回复」的判断
   // （一轮结束后才写进来的笔记落在末尾，算进去会把回复整段折进过程里）。
-  const all = turn.items.filter((i) => i.kind !== "user" && !isPending(i));
+  // 子代理发来的话是这一轮收到的消息（信箱续跑的那一轮就是它开的）：和用户消息一样排在
+  // 最上面，不随过程折起来。
+  const incoming = turn.items.filter((i) => i.kind === "agentMessage");
+  const all = turn.items.filter((i) => i.kind !== "user" && i.kind !== "agentMessage" && !isPending(i));
   const notes = all.filter((i) => i.kind === "sideNote");
   const work = all.filter((i) => i.kind !== "sideNote");
   // 过程 = 到最后一条非文字为止；之后的助手文字是这轮的回复，始终露出来。
@@ -470,7 +475,12 @@ const TurnView = memo(function TurnView({
   const isPinned = (i: TurnItem) =>
     i.kind === "tool" && toolCardFeatures().some((f) => f.keepMounted && f.isArtifact?.(i.name, i.arguments));
   const isCanvas = (i: TurnItem) =>
-    (i.kind === "tool" && canvasEventOf(i) !== null) || isFeatureArtifact(i) || i.kind === "compaction" || isSubagentCall(i);
+    (i.kind === "tool" && canvasEventOf(i) !== null) ||
+    isFeatureArtifact(i) ||
+    i.kind === "compaction" ||
+    isSubagentCall(i) ||
+    // 主代理发给子代理的话是对话，不是过程：一轮结束后也露在外面。
+    isAgentSend(i);
   const process = work.slice(0, cut).filter((i) => !isPinned(i) && (!done || !isCanvas(i)));
   const artifacts = work.slice(0, cut).filter((i) => (done ? isCanvas(i) : isPinned(i)));
   // 空闲时手动压缩单独成一轮，里面只有压缩标记（或一张侧边聊天笔记）：不配「用时」行。
@@ -500,6 +510,7 @@ const TurnView = memo(function TurnView({
         {users.map((u) => (
           <UserBubble key={u.id} item={u} turnId={turn.id} confirmRewind={!last || work.length > 0} />
         ))}
+        <Items items={incoming} />
         {done && turn.endedAt && !onlyCompaction && (
           <button
             type="button"
@@ -558,7 +569,7 @@ const TurnView = memo(function TurnView({
             </div>
           </div>
         )}
-        {turn.status === "completed" && work.length === 0 && notes.length === 0 && (
+        {turn.status === "completed" && work.length === 0 && notes.length === 0 && incoming.length === 0 && (
           <div className="enter-fade text-[13px] text-ink-4">这一轮没有回复。</div>
         )}
       </div>
@@ -879,6 +890,7 @@ const Item = memo(function Item({ item }: { item: TurnItem }) {
     case "tool": {
       const ev = canvasEventOf(item);
       if (ev) return <CanvasItem ev={ev} />;
+      if (isAgentSend(item)) return <SendMessageItem item={item} />;
       return (
         <ToolCard
           tool={item.name}
@@ -909,6 +921,10 @@ const Item = memo(function Item({ item }: { item: TurnItem }) {
       return <Note icon={CircleCheck}>已处理 {item.server} 的请求</Note>;
     case "sideNote":
       return <SideNoteCard text={item.text} at={item.at} />;
+    case "agentMessage":
+      return <AgentMessageItem item={item} />;
+    case "systemReminder":
+      return <SystemReminderRow text={item.text} truncated={item.truncated} chars={item.chars} />;
     case "compaction":
       // 设计：wonder-ui/chat/FeedCompressedNote（his.grow）+ FeedCompaction 的完成格。
       // 前后占用、用时只有实时看着压完才有。
@@ -929,6 +945,42 @@ const Item = memo(function Item({ item }: { item: TurnItem }) {
       );
   }
 });
+
+/** 主代理用 `send_message` 发给子代理的话。 */
+function isAgentSend(item: TurnItem): boolean {
+  return item.kind === "tool" && item.name === "send_message" && typeof item.arguments.message === "string";
+}
+
+function SendMessageItem({ item }: { item: Extract<TurnItem, { kind: "tool" }> }) {
+  const threadId = useContext(ThreadIdContext);
+  const subagents = useSubagents(threadId);
+  const agentId = typeof item.arguments.agent_id === "string" ? item.arguments.agent_id : "";
+  // 没送到：工具报错（「Error: …」/ 失败状态）。送到的回执是英文的 delivered / accepted。
+  const failed = item.status === "failed" || /^Error\b/.test(item.output) ? item.output.replace(/^Error:\s*/, "") : undefined;
+  return (
+    <AgentBubble
+      from={MAIN_HANDLE}
+      to={agentId ? handleOf(subagents, agentId) : "?"}
+      text={String(item.arguments.message)}
+      outgoing
+      failed={failed || undefined}
+      onOpen={agentId ? () => store.openSubagent(threadId, agentId) : undefined}
+    />
+  );
+}
+
+function AgentMessageItem({ item }: { item: Extract<TurnItem, { kind: "agentMessage" }> }) {
+  const threadId = useContext(ThreadIdContext);
+  const subagents = useSubagents(threadId);
+  const from = handleOf(subagents, item.from);
+  const onOpen = () => store.openSubagent(threadId, item.from);
+  if (item.type === "turn_end") {
+    return (
+      <AgentTurnEnd from={from} interrupted={item.interrupted} durationMs={item.durationMs} text={item.text} onOpen={onOpen} />
+    );
+  }
+  return <AgentBubble from={from} to={MAIN_HANDLE} text={item.text} outgoing={false} onOpen={onOpen} />;
+}
 
 function CanvasItem({ ev }: { ev: NonNullable<ReturnType<typeof canvasEventOf>> }) {
   const threadId = useContext(ThreadIdContext);
