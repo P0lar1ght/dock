@@ -328,7 +328,7 @@ export function NewChat({
   );
 }
 
-/** 新对话页的品牌标：圆角底板 + 强调色渐变；进场描线再填色，之后浮动、呼吸（styles.css 的 .hero-mark）。 */
+/** 新对话页的品牌标：圆角底板 + 强调色渐变；进场描线再填色，之后浮动、呼吸、从左上往右下扫光（styles.css 的 .hero-mark）。 */
 function HeroMark() {
   return (
     <div className="hero-mark" aria-hidden>
@@ -344,6 +344,7 @@ function HeroMark() {
         <path className="hero-mark-fill" d={MARK_PATH} fill="url(#hero-mark-gradient)" />
         <path className="hero-mark-stroke" d={MARK_PATH} pathLength={1} />
       </svg>
+      <span className="hero-mark-shine" />
     </div>
   );
 }
