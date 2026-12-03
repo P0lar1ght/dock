@@ -1472,3 +1472,169 @@ async fn an_aside_does_not_follow_its_page_into_a_new_session() {
         "笔记不该进新会话"
     );
 }
+
+/// `project_task`：在聊天那一页调用，在项目目录开出一个新会话（继承那一页的权限档位）、
+/// 把任务送进去；那一轮跑完，它的回复作为通知送回聊天那一页并叫醒它，不进第一页。
+#[tokio::test]
+async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
+    let root = boot().await;
+    root.plugin(tool_task(), TaskConfig::default())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(cordis_spine::tool_project_task(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let pid = std::process::id();
+    // 日常聊天的目录在 `$DOCK_HOME/chats/` 下（网关 `thread/start { chat: true }` 建的那种）。
+    let chat_dir = cordis_base::config::dock_home()
+        .join("chats")
+        .join(format!("20261203-000000-{pid}"));
+    let project = std::env::temp_dir().join(format!("dock-pt-project-{pid}"));
+    for dir in [&chat_dir, &project] {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let project = project.canonicalize().unwrap();
+    let tabs = root.get::<Tabs>(TABS).unwrap();
+    let chat = tabs.open_at(&chat_dir, None).await.unwrap();
+    // 聊天这一页开着「始终允许」：派活不弹框，开出来的会话照样继承这一档。
+    chat.get::<AppSettings>(SETTINGS)
+        .unwrap()
+        .set_permission_mode(PermissionMode::Allow);
+    let chat_sessions = chat.get::<Sessions>(SESSIONS).unwrap();
+
+    let tools = root.get::<Tools>(TOOLS).unwrap();
+    let result = tools
+        .execute_on(
+            &chat,
+            ToolCall {
+                id: "call-1".into(),
+                name: "project_task".into(),
+                arguments: serde_json::json!({
+                    "project": project,
+                    "prompt": "跑一下测试",
+                    "title": "跑测试",
+                })
+                .to_string(),
+            },
+        )
+        .await;
+    assert!(!result.is_error, "{}", result.content);
+    let thread = result
+        .content
+        .lines()
+        .find_map(|l| l.strip_prefix("thread_id: "))
+        .expect("结果里带会话 id")
+        .to_string();
+    assert!(result
+        .content
+        .contains(&format!("project: {}", project.display())));
+
+    let page = tabs
+        .contexts()
+        .into_iter()
+        .find(|p| {
+            p.get::<Sessions>(SESSIONS)
+                .is_some_and(|s| s.live_session_id() == thread)
+        })
+        .expect("项目里开出了一页");
+    let sessions = page.get::<Sessions>(SESSIONS).unwrap();
+    assert_eq!(cordis_spine::session_home(&page), project, "开在项目目录下");
+    assert_eq!(sessions.live_title().as_deref(), Some("跑测试"));
+    assert_eq!(
+        page.get::<AppSettings>(SETTINGS).unwrap().permission_mode(),
+        PermissionMode::Allow,
+        "权限档位从派活那一页继承"
+    );
+    eventually("任务送进项目会话", || said(&sessions, "跑一下测试")).await;
+    assert!(
+        reminded(&sessions, "project_task 派过来"),
+        "带上从哪来的提醒"
+    );
+
+    eventually_within(10, "结果回到聊天那一页", || {
+        reminded(&chat_sessions, &format!("thread_id: {thread}"))
+            && reminded(&chat_sessions, "echoed: 跑一下测试")
+    })
+    .await;
+    assert!(
+        !reminded(&root.get::<Sessions>(SESSIONS).unwrap(), &thread),
+        "不该送进第一页"
+    );
+    // 叫醒了聊天那一页：它为这条通知开了一轮。
+    let chat_port = chat.get::<SessionRef>(SESSION_PORT).unwrap();
+    eventually("聊天那一页跑完被叫醒的一轮", || {
+        !chat_port.working()
+            && chat_sessions
+                .events()
+                .iter()
+                .any(|e| matches!(e, LogEvent::LlmStream(_)))
+    })
+    .await;
+
+    // 日常聊天那一页的模型被告知用 project_task、有哪些项目；项目会话里没有这段。
+    assert!(
+        reminded(&chat_sessions, "这是日常聊天"),
+        "聊天页要有背景提醒"
+    );
+    assert!(!reminded(&sessions, "这是日常聊天"), "项目会话不是日常聊天");
+
+    // 接着同一个会话说：不开新页，送进同一份会话。
+    let again = tools
+        .execute_on(
+            &chat,
+            ToolCall {
+                id: "call-2".into(),
+                name: "project_task".into(),
+                arguments: serde_json::json!({ "thread_id": thread, "prompt": "再跑一次" })
+                    .to_string(),
+            },
+        )
+        .await;
+    assert!(!again.is_error, "{}", again.content);
+    assert!(again.content.contains(&format!("thread_id: {thread}")));
+    eventually("第二个任务进同一个会话", || {
+        said(&sessions, "再跑一次")
+    })
+    .await;
+    eventually_within(10, "第二次的结果也回来", || {
+        reminded(&chat_sessions, "echoed: 再跑一次")
+    })
+    .await;
+
+    eventually("聊天页第二次被叫醒的一轮跑完", || {
+        !chat_port.working()
+    })
+    .await;
+    let copies = chat_sessions
+        .events()
+        .iter()
+        .filter(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("这是日常聊天")))
+        .count();
+    assert_eq!(copies, 1, "背景提醒一段会话只发一次");
+
+    // 自己所在的会话不能派。
+    let own = tools
+        .execute_on(
+            &chat,
+            ToolCall {
+                id: "call-3".into(),
+                name: "project_task".into(),
+                arguments: serde_json::json!({
+                    "thread_id": chat_sessions.live_session_id(),
+                    "prompt": "x",
+                })
+                .to_string(),
+            },
+        )
+        .await;
+    assert!(
+        own.is_error && own.content.contains("自己"),
+        "{}",
+        own.content
+    );
+}

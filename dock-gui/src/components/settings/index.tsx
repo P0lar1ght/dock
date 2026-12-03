@@ -75,7 +75,7 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
         id: "general",
         label: "常规",
         icon: Gear,
-        keys: ["默认预设", "默认审批", "默认思考", "恢复上次会话", "默认项目目录", "通知", "数据目录", "会话存档"],
+        keys: ["默认预设", "日常聊天预设", "默认审批", "默认思考", "恢复上次会话", "默认项目目录", "通知", "数据目录", "会话存档"],
       },
       { id: "appearance", label: "外观", icon: Palette, keys: ["主题", "强调色", "材质", "玻璃", "透明度", "界面字号", "时间戳", "思考过程", "工具卡", "侧栏"] },
       { id: "shortcuts", label: "键盘快捷键", icon: Keyboard, keys: ["快捷键", "切换侧栏", "终端", "快速打开"] },

@@ -3,7 +3,7 @@
 //! - **硬清单**（[`Rule::Hard`]）：一定问人，判断模型推翻不了。sudo、rm -rf、碰 `~/.ssh` /
 //!   `.env`、写项目目录外、git push --force、把文件传出去、桌面操作；另外建条件命令 /
 //!   监听项目外文件的定时任务、加载插件、改 `.git` / `.dock` 里的东西——这几样等于
-//!   扩大自己的权限，也在这一档。
+//!   扩大自己的权限，也在这一档；派任务到别的项目（`project_task`）同样。
 //! - **直接放行**（[`Rule::Allow`]）：只读命令（和只读场景同一套判定）、项目里的文件
 //!   编辑（编辑前 Dock 存了底，审查面板撤得回来）。
 //! - 其余 [`Rule::Unsure`]：交给判断模型。
@@ -33,6 +33,7 @@ pub fn classify(tool: &str, key: &str, arguments: &str, cwd: &Path) -> Rule {
         (_, "scheduler_create:watch") => Rule::Hard("建定时跑的条件命令".into()),
         (_, "scheduler_create:files") => Rule::Hard("监听项目外的文件".into()),
         ("cordis_plugin", _) => Rule::Hard("加载插件".into()),
+        ("project_task", _) => Rule::Hard("派任务到别的项目".into()),
         (BROWSER_FILE_UPLOAD_MCP, _) => Rule::Hard("把文件传出去".into()),
         (t, _) if is_cua_driver_mcp(t) => Rule::Hard("桌面操作".into()),
         ("bash" | "run_terminal_cmd" | "monitor", _) => shell(text("command")),
@@ -219,6 +220,7 @@ mod tests {
             ("scheduler_create", "scheduler_create:watch"),
             ("scheduler_create", "scheduler_create:files"),
             ("cordis_plugin", "cordis_plugin:x"),
+            ("project_task", "project_task:/work/dock"),
             ("mcp_cua-driver__click", "mcp_cua-driver__click"),
             (BROWSER_FILE_UPLOAD_MCP, BROWSER_FILE_UPLOAD_MCP),
         ] {

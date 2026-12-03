@@ -10148,3 +10148,67 @@ async fn reopening_a_session_whose_job_finished_while_closed() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// 日常聊天：`thread/start { chat: true }` 不给 `cwd`，网关在 `$DOCK_HOME/chats/` 下新建
+/// 一个空目录开页，摘要带 `chat: true`（`thread/list` 里也带）；预设不对时报错、不留空目录。
+#[tokio::test]
+async fn thread_start_chat_opens_a_fresh_dir_under_dock_home() {
+    let h = Harness::boot_with_pages().await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let init = rpc.call("initialize", json!({})).await;
+    assert_eq!(init["result"]["capabilities"]["chatThreads"], true);
+
+    let root = cordis_base::config::dock_home().join("chats");
+    let count = || std::fs::read_dir(&root).map(|d| d.count()).unwrap_or(0);
+    let before = count();
+    let bad = rpc
+        .call(
+            "thread/start",
+            json!({ "chat": true, "presetId": "no-such-preset" }),
+        )
+        .await;
+    assert!(bad.get("error").is_some(), "{bad}");
+    assert_eq!(count(), before, "预设不对不该建目录");
+
+    let both = rpc
+        .call("thread/start", json!({ "chat": true, "cwd": "/tmp" }))
+        .await;
+    assert!(both.get("error").is_some(), "{both}");
+
+    let started = rpc
+        .call("thread/start", json!({ "chat": true, "presetId": "code" }))
+        .await;
+    assert!(started.get("error").is_none(), "{started}");
+    let thread = &started["result"]["thread"];
+    assert_eq!(thread["chat"], true, "{thread}");
+    assert_eq!(thread["presetId"], "code", "{thread}");
+    let cwd = std::path::PathBuf::from(thread["cwd"].as_str().unwrap());
+    assert!(cwd.is_dir(), "{}", cwd.display());
+    assert_eq!(cwd.parent().unwrap(), root.canonicalize().unwrap());
+    assert_eq!(count(), before + 1);
+
+    // 两次开的不是同一个目录。
+    let again = rpc.call("thread/start", json!({ "chat": true })).await;
+    assert_ne!(again["result"]["thread"]["cwd"], thread["cwd"], "{again}");
+
+    let listed = rpc.call("thread/list", json!({ "scope": "all" })).await;
+    let item = listed["result"]["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == thread["id"])
+        .cloned()
+        .unwrap_or_else(|| panic!("新会话不在列表里：{listed}"));
+    assert_eq!(item["chat"], true, "{item}");
+
+    // 选了项目的照旧，不带 `chat`。
+    let dir = project_dir("not-chat");
+    let project = rpc
+        .call("thread/start", json!({ "cwd": dir.display().to_string() }))
+        .await;
+    assert!(
+        project["result"]["thread"].get("chat").is_none(),
+        "{project}"
+    );
+}

@@ -28,6 +28,7 @@ fn gated_builtin(tool: &str) -> bool {
             | "kill_task"
             | "monitor"
             | "cordis_plugin"
+            | "project_task"
     )
 }
 
@@ -73,6 +74,7 @@ mod tests {
         assert!(!needs_permission("list_dir"));
         assert!(needs_permission("cordis_plugin"));
         assert!(!needs_permission("cordis_inspect"));
+        assert!(needs_permission("project_task"));
         assert!(needs_permission("mcp_browser__browser_evaluate"));
         assert!(!needs_permission("mcp_browser__browser_snapshot"));
         assert!(!needs_permission("mcp_browser__browser_network_requests"));

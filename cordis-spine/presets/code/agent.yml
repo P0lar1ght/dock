@@ -36,6 +36,7 @@ tools:
   - workflow
   - handoff_to_user
   - propose_preset
+  - project_task
   - search_tool
   - use_tool
 # 按需工具：不进模型工具表，模型只在 search_tool 的描述里看到名字，用时经
@@ -54,3 +55,4 @@ on_demand_tools:
   - workflow
   - handoff_to_user
   - propose_preset
+  - project_task

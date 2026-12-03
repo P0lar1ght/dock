@@ -485,6 +485,7 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         "cordis_inspect",
         "cordis_plugin",
         "propose_preset",
+        "project_task",
     ] {
         assert!(
             names.iter().any(|n| n == need),
@@ -553,6 +554,7 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
     }
     for hidden in [
         "propose_preset",
+        "project_task",
         "scheduler_create",
         "monitor",
         "update_goal",

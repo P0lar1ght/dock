@@ -16,6 +16,7 @@ import {
   FileSearch,
   Files,
   Folder,
+  FolderGit2,
   Globe,
   Hand,
   Goal,
@@ -459,6 +460,20 @@ const SIMPLE: Record<string, (args: Record<string, unknown>, out: string) => Spe
         ) : (
           <Plain lines={o.split("\n")} />
         ),
+    };
+  },
+  // 派任务到项目：「已在项目 X 开了新会话…\nproject: <目录>\nthread_id: <id>\n…」。正文是发过去的简报；
+  // 那个会话的状态和「打开」在工具卡附件里（features/project-task）。
+  project_task: (a, out) => {
+    const project = out.match(/^project: (.+)$/m)?.[1] ?? str(a.project);
+    const name = project.split("/").filter(Boolean).pop() ?? project;
+    return {
+      icon: FolderGit2,
+      verb: "Delegate",
+      detail: [name, oneLine(a.title)].filter(Boolean).join(" · ") || str(a.thread_id),
+      note: str(a.thread_id) ? <Badge tone="gray">接着说</Badge> : undefined,
+      bodyWithoutOutput: true,
+      body: (o, args) => (/^project: /m.test(o) || !o.trim() ? <PagePreview text={str(args.prompt)} /> : <Plain lines={o.split("\n")} tone="danger" />),
     };
   },
   // 「已设定 <id>（<周期>）\n立即执行：否\n7 天后自动过期\n提问：…\n取消：…」。

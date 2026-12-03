@@ -179,6 +179,8 @@ export interface ToolAttachmentProps {
   status: ToolStatus;
   /** 开始时间（毫秒）：比页面打开早的是历史里的调用。 */
   startedAt?: number;
+  /** 工具回的原文（跑完才有）。 */
+  output?: string;
 }
 
 export interface ToolCardFeature {

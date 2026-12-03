@@ -31,6 +31,7 @@ pub mod lsp;
 pub mod mcp;
 pub mod memory;
 pub mod monitor;
+pub mod project_task;
 pub mod read_file;
 pub mod read_only;
 pub mod registry;

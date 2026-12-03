@@ -590,10 +590,23 @@ impl Tabs {
         cwd: &Path,
         preset: Option<&str>,
     ) -> Result<Context, String> {
-        let ctx = self.open_at(cwd, None).await?;
+        self.open_new_session_from(self.active_ctx(), cwd, preset)
+            .await
+    }
+
+    /// 同 [`Self::open_new_session`]，但模型、权限模式、预设从 `source` 那一页继承，
+    /// 不是终端当前页（`project_task`：从派活的那一页继承）。`preset` 切不过去时报错并
+    /// 关掉这一页，不留半成品。
+    pub async fn open_new_session_from(
+        &self,
+        source: Context,
+        cwd: &Path,
+        preset: Option<&str>,
+    ) -> Result<Context, String> {
+        let ctx = self.open_at_from(source, cwd, None).await?;
         if let (Some(id), Some(presets)) = (preset, ctx.get::<AgentPresets>(AGENT_PRESETS)) {
             if let Err(e) = presets.pin(id) {
-                eprintln!("dock: 定时任务开新会话，预设 `{id}` 没切过去：{e}");
+                eprintln!("dock: 开新会话，预设 `{id}` 没切过去：{e}");
             }
         }
         let identity = ctx

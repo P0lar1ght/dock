@@ -37,8 +37,10 @@ export interface Prefs {
   thinking: boolean;
   /** 启动时回到上次看的会话。 */
   restoreSession: boolean;
-  /** 新对话的默认项目目录（没最近会话时用）。空 = 不指定。 */
+  /** 新对话页默认选中的项目目录。空 = 不选（日常聊天）。 */
   projectDir: string;
+  /** 日常聊天（不选项目）默认用的预设 id。空 = 跟「默认预设」。 */
+  chatPreset: string;
   notifyTurnDone: boolean;
   notifyNeedsInput: boolean;
   /** 只在窗口不在前台时通知。 */
@@ -78,6 +80,7 @@ export const DEFAULT_PREFS: Prefs = {
   thinking: true,
   restoreSession: true,
   projectDir: "",
+  chatPreset: "",
   notifyTurnDone: true,
   notifyNeedsInput: true,
   notifyBackgroundOnly: true,

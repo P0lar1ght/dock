@@ -169,7 +169,7 @@ export function ToolCard({ tool, args, output = "", status, startedAt, endedAt, 
       {/* 功能的附件（MCP App 界面）：不用展开、运行中也在。 */}
       {threadId &&
         itemId &&
-        toolCardFeatures().map((f, i) => f.Attachment && <f.Attachment key={i} threadId={threadId} itemId={itemId} toolName={tool} args={args} status={status} startedAt={startedAt} />)}
+        toolCardFeatures().map((f, i) => f.Attachment && <f.Attachment key={i} threadId={threadId} itemId={itemId} toolName={tool} args={args} status={status} startedAt={startedAt} output={output} />)}
     </div>
   );
 }

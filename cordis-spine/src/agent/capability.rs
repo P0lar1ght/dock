@@ -142,6 +142,9 @@ fn class_of(tool: &str) -> Class {
         "bash" | "monitor" | "task" | "interrupt_agent" | "kill_task" | "workflow"
         | "scheduler_create" | "scheduler_delete" | "scheduler_list" => Class::Execute,
 
+        // 在别的项目里开会话跑任务：那边能改文件、跑命令，和派子代理同级。
+        "project_task" => Class::Execute,
+
         // 以宿主权限跑插件代码，对所有会话生效：和 bash 同级。
         "cordis_plugin" => Class::Execute,
 
