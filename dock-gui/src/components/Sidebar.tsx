@@ -183,14 +183,12 @@ export function FloatingWindowControls(props: Pick<SidebarProps, "onToggleSideba
 }
 
 /** 品牌标。源图是仓库 `assets/logo/mark.png`，这里是去白底后的裁切，颜色跟文字走。 */
-export function BrandMark({ size = 20 }: { size?: number }) {
+function BrandMark() {
   return (
     <span
       aria-hidden
-      className="inline-block shrink-0 bg-current"
+      className="inline-block size-5 shrink-0 bg-current"
       style={{
-        width: size,
-        height: size,
         maskImage: `url("${markUrl}")`,
         WebkitMaskImage: `url("${markUrl}")`,
         maskSize: "contain",

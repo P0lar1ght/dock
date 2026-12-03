@@ -13,7 +13,7 @@ import { MAX_IMAGES, describeImage, prepareImage } from "./imageInput";
 import { MenuButton, Popover } from "./Popover";
 import { pickDirectory } from "./pickDirectory";
 import { presetIcon } from "./presetIcon";
-import { BrandMark } from "./Sidebar";
+import { MARK_PATH, MARK_VIEWBOX } from "../assets/markPath";
 import { COMPOSER_WIDTH } from "./Transcript";
 
 const MAX_HEIGHT = 200;
@@ -148,9 +148,7 @@ export function NewChat({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6">
-        <span key="mark" className="enter-up text-ink-4">
-          <BrandMark size={36} />
-        </span>
+        <HeroMark />
         <h1 key={project ?? "chat"} className="enter-up text-center text-[26px] font-semibold tracking-[-0.4px] text-ink">
           {project ? `在 ${project} 里做点什么？` : "想聊点什么？"}
         </h1>
@@ -326,6 +324,26 @@ export function NewChat({
           {preview && <ImageViewer url={preview.url} caption={describeImage(preview)} onClose={() => setPreview(null)} />}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** 新对话页的品牌标：圆角底板 + 强调色渐变；进场描线再填色，之后浮动、呼吸（styles.css 的 .hero-mark）。 */
+function HeroMark() {
+  return (
+    <div className="hero-mark" aria-hidden>
+      <span className="hero-mark-halo" />
+      <span className="hero-mark-tile" />
+      <svg className="hero-mark-svg" viewBox={MARK_VIEWBOX}>
+        <defs>
+          <linearGradient id="hero-mark-gradient" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" style={{ stopColor: "color-mix(in srgb, var(--color-accent) 70%, #5ac8fa)" }} />
+            <stop offset="1" style={{ stopColor: "color-mix(in srgb, var(--color-accent) 75%, #5e5ce6)" }} />
+          </linearGradient>
+        </defs>
+        <path className="hero-mark-fill" d={MARK_PATH} fill="url(#hero-mark-gradient)" />
+        <path className="hero-mark-stroke" d={MARK_PATH} pathLength={1} />
+      </svg>
     </div>
   );
 }
