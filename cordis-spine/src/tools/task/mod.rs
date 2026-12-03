@@ -450,8 +450,15 @@ impl Subagents {
 
     /// 会话 `session` 眼下哪一页都没显示：替它收着 `job_id` 的跑完通知，见
     /// [`crate::JobRoute::Held`]。
-    pub fn hold_job_notice(&self, session: &str, job_id: &str, text: String) {
+    ///
+    /// 收下之后再认一次它在不在某一页：判成「不在」到收下之间，`restore` 可能已经把它
+    /// 换回某一页、也已经送过一遍收着的通知，这条就会一直等到下一次换会话。`restore`
+    /// 先改 live id 再送，所以要么那次送在收下之后（一并带走），要么这里看得到它回来了。
+    pub fn hold_job_notice(&self, root: &Context, session: &str, job_id: &str, text: String) {
         self.store.hold_job_done(session, job_id, text);
+        if let Some(page) = crate::tools::jobs::page_showing(root, session) {
+            self.store.release_held_jobs(session, &page);
+        }
     }
 
     /// 会话 `session` 回到了 `page`：替它收着的跑完通知送进这一页的信箱（不叫醒）。
@@ -632,7 +639,7 @@ fn on_page_session_changed(root: &Context, sub: &Subagents, page: &str, detached
             });
         }
     }
-    let session = page_sessions(root, page);
+    let session = session_on_page(root, page);
     if let Some(session) = session.filter(|s| !s.is_empty()) {
         let n = sub.release_held_jobs(&session, page);
         if n > 0 {
@@ -642,7 +649,7 @@ fn on_page_session_changed(root: &Context, sub: &Subagents, page: &str, detached
 }
 
 /// 页 `page` 现在显示的会话 id。
-fn page_sessions(root: &Context, page: &str) -> Option<String> {
+fn session_on_page(root: &Context, page: &str) -> Option<String> {
     let pages = root
         .get::<crate::Tabs>(crate::names::TABS)
         .map(|tabs| tabs.contexts())

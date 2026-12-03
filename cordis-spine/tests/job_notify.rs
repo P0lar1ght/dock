@@ -505,3 +505,28 @@ async fn a_finished_job_reports_to_its_own_session_after_a_switch() {
         "回到会话 A 时该收到它的任务结果：{delivered:?}"
     );
 }
+
+/// 判成「会话不在场、先收着」到真的收下之间，那段会话正好被换回了这一页（`restore`
+/// 已经送过一遍收着的通知）。收下时要再认一次，当场送进来；以前它会一直收着，
+/// 直到下一次换会话才送到。
+#[tokio::test]
+async fn a_notice_held_just_after_its_session_came_back_is_delivered() {
+    let h = boot().await;
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    sessions.append(cordis_spine::LogEvent::User("会话 A".into()));
+    let session_a = sessions.live_session_id();
+    assert!(!session_a.is_empty(), "落盘会话要有 id");
+    // 会话 A 正显示在 main 上（restore 已经跑完）；这时才轮到把通知收下。
+    h.sub.hold_job_notice(
+        &h.root,
+        &session_a,
+        "job-late",
+        "后台任务 job-late 跑完了".into(),
+    );
+    let delivered = h.sub.drain_parent_notices("main");
+    assert!(
+        delivered.iter().any(|t| t.contains("job-late")),
+        "会话已经回到 main，这条该当场送到：{delivered:?}"
+    );
+}

@@ -108,7 +108,7 @@ fn deliver(root: &Context, pending: &Pending, page: &str) {
                 sub.notify_job_done(&target, &done.id, render_notice(&done), wakes);
             }
             JobRoute::Held(session) => {
-                sub.hold_job_notice(&session, &done.id, render_notice(&done))
+                sub.hold_job_notice(root, &session, &done.id, render_notice(&done))
             }
             JobRoute::Nowhere => {}
         }
