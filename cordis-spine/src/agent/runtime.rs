@@ -509,6 +509,13 @@ fn drain_parent_mailbox(ctx: &Context, sessions: &Sessions) {
         return;
     };
     let texts = if sessions.is_main() {
+        // 这段会话不在场时替它收着的后台任务跑完通知，在它的下一次采样带上。换回会话时
+        // （`session/reset`）也会送，但关掉再重开的页是先恢复会话、后登记进分页表，那时
+        // 还认不出它在哪一页；这里按这一页此刻的会话取，不靠那个时机。
+        let session = sessions.live_session_id();
+        if !session.is_empty() {
+            sub.release_held_jobs(&session, sessions.identity());
+        }
         sub.drain_parent_notices(sessions.identity())
     } else {
         let mut texts = sub.drain_child_inbox(sessions.identity());

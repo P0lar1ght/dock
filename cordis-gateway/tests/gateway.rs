@@ -10004,3 +10004,147 @@ async fn a_pages_jobs_follow_its_session() {
         .kill(&job_id)
         .await;
 }
+
+/// 会话关着（页被 `thread/close` 关掉）的时候它的后台任务跑完了：通知替它收着。之后
+/// `thread/open` 重开这段会话，要能开得出来，收着的通知也要送进新开的那一页。
+#[tokio::test]
+async fn reopening_a_session_whose_job_finished_while_closed() {
+    let root = harness_root_tools(Some(Arc::new(EchoLastUser)), true).await;
+    root.plugin(cordis_spine::jobs(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(tool_task(), TaskConfig::default())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(cordis_spine::job_notify(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(
+        cordis_spine::tabs(),
+        cordis_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let h = Harness::boot_on(root).await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let _ = rpc.call("initialize", json!({})).await;
+    let dir = project_dir("job-reopen");
+    let started = rpc
+        .call("thread/start", json!({ "cwd": dir.display().to_string() }))
+        .await;
+    let id = started["result"]["thread"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started}"))
+        .to_string();
+    let page = h
+        .ctx
+        .require::<cordis_spine::Tabs>(cordis_spine::TABS)
+        .unwrap()
+        .contexts()
+        .into_iter()
+        .find(|c| {
+            c.get::<Sessions>(SESSIONS)
+                .is_some_and(|s| s.identity() != "main")
+        })
+        .expect("thread/start 开出的那一页");
+    let approved = rpc
+        .call(
+            "thread/approval/set",
+            json!({ "threadId": id, "mode": "auto" }),
+        )
+        .await;
+    assert!(approved.get("error").is_none(), "{approved}");
+    let sessions = page.require::<Sessions>(SESSIONS).unwrap();
+    sessions.append(LogEvent::User("会话 A".into()));
+    let session_a = sessions.live_session_id();
+    assert_eq!(session_a, id, "线程 id 就是会话 id");
+
+    let tools = h.ctx.require::<Tools>(TOOLS).unwrap();
+    let launched = tools
+        .execute_on(
+            &page,
+            ToolCall {
+                id: "call-bg".into(),
+                name: "bash".into(),
+                arguments:
+                    json!({ "command": "sleep 1.5; echo done-while-closed", "is_background": true })
+                        .to_string(),
+            },
+        )
+        .await;
+    let job_id = launched
+        .content
+        .lines()
+        .find_map(|l| l.strip_prefix("job_id: "))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| panic!("{}", launched.content));
+    drop(sessions);
+    drop(page);
+
+    let jobs = h
+        .ctx
+        .require::<cordis_spine::Jobs>(cordis_spine::JOBS)
+        .unwrap();
+    let closed = rpc.call("thread/close", json!({ "threadId": id })).await;
+    assert_eq!(closed["result"]["ok"], true, "{closed}");
+    assert!(
+        !jobs.info(&job_id).is_some_and(|j| j.done),
+        "关页时任务该还在跑"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !jobs.info(&job_id).is_some_and(|j| j.done) {
+        assert!(tokio::time::Instant::now() < deadline, "任务没跑完");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // 过了跑完通知的攒批窗口：这时它已经被收着了。
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let reopened = tokio::time::timeout(
+        Duration::from_secs(10),
+        rpc.call("thread/open", json!({ "threadId": id })),
+    )
+    .await
+    .expect("重开收着通知的会话挂住了");
+    assert_eq!(reopened["result"]["thread"]["id"], json!(id), "{reopened}");
+    let page = h
+        .ctx
+        .require::<cordis_spine::Tabs>(cordis_spine::TABS)
+        .unwrap()
+        .contexts()
+        .into_iter()
+        .find(|c| {
+            c.get::<Sessions>(SESSIONS)
+                .is_some_and(|s| s.live_session_id() == id)
+        })
+        .expect("重开的那一页");
+    let sessions = page.require::<Sessions>(SESSIONS).unwrap();
+    let delivered = || {
+        sessions.events().iter().any(|e| {
+            matches!(e, LogEvent::SystemReminder(t) if t.contains(&job_id) && t.contains("done-while-closed"))
+        })
+    };
+    assert!(!delivered(), "收着的通知不叫醒：重开时不该自己开一轮");
+    // 下一次采样带上它。
+    let turn = rpc
+        .call("turn/start", json!({ "threadId": id, "message": "接着来" }))
+        .await;
+    assert!(turn.get("error").is_none(), "{turn}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !delivered() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "重开后的下一轮没带上关着时跑完的任务通知：{:?}",
+            sessions.events()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
