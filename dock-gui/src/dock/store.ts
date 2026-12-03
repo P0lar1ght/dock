@@ -1283,6 +1283,18 @@ export class DockStore {
     }
   };
 
+  /** 切到某个会话（App 的 navigate）：工具卡里的「打开」用。 */
+  openThread = (id: string) => this.threadOpeners.forEach((fn) => fn(id));
+
+  /**
+   * 盯着一个开着的会话但不切过去：订阅它的推送、拉一次历史，跑 / 等批准的标记才跟得上
+   * （`project_task` 工具卡显示派出去的会话在干嘛）。已经在盯、关着的都不动。
+   */
+  watch = (id: string) => {
+    if (!this.isOpen(id) || this.subscribed.has(id) || this.loading.has(id)) return;
+    void this.load(id).catch(this.fail);
+  };
+
   onOpenThread = (fn: (threadId: string) => void) => {
     this.threadOpeners.add(fn);
     return () => {

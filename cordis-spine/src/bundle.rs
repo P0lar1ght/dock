@@ -178,6 +178,10 @@ pub async fn install_app(ctx: &Context) -> Result<()> {
         .await?;
     ctx.plugin(tool_memory(), ())?.wait().await?;
     ctx.plugin(tool_monitor(), ())?.wait().await?;
+    // 在别的项目里开会话跑任务，结果回派活的那一页（日常聊天驱动项目）。
+    ctx.plugin(crate::tools::project_task::tool_project_task(), ())?
+        .wait()
+        .await?;
     // 根会话的 goal 服务（`GOAL` 按页隔离：分页各自挂 goal_service）。
     ctx.plugin(goal_service(), ())?.wait().await?;
     // update_goal 工具只在全局工具表注册一份，靠执行期 ctx 派发到调用页。

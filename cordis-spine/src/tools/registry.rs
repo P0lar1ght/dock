@@ -823,6 +823,9 @@ fn permission_request(exec: &Context, name: &str, arguments: &str) -> (String, S
     if name == crate::tools::tool_cordis::PLUGIN {
         return crate::tools::tool_cordis::permission_request(exec, arguments);
     }
+    if name == crate::tools::project_task::PROJECT_TASK {
+        return crate::tools::project_task::permission_request(exec, arguments);
+    }
     if name == "scheduler_create" {
         if let Some(asked) =
             scheduler_watch_request(arguments).or_else(|| scheduler_files_request(exec, arguments))

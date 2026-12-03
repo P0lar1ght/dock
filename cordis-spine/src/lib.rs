@@ -213,6 +213,7 @@ pub use tools::memory::{
     tool_memory, Memory,
 };
 pub use tools::monitor::tool_monitor;
+pub use tools::project_task::{tool_project_task, PROJECT_TASK};
 pub use tools::registry::{own_registered, tools, workspace_tools, ToolBody, Tools};
 pub use tools::sched::{
     expired_task_notice, format_fire_note, format_scheduled_fire_reminder,
