@@ -1130,8 +1130,8 @@ fn reminder_bodies(text: &str) -> Vec<&str> {
 }
 
 /// 子代理给父级的话（`Agent <id> sent a message:`，见 `cordis-spine` 的
-/// `format::wrap_reminder`）：那是对话，不是 harness 注入 —— 不投成注入块，
-/// 也不投成聊天消息（主会话照旧看不见它）。
+/// `format::wrap_reminder`）：那是对话，不是 harness 注入 —— 不投成注入块。主会话里
+/// 它投成 `item/agent_message`（见上面 [`agent_notices`]）。
 fn is_agent_message(text: &str) -> bool {
     let body = text
         .split_once("<system-reminder>")

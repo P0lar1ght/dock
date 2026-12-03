@@ -18,12 +18,12 @@ dock.1 协议核心：线程事件的类型化契约 + 线程状态 reducer。�
   - 连压两次只有一个标记（Dock 不重复追加），它跟着最新那次覆盖。
   - 没压成 / 被停掉的进展在下一轮 `turn/started` 时清掉。
 - 侧边聊天笔记：`item/side_note` 是轮里的 `sideNote` 项（`text` 是笔记原文）。
+  - 挂在它落下时的那一轮上；已经结束的轮不会因为它重新跑起来。
 - 子代理发给主会话的话：`item/agent_message` 是轮里的 `agentMessage` 项。
   - `type: 'message'` 是它说的话，`type: 'turn_end'` 是它跑完一轮。
   - `from` 是子代理的 agent id；对话里的叫法用 `subagentHandle`（如 `explore-1`）。
 - 注入块：`item/system_reminder` 是轮里的 `systemReminder` 项（不是聊天消息）。
 - 后台任务：`job/updated` / `job/list` 归 `jobs.ts`（`JobsState`），不进线程自己的时间线。
-  - 挂在它落下时的那一轮上；已经结束的轮不会因为它重新跑起来。
 - 权限项带 `agentId`：子代理发的请求是它的 id，主会话发的是 `null`（旧网关不带也是 `null`）。
 - 工具项可带 `approval { by, reason }`（`item/tool_approval`）：智能授权替用户做了决定——
   `judge` 是判断模型放行（`reason` 是理由），`timeout` 是定时任务那一轮等审批超时（状态是 `denied`）。

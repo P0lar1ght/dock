@@ -80,19 +80,10 @@ fn ms(t: SystemTime) -> u64 {
 /// 内存里那份（超预算时保头尾）。回 `(正文, 是否只是结尾, 总字节数)`。
 pub fn output(jobs: &Jobs, id: &str, max: usize) -> Option<(String, bool, u64)> {
     if let Some(path) = jobs.output_path(id) {
-        if let Ok(bytes) = std::fs::read(&path) {
-            let total = bytes.len() as u64;
-            if bytes.len() <= max {
-                return Some((String::from_utf8_lossy(&bytes).into_owned(), false, total));
-            }
-            let mut start = bytes.len() - max;
-            // 从一行的开头起，别把第一行切一半。
-            if let Some(nl) = bytes[start..].iter().position(|b| *b == b'\n') {
-                start += nl + 1;
-            }
+        if let Ok((tail, truncated, total)) = read_tail(std::path::Path::new(&path), max) {
             return Some((
-                String::from_utf8_lossy(&bytes[start..]).into_owned(),
-                true,
+                String::from_utf8_lossy(&tail).into_owned(),
+                truncated,
                 total,
             ));
         }
@@ -100,4 +91,51 @@ pub fn output(jobs: &Jobs, id: &str, max: usize) -> Option<(String, bool, u64)> 
     let snap = jobs.snapshot(id)?;
     let total = snap.output.len() as u64;
     Some((snap.output, false, total))
+}
+
+/// 读文件的结尾至多 `max` 字节，从一行的开头起（别把第一行切一半）。按文件长度 `seek`
+/// 过去只读那一段：界面看着在跑的任务每秒取一次，后台命令写出的文件可能很大，整份读进
+/// 内存再截会把网关撑爆。回 `(结尾, 是否只是结尾, 文件总字节数)`。
+fn read_tail(path: &std::path::Path, max: usize) -> std::io::Result<(Vec<u8>, bool, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let total = file.metadata()?.len();
+    let from = total.saturating_sub(max as u64);
+    file.seek(SeekFrom::Start(from))?;
+    let mut tail = Vec::with_capacity((total - from) as usize);
+    file.take(max as u64).read_to_end(&mut tail)?;
+    if from == 0 {
+        return Ok((tail, false, total));
+    }
+    if let Some(nl) = tail.iter().position(|b| *b == b'\n') {
+        tail.drain(..=nl);
+    }
+    Ok((tail, true, total))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_tail;
+
+    /// 比上限小的整份给；大的只给结尾，从一整行开始，并报出文件总长。
+    #[test]
+    fn read_tail_returns_whole_small_files_and_line_aligned_tails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.txt");
+        std::fs::write(&path, "a\nb\n").unwrap();
+        assert_eq!(
+            read_tail(&path, 64).unwrap(),
+            (b"a\nb\n".to_vec(), false, 4)
+        );
+
+        let body: String = (1..=1000).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(&path, &body).unwrap();
+        let (tail, truncated, total) = read_tail(&path, 100).unwrap();
+        assert!(truncated);
+        assert_eq!(total, body.len() as u64);
+        let tail = String::from_utf8(tail).unwrap();
+        assert!(tail.len() <= 100, "{tail:?}");
+        assert!(tail.starts_with("line "), "从一整行开始：{tail:?}");
+        assert!(tail.ends_with("line 1000\n"), "{tail:?}");
+    }
 }
