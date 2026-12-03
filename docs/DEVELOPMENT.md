@@ -108,25 +108,34 @@ cargo test -p cordis-spine --test instructions          # 只链这一个集成�
 
 ## CI
 
-`.github/workflows/ci.yml` 在 `main` 的 push 与所有 PR 上跑两个 job（名字固定为 `test` /
-`dock-core`，required checks 认名字）。用 `dorny/paths-filter` 按改动跳过重步骤，**job 本身
-始终跑到 success**（不用 job-level `if:` 整 job skip，以免 required checks 卡在 skipped）。
+`.github/workflows/ci.yml` 在 `main` 的 push 与所有 PR 上跑，结构参照 openai/codex：
+- `changes`：`dorny/paths-filter` 判断这次碰没碰 Rust（见下面的路径）。
+- `lint`：fmt + clippy。和测试**并行**，不再排在测试前面。
+- `rust-tests`：默认回归集合，**一次** `cargo nextest run` 编完、跑完（`ci` profile）。
+- `test`：汇总门禁。`lint` / `rust-tests` 任何一个失败它就失败；没碰 Rust 时整体算过。
+- `dock-core`：`dock-core/**` 有改动时跑 npm test / typecheck；否则 echo 跳过。
 
-- **`test`（Rust）** 在这些路径有改动时跑 fmt / clippy / 默认回归：`**/*.rs`、`**/*.sbpl`、
-  `**/Cargo.toml`、`Cargo.lock`、`rust-toolchain*`、`.cargo/**`、`install.sh`、
-  `.github/workflows/ci.yml`。没有这些改动时 checkout + 过滤后 echo 跳过。
-- **`dock-core`** 在 `dock-core/**` 有改动时跑 npm test / typecheck；否则同样 echo 跳过。
-- 不按单个 crate 再切（workspace 耦合高）。Release 的 tag 门禁仍是全量，不受这里影响。
+job 名 `test` / `dock-core` 固定：以后开分支保护时 required checks 认名字。
+
+为什么这样排（2026-12 实测，一次 12 分钟的 PR 运行）：
+- 时间几乎全在编译，真正跑测试不到 2 分钟。
+- 以前按 crate 分四步各跑 `cargo test -p …`：每步 -p 组合不同、依赖 feature 合并结果不同，
+  ring / rustls / reqwest / cordis-spine 每步重编一遍。所以现在全部 -p 一次传给 nextest。
+- `DOCK_SANDBOX_REQUIRE=1` 只有 spine 和 dock-sandbox 的用例读，对整组设上不改语义。
+- rust-cache 只在 `main` 上存（`save-if`）：PR 各存一份 1.5GB 会把仓库 10GB 的缓存挤满、
+  淘汰掉 main 那份。PR 照样读 main 的缓存。
+- `rust-tests` 设 `CARGO_PROFILE_{DEV,TEST}_DEBUG=0`：测试二进制不带调试信息，链接和缓存都快。
+
+Rust 路径：`**/*.rs`、`**/*.sbpl`、`**/Cargo.toml`、`Cargo.lock`、`rust-toolchain*`、
+`.cargo/**`、`.config/nextest.toml`、`install.sh`、`.github/workflows/ci.yml`。
+不按单个 crate 再切（workspace 耦合高）。Release 的 tag 门禁仍是全量，不受这里影响。
 
 有 Rust 改动时本地等价于：
 
 ```bash
 cargo fmt --check -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
 cargo clippy --locked -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox --all-targets --no-deps -- -D warnings
-cargo test --locked -p cordis-gateway -p cordis-tui -p cordis-app -p cordis-browser -p cordis-apps
-cargo test --locked -p dock-memory
-DOCK_SANDBOX_REQUIRE=1 cargo test --locked -p dock-sandbox   # CI 上沙箱后端不可用就失败，不跳过
-cargo test --locked -p cordis-spine
+DOCK_SANDBOX_REQUIRE=1 cargo nextest run --locked --profile ci -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
 ```
 
 有 dock-core 改动时：

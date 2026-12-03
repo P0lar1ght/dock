@@ -15,12 +15,18 @@ env:
   # 注意 env 的 key 大小写不敏感，不能同时写 no_proxy 和 NO_PROXY。
   NO_PROXY: "127.0.0.1,localhost,[::1]"
 
+# 结构（参照 openai/codex 的 blocking-ci）：
+# - changes   判断这次改动碰没碰 Rust；没碰就不起 lint / rust-tests。
+# - lint      fmt + clippy，和测试并行（以前排在测试前面，串行多等 1–2.5 分钟）。
+# - rust-tests 默认回归集合，一次 `cargo nextest run` 编完、跑完（见下）。
+# - test      汇总门禁：上面任何一个失败就失败，没碰 Rust 时整体算过。
+# job 名保持 test / dock-core：以后开分支保护时 required checks 认这两个名字。
 jobs:
-  # job 名保持 test / dock-core：required checks 认名字；不要用 job-level `if:`
-  # 整 job skip（会被标成 skipped，卡死合并）。无相关改动时仍跑到 success，只跳过重步骤。
-  test:
+  changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -35,59 +41,95 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain*'
               - '.cargo/**'
+              - '.config/nextest.toml'
               - 'install.sh'
               - '.github/workflows/ci.yml'
 
-      - if: steps.filter.outputs.rust == 'true'
-        uses: dtolnay/rust-toolchain@master
+  lint:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.94.0"
           components: rustfmt, clippy
-      - if: steps.filter.outputs.rust == 'true'
-        uses: Swatinem/rust-cache@v2
+      # 只在 main 上存缓存：PR 各存一份 1.5GB，会把仓库 10GB 的 Actions 缓存挤满、
+      # 把 main 那份淘汰掉，之后的 PR 只能冷编。PR 照样读 main 的缓存。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # 格式门禁：只覆盖第一方 crate，vendor/ 是冻结副本，不要格式化。
       - name: Format
-        if: steps.filter.outputs.rust == 'true'
         run: "cargo fmt --check -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox"
 
       # lint 门禁：第一方 crate 已清零，这里挡住新增。vendor/ 冻结副本不参与。
       - name: Clippy
-        if: steps.filter.outputs.rust == 'true'
         # `--no-deps` 必须有：--locked 下的 workspace 成员含 vendor/ 冻结副本，
         # 不排除的话它们会一起被 lint，`-D warnings` 会被上游的既有 warning 打红
         # （2026-09 那次就是在 vendor/xai/workflow 上挂的）。
         run: cargo clippy --locked -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox --all-targets --no-deps -- -D warnings
 
-      # 默认回归集合里除 spine 之外的部分。
+  rust-tests:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # 测试二进制不带调试信息：小得多，链接和缓存存取都快（openai/codex 的 ci-test
+      # profile 同理）。panic 的「文件:行」不靠调试信息，照样有。
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
+      # 默认回归集合，**一次** cargo 调用编完全部测试。以前按 crate 分四步各跑一次
+      # `cargo test -p …`，每步的 -p 组合不同、依赖的 feature 合并结果不同，ring / rustls /
+      # reqwest / cordis-spine 每步重编一遍（编译占了测试步骤九成时间）。
+      # nextest：每条测试一个进程、各测试二进制并行；超过 2 分钟没完的杀掉并报出用例名，
+      # 不重试（.config/nextest.toml 的 ci profile）。这几个 crate 没有文档测试。
       # 需要真实 Chrome 的浏览器冒烟（cordis-browser/tests/real_chrome.rs）已标 #[ignore]。
-      - name: Test (gateway / tui / app / browser)
-        if: steps.filter.outputs.rust == 'true'
-        run: cargo test --locked -p cordis-gateway -p cordis-tui -p cordis-app -p cordis-browser -p cordis-apps
-
-      - name: Test (dock-memory)
-        if: steps.filter.outputs.rust == 'true'
-        run: cargo test --locked -p dock-memory
-
-      # 沙箱引擎：策略 / 规则 / 审计代理的单测，加真起系统沙箱的端到端（后端不可用时自己跳过）。
-      - name: Test (dock-sandbox)
-        if: steps.filter.outputs.rust == 'true'
-        # 后端（Linux 上是 Landlock + seccomp）不可用时端到端用例会自己跳过、照样绿；
-        # CI 上要它真跑，不可用就失败。spine 里的沙箱用例同理。
+      - name: Test
         env:
+          # 沙箱后端（Linux 上是 Landlock + seccomp）不可用时端到端用例会自己跳过、照样绿；
+          # CI 上要它真跑，不可用就失败。只有 spine 和 dock-sandbox 的用例读这个变量。
           DOCK_SANDBOX_REQUIRE: "1"
-        run: cargo test --locked -p dock-sandbox
+        run: cargo nextest run --locked --profile ci -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
 
-      # 进程级 DOCK_HOME / cwd 由 test_env::scoped() 串行化，可以并行跑。见 docs/DEVELOPMENT.md「CI」。
-      - name: Test (spine)
-        if: steps.filter.outputs.rust == 'true'
+  # 汇总门禁。没有 `always()` 的话，依赖失败时它会被跳过，看起来像通过了。
+  test:
+    needs: [changes, lint, rust-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require lint and rust-tests (or no Rust changes)
         env:
-          DOCK_SANDBOX_REQUIRE: "1"
-        run: cargo test --locked -p cordis-spine
-
-      - name: Skip Rust gates (no relevant changes)
-        if: steps.filter.outputs.rust != 'true'
-        run: echo "跳过 Rust 门禁：本次改动不含 .rs / Cargo / install.sh / ci.yml"
+          CHANGES: ${{ needs.changes.result }}
+          RUST: ${{ needs.changes.outputs.rust }}
+          LINT: ${{ needs.lint.result }}
+          TESTS: ${{ needs.rust-tests.result }}
+        run: |
+          echo "changes=$CHANGES rust=$RUST lint=$LINT rust-tests=$TESTS"
+          test "$CHANGES" = success
+          if [ "$RUST" != "true" ]; then
+            echo "跳过 Rust 门禁：本次改动不含 .rs / Cargo / nextest 配置 / install.sh / ci.yml"
+            exit 0
+          fi
+          test "$LINT" = success
+          test "$TESTS" = success
 
   # dock.1 协议核心（TS）：线程事件契约 + reducer。与 Rust 那一组并行，几十秒跑完。
   # 测试直接跑 .ts（Node 22.18+ 默认剥类型），所以 Node 不能低于 22.18。
