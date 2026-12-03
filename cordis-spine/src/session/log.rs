@@ -2343,6 +2343,12 @@ impl Sessions {
         self.live_id.lock().unwrap().clone()
     }
 
+    /// 测试用：不落盘也给这一页一个会话 id（模拟同一段会话在另一页上重开）。
+    #[cfg(test)]
+    pub(crate) fn set_live_session_id_for_test(&self, id: &str) {
+        *self.live_id.lock().unwrap() = id.to_string();
+    }
+
     /// 给上游当会话 id 用的（`prompt_cache_key`、订阅通道的会话路由头）：这一页的
     /// 会话 id；子代理（工作流里的也是）没有落盘 id，用它自己的身份——那就是它的
     /// agent id，唯一、resume 之后也不变。
