@@ -48,6 +48,35 @@ impl CapabilityMode {
         }
     }
 
+    /// 两档的交集：两边都放行的才放行。`ReadWrite` 与 `Execute` 互不包含，交集只剩读。
+    pub fn intersect(self, other: Self) -> Self {
+        match (self, other) {
+            (a, b) if a == b => a,
+            (Self::All, x) | (x, Self::All) => x,
+            _ => Self::ReadOnly,
+        }
+    }
+
+    /// 能盖住这串工具的最窄一档：有改文件的要 `ReadWrite`、有执行的要 `Execute`，
+    /// 两样都有（或认不出来的、能派发的）就是 `All`。
+    pub fn covering<'a>(tools: impl IntoIterator<Item = &'a str>) -> Self {
+        let (mut edit, mut exec) = (false, false);
+        for tool in tools {
+            match class_of(tool) {
+                Class::Meta | Class::Read | Class::Search | Class::Inspect => {}
+                Class::Edit => edit = true,
+                Class::Execute => exec = true,
+                Class::Dispatch | Class::Unknown => return Self::All,
+            }
+        }
+        match (edit, exec) {
+            (false, false) => Self::ReadOnly,
+            (true, false) => Self::ReadWrite,
+            (false, true) => Self::Execute,
+            (true, true) => Self::All,
+        }
+    }
+
     /// 这一档放不放行这颗工具。
     pub fn allows(self, tool: &str) -> bool {
         if matches!(self, Self::All) {
@@ -172,6 +201,35 @@ fn class_of(tool: &str) -> Class {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 交集：同档不变，`All` 让位，`ReadWrite` 与 `Execute` 互不包含只剩读。
+    #[test]
+    fn intersect_keeps_only_what_both_allow() {
+        use CapabilityMode::*;
+        for m in [ReadOnly, ReadWrite, Execute, All] {
+            assert_eq!(m.intersect(m), m);
+            assert_eq!(m.intersect(All), m);
+            assert_eq!(All.intersect(m), m);
+            assert_eq!(m.intersect(ReadOnly), ReadOnly);
+        }
+        assert_eq!(ReadWrite.intersect(Execute), ReadOnly);
+        assert_eq!(Execute.intersect(ReadWrite), ReadOnly);
+    }
+
+    /// 按工具集算最窄一档：只读的工具只要读；改文件 / 跑命令各要一档；认不出来的要全部。
+    #[test]
+    fn covering_picks_the_narrowest_mode_for_a_tool_set() {
+        use CapabilityMode::*;
+        assert_eq!(CapabilityMode::covering(["read_file", "grep"]), ReadOnly);
+        assert_eq!(
+            CapabilityMode::covering(["read_file", "write_file"]),
+            ReadWrite
+        );
+        assert_eq!(CapabilityMode::covering(["read_file", "bash"]), Execute);
+        assert_eq!(CapabilityMode::covering(["search_replace", "bash"]), All);
+        assert_eq!(CapabilityMode::covering(["mcp_x__do_it"]), All);
+        assert_eq!(CapabilityMode::covering([]), ReadOnly);
+    }
 
     #[test]
     fn only_reading_tools_run_in_parallel() {

@@ -45,7 +45,8 @@ pub use cordis_base::config::{
 };
 pub use cordis_base::stream_acc::StreamDelta;
 pub use cordis_base::types::{
-    approval_note, approval_notice, approval_timed_out_tool_result, ApprovalBy, ApprovalNote,
+    agent_message_note, agent_message_notice, approval_note, approval_notice,
+    approval_timed_out_tool_result, AgentMessageNote, ApprovalBy, ApprovalNote,
 };
 pub use cordis_base::types::{
     side_note_reminder, side_note_text, LlmOutput, LogEvent, NoticeKind, PreExecute, PreStep,

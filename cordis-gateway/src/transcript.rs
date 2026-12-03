@@ -7,10 +7,10 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use cordis_spine::{
-    approval_note, side_note_text, Ask, CompactProgress, CompactStatus, ElicitPrompt, LogEvent,
-    NoticeKind, PageToolInput, PermissionOptionKind, PermissionPrompt, Sessions, TurnEndStatus,
-    UserImage, AUTO_COMPACT_FAILED_PREFIX, COMPACT_NOTICE, INTERRUPTED_TOOL_RESULT,
-    PERMISSION_DENIED_TOOL_RESULT, ROOT_IDENTITY, STEER_REMINDER,
+    agent_message_note, approval_note, side_note_text, Ask, CompactProgress, CompactStatus,
+    ElicitPrompt, LogEvent, NoticeKind, PageToolInput, PermissionOptionKind, PermissionPrompt,
+    Sessions, TurnEndStatus, UserImage, AUTO_COMPACT_FAILED_PREFIX, COMPACT_NOTICE,
+    INTERRUPTED_TOOL_RESULT, PERMISSION_DENIED_TOOL_RESULT, ROOT_IDENTITY, STEER_REMINDER,
 };
 
 use crate::protocol::LIVE_THREAD_ID;
@@ -588,6 +588,27 @@ impl Transcript {
                             "itemId": note.call_id,
                             "by": note.by.as_str(),
                             "reason": note.reason,
+                        }),
+                    );
+                }
+            }
+            // 同组两个子代理之间直接发的一条（记在父会话里）：投成带 `to` 的
+            // `item/agent_message`。主会话的模型看不到它，所以不为它开一轮：主会话闲着时
+            // 挂在最近那一轮上，客户端按到达顺序排在那一轮的回复后面。
+            event @ LogEvent::Notice {
+                kind: NoticeKind::AgentMessage,
+                ..
+            } if self.agent.is_none() => {
+                if let Some(note) = agent_message_note(&event) {
+                    let item_id = format!("agent-message-{}", self.projector.seq + 1);
+                    self.push(
+                        "item/agent_message",
+                        json!({
+                            "itemId": item_id,
+                            "from": note.from,
+                            "to": note.to,
+                            "kind": "message",
+                            "text": note.text,
                         }),
                     );
                 }
@@ -2119,6 +2140,34 @@ mod tests {
         t.tool_input(&input(1, "]}"));
         assert!(
             !std::iter::from_fn(|| rx.try_recv().ok()).any(|e| e.method == "item/tool_input_delta")
+        );
+    }
+
+    /// 同组子代理之间直接发的一条（父会话里的 `Notice`）投成带 `to` 的
+    /// `item/agent_message`；主会话闲着时挂在最近那一轮上，不开新的一轮。子代理自己的
+    /// 投影里不出（那是父会话的记录）。
+    #[test]
+    fn teammate_messages_project_with_their_recipient_without_opening_a_turn() {
+        let mut t = Transcript::new();
+        t.ingest_log(LogEvent::User("派两个人".into()));
+        t.turn_ended(&TurnEndStatus::Completed);
+        t.ingest_log(cordis_spine::agent_message_notice(
+            "kid-a",
+            "kid-b",
+            "你查 runner\n我查 store",
+        ));
+        let events = t.history_since(0);
+        let last = events.last().unwrap();
+        assert_eq!(last.method, "item/agent_message");
+        assert_eq!(last.turn_id, "t1", "挂在最近那一轮上");
+        assert_eq!(last.payload["from"], "kid-a");
+        assert_eq!(last.payload["to"], "kid-b");
+        assert_eq!(last.payload["kind"], "message");
+        assert_eq!(last.payload["text"], "你查 runner\n我查 store");
+        assert!(
+            !events.iter().skip(2).any(|e| e.method == "turn/started"),
+            "不为它开一轮：{:?}",
+            events.iter().map(|e| &e.method).collect::<Vec<_>>()
         );
     }
 

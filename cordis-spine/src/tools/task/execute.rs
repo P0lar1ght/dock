@@ -24,7 +24,7 @@ use super::types::{
 };
 use super::{current_depth, Subagents, MAX_SUBAGENT_DEPTH};
 
-const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task. The child does not see this conversation."},"description":{"type":"string","description":"3-5 word label."},"subagent_type":{"type":"string","description":"Role id; the enum is the callable set."},"run_in_background":{"type":"boolean","description":"Default true: returns an agent_id now and notifies you when the turn ends. false only when the next action needs the result."},"resume_from":{"type":"string","description":"A disposed agent_id: continue its transcript with this prompt."},"reload_roster":{"type":"boolean","description":"Re-read agents/*.yml and return the live role ids, without spawning (omit the spawn fields). Use after writing a new agents/<id>.yml."}},"required":["prompt","description"]}"#;
+const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task. The child does not see this conversation."},"description":{"type":"string","description":"3-5 word label."},"subagent_type":{"type":"string","description":"Role id; the enum is the callable set."},"run_in_background":{"type":"boolean","description":"Default true: returns an agent_id now and notifies you when the turn ends. false only when the next action needs the result."},"resume_from":{"type":"string","description":"A disposed agent_id: continue its transcript with this prompt."},"reload_roster":{"type":"boolean","description":"Re-read agents/*.yml and return the live role ids, without spawning (omit the spawn fields). Use after writing a new agents/<id>.yml."},"team":{"type":"string","description":"Optional team name. Children you spawn into the same team can send_message each other directly (and see each other in list_agents); without it they only talk to you."}},"required":["prompt","description"]}"#;
 
 const TASK_DESC: &str = "Delegate work to a role from this mode's agents/ roster. \
 The child has its own context and a durable agent_id and stays idle between turns, so a \
@@ -32,7 +32,8 @@ delegation is a conversation, not a one-shot handoff. Subagents are not jobs: ki
 does not see them. A background child's turn end reaches you as a notification; never poll.\n\
 Talk to a child with send_message (a running child reads it next step; an idle one starts a \
 turn), list_agents for state, interrupt_agent to stop its turn. The child replies with \
-send_message, or its final text is forwarded. After writing a new Agent mode directory, apply \
+send_message, or its final text is forwarded. Children spawned with the same team can message \
+each other directly; you still get each one's turn-end notice. After writing a new Agent mode directory, apply \
 it with /preset before spawning its roles; reload_roster does not switch modes. Max nesting depth is 1.";
 
 pub(super) fn spec() -> cordis_base::types::ToolSpec {
@@ -42,6 +43,9 @@ pub(super) fn spec() -> cordis_base::types::ToolSpec {
         parameters_json: TASK_PARAMS.into(),
     }
 }
+
+/// `team` 名字的上限（它会进 `list_agents` 和落盘抬头）。
+const MAX_TEAM_CHARS: usize = 40;
 
 fn default_true() -> bool {
     true
@@ -64,6 +68,9 @@ struct TaskToolInput {
     /// Accepted but not advertised: a server-side id override.
     #[serde(default)]
     task_id: Option<String>,
+    /// 同组的孩子之间能直接 `send_message`。
+    #[serde(default)]
+    team: Option<String>,
 }
 
 pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolCall) -> ToolResult {
@@ -142,6 +149,14 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
         }
     }
 
+    let team = match input.team.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(t) if t.chars().count() > MAX_TEAM_CHARS => {
+            return tool_result(call, format!("Error: team 名字最长 {MAX_TEAM_CHARS} 个字"));
+        }
+        Some(t) => Some(t.to_string()),
+    };
+
     spawn_child(
         sub,
         call,
@@ -152,6 +167,7 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
         input.run_in_background,
         resume_from,
         input.task_id,
+        team,
     )
     .await
 }
@@ -182,6 +198,7 @@ async fn spawn_child(
     run_in_background: bool,
     resume_from: Option<String>,
     task_id: Option<String>,
+    team: Option<String>,
 ) -> ToolResult {
     let parent_session_id = caller_session_id();
     match sub
@@ -230,6 +247,9 @@ async fn spawn_child(
         super::keep_alive_of(caller_ctx, &subagent_type),
     );
     sub.note_spawn_call(&id, &call.id);
+    if team.is_some() {
+        sub.store.set_team(&id, team);
+    }
 
     let request = SubagentRequest {
         id: id.clone(),

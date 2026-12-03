@@ -358,18 +358,21 @@ impl Subagents {
 
     /// 同 [`Self::open_admission`]，但针对指定会话。
     pub fn open_admission_for(&self, parent_session_id: &str) {
+        self.store.reopen_team_wakes(Some(parent_session_id));
         let _ = self.backend.open_spawn_admission_for(parent_session_id);
     }
 
     /// Cancel every live child of this session (user Stop, session switch).
     /// Spawn admission stays closed until [`Self::open_admission`].
     pub fn cancel_all(&self) {
+        self.store.close_team_wakes(ROOT_IDENTITY);
         let (respond_to, _rx) = oneshot::channel();
         let _ = self.backend.request_cancel_parent_session(respond_to);
     }
 
     /// Re-open spawns after a Stop: called at the start of each user turn.
     pub fn open_admission(&self) {
+        self.store.reopen_team_wakes(None);
         let _ = self.backend.open_spawn_admission();
     }
 
@@ -617,6 +620,42 @@ fn roster_reminder(exec: &Context) -> Option<String> {
     (latest.as_deref() != Some(body.as_str())).then_some(body)
 }
 
+/// 组员名册的开头（同 [`ROSTER_MARKER`]，认得出历史里哪一条是它）。
+const TEAM_ROSTER_MARKER: &str = "<system-reminder>\n# 同组子代理";
+
+/// 这一步该给组员注入的组员名册：调用方是某一组的孩子、组里还有别人、和历史里最近一份
+/// 不一样时才有。只列身份不列状态，免得状态一变就重注。
+fn team_roster_reminder(exec: &Context, sub: &Subagents) -> Option<String> {
+    let sessions = exec.get::<Sessions>(SESSIONS)?;
+    let me = sessions.identity().to_string();
+    let team = sub.store.team_of(&me)?;
+    let mates = sub.store.teammates_of(&me);
+    let rows: Vec<String> = mates
+        .iter()
+        .map(|m| format!("- {} ({}: {})", m.id, m.subagent_type, m.description))
+        .collect();
+    let body = if rows.is_empty() {
+        format!(
+            "{TEAM_ROSTER_MARKER}\n你在组「{team}」里，组里眼下没有别的成员。\n</system-reminder>"
+        )
+    } else {
+        format!(
+            "{TEAM_ROSTER_MARKER}\n你在组「{team}」里。下面这些组员可以直接 send_message（agent_id 填它的 id）；对方闲着时默认只是收着，等它下一轮再读，要它马上开一轮就带 wake: true。结论仍要回报给启动你的代理。\n{}\n</system-reminder>",
+            rows.join("\n")
+        )
+    };
+    let latest = sessions.model_history().iter().rev().find_map(|e| match e {
+        LogEvent::SystemReminder(text) if text.starts_with(TEAM_ROSTER_MARKER) => {
+            Some(text.clone())
+        }
+        _ => None,
+    });
+    if latest.is_none() && rows.is_empty() {
+        return None;
+    }
+    (latest.as_deref() != Some(body.as_str())).then_some(body)
+}
+
 /// 页 `page` 换了会话之后，后台任务这一头：
 /// - 脱离的子代理起的后台任务一并停掉：孩子已经停了，它们留着只会在后台跑、界面上
 ///   既看不见也停不掉。
@@ -730,6 +769,12 @@ pub fn tool_task() -> Plugin {
                 let exec = crate::tools::registry::exec_ctx().unwrap_or_else(|| ctx_step.clone());
                 if let Some(body) = roster_reminder(&exec) {
                     next.remind_preamble(ORDER_STEP_START_ROSTER, body);
+                }
+                if let Some(body) = ctx_step
+                    .get::<Subagents>(SUBAGENTS)
+                    .and_then(|sub| team_roster_reminder(&exec, &sub))
+                {
+                    next.remind(ORDER_STEP_START_ROSTER, body);
                 }
                 next
             })?;
@@ -1098,5 +1143,52 @@ mod reminder_tests {
         assert!(roster_reminder(&ctx).is_none(), "历史里已有就不再注入");
         sessions.replace_compacted(vec![LogEvent::SystemReminder("summary".into())]);
         assert!(roster_reminder(&ctx).is_some(), "压缩后要重注");
+    }
+}
+
+#[cfg(test)]
+mod team_roster_tests {
+    use super::*;
+
+    /// 组员每一步拿到同组名册：组里有别人才注入，和历史里最近一份一样就不重注，组员
+    /// 变了再注入一份。不在组里的没有。
+    #[tokio::test]
+    async fn teammates_get_a_roster_that_is_reinjected_only_when_it_changes() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let sub = Subagents {
+            backend: ChannelBackend::for_session(tx, "main"),
+            store: ChildStore::new(),
+            workflow_max_concurrent_agents: 1,
+            spawn_parents: Default::default(),
+        };
+        for id in ["a", "b", "solo"] {
+            sub.store.ensure(id, "看代码".into(), "explore".into());
+        }
+        sub.store.set_team("a", Some("review".into()));
+        sub.store.set_team("b", Some("review".into()));
+        let exec = Context::new().isolate(SESSIONS);
+        let _s = exec
+            .provide(SESSIONS, Sessions::isolated_as(exec.clone(), "a"))
+            .unwrap();
+
+        let body = team_roster_reminder(&exec, &sub).expect("组里有 b");
+        assert!(body.starts_with(TEAM_ROSTER_MARKER), "{body}");
+        assert!(body.contains("- b (explore: 看代码)"), "{body}");
+        assert!(!body.contains("solo"), "{body}");
+        let sessions = exec.get::<Sessions>(SESSIONS).unwrap();
+        sessions.append(LogEvent::SystemReminder(body));
+        assert_eq!(team_roster_reminder(&exec, &sub), None, "没变不重注");
+
+        sub.store
+            .ensure("c", "跑测试".into(), "general-purpose".into());
+        sub.store.set_team("c", Some("review".into()));
+        let again = team_roster_reminder(&exec, &sub).expect("组员变了");
+        assert!(again.contains("- c (general-purpose: 跑测试)"), "{again}");
+
+        let solo = Context::new().isolate(SESSIONS);
+        let _s = solo
+            .provide(SESSIONS, Sessions::isolated_as(solo.clone(), "solo"))
+            .unwrap();
+        assert_eq!(team_roster_reminder(&solo, &sub), None);
     }
 }

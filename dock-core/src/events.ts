@@ -446,12 +446,15 @@ export type DockEvent = EventBase &
     /**
      * 主会话信箱里子代理发来的一条：`message` = 它用 `send_message` 说的话；
      * `turn_end` = 它跑完一轮（`text` 是那一轮的正文，已经发过话的为空）。老网关不推。
+     * 带 `to` 的是同组两个子代理之间直接发的（记在主会话里给人看，主会话的模型看不到）。
      */
     | {
         method: 'item/agent_message';
         itemId: string;
-        /** 子代理的 agent id。收件人总是这个主会话。 */
+        /** 子代理的 agent id。 */
         from: string;
+        /** 收件的组员 agent id；`null` = 发给这个主会话。 */
+        to: string | null;
         kind: 'message' | 'turn_end';
         text: string;
         /** `turn_end`：那一轮是被打断的。 */
@@ -669,6 +672,7 @@ export function parseEvent(method: string, params: Raw): DockEvent | null {
         method,
         itemId: str(params.itemId) || `agent-message-${base.seq}`,
         from,
+        to: str(params.to) || null,
         kind: oneOf(params.kind, ['message', 'turn_end'] as const, 'message'),
         text: str(params.text),
         interrupted: params.interrupted === true,

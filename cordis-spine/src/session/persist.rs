@@ -283,6 +283,9 @@ pub struct SubagentMeta {
     pub tool_calls: u64,
     /// 最后的回报（截短）。
     pub output: String,
+    /// `task` 的 `team`：同组的兄弟之间能直接互发。复活时接上。旧文件没有这一项。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
 }
 
 /// `chat_history.jsonl` 的位置（不想自己拼文件名的调用方用）。
@@ -1091,6 +1094,15 @@ mod tests {
         assert_eq!(back.len(), 1);
         assert_eq!(times.len(), 1);
         assert!(matches!(&back[0], LogEvent::User(t) if t == "看一眼 store"));
+        // 组名随抬头落盘、读得回来；没分组的不写这一项（旧文件读出来是 `None`）。
+        let grouped = SubagentMeta {
+            team: Some("review".into()),
+            ..meta("agent-a", 20)
+        };
+        save_subagent_meta(&a, &grouped).unwrap();
+        assert_eq!(load_subagent(&session, "agent-a").unwrap().0, grouped);
+        let raw = std::fs::read_to_string(b.join("subagent.json")).unwrap();
+        assert!(!raw.contains("team"), "{raw}");
         // 子代理的对话不写会话抬头：不会被当成一条会话列出来。
         assert!(!a.join(META).exists());
         // 路径穿越、不存在的都读不到。

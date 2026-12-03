@@ -10,6 +10,7 @@ use cordis::Context;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::capability::CapabilityMode;
 use crate::agent::presets::AgentPresets;
 use crate::agent::runtime::{GrokStep, LoopHandle};
 use crate::agent::turn::TurnControl;
@@ -21,7 +22,7 @@ use super::coordinator::{
     ChildCompletion, ChildControl, ChildRunOutput, ChildRunRequest, ChildRunner, SendBoxFuture,
     StartedChild,
 };
-use super::store::ChildStore;
+use super::store::{ChildStore, Inbound};
 use super::types::{SubagentResult, SubagentValidateTypeOutcome};
 use super::{current_depth, DEPTH};
 
@@ -196,7 +197,15 @@ async fn run_dock_child(
     //
     // 只在真要收窄时隔离：不隔离才继承得到父会话那一份（虽然 `MAX_SUBAGENT_DEPTH`
     // 目前不允许孙子，但别让这条依赖埋在这里）。
-    if run.request.runtime_overrides.capability_mode.is_some() {
+    // 组员也挂一档（没收窄就是 `All`，等于不设限）：兄弟叫醒它的那一轮要临时收窄，
+    // 得有一份它自己的可改。
+    let in_team = store.team_of(&id).is_some();
+    let cap_mode = run
+        .request
+        .runtime_overrides
+        .capability_mode
+        .or(in_team.then_some(CapabilityMode::All));
+    if cap_mode.is_some() {
         child = child.isolate(CAPABILITY);
     }
     if !run.request.runtime_overrides.llm.is_empty() {
@@ -251,7 +260,10 @@ async fn run_dock_child(
         }
     }
     // 能力档位只在收窄时才挂：没挂等于不设限，主会话永远没有这一项。
-    if let Some(mode) = run.request.runtime_overrides.capability_mode {
+    if let Some(mode) = cap_mode {
+        if in_team {
+            store.set_cap_base(&id, mode);
+        }
         match child.provide(CAPABILITY, mode) {
             Ok(d) => hold.push(d),
             Err(e) => {
@@ -318,6 +330,23 @@ async fn run_dock_child(
     if let Some(parent) = &parent_preset {
         preset.inherit_scope(parent);
     }
+    // 它能做到哪一档：只读角色就是只读，否则按工具集算，再压上这次委派的收窄。它叫醒
+    // 组员时，组员那一轮不会超过这一档。
+    let role_ceiling = if preset.read_only {
+        CapabilityMode::ReadOnly
+    } else {
+        preset.tools.as_ref().map_or(CapabilityMode::All, |tools| {
+            CapabilityMode::covering(tools.iter().map(String::as_str))
+        })
+    };
+    store.set_ceiling(
+        &id,
+        run.request
+            .runtime_overrides
+            .capability_mode
+            .map_or(role_ceiling, |m| m.intersect(role_ceiling)),
+    );
+    store.set_parent_page(&id, parent.clone());
     // 工具表的排序依据从父会话继承：子代理那张表要和主会话那张共用同一个分组，
     // 才会是它的真前缀，公共头（system + tools）才有得命中。
     let order = parent_presets
@@ -413,6 +442,8 @@ async fn drive_child(
     let mut first_tx = Some(first_tx);
     // Child usage already billed to the parent.
     let mut folded = cordis_base::usage::UsageLedger::default();
+    // 开这一轮的组员（它发来的话叫醒了这个孩子）；父级 / 用户开的是 `None`。
+    let mut opener: Option<String> = None;
 
     loop {
         if store
@@ -433,8 +464,26 @@ async fn drive_child(
         }
         store.reset_reported(&id);
         store.mark_running(&id);
+        // 闲着时收着的组员消息排在这一轮开头。
+        let held = store.take_held(&id);
+        if !held.is_empty() {
+            prompt = format!(
+                "{}\n\n{prompt}",
+                held.iter()
+                    .map(inbound_text)
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            );
+        }
+        // 组员叫醒的这一轮按两边的交集跑：只读的叫不动能写的去写。收窄不上就不跑这一轮
+        // （宁可这一轮失败，也不带着原来的档位去跑组员要它做的事）。
+        let clamp_failed = turn_capability(&store, &id, opener.as_deref())
+            .and_then(|mode| child.set(CAPABILITY, mode).err())
+            .map(|e| format!("这一轮的能力档位没设上：{e}"));
 
-        let outcome = if first_tx.is_some() {
+        let outcome = if let Some(e) = clamp_failed {
+            Err(e)
+        } else if first_tx.is_some() {
             tokio::select! {
                 _ = coord_cancel.cancelled() => Err("cancelled".into()),
                 out = DEPTH.scope(current_depth() + 1, handle.run(prompt.clone())) => match out {
@@ -453,6 +502,12 @@ async fn drive_child(
         };
         if let Some(s) = child.get::<Sessions>(SESSIONS) {
             store.set_events(&id, s.events());
+        }
+        // 这一轮的临时收窄到此为止。
+        if opener.take().is_some() {
+            if let Some(base) = store.cap_base(&id) {
+                let _ = child.set(CAPABILITY, base);
+            }
         }
         // 一轮跑完算一次这个孩子的上下文占用：跟主会话同一套算法，锚点取它自己的
         // 会话，所以读不到父会话的用量。压缩也发生在一轮里，这一算就是压缩后的数。
@@ -566,14 +621,36 @@ async fn drive_child(
             // 下一轮的开头就是这条消息本身：在跑时用户发来的已经作为插话并进
             // 了那一轮（`push_urgent`），这里只剩 idle 时收到的、和掉队的插话。
             Some(NextMsg::Urgent(m)) => prompt = m,
-            Some(NextMsg::Queued(m)) => prompt = m,
+            Some(NextMsg::Queued(m)) => {
+                prompt = inbound_text(&m);
+                opener = m.from;
+            }
         }
     }
 }
 
+/// 发来的一条话进对话时的样子：组员发的带上是谁（和步边界并进的写法一样），父级发的
+/// 就是原话。
+fn inbound_text(m: &Inbound) -> String {
+    match &m.from {
+        Some(from) => format!("Agent {from} sent a message:\n{}", m.text),
+        None => m.text.clone(),
+    }
+}
+
+/// 这一轮挂哪一档。只有组员挂着可改的一档（[`ChildStore::cap_base`]）；组员 `opener`
+/// 开的这一轮取两边的交集，开它的组员已经不在了就按只读。
+fn turn_capability(store: &ChildStore, id: &str, opener: Option<&str>) -> Option<CapabilityMode> {
+    let base = store.cap_base(id)?;
+    Some(match opener {
+        Some(from) => base.intersect(store.ceiling_of(from)),
+        None => base,
+    })
+}
+
 #[derive(Debug)]
 enum NextMsg {
-    Queued(String),
+    Queued(Inbound),
     Urgent(String),
 }
 
@@ -646,7 +723,7 @@ mod inbox_tests {
         store.park_idle("x", "out".into(), false);
         let got = tokio::time::timeout(Duration::from_millis(200), wait_next(&store, "x")).await;
         assert!(
-            matches!(got, Ok(Some(NextMsg::Queued(ref s))) if s == "hello"),
+            matches!(got, Ok(Some(NextMsg::Queued(ref s))) if s.text == "hello" && s.from.is_none()),
             "{got:?}"
         );
     }
@@ -665,7 +742,7 @@ mod inbox_tests {
             .unwrap()
             .unwrap();
         assert!(
-            matches!(got, Some(NextMsg::Queued(ref s)) if s == "later"),
+            matches!(got, Some(NextMsg::Queued(ref s)) if s.text == "later"),
             "{got:?}"
         );
     }
@@ -706,6 +783,91 @@ mod inbox_tests {
         let text = rendered.join("\n");
         assert!(text.contains("FINDINGS"), "{text}");
         assert!(text.contains("finished its turn and is idle"), "{text}");
+    }
+
+    /// 组员开的那一轮按两边的交集跑：能写能跑的组员被只读的兄弟叫醒，这一轮只读；
+    /// 父级开的照旧按它自己那一档；开它的组员已经不在了按只读。
+    #[test]
+    fn a_turn_a_teammate_opens_runs_at_the_narrower_capability() {
+        use crate::agent::capability::CapabilityMode::{All, ReadOnly, ReadWrite};
+        let store = ChildStore::new();
+        store.ensure("writer", "d".into(), "t".into());
+        store.ensure("reader", "d".into(), "t".into());
+        store.set_cap_base("writer", All);
+        store.set_ceiling("reader", ReadOnly);
+        store.set_ceiling("writer", ReadWrite);
+        assert_eq!(
+            turn_capability(&store, "writer", Some("reader")),
+            Some(ReadOnly)
+        );
+        assert_eq!(turn_capability(&store, "writer", None), Some(All));
+        assert_eq!(
+            turn_capability(&store, "writer", Some("gone")),
+            Some(ReadOnly)
+        );
+        // 没挂可改那一档的（不在组里）不动它。
+        assert_eq!(turn_capability(&store, "reader", Some("writer")), None);
+    }
+
+    /// 收窄靠在孩子自己那份 `capability` 上 `set`：隔离后 provide 的那一份改得动，父级
+    /// 那边不受影响。
+    #[tokio::test]
+    async fn the_childs_own_capability_can_be_narrowed_and_restored() {
+        use crate::agent::capability::CapabilityMode::{All, ReadOnly};
+        let page = Context::new();
+        let child = page.isolate("sessions").isolate(CAPABILITY);
+        let _cap = child.provide(CAPABILITY, All).unwrap();
+        child.set(CAPABILITY, ReadOnly).unwrap();
+        assert_eq!(*child.get::<CapabilityMode>(CAPABILITY).unwrap(), ReadOnly);
+        assert!(
+            page.get::<CapabilityMode>(CAPABILITY).is_none(),
+            "父级不受影响"
+        );
+        child.set(CAPABILITY, All).unwrap();
+        assert_eq!(*child.get::<CapabilityMode>(CAPABILITY).unwrap(), All);
+    }
+
+    /// 回合结束通知的 Duration 是**这一轮**的用时：接着聊的那一轮不该把启动以来
+    /// （含空闲等待）的时间都算进去，不然父级和界面上「跑完了这一轮 · 61s」其实只跑了 5s。
+    #[test]
+    fn turn_end_duration_counts_only_this_turn() {
+        let store = ChildStore::new();
+        store.ensure("x", "d".into(), "t".into());
+        let long_ago = Instant::now() - Duration::from_secs(60);
+        let slot = store.get("x").unwrap();
+        *slot.started_at.lock().unwrap() = long_ago;
+        *slot.turn_started_at.lock().unwrap() = long_ago;
+        store.park_idle("x", "first".into(), false);
+        store.mark_running("x");
+        store.push_turn_end("x", Some("second".into()), false);
+        let notices = store.drain_notices("main");
+        let Some(super::super::store::ParentNotice::TurnEnd { duration_ms, .. }) = notices.last()
+        else {
+            panic!("要有回合结束通知：{}", notices.len());
+        };
+        assert!(*duration_ms < 60_000, "算进了空闲等待：{duration_ms}ms");
+    }
+
+    /// 上一轮收尾时队列里已经有下一条（没闲下来就接着跑）：下一轮的用时也从它开跑算，
+    /// 不能接着上一轮的起点算。
+    #[test]
+    fn back_to_back_turns_each_count_their_own_duration() {
+        let store = ChildStore::new();
+        store.ensure("x", "d".into(), "t".into());
+        let long_ago = Instant::now() - Duration::from_secs(60);
+        *store.get("x").unwrap().turn_started_at.lock().unwrap() = long_ago;
+        // 一直是 Running：上一轮收尾、下一轮开跑之间没有经过 idle。
+        store.mark_running("x");
+        store.push_turn_end("x", Some("second".into()), false);
+        let notices = store.drain_notices("main");
+        let Some(super::super::store::ParentNotice::TurnEnd { duration_ms, .. }) = notices.last()
+        else {
+            panic!("要有回合结束通知：{}", notices.len());
+        };
+        assert!(
+            *duration_ms < 60_000,
+            "接着上一轮的起点算了：{duration_ms}ms"
+        );
     }
 
     #[test]
