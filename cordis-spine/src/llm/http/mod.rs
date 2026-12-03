@@ -128,7 +128,7 @@ impl Sampler for HttpSampler {
 fn llm_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        crate::net::client_builder()
             .user_agent(LLM_USER_AGENT)
             .connect_timeout(std::time::Duration::from_secs(20))
             .pool_idle_timeout(std::time::Duration::from_secs(90))

@@ -214,7 +214,7 @@ impl ChatGptProvider {
         Self {
             store,
             policy: chatgpt_policy(),
-            client: reqwest::Client::builder()
+            client: crate::net::client_builder()
                 .user_agent(concat!("dock/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(20))
                 .build()

@@ -30,6 +30,7 @@ pub mod chat_chunk;
 pub mod config;
 pub mod cua;
 pub mod grep;
+pub mod http;
 pub mod plugin_settings;
 pub mod read_only_shell;
 pub mod risky_shell;

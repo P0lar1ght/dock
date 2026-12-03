@@ -37,7 +37,7 @@ impl ApiEmbeddingProvider {
     pub fn new(api_base: String, api_key: String, model: String, dimensions: usize) -> Self {
         // Soft-fail to FTS on hang: bound connect + per-request so sampler
         // `embed_query_if_configured` cannot stall forever.
-        let client = reqwest::Client::builder()
+        let client = cordis_base::http::client_builder()
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
             .build()

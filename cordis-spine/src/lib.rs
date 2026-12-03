@@ -11,6 +11,7 @@ mod error;
 mod host;
 mod llm;
 mod names;
+mod net;
 mod prompt;
 mod session;
 mod tools;

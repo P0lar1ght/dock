@@ -397,6 +397,17 @@ async fn a_client_that_rejects_dock_is_passed_through_afterwards() {
     );
 }
 
+/// 用 `connector` 对着内存管道起一次握手，拿到 ClientHello 就停：把进程里第一次握手的初始化
+/// （macOS 上找系统证书服务）提前做掉。
+async fn warm_up_tls(connector: &tokio_native_tls::TlsConnector) {
+    let (mut ours, theirs) = tokio::io::duplex(16 * 1024);
+    let connector = connector.clone();
+    let task = tokio::spawn(async move { connector.connect("localhost", theirs).await });
+    let mut byte = [0u8; 1];
+    let _ = ours.read(&mut byte).await;
+    task.abort();
+}
+
 /// 有的客户端握手做完才自己验证书（curl 8 + OpenSSL，Linux 上的常态）：验不过就一个字节
 /// 不发、直接断开，不在握手里拒绝。这也算拒绝了 Dock 根证书：记进直通名单，之后原样转发。
 /// 以前代理只认握手中途的拒绝，这种客户端每次都失败、名单永远学不到。
@@ -405,6 +416,17 @@ async fn a_client_that_drops_right_after_the_handshake_is_passed_through_afterwa
     let pki = test_pki();
     let server = serve(Some(pki.server)).await;
     let rig = rig(vec![pki.ca_der]).await;
+    // 握手时什么证书都收，握手做完就断开、不发请求。
+    let connector = tokio_native_tls::TlsConnector::from(
+        native_tls::TlsConnector::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .unwrap(),
+    );
+    // CONNECT 之前先空跑一次握手：macOS 上进程里第一次握手要初始化 Security.framework（找系统
+    // 证书服务），每条测试一个进程、机器满载时能拖过代理等第一包的 3 秒（`FIRST_BYTE_WAIT`），
+    // ClientHello 晚到就被当成「服务器先说话」的隧道——测的就不是这条路径了。
+    warm_up_tls(&connector).await;
     let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", rig.port))
         .await
         .unwrap();
@@ -421,13 +443,6 @@ async fn a_client_that_drops_right_after_the_handshake_is_passed_through_afterwa
         head.push(byte[0]);
     }
     assert!(String::from_utf8_lossy(&head).contains(" 200"), "{head:?}");
-    // 握手时什么证书都收，握手做完就断开、不发请求。
-    let connector = tokio_native_tls::TlsConnector::from(
-        native_tls::TlsConnector::builder()
-            .danger_accept_invalid_certs(true)
-            .build()
-            .unwrap(),
-    );
     let tls = connector.connect("localhost", tcp).await.unwrap();
     drop(tls);
 
@@ -471,8 +486,8 @@ async fn a_certificate_alert_is_remembered_but_a_broken_handshake_is_not() {
         tcp
     };
 
-    // 握手到一半就断开（发了 ClientHello、没等回话）：不落盘。
-    let mut tcp = connect().await;
+    // 握手到一半就断开（发了 ClientHello、没等回话）：不落盘。ClientHello 在 CONNECT 之前
+    // 生成（理由同上一条用例：建连接器可能拖过代理等第一包的 3 秒）。
     let hello = {
         // 一个最小的 ClientHello 由客户端库生成：起一个握手、拿到第一段字节就停。
         let (mut ours, theirs) = tokio::io::duplex(16 * 1024);
@@ -486,6 +501,7 @@ async fn a_certificate_alert_is_remembered_but_a_broken_handshake_is_not() {
         buf.truncate(n);
         buf
     };
+    let mut tcp = connect().await;
     tcp.write_all(&hello).await.unwrap();
     drop(tcp);
     let flows = wait_flows(&rig.flows, 1).await;

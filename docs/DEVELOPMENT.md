@@ -42,8 +42,9 @@ cargo run -p cordis-app -- --help
 cargo build -p cordis-app
 cargo run -p cordis-app
 
-# 测试：默认回归集合
-cargo test -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory
+# 测试：默认回归集合（推荐 nextest，见下「构建速度」第 4 条）
+cargo nextest run -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
+cargo test -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox   # 没装 nextest 时
 cargo test -p cordis                      # 内核（目录 cordis-rust/，包名 cordis）
 cargo test -p cordis-markdown             # markdown 渲染
 
@@ -71,7 +72,7 @@ cargo clippy -p cordis-spine -p dock-memory --all-targets --no-deps -- -D warnin
 
 ## 构建速度
 
-等的从来不是测试本身（`cordis-spine` 693 个 lib 用例跑完 10 秒），是**重编与重链**。三条实测有效的：
+等的多半不是测试本身，是**重编与重链**，以及测试之间排队（全进程锁、系统服务）。四条实测有效的：
 
 **1. 给 clippy 单独的 target 目录。** clippy 走 `RUSTC_WORKSPACE_WRAPPER`，指纹里的 `rustc` 哈希和 `cargo test` 不是一个值——**在同一个 target 里 `clippy` 与 `test` 来回切，每切一次都把 200MB 的 rlib 重编一遍**。分开就是两份常热缓存：
 
@@ -89,6 +90,19 @@ cargo test -p cordis-spine --test instructions          # 只链这一个集成�
 `cordis-spine` 有 5 个集成测试文件 = 5 个上百 MB 的可执行文件，全量测要挨个链一遍。
 
 **3. `[profile.dev] debug = "line-tables-only"`**（已在根 `Cargo.toml`）。调试信息原本占产物的绝大头。backtrace 的「文件:行」还在，测试和 panic 定位不受影响；要用 lldb 看局部变量就跑 `--profile dev-debug`。
+
+**4. 用 cargo-nextest 跑测试**（`cargo install cargo-nextest --locked`，配置在 `.config/nextest.toml`）。
+本机实测（14 核、编译已热）：默认回归集合 `cargo test` 190 秒，nextest 28–33 秒。
+- 每条测试一个进程：`test_env::scoped()` 那把全进程锁不再把上百条用例排成一队。
+- 各测试二进制一起并行，不是一个跑完再下一个。
+- 一条测试超过 2 分钟没完就被杀掉、按失败报出名字，不会把整轮回归挂住。
+- setup 脚本给测试进程设 `DOCK_TEST_NO_PROXY=1`：建 HTTP 客户端不去问 macOS 的 configd
+  要系统代理（见 `cordis_base::http`）。不设的话十几个进程一起排队，一条用例白等 5 秒以上。
+- 不重试：偶发失败要查清楚，不靠重跑掩盖。
+- 这几个 crate 都没有文档测试（`cargo test --doc` 全是 0 条），nextest 不跑文档测试不会漏。
+
+**测试里建 HTTP 客户端**用 `cordis_base::http::client_builder()`（spine 内是 `crate::net::client_builder()`），
+不要直接 `reqwest::Client::new()`：前者在测试进程里不读系统代理，后者每次都要找 configd。
 
 **定期清。** `target/debug/incremental` 与 `deps` 会堆到几十上百 GB（本仓库见过 254 GiB），磁盘压力本身在拖慢构建。改 `[profile.*]` 会让**所有** crate 的指纹失效（依赖也算），那时正是 `cargo clean` 的时机；平时用 `cargo clean -p <crate>` 或 `cargo-sweep`。
 

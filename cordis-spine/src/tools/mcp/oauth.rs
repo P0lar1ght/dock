@@ -458,7 +458,7 @@ fn as_well_known(issuer: &str) -> String {
 }
 
 fn probe_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    crate::net::client_builder()
         .timeout(DISCOVERY_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -467,7 +467,7 @@ fn probe_client() -> Result<reqwest::Client, String> {
 }
 
 async fn fetch_json(url: &str) -> Result<Value, String> {
-    let client = reqwest::Client::builder()
+    let client = crate::net::client_builder()
         .timeout(DISCOVERY_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(5))
         .no_proxy()

@@ -1,7 +1,7 @@
 //! Cached HTTP client with atomic invalidation for `web_fetch`.
 //!
 //! Copied from Grok `web_fetch/http.rs`. `xai_grok_extra_ca` is replaced with
-//! a plain `reqwest::Client::builder()` — dock has no extra-CA crate.
+//! dock's shared `crate::net::client_builder()` — dock has no extra-CA crate.
 
 use std::sync::Arc;
 
@@ -49,7 +49,7 @@ impl HttpClient {
             .map(reqwest::Proxy::all)
             .transpose()
             .map_err(|e| WebFetchError::ProxyConfigError(e.to_string()))?;
-        let mut builder = reqwest::Client::builder()
+        let mut builder = crate::net::client_builder()
             .timeout(params.timeout_secs())
             .connect_timeout(std::time::Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
