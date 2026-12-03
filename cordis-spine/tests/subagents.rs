@@ -876,6 +876,363 @@ async fn new_session_command_stops_this_pages_children() {
     assert_ne!(again, id);
 }
 
+/// 只卡住最后一条用户消息含 `needle` 的那一次采样（只卡一次）。用来让孩子的
+/// **第二轮**停在半路：第一轮就被取消的孩子直接回收、不发通知，测不到信箱。
+struct GateOn {
+    needle: &'static str,
+    gate: Arc<Gate>,
+    armed: AtomicBool,
+}
+
+impl Sampler for GateOn {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        mut on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        let gate = self.gate.clone();
+        let text = last_user(&request.history);
+        let wait = text.contains(self.needle) && self.armed.swap(false, Ordering::SeqCst);
+        Box::pin(async move {
+            if wait {
+                let notified = gate.release.notified();
+                gate.started.store(true, Ordering::SeqCst);
+                notified.await;
+            }
+            if !text.is_empty() {
+                on_delta(StreamDelta::Text(text.clone()));
+            }
+            LlmOutput {
+                text,
+                ..LlmOutput::default()
+            }
+        })
+    }
+}
+
+/// 这一页现在这段会话的历史里，有没有提到孩子 `id` 的信箱提醒。
+fn page_history_mentions(ctx: &Context, id: &str) -> bool {
+    ctx.require::<Sessions>(SESSIONS)
+        .unwrap()
+        .events()
+        .iter()
+        .any(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains(id)))
+}
+
+/// 一页上先有一段归档的会话 B、再开一段会话 A，返回落盘目录守卫。
+/// `/resume` 会把 A 归档、把 B 恢复到同一页（页身份仍是 `main`）。
+fn two_sessions_on_page_one(
+    h: &Harness,
+    home: &std::path::Path,
+) -> cordis_base::test_env::EnvScope {
+    let dock_home = home.join("dock-home");
+    std::fs::create_dir_all(&dock_home).unwrap();
+    let env = cordis_base::test_env::scoped()
+        .set("DOCK_HOME", &dock_home)
+        .cwd(home);
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    sessions.append(LogEvent::User("会话 B".into()));
+    sessions.archive_current();
+    sessions.clear();
+    sessions.append(LogEvent::User("会话 A".into()));
+    env
+}
+
+/// `/resume` 换走了这一页的会话，旧会话派的孩子要跟 `/new` 一样收掉：不然它
+/// 接着跑，结果送进的是恢复出来的那段会话。
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_command_stops_the_old_sessions_children() {
+    let gate = Arc::new(Gate {
+        started: AtomicBool::new(false),
+        release: Notify::new(),
+    });
+    let h = boot(Arc::new(GatedLastUser {
+        gate: gate.clone(),
+        first: AtomicBool::new(true),
+    }))
+    .await;
+    for p in [cordis_spine::slash(), cordis_spine::session_commands()] {
+        h.root.plugin(p, ()).unwrap().wait().await.unwrap();
+    }
+    let home = tempfile::tempdir().unwrap();
+    let _env = two_sessions_on_page_one(&h, home.path());
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let id = spawn_bg(&tools, "A 派的活", "general-purpose").await;
+    wait_flag(&gate.started).await;
+    wait_running(&sub, &id).await;
+
+    let slash = h
+        .root
+        .require::<cordis_spine::Slash>(cordis_spine::SLASH)
+        .unwrap();
+    assert_eq!(
+        slash.run(&h.root, "resume", "").await,
+        Some(cordis_spine::SlashOutcome::Applied("已恢复上次会话".into()))
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let stopped = loop {
+        if sub.snapshot(&id).is_some_and(|s| s.cancelled || s.done) {
+            break true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break false;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    };
+    gate.release.notify_waiters();
+    assert!(stopped, "/resume 换了会话，旧会话的孩子 {id} 还在跑");
+}
+
+/// 子代理认的父级是页身份（`main`），不是会话：`/resume` 之后旧会话孩子的回合
+/// 结束通知会进恢复出来的会话 B 的历史。
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_sessions_child_does_not_report_into_the_resumed_session() {
+    let gate = Arc::new(Gate {
+        started: AtomicBool::new(false),
+        release: Notify::new(),
+    });
+    let h = boot(Arc::new(GatedLastUser {
+        gate: gate.clone(),
+        first: AtomicBool::new(true),
+    }))
+    .await;
+    for p in [cordis_spine::slash(), cordis_spine::session_commands()] {
+        h.root.plugin(p, ()).unwrap().wait().await.unwrap();
+    }
+    let home = tempfile::tempdir().unwrap();
+    let _env = two_sessions_on_page_one(&h, home.path());
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let id = spawn_bg(&tools, "A 派的活", "general-purpose").await;
+    wait_flag(&gate.started).await;
+    wait_running(&sub, &id).await;
+
+    let slash = h
+        .root
+        .require::<cordis_spine::Slash>(cordis_spine::SLASH)
+        .unwrap();
+    slash.run(&h.root, "resume", "").await;
+    gate.release.notify_waiters();
+    // 通知在孩子停下（空闲 / 收掉）之前就写进信箱了。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while sub.snapshot(&id).is_some_and(|s| s.running()) {
+        assert!(tokio::time::Instant::now() < deadline, "{id} 没停下");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    let page = h
+        .root
+        .require::<cordis_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap();
+    page.continue_mailbox().await.unwrap();
+    let history = h.root.require::<Sessions>(SESSIONS).unwrap().events();
+    assert!(
+        history
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(t) if t.text == "会话 B")),
+        "这一页现在应是恢复出来的会话 B：{history:?}"
+    );
+    assert!(
+        !page_history_mentions(&h.root, &id),
+        "会话 A 的孩子 {id} 的通知进了会话 B：{history:?}"
+    );
+}
+
+/// 旧会话里空闲的孩子：`/new` 之后新会话的 `list_agents` 看不到它、`send_message`
+/// 发不到、也复活不了；`/resume` 回到派它的那段会话，从落盘的对话接着聊。
+#[tokio::test]
+async fn an_idle_child_stays_with_its_session_across_new_and_resume() {
+    let home = tempfile::tempdir().unwrap();
+    let dock_home = home.path().join("dock-home");
+    std::fs::create_dir_all(&dock_home).unwrap();
+    let _env = cordis_base::test_env::scoped()
+        .set("DOCK_HOME", &dock_home)
+        .cwd(home.path());
+    let h = boot(Arc::new(LastUser)).await;
+    for p in [cordis_spine::slash(), cordis_spine::session_commands()] {
+        h.root.plugin(p, ()).unwrap().wait().await.unwrap();
+    }
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    sessions.append(LogEvent::User("会话 A".into()));
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let id = spawn_bg(&tools, "A 派的活", "explore").await;
+    wait_idle(&sub, &id).await;
+    let listed = call_on(&tools, &h.root, "list_agents", serde_json::json!({})).await;
+    assert!(listed.contains(&id), "旧会话里列得到：{listed}");
+
+    let slash = h
+        .root
+        .require::<cordis_spine::Slash>(cordis_spine::SLASH)
+        .unwrap();
+    slash.run(&h.root, "new", "").await;
+    let listed = call_on(&tools, &h.root, "list_agents", serde_json::json!({})).await;
+    assert!(
+        !listed.contains(&id),
+        "新会话不该列出旧会话的孩子：{listed}"
+    );
+    assert!(
+        !sub.list().iter().any(|s| s.id == id),
+        "宿主的子代理列表里也不该有它"
+    );
+    let sent = call_on(
+        &tools,
+        &h.root,
+        "send_message",
+        serde_json::json!({"agent_id": id, "message": "还在吗"}),
+    )
+    .await;
+    assert!(
+        sent.contains("not delivered"),
+        "新会话发不到旧会话的孩子：{sent}"
+    );
+    assert!(
+        sub.revive(&h.root, &id, "接着说").is_err(),
+        "新会话复活不了旧会话的孩子"
+    );
+
+    // 回到会话 A：从它的落盘目录接着聊同一个 id。
+    sessions.append(LogEvent::User("会话 B".into()));
+    assert_eq!(
+        slash.run(&h.root, "resume", "").await,
+        Some(cordis_spine::SlashOutcome::Applied("已恢复上次会话".into()))
+    );
+    assert!(sessions
+        .events()
+        .iter()
+        .any(|e| matches!(e, LogEvent::User(t) if t.text == "会话 A")));
+    sub.revive(&h.root, &id, "接着说").unwrap();
+    wait_output_contains(&sub, &id, "接着说").await;
+    let listed = call_on(&tools, &h.root, "list_agents", serde_json::json!({})).await;
+    assert!(listed.contains(&id), "回到会话 A 又列得到：{listed}");
+}
+
+/// 孩子跑完第一轮停在空闲，父级 `send_message` 把它叫起来跑第二轮，第二轮的
+/// 采样卡在 `gate` 上。返回 harness、孩子 id、斜杠服务。
+async fn child_in_its_second_turn(gate: Arc<Gate>) -> (Harness, String, Arc<cordis_spine::Slash>) {
+    let h = boot(Arc::new(GateOn {
+        needle: "SECOND_TURN",
+        gate: gate.clone(),
+        armed: AtomicBool::new(true),
+    }))
+    .await;
+    for p in [cordis_spine::slash(), cordis_spine::session_commands()] {
+        h.root.plugin(p, ()).unwrap().wait().await.unwrap();
+    }
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let id = spawn_bg(&tools, "FIRST_TURN", "general-purpose").await;
+    wait_idle(&sub, &id).await;
+    // 第一轮的通知旧会话自己取走了。
+    h.root
+        .require::<cordis_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .continue_mailbox()
+        .await
+        .unwrap();
+    assert!(page_history_mentions(&h.root, &id), "旧会话收到第一轮通知");
+
+    let sent = call_on(
+        &tools,
+        &h.root,
+        "send_message",
+        serde_json::json!({"agent_id": id, "message": "SECOND_TURN"}),
+    )
+    .await;
+    assert!(sent.contains(&id), "{sent}");
+    wait_flag(&gate.started).await;
+    wait_running(&sub, &id).await;
+    let slash = h
+        .root
+        .require::<cordis_spine::Slash>(cordis_spine::SLASH)
+        .unwrap();
+    (h, id, slash)
+}
+
+/// 在 2 秒内等孩子被标成取消 / 收掉；等不到返回 false（调用方先放行采样再断言，
+/// 免得卡住的采样拖住测试进程）。
+async fn stops_within(sub: &Subagents, id: &str, limit: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if sub.snapshot(id).is_some_and(|s| s.cancelled || s.done) {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+/// `/new` 要收掉的不只是第一轮的孩子：被 `send_message` 叫起来的后续轮同样属于
+/// 旧会话。原有的 `new_session_command_stops_this_pages_children` 只测了第一轮。
+#[tokio::test(flavor = "multi_thread")]
+async fn new_session_command_stops_a_child_in_a_later_turn() {
+    let gate = Arc::new(Gate {
+        started: AtomicBool::new(false),
+        release: Notify::new(),
+    });
+    let (h, id, slash) = child_in_its_second_turn(gate.clone()).await;
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    assert_eq!(
+        slash.run(&h.root, "new", "").await,
+        Some(cordis_spine::SlashOutcome::Applied("已开始新会话".into()))
+    );
+    let stopped = stops_within(&sub, &id, Duration::from_secs(2)).await;
+    gate.release.notify_waiters();
+    assert!(stopped, "/new 没收掉第二轮里的孩子 {id}");
+}
+
+/// 停止按钮（`cancel_session` 按页收孩子）同样要停得住后续轮的孩子。
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_cancels_a_child_in_a_later_turn() {
+    let gate = Arc::new(Gate {
+        started: AtomicBool::new(false),
+        release: Notify::new(),
+    });
+    let (h, id, _slash) = child_in_its_second_turn(gate.clone()).await;
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    sub.cancel_session("main");
+    let stopped = stops_within(&sub, &id, Duration::from_secs(2)).await;
+    gate.release.notify_waiters();
+    assert!(stopped, "停止没收掉第二轮里的孩子 {id}");
+}
+
+/// 子代理认的父级是页身份（`main`），不是会话：`/new` 之后旧会话孩子那一轮的
+/// 回合结束通知照样投进这一页，落进新会话的历史。
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_sessions_child_does_not_report_into_the_new_session() {
+    let gate = Arc::new(Gate {
+        started: AtomicBool::new(false),
+        release: Notify::new(),
+    });
+    let (h, id, slash) = child_in_its_second_turn(gate.clone()).await;
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    slash.run(&h.root, "new", "").await;
+    gate.release.notify_waiters();
+    // 通知在孩子停下（空闲 / 收掉）之前就写进信箱了。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while sub.snapshot(&id).is_some_and(|s| s.running()) {
+        assert!(tokio::time::Instant::now() < deadline, "{id} 没停下");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    h.root
+        .require::<cordis_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .continue_mailbox()
+        .await
+        .unwrap();
+    let history = h.root.require::<Sessions>(SESSIONS).unwrap().events();
+    assert!(
+        !page_history_mentions(&h.root, &id),
+        "旧会话的孩子 {id} 的通知进了新会话：{history:?}"
+    );
+}
+
 /// An idle child frees its concurrent slot: with a limit of 1, the second
 /// spawn must start once the first parks.
 #[tokio::test]
@@ -1687,4 +2044,25 @@ async fn a_revived_child_keeps_its_original_times() {
         before[..],
         "原来那几条的时刻要原样保留"
     );
+}
+
+/// 脱离了但还在收尾的孩子（这一轮的采样还没回来）不能被复活：以前 `forget_detached`
+/// 不看它跑没跑完就把槽位删了，它手上正在送的回报拿不到槽位、退回到第 1 页的信箱，
+/// 复活也改走「从盘上接」——内存里那个还活着。现在拒绝复活、槽位留着，等它收完尾。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detached_child_still_winding_down_cannot_be_revived() {
+    let gate = Arc::new(Gate {
+        started: AtomicBool::new(false),
+        release: Notify::new(),
+    });
+    let (h, id, slash) = child_in_its_second_turn(gate.clone()).await;
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    slash.run(&h.root, "new", "").await;
+    let winding_down = sub.snapshot(&id).is_some_and(|s| !s.done);
+    let revived = sub.revive(&h.root, &id, "接着说");
+    let kept = sub.snapshot(&id).is_some();
+    gate.release.notify_waiters();
+    assert!(winding_down, "采样卡在 gate 上，孩子应还没收完尾");
+    assert!(revived.is_err(), "还在收尾的孩子不能复活");
+    assert!(kept, "还在收尾的孩子的槽位不能被删");
 }

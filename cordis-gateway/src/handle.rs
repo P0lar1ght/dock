@@ -623,7 +623,11 @@ fn listen_subagents(inner: &Arc<GatewayInner>) {
             let Some(sub) = for_events.ctx.get::<Subagents>(SUBAGENTS) else {
                 return;
             };
-            let Some(snap) = sub.snapshot(&tagged.child) else {
+            // 跟着换走的会话脱离了：这一页现在是别的会话，不投。
+            let Some(snap) = sub
+                .snapshot(&tagged.child)
+                .filter(|s| !sub.is_detached(&s.id))
+            else {
                 return;
             };
             let Some(page) = pages(&for_events)
@@ -657,7 +661,10 @@ fn listen_subagents(inner: &Arc<GatewayInner>) {
             let Some(sub) = for_changes.ctx.get::<Subagents>(SUBAGENTS) else {
                 return;
             };
-            let Some(snap) = sub.snapshot(&changed.id) else {
+            let Some(snap) = sub
+                .snapshot(&changed.id)
+                .filter(|s| !sub.is_detached(&s.id))
+            else {
                 return;
             };
             let Some(page) = pages(&for_changes)

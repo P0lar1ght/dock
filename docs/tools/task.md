@@ -45,4 +45,4 @@ Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"session
   直接拒、不弹，别的情况一定要人点头。
 - 把一个子代理切到自动批准时，它已经排着的请求一并处理掉（普通的放行、只读的拒绝）。
 
-id 参数一族一个名字：子代理这族（`send_message` / `interrupt_agent`，以及 `task` 返回的 `agent_id:`）叫 `agent_id`，作业那族叫 `job_id`。parent session id = `session::ROOT_IDENTITY`，所以用户 Stop / 新会话会取消本会话子代理，下一次 prompt 重新开放准入
+id 参数一族一个名字：子代理这族（`send_message` / `interrupt_agent`，以及 `task` 返回的 `agent_id:`）叫 `agent_id`，作业那族叫 `job_id`。parent session id 是发起调用那一页的身份（`main` / `main#N`），所以用户 Stop / 新会话会取消本页在跑的子代理（含被 `send_message` 叫起来的后续轮），下一次 prompt 重新开放准入；这一页换了会话（`/new`、`/resume`、网关换线程）时，旧会话的子代理从页上脱离，新会话的 `list_agents` / `send_message` 看不到它们，回到原会话可按同一 id 接着聊

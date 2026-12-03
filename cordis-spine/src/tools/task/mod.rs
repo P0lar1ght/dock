@@ -32,7 +32,9 @@ use cordis::{plugin, Context, Inject, Plugin};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::agent::presets::AgentPresets;
-use crate::names::{AGENT_PRESETS, SESSIONS, STEP_START, SUBAGENTS, SUBAGENT_CHANGED, TOOLS};
+use crate::names::{
+    AGENT_PRESETS, SESSIONS, SESSION_RESET, STEP_START, SUBAGENTS, SUBAGENT_CHANGED, TOOLS,
+};
 use crate::session::log::{Sessions, ROOT_IDENTITY};
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use cordis_base::types::{LogEvent, StepStart, ToolCall, ORDER_STEP_START_ROSTER};
@@ -318,11 +320,38 @@ impl Subagents {
     ///
     /// 分页是并列主线：第 2 页按 Stop 不该把第 1 页的子代理一起收了，所以取消
     /// 按会话身份走，而不是 backend 上绑的那个缺省 id。
+    ///
+    /// 协调器只管第一轮；被 `send_message` 叫起来的后续轮要在槽位上直接停
+    /// （[`ChildStore::cancel_running_children_of`]），跟 [`Self::kill`] 一样两头都收。
     pub fn cancel_session(&self, parent_session_id: &str) {
+        self.store.cancel_running_children_of(parent_session_id);
         let (respond_to, _rx) = oneshot::channel();
         let _ = self
             .backend
             .request_cancel_session(parent_session_id, respond_to);
+    }
+
+    /// 页 `page` 换了会话（`session/reset`：`/new`、`/resume`、网关换线程）：旧会话
+    /// 派的孩子从这一页脱离——在跑的停掉、空闲的收掉、没送到的通知丢掉，之后不再
+    /// 列给这一页（[`ChildStore::detach_children_of`]）。协调器里还排着、没起来的
+    /// 一并取消，再放开派生，新会话照常能派。
+    pub fn end_page_session(&self, page: &str) {
+        let detached = self.store.detach_children_of(page);
+        if !detached.is_empty() {
+            tracing::info!(
+                page,
+                count = detached.len(),
+                "detached subagents on session reset"
+            );
+        }
+        let (respond_to, _rx) = oneshot::channel();
+        let _ = self.backend.request_cancel_session(page, respond_to);
+        let _ = self.backend.open_spawn_admission_for(page);
+    }
+
+    /// `id` 跟着换走的会话从页上脱离了：宿主别再把它投到那一页上。
+    pub fn is_detached(&self, id: &str) -> bool {
+        self.store.is_detached(id)
     }
 
     /// 同 [`Self::open_admission`]，但针对指定会话。
@@ -619,6 +648,15 @@ pub fn tool_task() -> Plugin {
                     spawn_parents,
                 },
             )?;
+            // 一页换了会话：旧会话的孩子从这一页脱离。载荷是页身份；子代理的会话不发。
+            let reset = {
+                let root = ctx.clone();
+                ctx.on(SESSION_RESET, move |page: &String| {
+                    if let Some(sub) = root.get::<Subagents>(SUBAGENTS) {
+                        sub.end_page_session(page);
+                    }
+                })?
+            };
             let tools = ctx.require::<Tools>(TOOLS)?;
             let ctx_step = ctx.clone();
             let roster = ctx.on_waterfall(STEP_START, move |start: StepStart, args| {
@@ -681,6 +719,7 @@ pub fn tool_task() -> Plugin {
             own_registered(
                 ctx,
                 vec![
+                    reset,
                     roster,
                     tools.register(execute::spec(), task_body)?,
                     tools.register(control::send_spec(), send_body)?,
