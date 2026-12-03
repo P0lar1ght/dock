@@ -537,7 +537,7 @@ impl ChildStore {
         self.inner.lock().unwrap().get(id).cloned()
     }
 
-    /// 所有还挂在某段会话上的孩子（脱离的不列）。
+    /// 全部没脱离的孩子（不分页；按页取用 [`Self::children_of`]）。
     pub fn list(&self) -> Vec<SubagentSnap> {
         self.inner
             .lock()
@@ -900,7 +900,8 @@ impl ChildStore {
             return;
         }
         let parent = self.parent_of(from);
-        self.enqueue(
+        self.enqueue_from(
+            self.get(from).as_deref(),
             &parent,
             ParentNotice::Report {
                 from: from.to_string(),
@@ -983,7 +984,7 @@ impl ChildStore {
                 && !cancelled
                 && !slot.failed.load(Ordering::Relaxed));
         let parent = slot.parent.clone();
-        self.enqueue(&parent, notice, !quiet);
+        self.enqueue_from(Some(&slot), &parent, notice, !quiet);
     }
 
     /// 后台任务 `job_id` 跑完的通知，进起它的那一页 `page` 的信箱；`wakes` 才叫醒那一页。
@@ -1014,6 +1015,33 @@ impl ChildStore {
         self.inbox.lock().unwrap().notices.retain(
             |q| !matches!(&q.notice, ParentNotice::JobDone { job_id: queued, .. } if queued == job_id),
         );
+    }
+
+    /// 孩子 `from` 发给 `parent` 的一条：同 [`Self::enqueue`]，但拿着信箱锁再认一次
+    /// 「脱离了没有」。[`Self::detach_children_of`] 先打标、再拿信箱锁清掉它们的通知；这里
+    /// 前面那次检查之后、入箱之前正好换了会话的话，要么入箱在清理之前（被清掉），要么在
+    /// 之后（这里看得到标记，不入箱）。两把锁不同时拿，不会互锁。
+    fn enqueue_from(
+        &self,
+        from: Option<&ChildSlot>,
+        parent: &str,
+        notice: ParentNotice,
+        wakes: bool,
+    ) {
+        {
+            let mut inbox = self.inbox.lock().unwrap();
+            if from.is_some_and(|slot| slot.detached.load(Ordering::Relaxed)) {
+                return;
+            }
+            inbox.notices.push_back(Queued {
+                to: parent.to_string(),
+                notice,
+                wakes,
+            });
+        }
+        if wakes {
+            self.notify_parent(parent);
+        }
     }
 
     /// 放进 `parent` 的信箱；`wakes` 才叫醒它。
