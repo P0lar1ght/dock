@@ -414,8 +414,8 @@ pub struct Mcp {
     elicit: Elicitation,
     changed_tx: tokio::sync::mpsc::UnboundedSender<String>,
     dirty: Arc<AtomicBool>,
-    /// 每个会话（页号 + 落盘 id）已经知道的 MCP 工具公名，按服务器分组。GUI 每个
-    /// 对话是另一页，页位还会换装别的对话，所以不能整个进程只记一份。
+    /// 每个会话（按落盘 id）已经知道的 MCP 工具公名，按服务器分组。GUI 每个对话是
+    /// 另一页，同一段会话重开还会换页，所以不能整个进程只记一份，也不能按页号记。
     announced: Arc<Mutex<HashMap<String, discover::Announced>>>,
     reloading: Arc<AtomicBool>,
 }
@@ -528,7 +528,14 @@ impl Mcp {
     /// 历史。第一次列全量，之后只发新增 / 移除；模型在下一轮采样看到的就是这一条。
     fn announce_to(&self, sessions: &Sessions) {
         let servers = discover::visible_servers(&self.list());
-        let key = format!("{}|{}", sessions.identity(), sessions.live_session_id());
+        // 按会话 id 记，不带页号：同一段会话关掉再重开会换到别的页上，它的历史里已经有
+        // 这份清单了。还没落盘 id 的（测试、不落盘的页）才退回页身份。
+        let session = sessions.live_session_id();
+        let key = if session.is_empty() {
+            sessions.identity().to_string()
+        } else {
+            session
+        };
         let mut all = self.announced.lock().unwrap();
         // 关掉的页、换装掉的对话不会来清自己那条：长时间开着的 GUI 会慢慢攒。到上限就
         // 整个清掉，代价只是各会话下一轮再收到一次完整清单。
@@ -1774,6 +1781,35 @@ startup_timeout_sec = 1
             mcp.pre_step(&PreStep::new("again", true, tab.identity()))
         });
         assert_eq!(mcp_reminders(&tab).len(), 1, "没变化不重复");
+    }
+
+    /// 回归：同一段会话关掉再重开（GUI 断开后再打开、重开历史会话）会换到一个新页号上。
+    /// 以前「已经告诉过它哪些 MCP 工具」按页号 + 会话 id 记，换了页就当成新会话，
+    /// 每次重开都再发一份完整清单，上下文里攒了一堆一样的提醒。
+    #[tokio::test]
+    async fn reopening_a_session_on_another_page_does_not_repeat_the_mcp_list() {
+        let (_ctx, mcp, _tools) = boot().await;
+        attach_fake(&mcp, "probe", &[("ping", "ping")]);
+        let open_on = |index: usize, session: &str| {
+            let page = cordis::Context::new();
+            let sessions = Sessions::tab(page.clone(), index);
+            page.provide(SESSIONS, sessions.clone()).unwrap();
+            sessions.set_live_session_id_for_test(session);
+            crate::tools::registry::with_exec_ctx(&page, || {
+                mcp.pre_step(&PreStep::new("hi", true, sessions.identity()))
+            });
+            sessions
+        };
+
+        let first = open_on(2, "session-a");
+        assert_eq!(mcp_reminders(&first).len(), 1, "第一次打开要知道");
+
+        let reopened = open_on(3, "session-a");
+        let seen = mcp_reminders(&reopened);
+        assert!(seen.is_empty(), "同一段会话换了页不该再发：{seen:?}");
+
+        let other = open_on(4, "session-b");
+        assert_eq!(mcp_reminders(&other).len(), 1, "别的会话照样要知道");
     }
 
     #[tokio::test]
