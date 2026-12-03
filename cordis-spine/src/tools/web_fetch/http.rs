@@ -1,7 +1,7 @@
 //! Cached HTTP client with atomic invalidation for `web_fetch`.
 //!
 //! Copied from Grok `web_fetch/http.rs`. `xai_grok_extra_ca` is replaced with
-//! a plain `reqwest::Client::builder()` — dock has no extra-CA crate.
+//! dock's shared `crate::net::client_builder()` — dock has no extra-CA crate.
 
 use std::sync::Arc;
 
