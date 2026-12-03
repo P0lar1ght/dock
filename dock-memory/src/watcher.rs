@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
+use notify::event::CreateKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 /// Watches the memory directory for `.md` file changes.
@@ -38,20 +39,13 @@ impl MemoryFileWatcher {
 
         let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
             let Ok(event) = res else { return };
-            match event.kind {
-                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {}
-                _ => return,
-            }
-            for path in &event.paths {
-                if path.extension().is_some_and(|ext| ext == "md") {
-                    let path = path.clone();
-                    df.rcu(move |old| {
-                        let mut new = (**old).clone();
-                        new.insert(path.clone());
-                        new
-                    });
-                    d.store(true, Ordering::Relaxed);
-                }
+            for path in dirty_paths(&event) {
+                df.rcu(move |old| {
+                    let mut new = (**old).clone();
+                    new.insert(path.clone());
+                    new
+                });
+                d.store(true, Ordering::Relaxed);
             }
         })
         .map_err(|e| {
@@ -108,11 +102,7 @@ impl MemoryChangeWatcher {
     pub fn start(memory_dir: &Path, on_change: impl Fn() + Send + 'static) -> Option<Self> {
         let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
             let Ok(event) = res else { return };
-            match event.kind {
-                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {}
-                _ => return,
-            }
-            if event.paths.iter().any(|path| is_note_change(path)) {
+            if is_change_event(&event) {
                 on_change();
             }
         })
@@ -131,6 +121,59 @@ impl MemoryChangeWatcher {
             })
             .ok()?;
         Some(Self { _watcher: watcher })
+    }
+}
+
+/// 这条事件让哪些笔记要重建索引。
+///
+/// 新建目录时把它底下已有的 `.md` 一并算上：Linux 上 inotify 的递归监听是看到「建了目录」
+/// 才给它补监听，补上之前已经写进去的笔记收不到事件，不扫一遍就一直不进索引。
+fn dirty_paths(event: &Event) -> Vec<PathBuf> {
+    match event.kind {
+        EventKind::Create(CreateKind::Folder) => {
+            let mut notes = Vec::new();
+            for dir in &event.paths {
+                collect_notes(dir, &mut notes);
+            }
+            notes
+        }
+        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => event
+            .paths
+            .iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `dir` 底下（递归）的 `.md`。读不了的目录跳过。
+fn collect_notes(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            collect_notes(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "md") {
+            out.push(path);
+        }
+    }
+}
+
+/// 这条事件算不算「笔记可能变了」。
+///
+/// 新建目录也算：Linux 上 inotify 的递归监听是看到「建了目录」才给它补监听，补上之前目录里
+/// 已经写下的笔记（`create_dir_all` 后紧跟着写文件，比如一个项目的第一条观察
+/// `observations/_inbox/…`）一个事件都收不到。叫一声，界面重读一遍图就看见了。
+pub fn is_change_event(event: &Event) -> bool {
+    match event.kind {
+        EventKind::Create(CreateKind::Folder) => true,
+        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) => {
+            event.paths.iter().any(|path| is_note_change(path))
+        }
+        _ => false,
     }
 }
 
@@ -184,8 +227,9 @@ mod tests {
             eprintln!("skipping: could not create file watcher (resource limit?)");
             return;
         };
-        // 监听刚建好时，系统可能还在补发建目录的事件：等它过去。
+        // 监听刚建好时，系统可能还在补发建目录的事件（建目录也算变了）：等它过去再从零数。
         std::thread::sleep(Duration::from_millis(300));
+        fired.store(0, Ordering::Relaxed);
 
         std::fs::write(tmp.path().join("global/MEMORY.md"), "# index\n").unwrap();
         std::thread::sleep(Duration::from_millis(1500));
@@ -199,6 +243,52 @@ mod tests {
         assert!(fired.load(Ordering::Relaxed) > 0, "写了一篇笔记却没有通知");
         // 记忆目录还没建：起不来，回 None。
         assert!(MemoryChangeWatcher::start(&tmp.path().join("missing"), || {}).is_none());
+    }
+
+    /// 新建目录算变了：inotify 补监听之前，新目录里已经写下的笔记收不到事件
+    /// （网关 `memory_changes_on_disk_are_pushed_to_the_gui` 在 Linux CI 上就这么超时）。
+    /// 笔记照算，`MEMORY.md` 和别的事件照旧不算。
+    #[test]
+    fn a_new_directory_counts_as_a_change() {
+        use notify::event::{AccessKind, CreateKind, ModifyKind};
+        let event = |kind: EventKind, path: &str| Event::new(kind).add_path(PathBuf::from(path));
+        assert!(is_change_event(&event(
+            EventKind::Create(CreateKind::Folder),
+            "/m/workspace-a/observations"
+        )));
+        assert!(is_change_event(&event(
+            EventKind::Create(CreateKind::File),
+            "/m/workspace-a/observations/_inbox/fresh.md"
+        )));
+        assert!(is_change_event(&event(
+            EventKind::Modify(ModifyKind::Any),
+            "/m/global/topics/prefs.md"
+        )));
+        assert!(!is_change_event(&event(
+            EventKind::Modify(ModifyKind::Any),
+            "/m/global/MEMORY.md"
+        )));
+        assert!(!is_change_event(&event(
+            EventKind::Access(AccessKind::Any),
+            "/m/global/topics/prefs.md"
+        )));
+    }
+
+    /// 新建目录时，目录底下已经写下的笔记也要重建索引（同上，inotify 补监听之前的那些）。
+    #[test]
+    fn a_new_directory_marks_the_notes_already_inside_it_dirty() {
+        use notify::event::CreateKind;
+        let tmp = TempDir::new().unwrap();
+        let inbox = tmp.path().join("observations/_inbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::write(inbox.join("fresh.md"), "# 刚写的观察\n").unwrap();
+        std::fs::write(inbox.join("notes.txt"), "不是笔记\n").unwrap();
+        let created = Event::new(EventKind::Create(CreateKind::Folder))
+            .add_path(tmp.path().join("observations"));
+        assert_eq!(dirty_paths(&created), vec![inbox.join("fresh.md")]);
+        let written =
+            Event::new(EventKind::Create(CreateKind::File)).add_path(inbox.join("fresh.md"));
+        assert_eq!(dirty_paths(&written), vec![inbox.join("fresh.md")]);
     }
 
     #[test]
