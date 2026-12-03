@@ -7,7 +7,7 @@
 // 校验不过 Dock 什么都不留。改：`preset/get` 读、`preset/update` 整份写回。
 // 没保存就离开整页：草稿留在内存（stash），回来接着改。
 
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { openPath } from "@tauri-apps/plugin-opener";
 import {
   ArrowLeft,
@@ -35,7 +35,6 @@ import {
 } from "lucide-react";
 import type { CatalogTool, PresetDetail, PresetDraft, PresetOption, SubagentDraft } from "../../model";
 import { store } from "../../dock/store";
-import { ICON_LIBRARY, presetIcon } from "../presetIcon";
 import { AgentEditor, AgentsSection, BasicSection, PromptSection, ToolsSection, type Errors } from "./sections";
 import { MAX_STARTER_CHARS, MAX_STARTERS, McpSection, PluginsSection, ReviewSection, SkillsSection, StartersSection, type ReviewTarget } from "./scopes";
 import { ToolModeSwitch, ToolPicker } from "./ToolPicker";
@@ -193,6 +192,7 @@ export function PresetStudio({
   onDeleted,
   onOpenMcp,
   onStartChat,
+  sidebarTop,
 }: {
   target: EditorTarget;
   /** 新建时「以哪个预设为起点」的候选。 */
@@ -207,6 +207,8 @@ export function PresetStudio({
   onOpenMcp: () => void;
   /** 用这个预设开新对话。 */
   onStartChat: (presetId: string) => void;
+  /** 左栏顶上（整页的预设切换器 + 新建），分区导航接在它下面。 */
+  sidebarTop: ReactNode;
 }) {
   const creating = target.kind === "create";
   const key = targetKey(target);
@@ -441,8 +443,8 @@ export function PresetStudio({
   // ---- 损坏的预设（设计 sero） ----
   if (detail && !detail.available) {
     return (
-      <Frame>
-        <Header icon={presetIcon(detail.id)} title={detail.id} tag={<Tag tone="red">文件损坏</Tag>} actions={null} />
+      <Frame side={sidebarTop}>
+        <Header crumbs={[detail.id]} tag={<Tag tone="red">文件损坏</Tag>} actions={null} />
         <Broken detail={detail} onRebuilt={load} />
       </Frame>
     );
@@ -450,16 +452,54 @@ export function PresetStudio({
 
   const agent = editing !== null ? draft?.agents[editing] : undefined;
   const name = draft?.name.trim() || detail?.name || (creating ? "新预设" : "");
-  const Icon = (draft?.icon && ICON_LIBRARY.find((i) => i.name === draft.icon)?.icon) || presetIcon(creating ? null : (detail?.id ?? null));
   const step = shownSections.findIndex((s) => s.id === section);
   const last = step === shownSections.length - 1;
   const reviewLabel = creating ? "检查并创建" : "概览";
+  const sectionLabel = section === "review" ? reviewLabel : (SECTIONS.find((s) => s.id === section)?.label ?? "");
+  const nav = (
+    <Nav
+      sections={shownSections}
+      section={agent ? "agents" : section}
+      onSection={go}
+      creating={creating}
+      visited={visited}
+      reviewLabel={reviewLabel}
+      counts={
+        draft
+          ? {
+              tools: draft.tools === null ? "全部" : String(draft.tools.length),
+              agents: String(draft.agents.length),
+              ...(draft.skills != null ? { skills: String(draft.skills.length) } : {}),
+              ...(draft.mcpServers != null ? { mcp: String(draft.mcpServers.length) } : {}),
+              ...(draft.plugins != null ? { plugins: String(draft.plugins.length) } : {}),
+              ...((draft.starters ?? []).length ? { starters: String((draft.starters ?? []).length) } : {}),
+            }
+          : {}
+      }
+      errors={
+        shown
+          ? {
+              basic: shown.name ? 1 : 0,
+              prompt: shown.persona ? 1 : 0,
+              starters: shown.starters ? 1 : 0,
+              agents: Object.keys(shown.agents).length,
+            }
+          : undefined
+      }
+    />
+  );
 
   return (
-    <Frame>
+    <Frame
+      side={
+        <>
+          {sidebarTop}
+          {nav}
+        </>
+      }
+    >
       <Header
-        icon={Icon}
-        title={agent ? `${name} / 子代理：${agent.id || "新子代理"}` : name}
+        crumbs={agent ? [name, "子代理", agent.id || "新子代理"] : [name, sectionLabel]}
         tag={originTag && <Tag tone={creating ? "violet" : detail?.builtin ? "blue" : "gray"}>{originTag}</Tag>}
         actions={
           agent ? (
@@ -550,40 +590,6 @@ export function PresetStudio({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1">
-        {!agent && (
-          <Nav
-            sections={shownSections}
-            section={section}
-            onSection={go}
-            creating={creating}
-            visited={visited}
-            reviewLabel={reviewLabel}
-            counts={
-              draft
-                ? {
-                    tools: draft.tools === null ? "全部" : String(draft.tools.length),
-                    agents: String(draft.agents.length),
-                    ...(draft.skills != null ? { skills: String(draft.skills.length) } : {}),
-                    ...(draft.mcpServers != null ? { mcp: String(draft.mcpServers.length) } : {}),
-                    ...(draft.plugins != null ? { plugins: String(draft.plugins.length) } : {}),
-                    ...((draft.starters ?? []).length ? { starters: String((draft.starters ?? []).length) } : {}),
-                  }
-                : {}
-            }
-            errors={
-              shown
-                ? {
-                    basic: shown.name ? 1 : 0,
-                    prompt: shown.persona ? 1 : 0,
-                    starters: shown.starters ? 1 : 0,
-                    agents: Object.keys(shown.agents).length,
-                  }
-                : undefined
-            }
-          />
-        )}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <main
             className={`thin-scroll flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-y-auto bg-white ${
               section === "tools" && !agent ? "px-7 py-6" : "px-10 py-7"
@@ -662,8 +668,6 @@ export function PresetStudio({
               )}
             </div>
           )}
-        </div>
-      </div>
 
       {picking && agent && editing !== null && (
         <Dialog>
@@ -796,8 +800,14 @@ const lightButton =
 const primaryButton =
   "motion-colors flex h-[30px] items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-white shadow hover:bg-[#0077ed] active:scale-[0.98] disabled:bg-line-strong disabled:text-ink-4 disabled:shadow-none";
 
-function Frame({ children }: { children: React.ReactNode }) {
-  return <div className="enter-fade relative flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-white text-ink">{children}</div>;
+/** 左栏（整页的预设切换器 + 分区导航）+ 右边的配置区。对话框盖住整块。 */
+function Frame({ side, children }: { side: ReactNode; children: ReactNode }) {
+  return (
+    <div className="enter-fade relative flex h-full min-h-0 w-full min-w-0 overflow-hidden bg-white text-ink">
+      <aside className="flex w-[232px] shrink-0 flex-col border-r border-line bg-sidebar">{side}</aside>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
+    </div>
+  );
 }
 
 /** 盖在编辑器上的对话框（只盖编辑器这一块，不盖整页列表）。 */
@@ -815,14 +825,17 @@ function Tag({ tone, children }: { tone: "blue" | "gray" | "red" | "violet"; chi
   return <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${cls}`}>{children}</span>;
 }
 
-function Header({ icon: Icon, title, tag, actions }: { icon: LucideIcon; title: string; tag?: React.ReactNode; actions: React.ReactNode }) {
+/** 配置区顶上一行：「预设 › 分区」+ 状态标签 + 操作。整页没有别的标题行。 */
+function Header({ crumbs, tag, actions }: { crumbs: string[]; tag?: ReactNode; actions: ReactNode }) {
   return (
-    <div className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-line bg-[#fbfbfb] px-5">
-      <div className="flex min-w-0 items-center gap-2.5">
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent text-white shadow-sm">
-          <Icon size={15} />
-        </span>
-        <span className="truncate text-[14px] font-semibold text-ink">{title}</span>
+    <div className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-line px-6" data-tauri-drag-region>
+      <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region>
+        {crumbs.map((c, i) => (
+          <span key={i} className="flex min-w-0 items-center gap-2">
+            {i > 0 && <span className="text-xs text-ink-5">›</span>}
+            <span className={`truncate text-[13px] ${i === crumbs.length - 1 ? "font-semibold text-ink" : "text-ink-4"}`}>{c}</span>
+          </span>
+        ))}
         {tag}
       </div>
       <div className="flex shrink-0 items-center gap-2">{actions}</div>
@@ -850,7 +863,7 @@ function Nav({
   errors?: Partial<Record<Section, number>>;
 }) {
   return (
-    <nav className="thin-scroll flex w-[188px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-line bg-sidebar p-2.5">
+    <nav className="thin-scroll flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 pb-3 pt-1">
       <span className="px-2 py-1 text-[11px] font-semibold tracking-[0.25px] text-ink-4">{creating ? "一步步配" : "分区"}</span>
       {sections.map(({ id, label, icon: Icon }, i) => {
         const on = id === section;

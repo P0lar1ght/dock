@@ -1,12 +1,14 @@
-// 侧栏「Agent 预设」整页：左边列出全部预设（我的 / 内置），右边就地新建和编辑（PresetStudio）。
+// 侧栏「Agent 预设」整页。配置是主角：左栏顶上是「当前预设 ▾」切换器（点开搜索、分我的 / 内置）
+// 和「新建预设」，下面接编辑器的分区导航；右边整块给配置区（PresetStudio）。没有单独的页标题行。
 // 别处要打开这一页走 `dock:open-presets { id?, create? }`（App 接，换 `intent`）。
 // 换预设、新建之前先问编辑器（有没保存的改动就弹确认）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Plus, Search, X } from "lucide-react";
+import { Bot, Check, ChevronsUpDown, Plus, Search, X } from "lucide-react";
 import type { PresetOption } from "../../model";
 import { useApp } from "../../dock/store";
-import { EmptyCard, GroupHeading, NavPageShell } from "../navPage";
+import { EmptyCard } from "../navPage";
+import { Popover } from "../Popover";
 import { presetIcon } from "../presetIcon";
 import { PresetStudio, hasCreateStash, hasEditStash, targetKey, type EditorHandle, type EditorTarget } from "./PresetStudio";
 
@@ -35,7 +37,6 @@ export function PresetsPage({
   onStartChat: (presetId: string) => void;
 }) {
   const presets = useApp().presets;
-  const [query, setQuery] = useState("");
   const editor = useRef<EditorHandle>(null);
   const initial = (): EditorTarget | null => {
     if (intent?.create) return { kind: "create" };
@@ -74,37 +75,112 @@ export function PresetsPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [intent]);
 
+  const studioKey = useMemo(() => (target ? `${targetKey(target)}#${nonce}` : "none"), [target, nonce]);
+  const sidebarTop = (
+    <div className="flex shrink-0 flex-col gap-2 border-b border-line px-2.5 pb-3 pt-3" data-tauri-drag-region>
+      <PresetSwitcher presets={presets} target={target} onPick={(id) => open({ kind: "edit", id })} onCreate={() => open({ kind: "create" })} />
+      <button
+        type="button"
+        onClick={() => open({ kind: "create" })}
+        className={`motion-colors flex h-8 items-center justify-center gap-1.5 rounded-lg text-[12.5px] font-medium ${
+          target?.kind === "create" ? "bg-[#0a84ff1a] text-accent" : "border border-line-strong bg-white text-ink shadow-sm hover:bg-hover"
+        }`}
+      >
+        <Plus size={13} />
+        {target?.kind === "create" ? "正在新建" : hasCreateStash() ? "接着新建" : "新建预设"}
+      </button>
+    </div>
+  );
+
+  return (
+    <div
+      className={`glass-pane glass-page enter-fade absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col bg-white ${insetLeft ? "pt-11" : ""}`}
+      data-tauri-drag-region
+    >
+      {target ? (
+        <PresetStudio
+          key={studioKey}
+          ref={editor}
+          target={target}
+          presets={presets}
+          sidebarTop={sidebarTop}
+          onSaved={(id) => setTarget({ kind: "edit", id })}
+          onCancelCreate={() => {
+            const id = presets.find((p) => p.id === defaultPreset)?.id ?? presets[0]?.id;
+            setTarget(id ? { kind: "edit", id } : null);
+          }}
+          onDeleted={(id) => {
+            // 恢复内置：它还在，重读一遍；删掉的：回到默认预设。
+            if (presets.some((p) => p.id === id && p.builtin)) setNonce((n) => n + 1);
+            else {
+              const next = presets.find((p) => p.id !== id && p.id === defaultPreset)?.id ?? presets.find((p) => p.id !== id)?.id;
+              setTarget(next ? { kind: "edit", id: next } : null);
+            }
+          }}
+          onOpenMcp={onOpenMcp}
+          onStartChat={onStartChat}
+        />
+      ) : (
+        <div className="flex min-h-0 flex-1">
+          <aside className="flex w-[232px] shrink-0 flex-col border-r border-line bg-sidebar">{sidebarTop}</aside>
+          <EmptyCard icon={Bot} title="选一个预设，或新建一个" body="预设决定一个 Agent 的人设、能用的工具和技能、接哪些服务、带哪些子代理。" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 「当前预设 ▾」：显示正在配的那个；点开搜索、按我的 / 内置分组切换。 */
+function PresetSwitcher({
+  presets,
+  target,
+  onPick,
+  onCreate,
+}: {
+  presets: PresetOption[];
+  target: EditorTarget | null;
+  onPick: (id: string) => void;
+  onCreate: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const creating = target?.kind === "create";
+  const current = target?.kind === "edit" ? presets.find((p) => p.id === target.id) : undefined;
+  const Icon = creating ? Plus : presetIcon(current?.id ?? null);
   const q = query.trim().toLowerCase();
   const visible = presets.filter(
     (p) => !q || p.label.toLowerCase().includes(q) || p.id.toLowerCase().includes(q) || p.description.toLowerCase().includes(q),
   );
-  const mine = visible.filter((p) => !p.builtin);
-  const builtin = visible.filter((p) => p.builtin);
-  const selectedId = target?.kind === "edit" ? target.id : null;
-  const creating = target?.kind === "create";
-  const studioKey = useMemo(() => (target ? `${targetKey(target)}#${nonce}` : "none"), [target, nonce]);
-
+  const groups = [
+    { title: "我的", items: visible.filter((p) => !p.builtin) },
+    { title: "内置", items: visible.filter((p) => p.builtin) },
+  ];
   return (
-    <NavPageShell
-      title="Agent 预设"
-      subtitle="新对话时选一个预设。这里建和改它的人设、工具、技能、MCP 服务、行为插件、子代理和开场示例"
-      insetLeft={insetLeft}
-      actions={
-        <button
-          type="button"
-          onClick={() => open({ kind: "create" })}
-          className="motion-colors flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-white shadow hover:bg-[#0077ed] active:scale-[0.98]"
-        >
-          <Plus size={14} />
-          新建预设
-        </button>
+    <Popover
+      title="选择要配置的预设"
+      side="bottom"
+      align="left"
+      wrapperClassName="w-full"
+      className="flex w-full items-center gap-2.5 rounded-xl border border-line-strong bg-white px-2.5 py-2 text-left shadow-sm hover:border-[#d1d1d6]"
+      panelClassName="w-[300px] max-h-[min(520px,70vh)]"
+      trigger={
+        <>
+          <span className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${creating ? "bg-[#f5f3ff] text-[#7c3aed]" : "bg-accent text-white"}`}>
+            <Icon key={current?.id ?? "create"} size={16} className="pop-in" />
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate text-[13.5px] font-semibold text-ink">{creating ? "新预设" : (current?.label ?? "选一个预设")}</span>
+            <span className="truncate text-[11px] text-ink-4">{creating ? "还没创建" : current ? originLabel(current) : `${presets.length} 个预设`}</span>
+          </span>
+          <ChevronsUpDown size={14} className="shrink-0 text-ink-4" />
+        </>
       }
     >
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[264px] shrink-0 flex-col border-r border-[#ececf0] bg-[#fbfbfd]">
-          <label className="mx-3 mt-3 flex h-8 shrink-0 items-center gap-2 rounded-lg border border-line-strong bg-white px-2.5">
-            <Search size={14} className="shrink-0 text-ink-4" />
+      {(close) => (
+        <div className="flex flex-col">
+          <label className="mx-2 mb-1 mt-1 flex h-8 shrink-0 items-center gap-2 rounded-lg border border-line-strong bg-white px-2.5">
+            <Search size={13} className="shrink-0 text-ink-4" />
             <input
+              autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索预设"
@@ -116,122 +192,80 @@ export function PresetsPage({
               </button>
             )}
           </label>
-          <div className="thin-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 py-3">
-            {(creating || hasCreateStash()) && !q && (
-              <button
-                type="button"
-                onClick={() => open({ kind: "create" })}
-                className={`motion-colors enter-fade flex items-center gap-2.5 rounded-lg border border-dashed px-2.5 py-2 text-left ${
-                  creating ? "border-accent bg-[#0a84ff0d]" : "border-[#d1d1d6] hover:bg-hover"
-                }`}
-              >
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-[#f5f3ff] text-[#7c3aed]">
-                  <Plus size={14} />
-                </span>
-                <span className="flex min-w-0 flex-col">
-                  <span className="text-[13px] font-medium text-ink">新预设</span>
-                  <span className="text-[11px] text-ink-4">还没创建</span>
-                </span>
-              </button>
-            )}
-            <Group title="我的" items={mine} selected={selectedId} onPick={(id) => open({ kind: "edit", id })} empty={q ? null : "还没有自己的预设"} />
-            <Group title="内置" items={builtin} selected={selectedId} onPick={(id) => open({ kind: "edit", id })} empty={null} />
-            {q && visible.length === 0 && <span className="px-2 text-xs text-ink-4">没有匹配「{query.trim()}」的预设</span>}
-          </div>
-        </aside>
-        <div className="relative flex min-h-0 min-w-0 flex-1">
-          {target ? (
-            <PresetStudio
-              key={studioKey}
-              ref={editor}
-              target={target}
-              presets={presets}
-              onSaved={(id) => setTarget({ kind: "edit", id })}
-              onCancelCreate={() => {
-                const id = presets.find((p) => p.id === defaultPreset)?.id ?? presets[0]?.id;
-                setTarget(id ? { kind: "edit", id } : null);
-              }}
-              onDeleted={(id) => {
-                // 恢复内置：它还在，重读一遍；删掉的：回到默认预设。
-                if (presets.some((p) => p.id === id && p.builtin)) setNonce((n) => n + 1);
-                else {
-                  const next = presets.find((p) => p.id !== id && p.id === defaultPreset)?.id ?? presets.find((p) => p.id !== id)?.id;
-                  setTarget(next ? { kind: "edit", id: next } : null);
-                }
-              }}
-              onOpenMcp={onOpenMcp}
-              onStartChat={onStartChat}
-            />
-          ) : (
-            <EmptyCard icon={Bot} title="选一个预设，或新建一个" body="预设决定一个 Agent 的人设、能用的工具和技能、接哪些服务、带哪些子代理。">
-              <button
-                type="button"
-                onClick={() => open({ kind: "create" })}
-                className="motion-colors mt-1 flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-white shadow hover:bg-[#0077ed]"
-              >
-                <Plus size={14} />
-                新建预设
-              </button>
-            </EmptyCard>
+          {groups.map(
+            ({ title, items }) =>
+              items.length > 0 && (
+                <div key={title} className="flex flex-col py-1">
+                  <span className="px-3 pb-1 pt-1 text-[11px] font-semibold tracking-[0.25px] text-ink-4">
+                    {title} <span className="font-medium text-[#aeaeb2]">{items.length}</span>
+                  </span>
+                  {items.map((p) => (
+                    <SwitcherRow
+                      key={p.id}
+                      preset={p}
+                      on={target?.kind === "edit" && target.id === p.id}
+                      onPick={() => {
+                        close();
+                        setQuery("");
+                        onPick(p.id);
+                      }}
+                    />
+                  ))}
+                </div>
+              ),
           )}
+          {q && visible.length === 0 && <span className="px-3 py-2 text-xs text-ink-4">没有匹配「{query.trim()}」的预设</span>}
+          <div className="mt-1 border-t border-line-soft px-1.5 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                close();
+                onCreate();
+              }}
+              className="motion-colors flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] font-medium text-accent hover:bg-hover"
+            >
+              <Plus size={13} />
+              {hasCreateStash() ? "接着新建（还没创建）" : "新建预设"}
+            </button>
+          </div>
         </div>
-      </div>
-    </NavPageShell>
+      )}
+    </Popover>
   );
 }
 
-function Group({
-  title,
-  items,
-  selected,
-  onPick,
-  empty,
-}: {
-  title: string;
-  items: PresetOption[];
-  selected: string | null;
-  onPick: (id: string) => void;
-  empty: string | null;
-}) {
-  if (items.length === 0 && !empty) return null;
+function originLabel(p: PresetOption): string {
+  if (!p.available) return "文件损坏";
+  if (p.builtin) return p.origin === "shipped" ? "系统内置" : "内置 · 已修改";
+  return p.origin === "project" ? "项目" : "我的";
+}
+
+function SwitcherRow({ preset: p, on, onPick }: { preset: PresetOption; on: boolean; onPick: () => void }) {
+  const Icon = presetIcon(p.id);
+  const pending = hasEditStash(p.id);
+  const tag = !p.available ? "损坏" : p.builtin && p.origin !== "shipped" ? "已修改" : null;
   return (
-    <div className="flex flex-col gap-1">
-      <GroupHeading title={title} count={items.length} />
-      {items.length === 0 && <span className="px-2 py-1 text-[11.5px] text-ink-4">{empty}</span>}
-      {items.map((p) => {
-        const Icon = presetIcon(p.id);
-        const on = p.id === selected;
-        const tag = !p.available ? "损坏" : p.builtin && p.origin !== "shipped" ? "已修改" : p.origin === "project" ? "项目" : null;
-        const pending = !on && hasEditStash(p.id);
-        return (
-          <button
-            key={p.id}
-            type="button"
-            onClick={() => onPick(p.id)}
-            className={`motion-colors flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left ${on ? "bg-white shadow-sm ring-1 ring-line-strong" : "hover:bg-hover"}`}
-          >
-            <span className={`flex size-7 shrink-0 items-center justify-center rounded-lg ${on ? "bg-accent text-white" : "bg-[#f2f2f7] text-ink-2"}`}>
-              <Icon size={14} />
+    <button
+      type="button"
+      onClick={onPick}
+      className={`motion-colors mx-1.5 flex items-center gap-2.5 rounded-md px-2 py-1.5 text-left ${on ? "bg-[#0a84ff12]" : "hover:bg-hover"}`}
+    >
+      <span className={`flex size-6 shrink-0 items-center justify-center rounded-md ${on ? "bg-accent text-white" : "bg-[#f2f2f7] text-ink-2"}`}>
+        <Icon size={13} />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex items-center gap-1.5">
+          <span className={`truncate text-[12.5px] ${on ? "font-semibold text-ink" : "font-medium text-ink-2"}`}>{p.label}</span>
+          {tag && (
+            <span className={`shrink-0 rounded px-1 py-px text-[10px] font-medium ${tag === "损坏" ? "bg-[#fff1f0] text-[#ff3b30]" : "bg-[#f2f2f7] text-ink-4"}`}>
+              {tag}
             </span>
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="flex items-center gap-1.5">
-                <span className={`truncate text-[13px] ${on ? "font-semibold text-ink" : "font-medium text-ink-2"}`}>{p.label}</span>
-                {pending && <span title="有没保存的改动" className="size-1.5 shrink-0 rounded-full bg-[#ff9500]" />}
-                {tag && (
-                  <span
-                    className={`shrink-0 rounded px-1 py-px text-[10px] font-medium ${
-                      tag === "损坏" ? "bg-[#fff1f0] text-[#ff3b30]" : "bg-[#f2f2f7] text-ink-4"
-                    }`}
-                  >
-                    {tag}
-                  </span>
-                )}
-              </span>
-              <span className={`truncate text-[11px] ${p.error ? "text-[#c0392b]" : "text-ink-4"}`}>{p.error ?? (p.description || p.id)}</span>
-            </span>
-          </button>
-        );
-      })}
-    </div>
+          )}
+          {pending && <span title="有没保存的改动" className="size-1.5 shrink-0 rounded-full bg-[#ff9500]" />}
+        </span>
+        <span className={`truncate text-[11px] ${p.error ? "text-[#c0392b]" : "text-ink-4"}`}>{p.error ?? (p.description || p.id)}</span>
+      </span>
+      {on && <Check size={13} className="shrink-0 text-accent" />}
+    </button>
   );
 }

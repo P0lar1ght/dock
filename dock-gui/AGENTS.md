@@ -116,6 +116,7 @@
 - 删预设前看 builtin：改过的内置预设删掉是恢复内置，文案要说清楚。
 - 预设编辑器整份写回（preset/update）；内置自带的子代理删不掉。
 - 预设在侧栏「Agent 预设」整页里建和改（components/preset/PresetsPage.tsx）。
+- 这一页没有标题行：左栏顶上是预设切换器（PresetSwitcher）+ 新建，下面接 PresetStudio 的分区导航（`sidebarTop`）。
 - 别处要打开它发 `dock:open-presets { id?, create? }`，别往侧栏 / 新对话页加回调。
 - 新建只在「创建预设」时写一次盘（`preset/create { preset }`）；之前都是界面里的草稿。
 - 没保存就离开整页：草稿留在内存（PresetStudio 的 stashes），回来接着改。

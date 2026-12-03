@@ -123,7 +123,7 @@
 
 ### GUI 预设编辑器
 
-- 桌面端侧栏「Agent 预设」整页：左边列预设，右边就地新建、编辑。
+- 桌面端侧栏「Agent 预设」整页：左栏顶上切换预设 / 新建，下面是分区导航；右边整块是配置区。
 - 新建：草稿只在界面里，一步步配，最后「检查并创建」一次 `preset/create { preset }` 写下整份。
   - `AgentPresets::create_from`：先校验、再占 id、再写盘；校验不过不留目录，写盘失败收回目录。
 - 经网关 `preset/get` / `preset/update` / `tool/catalog` 编辑同一批文件。
