@@ -9,18 +9,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cordis::Context;
 use cordis_base::types::is_main_identity;
-use cordis_spine::{JobEnd, JobInfo, Jobs, Subagents, JOBS, SUBAGENTS};
+use cordis_spine::{JobEnd, JobInfo, JobRoute, Jobs, Subagents, JOBS, SUBAGENTS};
 use serde_json::{json, Value};
 
 /// `job/output` 默认最多回这么多字节（取结尾：失败原因和汇总几乎总在最后）。
 pub const OUTPUT_BYTES: usize = 256 * 1024;
 
-/// 这条任务归哪一页：主会话起的就是那一页；子代理起的归派它的那一页。不是在哪一页里
-/// 起的（没有归属）、或者起它的子代理已经跟着换走的会话脱离了，返回 `None`。
+/// 这条任务归哪一页。任务跟着会话走：主会话起的归**现在显示着它那段会话**的页（换走了、
+/// 关掉了就哪一页都不归，回到某一页时再列）；那段会话没有 id 的照旧归起它的那一页。子代理
+/// 起的归派它的那一页。不是在哪一页里起的、或者起它的子代理已经跟着换走的会话脱离了，
+/// 返回 `None`。
 pub fn page_of(ctx: &Context, info: &JobInfo) -> Option<String> {
     let owner = info.owner.as_deref()?;
     if is_main_identity(owner) {
-        return Some(owner.to_string());
+        return match cordis_spine::job_route(ctx, Some(owner), info.session.as_deref()) {
+            JobRoute::Page(page) => Some(page),
+            JobRoute::Held(_) | JobRoute::Nowhere => None,
+        };
     }
     let sub = ctx.get::<Subagents>(SUBAGENTS)?;
     // 脱离的子代理属于换走的那段会话：它起的任务不再列给这一页、不再往这一页推。

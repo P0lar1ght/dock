@@ -335,7 +335,8 @@ impl Subagents {
     /// 派的孩子从这一页脱离——在跑的停掉、空闲的收掉、没送到的通知丢掉，之后不再
     /// 列给这一页（[`ChildStore::detach_children_of`]）。协调器里还排着、没起来的
     /// 一并取消，再放开派生，新会话照常能派。
-    pub fn end_page_session(&self, page: &str) {
+    /// 返回脱离的子代理 id（它们起的后台任务由调用方一并停掉）。
+    pub fn end_page_session(&self, page: &str) -> Vec<String> {
         let detached = self.store.detach_children_of(page);
         if !detached.is_empty() {
             tracing::info!(
@@ -347,6 +348,7 @@ impl Subagents {
         let (respond_to, _rx) = oneshot::channel();
         let _ = self.backend.request_cancel_session(page, respond_to);
         let _ = self.backend.open_spawn_admission_for(page);
+        detached
     }
 
     /// `id` 跟着换走的会话从页上脱离了：宿主别再把它投到那一页上。
@@ -444,6 +446,24 @@ impl Subagents {
     /// 插件送来的话进 `page` 的信箱（`host.followup`）；`wakes` 才叫醒那一页开一轮。
     pub fn notify_from_plugin(&self, page: &str, plugin: &str, text: String, wakes: bool) {
         self.store.push_plugin_notice(page, plugin, text, wakes);
+    }
+
+    /// 会话 `session` 眼下哪一页都没显示：替它收着 `job_id` 的跑完通知，见
+    /// [`crate::JobRoute::Held`]。
+    ///
+    /// 收下之后再认一次它在不在某一页：判成「不在」到收下之间，`restore` 可能已经把它
+    /// 换回某一页、也已经送过一遍收着的通知，这条就会一直等到下一次换会话。`restore`
+    /// 先改 live id 再送，所以要么那次送在收下之后（一并带走），要么这里看得到它回来了。
+    pub fn hold_job_notice(&self, root: &Context, session: &str, job_id: &str, text: String) {
+        self.store.hold_job_done(session, job_id, text);
+        if let Some(page) = crate::tools::jobs::page_showing(root, session) {
+            self.store.release_held_jobs(session, &page);
+        }
+    }
+
+    /// 会话 `session` 回到了 `page`：替它收着的跑完通知送进这一页的信箱（不叫醒）。
+    pub fn release_held_jobs(&self, session: &str, page: &str) -> usize {
+        self.store.release_held_jobs(session, page)
     }
 
     /// 撤掉还没送到的 `job_id` 跑完通知：模型已经交代过它（见 `Jobs::mark_reported`）。
@@ -597,6 +617,51 @@ fn roster_reminder(exec: &Context) -> Option<String> {
     (latest.as_deref() != Some(body.as_str())).then_some(body)
 }
 
+/// 页 `page` 换了会话之后，后台任务这一头：
+/// - 脱离的子代理起的后台任务一并停掉：孩子已经停了，它们留着只会在后台跑、界面上
+///   既看不见也停不掉。
+/// - 这一页现在显示的会话，之前有替它收着的跑完通知（它不在场时跑完的）：送进来。
+fn on_page_session_changed(root: &Context, sub: &Subagents, page: &str, detached: &[String]) {
+    let jobs = root.get::<crate::Jobs>(crate::names::JOBS);
+    if let Some(jobs) = jobs.as_ref().filter(|_| !detached.is_empty()) {
+        let orphans: Vec<String> = jobs
+            .infos()
+            .into_iter()
+            .filter(|j| !j.done && j.owner.as_ref().is_some_and(|o| detached.contains(o)))
+            .map(|j| j.id)
+            .collect();
+        for id in orphans {
+            // 子代理自己停不了它们了：照「模型已经交代过」处理，不再为它们发跑完通知。
+            jobs.mark_reported(&id);
+            let jobs = jobs.clone();
+            tokio::spawn(async move {
+                jobs.kill(&id).await;
+            });
+        }
+    }
+    let session = session_on_page(root, page);
+    if let Some(session) = session.filter(|s| !s.is_empty()) {
+        let n = sub.release_held_jobs(&session, page);
+        if n > 0 {
+            tracing::info!(page, n, "delivered held job notices to the resumed session");
+        }
+    }
+}
+
+/// 页 `page` 现在显示的会话 id。
+fn session_on_page(root: &Context, page: &str) -> Option<String> {
+    let pages = root
+        .get::<crate::Tabs>(crate::names::TABS)
+        .map(|tabs| tabs.contexts())
+        .unwrap_or_default();
+    pages
+        .iter()
+        .chain(std::iter::once(root))
+        .filter_map(|ctx| ctx.get::<Sessions>(SESSIONS))
+        .find(|s| s.identity() == page)
+        .map(|s| s.live_session_id())
+}
+
 pub fn tool_task() -> Plugin {
     plugin(
         "tool-task",
@@ -653,7 +718,8 @@ pub fn tool_task() -> Plugin {
                 let root = ctx.clone();
                 ctx.on(SESSION_RESET, move |page: &String| {
                     if let Some(sub) = root.get::<Subagents>(SUBAGENTS) {
-                        sub.end_page_session(page);
+                        let detached = sub.end_page_session(page);
+                        on_page_session_changed(&root, &sub, page, &detached);
                     }
                 })?
             };

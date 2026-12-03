@@ -448,10 +448,11 @@ mod tests {
             .home()
             .set(FOREGROUND_MS_ENV, "30000");
         let jobs = Jobs::new();
-        let cancel_at = std::time::Instant::now() + Duration::from_millis(400);
+        // 等命令真的产出了 `started` 再取消。以前按固定 400ms 取消，CI 并行负载下
+        // bash 还没跑到 echo 就被杀，带回的输出是空的。
         let out = bash::run(
             r#"{"command":"echo started; sleep 30"}"#,
-            &|| std::time::Instant::now() >= cancel_at,
+            &|| jobs.list().iter().any(|s| s.output.contains("started")),
             Some(&jobs),
         )
         .await;

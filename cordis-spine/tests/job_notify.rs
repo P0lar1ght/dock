@@ -469,3 +469,64 @@ async fn the_finished_event_carries_the_page_and_the_end() {
     assert_eq!(done.owner.as_deref(), Some("main"));
     assert_eq!(done.end, JobEnd::Exited(0));
 }
+
+/// 后台任务跟着会话走：起它的那段会话换走了，它跑完的通知不进这一页的信箱（这一页现在是
+/// 别的会话）；那段会话恢复回来时，替它收着的通知再送进来。以前按页投递，旧会话的任务
+/// 结果会串进新会话。
+#[tokio::test]
+async fn a_finished_job_reports_to_its_own_session_after_a_switch() {
+    let h = boot().await;
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    sessions.append(cordis_spine::LogEvent::User("会话 A".into()));
+    let session_a = sessions.live_session_id();
+    assert!(!session_a.is_empty(), "落盘会话要有 id");
+    let id = background(&h.tools, &h.root, "sleep 0.3; echo from-session-a").await;
+
+    // 换到会话 B：A 归档、这一页清空成新会话。
+    sessions.archive_current();
+    sessions.clear();
+    assert_ne!(sessions.live_session_id(), session_a);
+    finished(&h.jobs, &id).await;
+    past_the_batch_window().await;
+    let leaked = h.sub.drain_parent_notices("main");
+    assert!(
+        !leaked.iter().any(|t| t.contains(&id)),
+        "会话 A 的任务结果串进了会话 B：{leaked:?}"
+    );
+
+    // 回到会话 A：替它收着的那条送进来。
+    assert!(sessions.restore(&session_a), "会话 A 恢复得回来");
+    let delivered = h.sub.drain_parent_notices("main");
+    assert!(
+        delivered
+            .iter()
+            .any(|t| t.contains(&id) && t.contains("from-session-a")),
+        "回到会话 A 时该收到它的任务结果：{delivered:?}"
+    );
+}
+
+/// 判成「会话不在场、先收着」到真的收下之间，那段会话正好被换回了这一页（`restore`
+/// 已经送过一遍收着的通知）。收下时要再认一次，当场送进来；以前它会一直收着，
+/// 直到下一次换会话才送到。
+#[tokio::test]
+async fn a_notice_held_just_after_its_session_came_back_is_delivered() {
+    let h = boot().await;
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    sessions.append(cordis_spine::LogEvent::User("会话 A".into()));
+    let session_a = sessions.live_session_id();
+    assert!(!session_a.is_empty(), "落盘会话要有 id");
+    // 会话 A 正显示在 main 上（restore 已经跑完）；这时才轮到把通知收下。
+    h.sub.hold_job_notice(
+        &h.root,
+        &session_a,
+        "job-late",
+        "后台任务 job-late 跑完了".into(),
+    );
+    let delivered = h.sub.drain_parent_notices("main");
+    assert!(
+        delivered.iter().any(|t| t.contains("job-late")),
+        "会话已经回到 main，这条该当场送到：{delivered:?}"
+    );
+}

@@ -11,11 +11,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use std::time::{Duration, SystemTime};
 
-use cordis::{plugin, Inject, Plugin};
+use cordis::{plugin, Context, Inject, Plugin};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::host::sandbox::SandboxRun;
-use crate::names::{JOBS, JOB_CHANGED, JOB_FINISHED, JOB_REPORTED, SESSIONS, TOOLS};
+use crate::names::{JOBS, JOB_CHANGED, JOB_FINISHED, JOB_REPORTED, SESSIONS, TABS, TOOLS};
 use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use cordis_base::types::{ToolCall, ToolResult, ToolSpec};
@@ -406,6 +406,10 @@ struct Job {
     settle: Mutex<()>,
     /// 怎么结束的、什么时候。跑着时是 `None`。
     ended: Mutex<Option<(JobEnd, SystemTime)>>,
+    /// 起它时那一页显示的会话（落盘会话 id）。任务跟着会话走：这一页换了会话，它不再
+    /// 列给这一页，跑完的通知也只送给这段会话（见 [`route`]）。子代理起的、或那段会话
+    /// 还没有 id 的是 `None`，照旧按 `owner` 那一页算。
+    session: Option<String>,
 }
 
 /// 给宿主（网关、界面）看的一条任务：比 [`JobSnapshot`] 多起它的页、怎么结束的、
@@ -421,6 +425,8 @@ pub struct JobInfo {
     pub done: bool,
     /// 起它的那一页（`main` / `main#N`，子代理起的是子代理的 id）。
     pub owner: Option<String>,
+    /// 起它时那一页显示的会话，见 `Job::session`。
+    pub session: Option<String>,
     pub start_time: SystemTime,
     pub end: Option<JobEnd>,
     pub ended_at: Option<SystemTime>,
@@ -457,6 +463,8 @@ pub struct JobFinished {
     pub id: String,
     /// 起它的那一页，见 `Job::owner`。
     pub owner: Option<String>,
+    /// 起它时那一页显示的会话，见 `Job::session`。
+    pub session: Option<String>,
     pub command: String,
     pub description: Option<String>,
     pub is_monitor: bool,
@@ -545,6 +553,7 @@ impl Jobs {
             foreground: job.foreground.load(Ordering::Relaxed),
             done: job.done.load(Ordering::Relaxed),
             owner: job.owner.clone(),
+            session: job.session.clone(),
             start_time: job.start_time,
             end: ended.as_ref().map(|(end, _)| end.clone()),
             ended_at: ended.map(|(_, at)| at),
@@ -734,6 +743,7 @@ impl Jobs {
             foreground: AtomicBool::new(foreground),
             start_time: SystemTime::now(),
             owner: calling_page(),
+            session: calling_session(),
             reported: AtomicBool::new(false),
             settle: Mutex::new(()),
             ended: Mutex::new(None),
@@ -947,6 +957,55 @@ pub(crate) fn calling_page() -> Option<String> {
         .map(|s| s.identity().to_string())
 }
 
+/// 起这条任务时调用页显示的会话 id（只认主会话的页；子代理、还没有 id 的会话是 `None`）。
+pub(crate) fn calling_session() -> Option<String> {
+    crate::tools::registry::exec_ctx()
+        .and_then(|ctx| ctx.get::<Sessions>(SESSIONS))
+        .filter(|s| s.is_main())
+        .map(|s| s.live_session_id())
+        .filter(|id| !id.is_empty())
+}
+
+/// 现在显示着会话 `session` 的那一页（`main` / `main#N`）。哪一页都没显示它是 `None`。
+/// `ctx` 是根：挨页问（有 `"tabs"` 时），再问根自己那一页。
+pub fn page_showing(ctx: &Context, session: &str) -> Option<String> {
+    let pages = ctx
+        .get::<crate::Tabs>(TABS)
+        .map(|tabs| tabs.contexts())
+        .unwrap_or_default();
+    pages
+        .iter()
+        .chain(std::iter::once(ctx))
+        .filter_map(|page| page.get::<Sessions>(SESSIONS))
+        .find(|s| s.is_main() && s.live_session_id() == session)
+        .map(|s| s.identity().to_string())
+}
+
+/// 一条任务的通知该送到哪。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JobRoute {
+    /// 送进这一页（主会话的页，或者子代理的 id）的信箱。
+    Page(String),
+    /// 它的会话眼下哪一页都没显示：先替这段会话收着，会话回到某一页时再送。
+    Held(String),
+    /// 不是在哪一页里起的：没有谁在等它。
+    Nowhere,
+}
+
+/// 任务的通知送到哪：跟着它的会话走（见 `Job::session`）；没有会话的照旧按起它的那一页。
+pub fn route(ctx: &Context, owner: Option<&str>, session: Option<&str>) -> JobRoute {
+    let Some(owner) = owner else {
+        return JobRoute::Nowhere;
+    };
+    match session.filter(|s| !s.is_empty()) {
+        Some(session) => match page_showing(ctx, session) {
+            Some(page) => JobRoute::Page(page),
+            None => JobRoute::Held(session.to_string()),
+        },
+        None => JobRoute::Page(owner.to_string()),
+    }
+}
+
 /// `run_job` 收尾时报「跑完了」用的：任务 id 和 [`Jobs`] 上的钩子。
 struct Finisher {
     id: String,
@@ -982,6 +1041,7 @@ impl Finisher {
         hook(JobFinished {
             id: self.id,
             owner: job.owner.clone(),
+            session: job.session.clone(),
             command: job.command.clone(),
             description: job.description.clone(),
             is_monitor: job.is_monitor,

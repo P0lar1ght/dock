@@ -195,8 +195,8 @@ pub use tools::goal::{
     tool_goal, Goal, GoalBudget, CHECKIN_EVERY, GOAL_RESERVED_SUBCOMMANDS, STALL_LIMIT,
 };
 pub use tools::jobs::{
-    job_notify, jobs, tool_jobs, JobChanged, JobEnd, JobFinished, JobInfo, JobReported,
-    JobSnapshot, Jobs,
+    job_notify, jobs, page_showing, route as job_route, tool_jobs, JobChanged, JobEnd, JobFinished,
+    JobInfo, JobReported, JobRoute, JobSnapshot, Jobs,
 };
 pub use tools::lsp::{
     lsp_auto_setup, lsp_composer_fill, lsp_status_report, tool_lsp, LspBackendAdapter, LspHub,

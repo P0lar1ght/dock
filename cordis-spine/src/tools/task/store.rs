@@ -105,6 +105,9 @@ impl ChildSlot {
 /// 子代理出现或状态变了时调的钩子（参数是 agent id）。插件装配时设一次。
 pub(super) type ChangeHook = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// 会话 id → 替它收着的后台任务跑完通知 `(job_id, 正文)`。
+type HeldJobs = Arc<Mutex<HashMap<String, Vec<(String, String)>>>>;
+
 #[derive(Clone)]
 pub(super) struct ChildStore {
     inner: Arc<Mutex<HashMap<String, Arc<ChildSlot>>>>,
@@ -115,6 +118,10 @@ pub(super) struct ChildStore {
     /// 每个会话（`main` / `main#N`）一个唤醒：信箱按会话分账，只叫醒收件的那一页。
     /// 共用一个 `Notify` 时，`notify_one` 存下的许可可能被别的页吃掉，收件页就漏了这次唤醒。
     parent_wakes: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    /// 按会话 id 替还没回到哪一页的会话收着的后台任务跑完通知：`(job_id, 正文)`。
+    /// 那段会话回到某一页（`session/reset`）时送进那一页的信箱，见
+    /// [`Self::release_held_jobs`]。
+    held_jobs: HeldJobs,
     /// 复活（`Subagents::revive`）的临界区：「同 id 没有活着的槽位」到「放回槽位」之间不能
     /// 插进第二次复活——两次都从盘上读到同一份、各自 spawn 一次。
     pub(super) revive_lock: Arc<Mutex<()>>,
@@ -192,6 +199,7 @@ impl ChildStore {
             })),
             workflow_inbox: Arc::new(Mutex::new(HashMap::new())),
             parent_wakes: Arc::new(Mutex::new(HashMap::new())),
+            held_jobs: Arc::new(Mutex::new(HashMap::new())),
             revive_lock: Arc::new(Mutex::new(())),
             on_change: Arc::new(OnceLock::new()),
         }
@@ -1018,8 +1026,37 @@ impl ChildStore {
         self.enqueue(page, notice, wakes);
     }
 
+    /// 会话 `session` 眼下哪一页都没显示：替它收着 `job_id` 的跑完通知。
+    pub fn hold_job_done(&self, session: &str, job_id: &str, text: String) {
+        self.held_jobs
+            .lock()
+            .unwrap()
+            .entry(session.to_string())
+            .or_default()
+            .push((job_id.to_string(), text));
+    }
+
+    /// 会话 `session` 回到了 `page`：把替它收着的跑完通知送进这一页的信箱。不叫醒：
+    /// 用户刚把这段会话翻出来，下一次采样带上就行。回送进去的条数。
+    pub fn release_held_jobs(&self, session: &str, page: &str) -> usize {
+        let held = self
+            .held_jobs
+            .lock()
+            .unwrap()
+            .remove(session)
+            .unwrap_or_default();
+        let n = held.len();
+        for (job_id, text) in held {
+            self.push_job_done(page, &job_id, text, false);
+        }
+        n
+    }
+
     /// 撤掉还没送到的 `job_id` 跑完通知：模型已经交代过它（见 `Jobs::mark_reported`）。
     pub fn retract_job_done(&self, job_id: &str) {
+        for held in self.held_jobs.lock().unwrap().values_mut() {
+            held.retain(|(id, _)| id != job_id);
+        }
         self.inbox.lock().unwrap().notices.retain(
             |q| !matches!(&q.notice, ParentNotice::JobDone { job_id: queued, .. } if queued == job_id),
         );
