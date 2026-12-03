@@ -1998,6 +1998,9 @@ impl Sessions {
                     have.insert(id.clone());
                     insert_at = i + 1;
                 }
+                // 只给人看的通知不进模型历史：工具跑着时落进来（组员互发、授权说明）的
+                // 夹在调用和结果之间，跳过它接着认结果。
+                LogEvent::Notice { .. } => {}
                 _ => break,
             }
         }
@@ -3290,6 +3293,60 @@ mod tests {
             LogEvent::User(t) => assert_eq!(t, "follow-up"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// 工具跑着的时候落进来的只给人看的 `Notice`（组员互发、授权说明）夹在调用和结果之间：
+    /// 它不进模型历史，补结果时不能当成「结果到此为止」。以前扫到它就停，下一轮开头给
+    /// 已经有结果的调用又补一条「已中断。」——同一个调用两条结果，模型还看到它被中断了。
+    #[tokio::test]
+    async fn seal_looks_past_notices_between_a_call_and_its_result() {
+        let ctx = Context::new();
+        let sessions = Sessions::new(ctx);
+        sessions.append(LogEvent::User("hi".into()));
+        sessions.append(LogEvent::LlmStream(cordis_base::types::LlmOutput {
+            tool_calls: vec![
+                cordis_base::types::ToolCall {
+                    id: "c1".into(),
+                    name: "send_message".into(),
+                    arguments: "{}".into(),
+                },
+                cordis_base::types::ToolCall {
+                    id: "c2".into(),
+                    name: "read".into(),
+                    arguments: "{}".into(),
+                },
+            ],
+            ..cordis_base::types::LlmOutput::default()
+        }));
+        sessions.append(cordis_base::types::agent_message_notice("a", "b", "hi"));
+        sessions.append(LogEvent::ToolExecute {
+            id: "c1".into(),
+            name: "send_message".into(),
+            arguments: "{}".into(),
+            content: "delivered".into(),
+            images: Vec::new(),
+            is_error: false,
+        });
+        sessions.seal_incomplete_tool_calls();
+        let results: Vec<(String, String)> = sessions
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                LogEvent::ToolExecute { id, content, .. } => Some((id.clone(), content.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            results,
+            [
+                ("c1".to_string(), "delivered".to_string()),
+                (
+                    "c2".to_string(),
+                    cordis_base::types::INTERRUPTED_TOOL_RESULT.to_string()
+                ),
+            ],
+            "有结果的不补，缺的照补、排在已有结果后面"
+        );
     }
 
     #[tokio::test]
