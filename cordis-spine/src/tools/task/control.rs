@@ -277,8 +277,8 @@ impl Subagents {
         let revive_lock = self.store.revive_lock.clone();
         let _one_at_a_time = revive_lock.lock().unwrap();
         // 内存里那份跟着换走的会话脱离了：不作数，从当前会话的落盘目录接（别的会话
-        // 派的在这里就找不到）。
-        self.store.forget_detached(agent_id);
+        // 派的在这里就找不到）。还在收尾的先不动，等它收完。
+        self.store.forget_detached(agent_id)?;
         let live = self.store.get(agent_id);
         if live
             .as_ref()

@@ -747,16 +747,24 @@ impl ChildStore {
             .is_some_and(|s| s.detached.load(Ordering::Relaxed))
     }
 
-    /// 复活前丢掉一份已脱离的槽位：它属于别的会话（或这段会话的上一次打开），
+    /// 复活前丢掉一份已脱离、已收完尾的槽位：它属于别的会话（或这段会话的上一次打开），
     /// 内存里那份不作数，要从当前会话的落盘目录接。
-    pub fn forget_detached(&self, id: &str) {
+    ///
+    /// 还在收尾的不删（返回 `Err`）：它这一轮的采样还没回来，手上可能正在送回报——槽位
+    /// 没了，回报就退回第 1 页的信箱；复活也会改走「从盘上接」，而内存里那个还活着。
+    pub fn forget_detached(&self, id: &str) -> Result<(), String> {
         let mut map = self.inner.lock().unwrap();
-        if map
-            .get(id)
-            .is_some_and(|s| s.detached.load(Ordering::Relaxed))
-        {
-            map.remove(id);
+        let Some(slot) = map.get(id) else {
+            return Ok(());
+        };
+        if !slot.detached.load(Ordering::Relaxed) {
+            return Ok(());
         }
+        if slot.life() != SubagentLife::Done {
+            return Err(format!("子代理 {id} 正在收尾，稍后再接着聊"));
+        }
+        map.remove(id);
+        Ok(())
     }
 
     pub fn request_interrupt(&self, id: &str) -> InterruptOutcome {

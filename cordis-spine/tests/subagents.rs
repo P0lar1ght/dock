@@ -2045,3 +2045,24 @@ async fn a_revived_child_keeps_its_original_times() {
         "原来那几条的时刻要原样保留"
     );
 }
+
+/// 脱离了但还在收尾的孩子（这一轮的采样还没回来）不能被复活：以前 `forget_detached`
+/// 不看它跑没跑完就把槽位删了，它手上正在送的回报拿不到槽位、退回到第 1 页的信箱，
+/// 复活也改走「从盘上接」——内存里那个还活着。现在拒绝复活、槽位留着，等它收完尾。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detached_child_still_winding_down_cannot_be_revived() {
+    let gate = Arc::new(Gate {
+        started: AtomicBool::new(false),
+        release: Notify::new(),
+    });
+    let (h, id, slash) = child_in_its_second_turn(gate.clone()).await;
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    slash.run(&h.root, "new", "").await;
+    let winding_down = sub.snapshot(&id).is_some_and(|s| !s.done);
+    let revived = sub.revive(&h.root, &id, "接着说");
+    let kept = sub.snapshot(&id).is_some();
+    gate.release.notify_waiters();
+    assert!(winding_down, "采样卡在 gate 上，孩子应还没收完尾");
+    assert!(revived.is_err(), "还在收尾的孩子不能复活");
+    assert!(kept, "还在收尾的孩子的槽位不能被删");
+}
