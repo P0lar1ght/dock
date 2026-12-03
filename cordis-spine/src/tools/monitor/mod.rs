@@ -14,7 +14,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 
 use crate::names::{JOBS, SUBAGENTS, TOOLS};
-use crate::tools::jobs::{calling_page, Jobs};
+use crate::tools::jobs::{calling_page, route, JobRoute, Jobs};
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use crate::tools::task::Subagents;
 use cordis_base::types::{ToolCall, ToolResult, ToolSpec};
@@ -220,17 +220,27 @@ async fn stop_flooding(root: &Context, watch: &Watch, page: &str) {
          不是用户发的消息。要接着盯就收窄过滤（只留你会据此行动的行，包括失败信号）再起一个。",
         watch.id, watch.description
     );
-    push(root, page, text);
+    push(root, watch, page, text);
 }
 
 fn deliver(root: &Context, watch: &Watch, page: &str, batch: &[String]) {
-    push(root, page, render_event(watch, batch));
+    push(root, watch, page, render_event(watch, batch));
 }
 
-fn push(root: &Context, page: &str, text: String) {
+/// 跟着会话走（同跑完通知，见 [`route`]）：送给显示着这条 monitor 那段会话的页。那段会话
+/// 眼下哪一页都没显示就丢掉这一批——逐行事件是看现场用的，跑完通知会替它收着，里面有
+/// 完整输出文件。
+fn push(root: &Context, watch: &Watch, page: &str, text: String) {
+    let session = root
+        .get::<Jobs>(JOBS)
+        .and_then(|jobs| jobs.info(&watch.id))
+        .and_then(|info| info.session);
+    let JobRoute::Page(target) = route(root, Some(page), session.as_deref()) else {
+        return;
+    };
     if let Some(sub) = root.get::<Subagents>(SUBAGENTS) {
-        let wakes = cordis_base::types::is_main_identity(page);
-        sub.notify_job_event(page, text, wakes);
+        let wakes = cordis_base::types::is_main_identity(&target);
+        sub.notify_job_event(&target, text, wakes);
     }
 }
 

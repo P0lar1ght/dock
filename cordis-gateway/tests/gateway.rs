@@ -9882,6 +9882,122 @@ async fn a_detached_childs_jobs_leave_the_page() {
             .any(|j| j["jobId"] == job_id.as_str()),
         "脱离的子代理起的任务还列在这一页：{listed}"
     );
+    // 孩子已经停了，它起的任务也一并停掉：不然只会在后台跑、界面上看不见也停不掉。
+    let jobs = h
+        .ctx
+        .require::<cordis_spine::Jobs>(cordis_spine::JOBS)
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !jobs.info(&job_id).is_some_and(|j| j.done) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "脱离的子代理起的任务没被停掉"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        jobs.info(&job_id).unwrap().end,
+        Some(cordis_spine::JobEnd::Killed)
+    );
+}
+
+/// 后台任务跟着会话走：一页里起的后台任务只列给显示着它那段会话的页。这一页换了会话就
+/// 不再列（不串进新会话的任务条），恢复回那段会话又列出来。
+#[tokio::test]
+async fn a_pages_jobs_follow_its_session() {
+    let root = harness_root_tools(Some(Arc::new(EchoLastUser)), true).await;
+    root.plugin(cordis_spine::jobs(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(
+        cordis_spine::tabs(),
+        cordis_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let h = Harness::boot_on(root).await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let _ = rpc.call("initialize", json!({})).await;
+    let dir = project_dir("job-session");
+    let started = rpc
+        .call("thread/start", json!({ "cwd": dir.display().to_string() }))
+        .await;
+    let id = started["result"]["thread"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started}"))
+        .to_string();
+    let page = h
+        .ctx
+        .require::<cordis_spine::Tabs>(cordis_spine::TABS)
+        .unwrap()
+        .contexts()
+        .into_iter()
+        .find(|c| {
+            c.get::<Sessions>(SESSIONS)
+                .is_some_and(|s| s.identity() != "main")
+        })
+        .expect("thread/start 开出的那一页");
+    let approved = rpc
+        .call(
+            "thread/approval/set",
+            json!({ "threadId": id, "mode": "auto" }),
+        )
+        .await;
+    assert!(approved.get("error").is_none(), "{approved}");
+    let sessions = page.require::<Sessions>(SESSIONS).unwrap();
+    sessions.append(LogEvent::User("会话 A".into()));
+    let session_a = sessions.live_session_id();
+    assert!(!session_a.is_empty(), "thread/start 开的页落盘，有会话 id");
+
+    let tools = h.ctx.require::<Tools>(TOOLS).unwrap();
+    let launched = tools
+        .execute_on(
+            &page,
+            ToolCall {
+                id: "call-bg".into(),
+                name: "bash".into(),
+                arguments: json!({ "command": "sleep 30", "is_background": true }).to_string(),
+            },
+        )
+        .await;
+    let job_id = launched
+        .content
+        .lines()
+        .find_map(|l| l.strip_prefix("job_id: "))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| panic!("{}", launched.content));
+    let listed = |v: &Value| {
+        v["result"]["jobs"]
+            .as_array()
+            .unwrap_or_else(|| panic!("job/list 没回列表：{v}"))
+            .iter()
+            .any(|j| j["jobId"] == job_id.as_str())
+    };
+    // 线程就是会话：每个阶段都按这一页当时的会话 id 查。
+    let before = rpc.call("job/list", json!({ "threadId": session_a })).await;
+    assert!(listed(&before), "会话 A 里起的任务列在这一页：{before}");
+
+    // 换到新会话 B：这一页现在是线程 B，A 的任务不该列在它上面。
+    sessions.archive_current();
+    sessions.clear();
+    sessions.append(LogEvent::User("会话 B".into()));
+    let session_b = sessions.live_session_id();
+    assert_ne!(session_b, session_a);
+    let other = rpc.call("job/list", json!({ "threadId": session_b })).await;
+    assert!(
+        !listed(&other),
+        "会话 A 的任务串进了新会话的任务条：{other}"
+    );
+
+    // 恢复回会话 A：这一页又是线程 A，任务又列出来。
+    assert!(sessions.restore(&session_a), "会话 A 恢复得回来");
+    let back = rpc.call("job/list", json!({ "threadId": session_a })).await;
+    assert!(listed(&back), "回到会话 A 该看见它的任务：{back}");
     h.ctx
         .require::<cordis_spine::Jobs>(cordis_spine::JOBS)
         .unwrap()

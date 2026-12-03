@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use cordis::{plugin, Context, Inject, Plugin};
 
-use super::{JobEnd, JobFinished, JobReported, Jobs};
+use super::{route, JobEnd, JobFinished, JobReported, JobRoute, Jobs};
 use crate::names::{JOBS, JOB_FINISHED, JOB_REPORTED, SUBAGENTS};
 use crate::tools::task::Subagents;
 
@@ -99,8 +99,19 @@ fn deliver(root: &Context, pending: &Pending, page: &str) {
         if jobs.as_ref().is_some_and(|j| j.is_reported(&done.id)) {
             continue;
         }
-        let wakes = cordis_base::types::is_main_identity(page) && done.end != JobEnd::Killed;
-        sub.notify_job_done(page, &done.id, render_notice(&done), wakes);
+        // 跟着会话走：送给现在显示着它那段会话的页；那段会话哪一页都没显示（换走了、
+        // 关掉了），替它收着，回到某一页时再送——不送进碰巧占着这一页的别的会话。
+        match route(root, Some(page), done.session.as_deref()) {
+            JobRoute::Page(target) => {
+                let wakes =
+                    cordis_base::types::is_main_identity(&target) && done.end != JobEnd::Killed;
+                sub.notify_job_done(&target, &done.id, render_notice(&done), wakes);
+            }
+            JobRoute::Held(session) => {
+                sub.hold_job_notice(&session, &done.id, render_notice(&done))
+            }
+            JobRoute::Nowhere => {}
+        }
     }
 }
 
@@ -180,6 +191,7 @@ mod tests {
         JobFinished {
             id: "job-7".into(),
             owner: Some("main".into()),
+            session: None,
             command: "cargo test -p cordis-spine".into(),
             description: Some("Run spine tests".into()),
             is_monitor: false,

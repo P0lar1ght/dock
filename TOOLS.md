@@ -34,8 +34,8 @@
 > 布局标准：一能力一顶层目录（`cordis-spine/src/tools/<tool_name>/`）。五颗文件工具各自一目录 + `fs_common.rs` + 薄 `workspace.rs` 套件调度；详见 [workspace](docs/tools/workspace.md#源码布局)。
 | `jobs` | `"jobs"` | — | 进程表；前台 bash 也在表上 | [jobs](docs/tools/jobs.md) |
 | `tool-jobs` | → `"tools"` | `kill_task`（按需） | 停后台 bash 与 monitor（不管子代理）；不认识的 id 列出还在跑的 | [jobs](docs/tools/jobs.md) |
-| `tool-monitor` | → `"tools"`（live `"jobs"`） | `monitor`（按需） | 长命令 stdout 每行一个事件推给起它的那一页，会到期 | [jobs](docs/tools/jobs.md) |
-| `job-notify` | —（听 `job/finished`） | — | 后台任务跑完通知起它的那一页，闲着就叫醒 | [jobs](docs/tools/jobs.md) |
+| `tool-monitor` | → `"tools"`（live `"jobs"`） | `monitor`（按需） | 长命令 stdout 每行一个事件推给起它的那段会话，会到期 | [jobs](docs/tools/jobs.md) |
+| `job-notify` | —（听 `job/finished`） | — | 后台任务跑完通知起它的那段会话（不在场就先收着），闲着就叫醒 | [jobs](docs/tools/jobs.md) |
 | `slash` | `"slash"` | — | 斜杠命令表：各功能插件 `register_command` 登记命令（宿主无关的带 handler，TUI / 网关共用），附加命令不能盖掉它们。`kind`：`prompt` / `overlay` / `slot`（开已登记的 `tui.slots` id）/ `tool`（`text`=工具名，直接 `Tools::execute`，结果 Notice，权限门仍生效） | — |
 | `tui.slots` | `"tui.slots"` | — | 动态包登记的插槽（数据+回调，不是 ratatui widget），不分端：TUI 画成通用 `Overlay::Slot`，GUI 经网关 `surface/*` 拿正文与动作按钮；可交视图树（`docs/PLUGIN-VIEWS.md`），两端按视图画；动作点击即 `on_key(动作 id)`，增删 / 操作 / `host.slot_changed` 发 `tui.slots/changed` | — |
 | `skills` | `"skills"` | — | 发现 `SKILL.md`，登记目录 reminder 与 slash extras | [skills](docs/tools/skills.md) |
