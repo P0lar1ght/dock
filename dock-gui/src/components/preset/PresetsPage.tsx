@@ -66,12 +66,14 @@ export function PresetsPage({
     else go();
   };
 
-  // 别处又发来一次「打开某个 / 新建」（页已经开着）。
+  // 别处又发来一次「打开某个 / 新建」（页已经开着）。既没 `id` 也没 `create`（品牌菜单、
+  // 新对话页的「管理 Agent 预设…」）只是打开这一页：正在配的那个不动。
   const handled = useRef(intent?.key ?? 0);
   useEffect(() => {
     if (!intent || intent.key === handled.current) return;
     handled.current = intent.key;
-    open(intent.create ? { kind: "create" } : intent.id ? { kind: "edit", id: intent.id } : null);
+    if (intent.create) open({ kind: "create" });
+    else if (intent.id) open({ kind: "edit", id: intent.id });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [intent]);
 
