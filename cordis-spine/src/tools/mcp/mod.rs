@@ -536,18 +536,35 @@ impl Mcp {
         } else {
             session
         };
+        // 跟着会话落盘的那份（Dock 重启后内存里没有，从这里接上）。
+        let dir = sessions.existing_session_dir();
         let mut all = self.announced.lock().unwrap();
         // 关掉的页、换装掉的对话不会来清自己那条：长时间开着的 GUI 会慢慢攒。到上限就
-        // 整个清掉，代价只是各会话下一轮再收到一次完整清单。
+        // 整个清掉；落过盘的会话下一轮从文件接上，不会因此重发。
         if all.len() >= ANNOUNCED_MAX && !all.contains_key(&key) {
             all.clear();
         }
-        let known = all.entry(key).or_default();
+        let known = all.entry(key).or_insert_with(|| {
+            dir.as_deref()
+                .map(discover::load_announced)
+                .unwrap_or_default()
+        });
+        // 记着告诉过、模型却已经看不到那份完整清单了（撤回到它之前、压缩掉了）：
+        // 照什么都不知道算，重发一份。
+        if !known.is_empty()
+            && !sessions.model_sees_reminder(|t| t.contains(discover::FULL_HEADING))
+        {
+            known.clear();
+        }
         let Some(text) = discover::build_delta_reminder(known, &servers) else {
             return;
         };
         *known = discover::snapshot_servers(&servers);
+        let snapshot = known.clone();
         drop(all);
+        if let Some(dir) = dir {
+            discover::save_announced(&dir, &snapshot);
+        }
         sessions.append(LogEvent::SystemReminder(format!(
             "<system-reminder>\n{text}\n</system-reminder>"
         )));
@@ -1790,26 +1807,113 @@ startup_timeout_sec = 1
     async fn reopening_a_session_on_another_page_does_not_repeat_the_mcp_list() {
         let (_ctx, mcp, _tools) = boot().await;
         attach_fake(&mcp, "probe", &[("ping", "ping")]);
-        let open_on = |index: usize, session: &str| {
+        let open_on = |index: usize, session: &str, history: Vec<LogEvent>| {
             let page = cordis::Context::new();
             let sessions = Sessions::tab(page.clone(), index);
             page.provide(SESSIONS, sessions.clone()).unwrap();
             sessions.set_live_session_id_for_test(session);
+            sessions.seed(history);
             crate::tools::registry::with_exec_ctx(&page, || {
                 mcp.pre_step(&PreStep::new("hi", true, sessions.identity()))
             });
             sessions
         };
 
-        let first = open_on(2, "session-a");
+        let first = open_on(2, "session-a", Vec::new());
         assert_eq!(mcp_reminders(&first).len(), 1, "第一次打开要知道");
 
-        let reopened = open_on(3, "session-a");
-        let seen = mcp_reminders(&reopened);
-        assert!(seen.is_empty(), "同一段会话换了页不该再发：{seen:?}");
+        // 重开的页带着这段会话的历史（里面已经有那份清单）。
+        let reopened = open_on(3, "session-a", first.events());
+        assert_eq!(
+            mcp_reminders(&reopened).len(),
+            1,
+            "同一段会话换了页不该再发：{:?}",
+            mcp_reminders(&reopened)
+        );
 
-        let other = open_on(4, "session-b");
+        let other = open_on(4, "session-b", Vec::new());
         assert_eq!(mcp_reminders(&other).len(), 1, "别的会话照样要知道");
+    }
+
+    /// 回归：Dock 重启（重启 GUI）之后重开会话，又收到一份完整清单。「告诉过它哪些
+    /// 工具」以前只记在内存里，进程一换就没了；现在跟着会话落盘。
+    #[tokio::test]
+    async fn the_mcp_list_is_not_repeated_after_a_restart() {
+        let (_env, _cwd) = isolated_config("");
+        let turn = |mcp: &Mcp, sessions: &Sessions, page: &cordis::Context| {
+            crate::tools::registry::with_exec_ctx(page, || {
+                mcp.pre_step(&PreStep::new("hi", true, sessions.identity()))
+            });
+        };
+
+        let (_ctx, before, _tools) = boot().await;
+        attach_fake(&before, "probe", &[("ping", "ping")]);
+        let page = cordis::Context::new();
+        let first = Sessions::tab(page.clone(), 2);
+        page.provide(SESSIONS, first.clone()).unwrap();
+        first.attach_disk();
+        first.append(LogEvent::User("hi".into()));
+        turn(&before, &first, &page);
+        assert_eq!(mcp_reminders(&first).len(), 1, "第一轮要知道");
+        let id = first.live_session_id();
+
+        // 「重启」：新的 MCP 服务（内存里什么都没记），同一段会话从盘上重开。
+        let (_ctx, after, _tools) = boot().await;
+        attach_fake(&after, "probe", &[("ping", "ping")]);
+        let page = cordis::Context::new();
+        let reopened = Sessions::tab(page.clone(), 3);
+        page.provide(SESSIONS, reopened.clone()).unwrap();
+        reopened.attach_disk();
+        assert!(reopened.adopt_archived(&id), "会话 {id} 要能从盘上重开");
+        reopened.append(LogEvent::User("again".into()));
+        turn(&after, &reopened, &page);
+        let seen = mcp_reminders(&reopened);
+        assert_eq!(seen.len(), 1, "重启后重开不该再发：{seen:?}");
+
+        // 重启期间多了一台服务器：只补新增的，不重发整份。
+        attach_fake(&after, "extra", &[("pong", "pong")]);
+        reopened.append(LogEvent::User("more".into()));
+        turn(&after, &reopened, &page);
+        let seen = mcp_reminders(&reopened);
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(
+            seen[1].contains("MCP 工具新增") && seen[1].contains("extra"),
+            "{seen:?}"
+        );
+    }
+
+    /// 记着「告诉过」、但模型看得到的历史里已经没有那份清单了（撤回到它之前、压缩
+    /// 掉了）：照「什么都不知道」重发一份，不能让模型再也看不到 MCP 工具。
+    #[tokio::test]
+    async fn a_list_the_model_no_longer_sees_is_sent_again() {
+        let (_ctx, mcp, _tools) = boot().await;
+        attach_fake(&mcp, "probe", &[("ping", "ping")]);
+        let page = cordis::Context::new();
+        let sessions = Sessions::tab(page.clone(), 2);
+        page.provide(SESSIONS, sessions.clone()).unwrap();
+        sessions.set_live_session_id_for_test("session-a");
+        let turn = || {
+            crate::tools::registry::with_exec_ctx(&page, || {
+                mcp.pre_step(&PreStep::new("hi", true, sessions.identity()))
+            });
+        };
+        sessions.append(LogEvent::User("hi".into()));
+        turn();
+        assert_eq!(mcp_reminders(&sessions).len(), 1);
+
+        // 撤回到第一条用户消息之前：清单跟着那一轮一起没了。
+        sessions.rewind_to_user(0);
+        assert!(
+            mcp_reminders(&sessions).is_empty(),
+            "撤回之后历史里没有清单了"
+        );
+        sessions.append(LogEvent::User("hi again".into()));
+        turn();
+        assert_eq!(
+            mcp_reminders(&sessions).len(),
+            1,
+            "模型看不到清单了，要重发"
+        );
     }
 
     #[tokio::test]

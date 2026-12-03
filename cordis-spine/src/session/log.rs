@@ -1257,6 +1257,20 @@ impl Sessions {
             })
     }
 
+    /// 模型下一次采样看得到的历史（[`Self::model_history`] 那一份）里，有没有一条
+    /// 满足 `pred` 的系统提醒。撤回、压缩之后旧提醒可能已经不在了。不整份拷日志。
+    pub fn model_sees_reminder(&self, pred: impl Fn(&str) -> bool) -> bool {
+        let hit = |e: &LogEvent| matches!(e, LogEvent::SystemReminder(t) if pred(t));
+        let prefix = self.compact_prefix.lock().unwrap();
+        let Some(prefix) = prefix.as_ref() else {
+            return self.events.lock().unwrap().iter().any(hit);
+        };
+        let from = *self.compact_from.lock().unwrap();
+        let events = self.events.lock().unwrap();
+        let start = from.min(events.len());
+        prefix.iter().any(hit) || events[start..].iter().any(hit)
+    }
+
     /// History sent to the sampler. After compact this is the summary prefix
     /// plus turns that landed after the visible notice — not the pager log.
     pub fn model_history(&self) -> Vec<LogEvent> {

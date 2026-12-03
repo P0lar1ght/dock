@@ -461,6 +461,35 @@ pub(super) struct ServerTools {
 /// 每个会话已经知道的工具名，按服务器分组。增量按组比较。
 pub(super) type Announced = std::collections::BTreeMap<String, Vec<String>>;
 
+/// 完整清单那条提醒的开头（增量是「MCP 工具新增：」等，不含这一串）。
+pub(super) const FULL_HEADING: &str = "MCP 工具：\n";
+
+/// 会话目录里记「告诉过它哪些 MCP 工具」的文件：Dock 重启后重开会话照它算增量，
+/// 不再发一份完整清单。
+pub(super) const ANNOUNCED_FILE: &str = "mcp_announced.json";
+
+/// 读不到、读坏了都当没记过：最多多发一份清单。
+pub(super) fn load_announced(dir: &std::path::Path) -> Announced {
+    std::fs::read_to_string(dir.join(ANNOUNCED_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// 只写进已经落过盘的会话目录：还没人说过话的会话不落盘，这里也不替它建目录。
+pub(super) fn save_announced(dir: &std::path::Path, known: &Announced) {
+    if !dir.is_dir() {
+        return;
+    }
+    let Ok(text) = serde_json::to_string(known) else {
+        return;
+    };
+    let tmp = dir.join(format!(".{ANNOUNCED_FILE}.tmp"));
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join(ANNOUNCED_FILE));
+    }
+}
+
 /// 单台服务器最多铺开几个名字。第三方服务器一次挂几百个工具时，第一轮只列
 /// 前 `MAX_NAMES_PER_SERVER` 个，其余按关键词走 `search_tool`，不刷屏。
 const MAX_NAMES_PER_SERVER: usize = 12;
@@ -554,7 +583,7 @@ pub(super) fn build_delta_reminder(old: &Announced, new: &[ServerTools]) -> Opti
         if new.is_empty() {
             return None;
         }
-        let mut text = String::from("MCP 工具：\n");
+        let mut text = String::from(FULL_HEADING);
         for server in new {
             text.push_str("- ");
             text.push_str(&server_body(server));
