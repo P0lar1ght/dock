@@ -328,7 +328,7 @@ export function NewChat({
   );
 }
 
-/** 新对话页的品牌标：圆角底板 + 强调色渐变；进场描线再填色，之后浮动、呼吸、从左上往右下扫光（styles.css 的 .hero-mark）。 */
+/** 新对话页的品牌标：圆角底板 + 强调色渐变；进场描线再填色，之后浮动、呼吸，闪电描线和从左上往右下的扫光轮着来（styles.css 的 .hero-mark）。 */
 function HeroMark() {
   return (
     <div className="hero-mark" aria-hidden>
@@ -340,9 +340,14 @@ function HeroMark() {
             <stop offset="0" style={{ stopColor: "color-mix(in srgb, var(--color-accent) 70%, #5ac8fa)" }} />
             <stop offset="1" style={{ stopColor: "color-mix(in srgb, var(--color-accent) 75%, #5e5ce6)" }} />
           </linearGradient>
+          <filter id="hero-mark-glow" x="-20%" y="-20%" width="140%" height="140%">
+            <feGaussianBlur stdDeviation="18" />
+          </filter>
         </defs>
         <path className="hero-mark-fill" d={MARK_PATH} fill="url(#hero-mark-gradient)" />
         <path className="hero-mark-stroke" d={MARK_PATH} pathLength={1} />
+        <path className="hero-mark-bolt-glow" d={MARK_PATH} pathLength={1} filter="url(#hero-mark-glow)" />
+        <path className="hero-mark-bolt" d={MARK_PATH} pathLength={1} />
       </svg>
       <span className="hero-mark-shine" />
     </div>
