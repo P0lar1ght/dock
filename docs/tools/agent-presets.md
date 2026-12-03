@@ -127,6 +127,7 @@
 - 新建：草稿只在界面里，一步步配，最后「检查并创建」一次 `preset/create { preset }` 写下整份。
   - `AgentPresets::create_from`：先校验、再占 id、再写盘；校验不过不留目录，写盘失败收回目录。
 - 经网关 `preset/get` / `preset/update` / `tool/catalog` 编辑同一批文件。
+- 每个工具（含各 MCP 服务下的）都能展开看完整描述和参数表：`tool/catalog` 带 `description` / `parameters`。
 - `AgentPresets::update` 整份写下。
 - 内置预设写成用户层覆盖。
 - 损坏的预设整份重写。

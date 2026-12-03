@@ -121,7 +121,13 @@ export interface PresetDetail extends PresetDraft {
 export interface CatalogTool {
   name: string;
   summary: string;
-  kind: "resident" | "deferred" | "dynamic";
+  kind: "resident" | "deferred" | "dynamic" | "mcp";
+  /** 发给模型的完整描述（老 Dock 没有）。 */
+  description?: string;
+  /** 参数的 JSON Schema；解析不了是 null（老 Dock 没有）。 */
+  parameters?: unknown;
+  /** MCP 工具所在的服务（`includeMcp` 时才有 MCP 行）。 */
+  server?: string | null;
 }
 
 export interface ComposerSettings {

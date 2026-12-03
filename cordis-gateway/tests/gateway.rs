@@ -2852,6 +2852,13 @@ async fn preset_editor_reads_and_writes_the_whole_definition() {
             .all(|t| t["summary"].is_string() && t["kind"].is_string()),
         "{catalog}"
     );
+    // 配置时要能看清每个工具：完整描述 + 参数的 JSON Schema。
+    assert!(
+        tools.iter().all(|t| t["description"].is_string()
+            && t["description"].as_str().unwrap().len() >= t["summary"].as_str().unwrap().len()
+            && t["parameters"]["type"] == "object"),
+        "{catalog}"
+    );
 
     let made = rpc
         .call(

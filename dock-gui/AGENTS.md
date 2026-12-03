@@ -121,6 +121,7 @@
 - 没保存就离开整页：草稿留在内存（PresetStudio 的 stashes），回来接着改。
 - 技能 / MCP / 插件 / 开场示例那几步看网关能力 `presetScopes`，老 Dock 不画。
 - 工具中文简介在 preset/toolGroups.ts；Dock 给的是英文。
+- 工具的完整描述和参数表在 preset/ToolDetail.tsx（按 `tool/catalog` 的 `parameters` JSON Schema 画）。
 - 设计稿按功能放在 wonder-ui/{shell,chat,preset,tools,pages}。
 - 设置页写 Dock 配置走 dock.1 设置方法（dock/settingsApi.ts），只有 GUI 的受信 ticket 能调。
 - 密钥只进不出：表单留空 = 不改，界面永远拿不到原值。

@@ -6,6 +6,7 @@
 import { useMemo, useState } from "react";
 import { Check, ChevronRight, Info, Lock, SearchX, Search, X } from "lucide-react";
 import type { CatalogTool } from "../../model";
+import { DetailToggle, ToolDetail } from "./ToolDetail";
 import { groupOf, groupTools, toolSummary } from "./toolGroups";
 import { Segmented } from "./ui";
 import { modeOf, type Mode, type Tier } from "./util";
@@ -334,6 +335,7 @@ function ToolRow({
   tier?: TierControl;
   onToggle: () => void;
 }) {
+  const [open, setOpen] = useState(false);
   const label = tool.kind === "dynamic" ? "动态" : tag || groupOf(tool.name).tag;
   const body = (
     <span className="flex min-w-0 items-center gap-2.5">
@@ -356,7 +358,7 @@ function ToolRow({
   );
   return (
     <div
-      className={`motion-colors flex items-center justify-between gap-3 rounded-lg border p-2.5 ${
+      className={`motion-colors flex flex-col gap-2.5 rounded-lg border p-2.5 ${
         unmounted
           ? "border-line-strong bg-[#f2f2f780]"
           : on
@@ -364,22 +366,26 @@ function ToolRow({
             : "border-line-strong bg-white hover:border-[#d1d1d6]"
       }`}
     >
-      {checkable ? (
-        <button type="button" role="checkbox" aria-checked={on} onClick={onToggle} className="min-w-0 flex-1 text-left">
-          {body}
-        </button>
-      ) : (
-        <span className="min-w-0 flex-1">{body}</span>
-      )}
-      {unmounted ? (
-        <span className="shrink-0 rounded-sm bg-[#ff3b301a] px-2 py-0.5 text-[10.5px] font-medium text-[#ff3b30]">未挂载</span>
-      ) : tier && on && tool.kind !== "dynamic" ? (
-        <TierPill name={tool.name} tier={tier} />
-      ) : (
-        <span className={`shrink-0 rounded-sm bg-[#f2f2f7] px-1.5 py-0.5 font-mono text-[10.5px] ${on ? "text-ink-3" : "text-ink-4"}`}>
-          {label}
-        </span>
-      )}
+      <div className="flex items-center justify-between gap-3">
+        {checkable ? (
+          <button type="button" role="checkbox" aria-checked={on} onClick={onToggle} className="min-w-0 flex-1 text-left">
+            {body}
+          </button>
+        ) : (
+          <span className="min-w-0 flex-1">{body}</span>
+        )}
+        {!unmounted && <DetailToggle open={open} onToggle={() => setOpen((v) => !v)} />}
+        {unmounted ? (
+          <span className="shrink-0 rounded-sm bg-[#ff3b301a] px-2 py-0.5 text-[10.5px] font-medium text-[#ff3b30]">未挂载</span>
+        ) : tier && on && tool.kind !== "dynamic" ? (
+          <TierPill name={tool.name} tier={tier} />
+        ) : (
+          <span className={`shrink-0 rounded-sm bg-[#f2f2f7] px-1.5 py-0.5 font-mono text-[10.5px] ${on ? "text-ink-3" : "text-ink-4"}`}>
+            {label}
+          </span>
+        )}
+      </div>
+      {open && <ToolDetail tool={tool} />}
     </div>
   );
 }

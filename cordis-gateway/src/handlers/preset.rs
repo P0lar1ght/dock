@@ -277,6 +277,8 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
 /// 工具，默认不含 MCP）。`summary` 是描述的第一句；`kind`：`resident` 常驻 / `deferred`
 /// 按需 / `dynamic` 运行中的动态包（不受允许名单限制）/ `mcp`（只在 `includeMcp: true`
 /// 时出现，另带 `server`；给「常驻工具」选，MCP 不受允许名单限制）。
+/// 每项另带 `description`（发给模型的完整描述）和 `parameters`（参数的 JSON Schema，解析
+/// 不了是 `null`）：配置预设时逐个看清工具干什么、收什么参数。
 pub fn tool_catalog(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let include_mcp = params
         .get("includeMcp")
@@ -291,11 +293,15 @@ pub fn tool_catalog(gateway: &GatewayHandle, params: Value) -> Result<Value, Rpc
         .into_iter()
         .filter(|s| include_mcp || !tools.is_mcp(&s.name))
         .map(|s| {
+            let parameters =
+                serde_json::from_str::<Value>(&s.parameters_json).unwrap_or(Value::Null);
             if tools.is_mcp(&s.name) {
                 let server = cordis_spine::split_mcp_public_name(&s.name).map(|(server, _)| server);
                 return json!({
                     "name": s.name,
                     "summary": first_sentence(&s.description),
+                    "description": s.description,
+                    "parameters": parameters,
                     "kind": "mcp",
                     "server": server,
                 });
@@ -308,7 +314,13 @@ pub fn tool_catalog(gateway: &GatewayHandle, params: Value) -> Result<Value, Rpc
             } else {
                 "resident"
             };
-            json!({ "name": s.name, "summary": first_sentence(&s.description), "kind": kind })
+            json!({
+                "name": s.name,
+                "summary": first_sentence(&s.description),
+                "description": s.description,
+                "parameters": parameters,
+                "kind": kind,
+            })
         })
         .collect();
     Ok(json!({ "tools": items }))

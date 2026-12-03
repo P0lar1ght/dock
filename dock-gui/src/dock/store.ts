@@ -1457,8 +1457,9 @@ export class DockStore {
     await this.refreshPresets();
   };
 
-  /** 预设能选的工具（不含 MCP）。 */
-  toolCatalog = async () => (await this.client.call<{ tools: CatalogTool[] }>("tool/catalog")).tools;
+  /** 预设能选的工具；`includeMcp` 时另带 MCP 工具（`kind: "mcp"` + `server`）。 */
+  toolCatalog = async (includeMcp = false) =>
+    (await this.client.call<{ tools: CatalogTool[] }>("tool/catalog", includeMcp ? { includeMcp } : {})).tools;
 
   /** 删除自定义预设（内置的 Dock 会拒）。 */
   deletePreset = async (id: string) => {

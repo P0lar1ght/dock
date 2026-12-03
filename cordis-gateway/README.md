@@ -254,6 +254,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 - `tool/catalog`：同 TUI `/preset` 画布左栏，默认不含 MCP。
 - `includeMcp: true` 另带 MCP 行：`kind: "mcp"` + `server`（给常驻工具选）。
 - 每项 `name` / `summary`（描述第一句）/ `kind`。
+- 另带 `description`（发给模型的完整描述）和 `parameters`（参数的 JSON Schema，解析不了是 `null`）：配置预设时逐个看清。
 - `kind`：`resident` 常驻、`deferred` 按需（按这一页当前预设的 `on_demand_tools` 与登记方式）、`dynamic` 运行中的动态包（不受允许名单限制）。
 
 其它线程级方法（`turn/*`、`thread/environment/*` 与各种 `set`、`thread/subscribe`、`permission/resolve`、`interaction/respond`、`elicit/resolve`、`elicit/open`、`slash/execute`）接受任意线程的 id。关着的会话**按需开页**（同 `thread/open`，客户端不用先 open；同时来的请求只开一页）：`turn/start` / `enqueue` / `steer`、`thread/subscribe`、`thread/environment/*` 与各种 `set`、`slash/execute`。`turn/cancel` 与 `turn/queue/*` 对关着的会话回空结果（`cancelled: false`、空队列、`removed: false`），不开页；`permission/resolve`、`interaction/respond`、`elicit/resolve`、`elicit/open` 只对开着的页有意义，仍回 `thread_not_open`；认不得的 id 回 `not_found`。`thread/history` 例外：关着的会话也给，`events` 由落盘事件按真实时间回放（`Transcript::replay`，和重开会话重建投影同一条路），每轮都以 `turn/completed` 收尾（结果照落盘的 `turn-end` 行报，停止、出错也看得出；更早的会话没有这一行，一律补成完成，最后一次采样带错误的补成失败），客户端开着关着只要一条路径。开页走 `"tabs"` 的 `Tabs::open_at`（不切终端里正在看的页）；没挂分页服务时只有第 1 页。

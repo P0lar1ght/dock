@@ -22,10 +22,11 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import type { PresetDraft } from "../../model";
+import type { CatalogTool, PresetDraft } from "../../model";
 import { store, type McpServerInfo } from "../../dock/store";
 import { pluginList, skillList, type DiskPlugin, type SkillRow } from "../../dock/settingsApi";
 import { presetIcon, ICON_LIBRARY } from "../presetIcon";
+import { DetailToggle, ToolInfoRow } from "./ToolDetail";
 import { SectionHeader, Segmented, Switch } from "./ui";
 import { input, listMatches, scopeLabel, tierOf, toolCountLabel } from "./util";
 
@@ -74,6 +75,7 @@ function ScopePicker({
   noneText,
   pattern = false,
   extra,
+  expand,
 }: {
   value: string[] | null | undefined;
   onChange: (next: string[] | null) => void;
@@ -87,8 +89,17 @@ function ScopePicker({
   pattern?: boolean;
   /** 勾上的行尾多画点东西（MCP 的「常驻」）。 */
   extra?: (id: string) => ReactNode;
+  /** 行下面能展开的内容（MCP 服务的工具清单）；`label` 回 null = 这一行不给展开。 */
+  expand?: { label: (id: string) => string | null; render: (id: string) => ReactNode };
 }) {
   const [picking, setPicking] = useState(false);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const flip = (id: string) =>
+    setOpened((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const [typed, setTyped] = useState("");
   const list = value ?? null;
   const mode = list === null ? "all" : list.length === 0 && !picking ? "none" : "pick";
@@ -135,13 +146,15 @@ function ScopePicker({
         {items?.length === 0 && <span className="px-1 py-1 text-[12.5px] text-ink-4">这台 Dock 上还没有{unit}。</span>}
         {items?.map((item) => {
           const on = mode === "all" || (mode === "pick" && has(item.id));
+          const expandLabel = expand?.label(item.id) ?? null;
           return (
             <div
               key={item.id}
-              className={`motion-colors flex items-center justify-between gap-3 rounded-lg border bg-white px-2.5 py-2 ${
+              className={`motion-colors flex flex-col gap-2 rounded-lg border bg-white px-2.5 py-2 ${
                 on ? "border-[#0a84ff40]" : "border-line-strong"
               } ${item.muted ? "opacity-70" : ""}`}
             >
+              <div className="flex items-center justify-between gap-3">
               <button
                 type="button"
                 role="checkbox"
@@ -163,11 +176,14 @@ function ScopePicker({
                 </span>
               </button>
               <span className="flex shrink-0 items-center gap-2">
+                {expandLabel && <DetailToggle open={opened.has(item.id)} onToggle={() => flip(item.id)} label={expandLabel} />}
                 {on && extra?.(item.id)}
                 {item.badge && (
                   <span className="rounded-sm bg-[#f2f2f7] px-1.5 py-0.5 text-[10.5px] font-medium text-ink-4">{item.badge}</span>
                 )}
               </span>
+              </div>
+              {expandLabel && opened.has(item.id) && <div className="enter-fade flex flex-col gap-1.5 border-t border-line-soft pt-2">{expand!.render(item.id)}</div>}
             </div>
           );
         })}
@@ -259,6 +275,18 @@ const MCP_STATUS: Record<McpServerInfo["status"], string> = {
 
 export function McpSection({ draft, patch }: { draft: PresetDraft; patch: Patch }) {
   const { data, error } = useCatalog(store.mcpList);
+  // 各服务的工具（描述 + 参数）：只有连上、开着的工具在工具表里。
+  const { data: catalog } = useCatalog(() => store.toolCatalog(true));
+  const toolsOf = (server: string): CatalogTool[] =>
+    (catalog ?? []).filter((t) => t.kind === "mcp" && t.server === server);
+  const expand = {
+    label: (server: string) => {
+      const n = toolsOf(server).length;
+      return n ? `${n} 个工具的描述与参数` : null;
+    },
+    render: (server: string) =>
+      toolsOf(server).map((t) => <ToolInfoRow key={t.name} tool={t} name={t.name.replace(`mcp_${server}__`, "")} />),
+  };
   const items = useMemo<ScopeItem[] | null>(
     () =>
       data &&
@@ -316,6 +344,7 @@ export function McpSection({ draft, patch }: { draft: PresetDraft; patch: Patch 
         allText="全部开着的 MCP 服务都可用，以后新加的也算"
         noneText="不用任何 MCP 服务"
         extra={extra}
+        expand={expand}
       />
       <span className="text-[11.5px] text-ink-4">
         MCP 工具默认按需（经 search_tool 找到再调）；高频的服务可以设成「常驻」，代价是每轮都随工具表发送。
