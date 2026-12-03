@@ -80,6 +80,9 @@ struct Entry {
     spec: ToolSpec,
     body: ToolBody,
     kind: ExtraKind,
+    /// 登记它的行为插件（`.dock/plugins/<id>/` 的 id）：预设的 `plugins` 名单外的
+    /// 插件，它的工具在那一页叫不动。只有插件目录装的动态包带这一项。
+    owner: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,6 +139,22 @@ impl Tools {
         self.register_inner(spec, body, ExtraKind::Dynamic)
     }
 
+    /// [`Self::register_dynamic`]，记下是哪颗行为插件登记的：预设没绑这颗插件的页上，
+    /// 它的工具不进工具表、搜不到、调了也挡（[`AgentPresets::allows_plugin`]）。
+    pub fn register_plugin_tool(
+        &self,
+        spec: ToolSpec,
+        body: ToolBody,
+        plugin_id: &str,
+    ) -> cordis::Result<Disposable> {
+        let name = spec.name.clone();
+        let d = self.register_inner(spec, body, ExtraKind::Dynamic)?;
+        if let Some(entry) = self.extra.lock().unwrap().get_mut(&name) {
+            entry.owner = Some(plugin_id.to_string());
+        }
+        Ok(d)
+    }
+
     /// Infrequent local tools: registered for `search_tool` / `use_tool`,
     /// omitted from the sampler tools array and occupancy. Execute still
     /// applies Agent preset allowlists (unlike MCP extras).
@@ -167,7 +186,15 @@ impl Tools {
             if extra.contains_key(&name) {
                 return Err(cordis::Error::plugin(format!("duplicate tool {name}")));
             }
-            extra.insert(name.clone(), Entry { spec, body, kind });
+            extra.insert(
+                name.clone(),
+                Entry {
+                    spec,
+                    body,
+                    kind,
+                    owner: None,
+                },
+            );
         }
         Ok(self.disposable_for(&name))
     }
@@ -276,6 +303,25 @@ impl Tools {
         self.is_dynamic(name) || self.is_mcp(name)
     }
 
+    /// 绕过允许名单的那两类（MCP、动态包）也有边界：预设的 `mcp_servers` 名单外的
+    /// 服务、`plugins` 名单外的插件，它们的工具在这一页一律当不存在。MCP App 的界面
+    /// 工具是动态包，但名字是 MCP 公名，按服务算。
+    fn outside_scope(&self, presets: &AgentPresets, name: &str) -> bool {
+        let owner = {
+            let extra = self.extra.lock().unwrap();
+            match extra.get(name) {
+                Some(e) if matches!(e.kind, ExtraKind::Mcp | ExtraKind::Dynamic) => e.owner.clone(),
+                _ => return false,
+            }
+        };
+        if let Some((server, _)) = crate::tools::mcp::split_mcp_public_name(name) {
+            if !presets.allows_mcp_server(server) {
+                return true;
+            }
+        }
+        owner.is_some_and(|id| !presets.allows_plugin(&id))
+    }
+
     /// `search_tool` / `use_tool` stay on the sampler like Grok builtins.
     /// Overlay YAML that predates them must not hide the discovery surface.
     /// `minimal` stays workspace-only.
@@ -306,6 +352,9 @@ impl Tools {
         let Some(presets) = exec.get::<AgentPresets>(AGENT_PRESETS) else {
             return false;
         };
+        if self.outside_scope(&presets, name) {
+            return true;
+        }
         !self.bypasses_allowlist(name)
             && !self.mcp_meta_visible(exec, name)
             && !presets.allows(name)
@@ -393,9 +442,11 @@ impl Tools {
                     .into_iter()
                     // MCP / 动态包本来就绕过允许名单：常驻了就上表。按需本地工具仍要在名单里。
                     .filter(|s| {
-                        self.mcp_meta_visible(exec, &s.name)
-                            || presets.allows(&s.name)
-                            || (self.bypasses_allowlist(&s.name) && presets.is_resident(&s.name))
+                        !self.outside_scope(&presets, &s.name)
+                            && (self.mcp_meta_visible(exec, &s.name)
+                                || presets.allows(&s.name)
+                                || (self.bypasses_allowlist(&s.name)
+                                    && presets.is_resident(&s.name)))
                     })
                     .map(|mut spec| {
                         presets.bind_spawn_schema(&mut spec);
@@ -455,11 +506,15 @@ impl Tools {
             .get::<crate::session::log::Sessions>(SESSIONS)
             .map(|s| s.identity().to_string())
             .unwrap_or_else(|| cordis_base::types::ROOT_IDENTITY.to_string());
+        // 监听器拿不到调用方 ctx：在 `exec` 的 scope 里跑，按页判断的（插件绑定、hooks
+        // 开关、hook 的项目目录）认的才是发起调用的那一页，不在一轮里调也一样。
         let pre = {
             let seed = PreExecute::new(&call.name, &call.arguments, identity);
             let fallback = seed.clone();
-            CALL_ID.sync_scope(call.id.clone(), || {
-                exec.waterfall(TOOLS_PRE_EXECUTE, seed, move || fallback)
+            with_exec_ctx(exec, || {
+                CALL_ID.sync_scope(call.id.clone(), || {
+                    exec.waterfall(TOOLS_PRE_EXECUTE, seed, move || fallback)
+                })
             })
         };
         // `ToolResult.name` 一律报**实际（将要）跑的那颗**，改道后就是新名字。回喂
@@ -1432,6 +1487,78 @@ mod tests {
         let visible = model(&child);
         assert!(visible.contains(&"mcp_browser__browser_open".to_string()));
         assert!(!visible.contains(&"mcp_browser__browser_click".to_string()));
+    }
+
+    /// 预设的 `mcp_servers` / `plugins`：绕过允许名单的 MCP 和插件工具也有边界——名单外
+    /// 的服务、插件，它们的工具常驻了也不上表、叫不到、调了被挡。不写这两项照旧全给。
+    #[tokio::test]
+    async fn preset_scope_bounds_mcp_servers_and_plugin_tools() {
+        let ctx = Context::new();
+        let tools = Tools::echo(ctx.clone());
+        let _g = tools
+            .register_mcp(spec("mcp_github__list"), stub_body())
+            .unwrap();
+        let _b = tools
+            .register_mcp(spec("mcp_browser__open"), stub_body())
+            .unwrap();
+        let _guard = tools
+            .register_plugin_tool(spec("guard_check"), stub_body(), "guard")
+            .unwrap();
+        let _lint = tools
+            .register_plugin_tool(spec("lint_run"), stub_body(), "lint")
+            .unwrap();
+        let mut preset = AgentPreset::new("scoped");
+        preset.resident_tools = vec![
+            "mcp_github__*".into(),
+            "mcp_browser__*".into(),
+            "guard_check".into(),
+            "lint_run".into(),
+        ];
+        let sorted = |exec: &Context| {
+            let mut names = sampler(&tools, exec);
+            names.sort();
+            names
+        };
+
+        // 不写范围：四颗常驻的都上表。
+        let open = ctx.isolate(AGENT_PRESETS);
+        let _p = open
+            .provide(AGENT_PRESETS, AgentPresets::overlay(preset.clone()))
+            .unwrap();
+        assert_eq!(
+            sorted(&open),
+            [
+                "guard_check",
+                "lint_run",
+                "mcp_browser__open",
+                "mcp_github__list"
+            ]
+        );
+
+        preset.mcp_servers = Some(vec!["github".into()]);
+        preset.plugins = Some(vec!["guard".into()]);
+        let narrow = ctx.isolate(AGENT_PRESETS);
+        let _q = narrow
+            .provide(AGENT_PRESETS, AgentPresets::overlay(preset))
+            .unwrap();
+        assert_eq!(sorted(&narrow), ["guard_check", "mcp_github__list"]);
+        for name in ["mcp_browser__open", "lint_run"] {
+            assert!(!tools.reachable_on(&narrow, name), "{name}");
+            let out = tools
+                .execute_on(
+                    &narrow,
+                    ToolCall {
+                        id: "1".into(),
+                        name: name.into(),
+                        arguments: "{}".into(),
+                    },
+                )
+                .await;
+            assert!(out.is_error, "{name}: {}", out.content);
+            assert_eq!(out.content, blocked_tool_message(), "{name}");
+        }
+        assert!(tools.reachable_on(&narrow, "mcp_github__list"));
+        assert!(tools.reachable_on(&narrow, "guard_check"));
     }
 
     #[tokio::test]

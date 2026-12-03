@@ -94,6 +94,13 @@ impl Bridge {
         event: &str,
         names: &[&str],
     ) -> Vec<CommandHook> {
+        // 这一页的预设关了 hooks（`hooks: false`）：一条都不跑，也不问信任。
+        let enabled = page
+            .get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS)
+            .is_none_or(|p| p.hooks_enabled());
+        if !enabled {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         for source in Self::sources(project) {
             let hooks = source.select(event, names);

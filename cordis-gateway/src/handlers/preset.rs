@@ -2,15 +2,12 @@
 //! {presetId}`），之后不在会话中途换，所以不给切换方法。
 //! `preset/create` / `preset/delete`：GUI 的自定义预设（写用户层 `~/.dock/presets`）。
 //! `preset/get` / `preset/update` / `tool/catalog`：GUI 预设编辑器（同 TUI `/preset` 画布）。
-//! `preset/draft` / `preset/rewrite` / `preset/suggestTools`：AI 辅助起草，只回草稿、不写盘。
-//! `preset/ask`：编辑器旁的侧聊，只回参考答案、不写盘。
 
 use serde_json::{json, Value};
 
 use cordis_spine::{
-    ask_preset, draft_preset, is_shipped, rewrite_persona, shipped_roles, AgentPreset,
-    AgentPresets, AskTurn, PresetEdit, PresetOrigin, Rewrite, SubagentDef, ToolChoice, Tools,
-    AGENT_PRESETS, TOOLS,
+    is_shipped, shipped_roles, AgentPreset, AgentPresets, PresetEdit, PresetOrigin, SubagentDef,
+    Tools, AGENT_PRESETS, TOOLS,
 };
 
 use crate::handle::GatewayHandle;
@@ -45,10 +42,23 @@ pub fn list(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     Ok(json!({ "presets": items, "defaultId": presets.current_id() }))
 }
 
-/// `preset/create { name, icon?, description?, basedOn? }`：新建用户层预设，不切当前
-/// 预设。`basedOn` 给了就照它复制人设、工具名单和子代理。回新预设（同 `preset/list` 的一项）。
+/// `preset/create { preset }`：新建用户层预设，一次写下整份定义（字段同
+/// `preset/update`，见 [`parse_edit`]）。先校验再写盘：校验不过回 `invalid_params`、
+/// 盘上什么都不留。不切当前预设。回新预设（同 `preset/list` 的一项）。
+///
+/// 旧写法 `preset/create { name, icon?, description?, basedOn? }` 仍然认：先建一份
+/// （`basedOn` 给了就照它复制人设、工具名单和子代理），客户端再 `preset/update`。
 pub fn create(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let presets = service(gateway)?;
+    if let Some(body) = params.get("preset") {
+        if !body.is_object() {
+            return Err(RpcError::invalid_params("preset 是对象"));
+        }
+        let made = presets
+            .create_from(parse_edit(body, None)?)
+            .map_err(|e| RpcError::app("invalid_params", e))?;
+        return Ok(json!({ "preset": summary(made) }));
+    }
     let text = |key: &str| params.get(key).and_then(Value::as_str);
     let name = text("name").ok_or_else(|| RpcError::invalid_params("name is required"))?;
     let made = presets
@@ -78,6 +88,8 @@ pub fn delete(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError>
 
 /// `preset/get { id }`：一个预设的完整定义，给编辑器用。损坏的预设 `available: false`，
 /// `error` 是解析错误，`path` 是它的文件（客户端可以让用户去外部编辑器改）。
+/// `skills` / `mcpServers` / `plugins`：`null` = 全部，数组 = 名单；`hooks`：`null` = 默认
+/// （跑），`false` = 不跑。
 pub fn get(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let id = id_param(&params)?;
     let presets = service(gateway)?;
@@ -115,95 +127,71 @@ pub fn get(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     obj.insert("tools".into(), json!(p.tools));
     obj.insert("residentTools".into(), json!(p.resident_tools));
     obj.insert("onDemandTools".into(), json!(p.on_demand_tools));
+    obj.insert("skills".into(), json!(p.skills));
+    obj.insert("mcpServers".into(), json!(p.mcp_servers));
+    obj.insert("plugins".into(), json!(p.plugins));
+    obj.insert("hooks".into(), json!(p.hooks));
     obj.insert("agents".into(), json!(agents));
     obj.insert("path".into(), json!(path));
     Ok(json!({ "preset": item }))
 }
 
-/// `preset/update { id, preset }`：整份写下（`preset` 同 `preset/get` 的字段：`name`
-/// `description` `icon` `order` `persona` `replacePrompt` `tools` `residentTools`
-/// `onDemandTools` `agents[]`）。内置预设写成用户层覆盖；损坏的预设整份重写。回
-/// `preset`（同 `preset/list` 的一项）。`residentTools` / `onDemandTools` 不传就保持
-/// 原样（预设和各子代理都是），免得不认识它们的客户端整份写回时把 yml 里配的清掉。
-/// `onDemandTools: null` 是「不设按需名单」（预设 = 全部常驻，子代理 = 继承预设的）。
+/// `preset/update { id, preset }`：整份写下（`preset` 同 `preset/get` 的字段）。内置预设
+/// 写成用户层覆盖；损坏的预设整份重写。回 `preset`（同 `preset/list` 的一项）。
+/// 字段见 [`parse_edit`]。
 pub fn update(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let id = id_param(&params)?;
     let body = params
         .get("preset")
         .filter(|v| v.is_object())
         .ok_or_else(|| RpcError::invalid_params("preset is required"))?;
+    let presets = service(gateway)?;
+    let existing = presets.get(id);
+    let edit = parse_edit(body, existing.as_ref())?;
+    let saved = presets
+        .update(id, edit)
+        .map_err(|e| RpcError::app("invalid_params", e))?;
+    Ok(json!({ "preset": summary(saved) }))
+}
+
+/// 名单字段：不传 = 保持原样（外层 `None`）；`null` = 不设名单（全部）；数组 = 名单。
+fn opt_list(v: &Value, key: &str) -> Result<Option<Option<Vec<String>>>, RpcError> {
+    match v.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|t| {
+                t.as_str()
+                    .map(String::from)
+                    .ok_or_else(|| RpcError::invalid_params(format!("{key} 只收字符串")))
+            })
+            .collect::<Result<_, _>>()
+            .map(|list| Some(Some(list))),
+        Some(_) => Err(RpcError::invalid_params(format!("{key} 是数组或 null"))),
+    }
+}
+
+/// `preset/update` / `preset/create` 的 `preset`：`name` `description` `icon` `order`
+/// `persona` `replacePrompt` `tools` `residentTools` `onDemandTools` `skills`
+/// `mcpServers` `plugins` `hooks` `starters` `agents[]`。
+///
+/// 后来加的字段**不传就保持原样**（`existing` 里的；新建时是默认），免得不认识它们的
+/// 老客户端整份写回时把 yml 里配的清掉：`residentTools` / `onDemandTools`（预设和各
+/// 子代理都是）、`skills` / `mcpServers` / `plugins` / `hooks` / `starters`、子代理的
+/// `keepAlive`。名单字段传 `null` = 不设名单（全部；`onDemandTools` 是全部常驻、子代理
+/// 继承预设的）；`hooks: null` = 默认（跑）。
+fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit, RpcError> {
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     let flag = |v: &Value, key: &str| v.get(key).and_then(Value::as_bool).unwrap_or(false);
+    // `tools`：不传和 `null` 一样，都是全部工具（这一项从一开始就在）。
     let tools = |v: &Value| -> Result<Option<Vec<String>>, RpcError> {
-        match v.get("tools") {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::Array(items)) => Ok(Some(
-                items
-                    .iter()
-                    .map(|t| {
-                        t.as_str()
-                            .map(String::from)
-                            .ok_or_else(|| RpcError::invalid_params("tools 只收字符串"))
-                    })
-                    .collect::<Result<_, _>>()?,
-            )),
-            Some(_) => Err(RpcError::invalid_params("tools 是数组或 null")),
-        }
+        Ok(opt_list(v, "tools")?.flatten())
     };
     let resident = |v: &Value| -> Result<Option<Vec<String>>, RpcError> {
-        match v.get("residentTools") {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::Array(items)) => items
-                .iter()
-                .map(|t| {
-                    t.as_str()
-                        .map(String::from)
-                        .ok_or_else(|| RpcError::invalid_params("residentTools 只收字符串"))
-                })
-                .collect::<Result<_, _>>()
-                .map(Some),
-            Some(_) => Err(RpcError::invalid_params("residentTools 是数组或 null")),
-        }
+        Ok(opt_list(v, "residentTools")?.flatten())
     };
-    // `onDemandTools`：不传 = 保持原样（外层 None）；null = 不设名单；数组 = 名单。
-    let on_demand = |v: &Value| -> Result<Option<Option<Vec<String>>>, RpcError> {
-        match v.get("onDemandTools") {
-            None => Ok(None),
-            Some(Value::Null) => Ok(Some(None)),
-            Some(Value::Array(items)) => items
-                .iter()
-                .map(|t| {
-                    t.as_str()
-                        .map(String::from)
-                        .ok_or_else(|| RpcError::invalid_params("onDemandTools 只收字符串"))
-                })
-                .collect::<Result<_, _>>()
-                .map(|list| Some(Some(list))),
-            Some(_) => Err(RpcError::invalid_params("onDemandTools 是数组或 null")),
-        }
-    };
-    let existing = service(gateway)?.get(id);
-    let existing_on_demand = |role: &str| -> Option<Vec<String>> {
-        existing
-            .as_ref()
-            .and_then(|p| p.agents.get(role))
-            .and_then(|def| def.on_demand_tools.clone())
-    };
-    let existing_resident = |role: &str| -> Vec<String> {
-        existing
-            .as_ref()
-            .and_then(|p| p.agents.get(role))
-            .map(|def| def.resident_tools.clone())
-            .unwrap_or_default()
-    };
-    // `keep_alive` 缺省**沿用已有的**：不带这个字段的请求（老客户端）老实传
-    // `false` 会把内置 `warden` 的 `观` 的常驻标记抹掉。
-    let existing_keep_alive = |role: &str| -> Option<Option<bool>> {
-        existing
-            .as_ref()
-            .and_then(|p| p.agents.get(role))
-            .map(|def| def.keep_alive)
-    };
+    let existing_role = |role: &str| existing.and_then(|p| p.agents.get(role));
     let mut agents: Vec<(String, SubagentDef)> = Vec::new();
     for a in body
         .get("agents")
@@ -218,25 +206,51 @@ pub fn update(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError>
                 format!("子代理 id 重复：{role}"),
             ));
         }
+        let old = existing_role(&role);
         let def = SubagentDef {
             name: text(a, "name"),
             description: text(a, "description"),
             persona: text(a, "persona"),
             tools: tools(a)?,
-            resident_tools: resident(a)?.unwrap_or_else(|| existing_resident(&role)),
-            on_demand_tools: on_demand(a)?.unwrap_or_else(|| existing_on_demand(&role)),
+            resident_tools: resident(a)?
+                .unwrap_or_else(|| old.map(|d| d.resident_tools.clone()).unwrap_or_default()),
+            on_demand_tools: opt_list(a, "onDemandTools")?
+                .unwrap_or_else(|| old.and_then(|d| d.on_demand_tools.clone())),
             replace_prompt: flag(a, "replacePrompt"),
             listings: flag(a, "listings"),
             read_only: flag(a, "readOnly"),
-            // `None` = 没写这一项：叠加时沿用下层（内置角色的常驻标记）。
+            // `keep_alive` 缺省**沿用已有的**：不带这个字段的请求（老客户端）老实传
+            // `false` 会把内置 `warden` 的 `观` 的常驻标记抹掉。`None` = 没写这一项：
+            // 叠加时沿用下层（内置角色的常驻标记）。
             keep_alive: a
                 .get("keepAlive")
                 .and_then(Value::as_bool)
-                .or_else(|| existing_keep_alive(&role).flatten()),
+                .or_else(|| old.and_then(|d| d.keep_alive)),
         };
         agents.push((role, def));
     }
-    let edit = PresetEdit {
+    let hooks = match body.get("hooks") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::Bool(on)) => Some(Some(*on)),
+        Some(_) => return Err(RpcError::invalid_params("hooks 是布尔或 null")),
+    };
+    let starters = match body.get("starters") {
+        None => None,
+        Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(items)) => Some(
+            items
+                .iter()
+                .map(|t| {
+                    t.as_str()
+                        .map(String::from)
+                        .ok_or_else(|| RpcError::invalid_params("starters 只收字符串"))
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        Some(_) => return Err(RpcError::invalid_params("starters 是数组或 null")),
+    };
+    Ok(PresetEdit {
         name: text(body, "name"),
         description: text(body, "description"),
         icon: body
@@ -249,19 +263,22 @@ pub fn update(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError>
         replace_prompt: flag(body, "replacePrompt"),
         tools: tools(body)?,
         resident_tools: resident(body)?,
-        on_demand_tools: on_demand(body)?,
+        on_demand_tools: opt_list(body, "onDemandTools")?,
+        skills: opt_list(body, "skills")?,
+        mcp_servers: opt_list(body, "mcpServers")?,
+        plugins: opt_list(body, "plugins")?,
+        hooks,
+        starters,
         agents,
-    };
-    let saved = service(gateway)?
-        .update(id, edit)
-        .map_err(|e| RpcError::app("invalid_params", e))?;
-    Ok(json!({ "preset": summary(saved) }))
+    })
 }
 
 /// `tool/catalog { includeMcp? }`：预设能选的工具（同 TUI `/preset` 画布左栏：已注册的
 /// 工具，默认不含 MCP）。`summary` 是描述的第一句；`kind`：`resident` 常驻 / `deferred`
 /// 按需 / `dynamic` 运行中的动态包（不受允许名单限制）/ `mcp`（只在 `includeMcp: true`
 /// 时出现，另带 `server`；给「常驻工具」选，MCP 不受允许名单限制）。
+/// 每项另带 `description`（发给模型的完整描述）和 `parameters`（参数的 JSON Schema，解析
+/// 不了是 `null`）：配置预设时逐个看清工具干什么、收什么参数。
 pub fn tool_catalog(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let include_mcp = params
         .get("includeMcp")
@@ -276,11 +293,15 @@ pub fn tool_catalog(gateway: &GatewayHandle, params: Value) -> Result<Value, Rpc
         .into_iter()
         .filter(|s| include_mcp || !tools.is_mcp(&s.name))
         .map(|s| {
+            let parameters =
+                serde_json::from_str::<Value>(&s.parameters_json).unwrap_or(Value::Null);
             if tools.is_mcp(&s.name) {
                 let server = cordis_spine::split_mcp_public_name(&s.name).map(|(server, _)| server);
                 return json!({
                     "name": s.name,
                     "summary": first_sentence(&s.description),
+                    "description": s.description,
+                    "parameters": parameters,
                     "kind": "mcp",
                     "server": server,
                 });
@@ -293,86 +314,16 @@ pub fn tool_catalog(gateway: &GatewayHandle, params: Value) -> Result<Value, Rpc
             } else {
                 "resident"
             };
-            json!({ "name": s.name, "summary": first_sentence(&s.description), "kind": kind })
+            json!({
+                "name": s.name,
+                "summary": first_sentence(&s.description),
+                "description": s.description,
+                "parameters": parameters,
+                "kind": kind,
+            })
         })
         .collect();
     Ok(json!({ "tools": items }))
-}
-
-/// `preset/draft { description, icons? }`：按一两句描述起草整份预设（用默认模型采样一次）。
-/// 回 `draft`：`name` / `description` / `icon` / `persona` / `replacePrompt` / `tools`
-/// （`null` = 全部工具）/ `toolReasons[]` / `agents[]`。**不写盘**；工具只留目录里有的，
-/// 图标只留 `icons`（客户端的图标库）里有的。模型没配好或回得不对是 `draft_failed`。
-pub async fn draft(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
-    let description = params
-        .get("description")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let icons: Vec<String> = params
-        .get("icons")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(String::from)
-        .collect();
-    let catalog = choices(gateway)?;
-    let draft = draft_preset(gateway.ctx(), description, &catalog, &icons)
-        .await
-        .map_err(|e| RpcError::app("draft_failed", e))?;
-    Ok(json!({ "draft": draft }))
-}
-
-/// `preset/rewrite { persona, mode: "polish" | "expand", description? }`：润色 / 扩写角色
-/// 提示词，回 `persona`。不写盘。
-pub async fn rewrite(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
-    let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or("");
-    let mode = match text("mode") {
-        "polish" => Rewrite::Polish,
-        "expand" => Rewrite::Expand,
-        other => {
-            return Err(RpcError::invalid_params(format!(
-                "mode 只能是 polish / expand：{other}"
-            )))
-        }
-    };
-    let persona = rewrite_persona(gateway.ctx(), text("persona"), mode, text("description"))
-        .await
-        .map_err(|e| RpcError::app("draft_failed", e))?;
-    Ok(json!({ "persona": persona }))
-}
-
-/// `preset/suggestTools { description, persona? }`：按描述推荐工具，回 `tools[]`
-/// （`name` / `reason`，都在 `tool/catalog` 里）。不写盘。
-pub async fn suggest_tools(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
-    let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or("");
-    let catalog = choices(gateway)?;
-    let picks = cordis_spine::suggest_tools(
-        gateway.ctx(),
-        text("description"),
-        text("persona"),
-        &catalog,
-    )
-    .await
-    .map_err(|e| RpcError::app("draft_failed", e))?;
-    Ok(json!({ "tools": picks }))
-}
-
-/// 给模型挑的工具目录：同 `tool/catalog`（不含 MCP）。
-fn choices(gateway: &GatewayHandle) -> Result<Vec<ToolChoice>, RpcError> {
-    let tools = gateway
-        .ctx()
-        .get::<Tools>(TOOLS)
-        .ok_or_else(|| RpcError::app("unavailable", "工具表没有挂载"))?;
-    Ok(tools
-        .specs()
-        .into_iter()
-        .filter(|s| !tools.is_mcp(&s.name))
-        .map(|s| ToolChoice {
-            summary: first_sentence(&s.description),
-            name: s.name,
-        })
-        .collect())
 }
 
 /// 描述的第一句（到第一个句号 / 换行），最多 80 个字符。
@@ -425,50 +376,12 @@ fn summary(p: AgentPreset) -> Value {
         },
         "available": p.broken.is_none(),
         "error": p.broken,
+        // 新对话页选中它时给的示例提问。
+        "starters": p.starters,
     })
 }
 
-/// `preset/ask { question, history?, draft?, step? }`：预设编辑器旁的侧聊，回 `answer`
-/// （Markdown）。无状态：`history` 是之前的 `[{ role: "user" | "assistant", text }]`，
-/// `draft` 是编辑器里当前那份（未保存），`step` 是 basic / prompt / tools / agents。
-/// 只给参考：**不写盘、不改草稿**。模型没配好是 `draft_failed`。
-pub async fn ask(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
-    let question = params.get("question").and_then(Value::as_str).unwrap_or("");
-    let mut history = Vec::new();
-    for turn in params
-        .get("history")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let text = turn.get("text").and_then(Value::as_str).unwrap_or("");
-        history.push(match turn.get("role").and_then(Value::as_str) {
-            Some("user") => AskTurn::User(text.to_string()),
-            Some("assistant") => AskTurn::Assistant(text.to_string()),
-            other => {
-                return Err(RpcError::invalid_params(format!(
-                    "history 的 role 只能是 user / assistant：{other:?}"
-                )))
-            }
-        });
-    }
-    let step = params.get("step").and_then(Value::as_str);
-    let catalog = choices(gateway)?;
-    let answer = ask_preset(
-        gateway.ctx(),
-        question,
-        &history,
-        params.get("draft"),
-        step,
-        &catalog,
-    )
-    .await
-    .map_err(|e| RpcError::app("draft_failed", e))?;
-    Ok(json!({ "answer": answer }))
-}
-
-/// 预设编辑器这一块：`preset/*` 与 `tool/catalog`。AI 起草 / 改写 / 推荐工具要调模型
-/// （一次几秒），放到连接锁外跑。
+/// 预设编辑器这一块：`preset/*` 与 `tool/catalog`。
 pub fn gateway_presets() -> Plugin {
     plugin(
         "gateway.presets",
@@ -506,26 +419,6 @@ pub fn gateway_presets() -> Plugin {
                         protocol::TOOL_CATALOG,
                         MethodPolicy::default(),
                         method(|gw, params| async move { tool_catalog(&gw, params) }),
-                    ),
-                    (
-                        protocol::PRESET_DRAFT,
-                        MethodPolicy::detached(),
-                        method(|gw, params| async move { draft(&gw, params).await }),
-                    ),
-                    (
-                        protocol::PRESET_REWRITE,
-                        MethodPolicy::detached(),
-                        method(|gw, params| async move { rewrite(&gw, params).await }),
-                    ),
-                    (
-                        protocol::PRESET_SUGGEST_TOOLS,
-                        MethodPolicy::detached(),
-                        method(|gw, params| async move { suggest_tools(&gw, params).await }),
-                    ),
-                    (
-                        protocol::PRESET_ASK,
-                        MethodPolicy::detached(),
-                        method(|gw, params| async move { ask(&gw, params).await }),
                     ),
                 ],
             )?;

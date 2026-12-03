@@ -563,16 +563,18 @@ impl Host {
             .get("view")
             .cloned()
             .and_then(|d| d.try_cast::<FnPtr>());
-        let d = tools
-            .register_dynamic(
-                ToolSpec {
-                    name: name.clone(),
-                    description,
-                    parameters_json: parameters,
-                },
-                body,
-            )
-            .map_err(|e| eval_err(e.to_string()))?;
+        let spec = ToolSpec {
+            name: name.clone(),
+            description,
+            parameters_json: parameters,
+        };
+        // 插件目录装的：记下归属，预设没绑这颗插件的页上它的工具叫不动。
+        let d = if self.inner.disk_backed {
+            tools.register_plugin_tool(spec, body, &self.inner.plugin_id)
+        } else {
+            tools.register_dynamic(spec, body)
+        }
+        .map_err(|e| eval_err(e.to_string()))?;
         self.own(d)?;
         self.note(|s| super::registry::Surface::push(&mut s.tools, &name));
         // `view` 写在工具上 = 给自己登记卡片视图。登记不上 apply 就失败，整个作用域
@@ -1562,7 +1564,11 @@ impl Host {
         let ast = self.inner.ast.clone();
         let plugin_id = self.inner.plugin_id.clone();
         let last_page = self.inner.last_page.clone();
+        let gated = self.inner.disk_backed;
         move |payload: Map| {
+            if gated && !bound_on_exec_page(&plugin_id) {
+                return None;
+            }
             remember_page(&last_page);
             let called = call_fnptr_raw(&engine, &ast, &handler, Dynamic::from_map(payload));
             match called {
@@ -1599,7 +1605,11 @@ impl Host {
         let ast = self.inner.ast.clone();
         let plugin_id = self.inner.plugin_id.clone();
         let last_page = self.inner.last_page.clone();
+        let gated = self.inner.disk_backed;
         move |payload: Map| {
+            if gated && !bound_on_exec_page(&plugin_id) {
+                return None;
+            }
             remember_page(&last_page);
             match call_fnptr_raw(&engine, &ast, &handler, Dynamic::from_map(payload)) {
                 Ok(v) if v.is_unit() => None,
@@ -1616,6 +1626,8 @@ impl Host {
         let engine = self.inner.engine.clone();
         let ast = self.inner.ast.clone();
         let plugin_id = self.inner.plugin_id.clone();
+        let gated = self.inner.disk_backed;
+        let gate_id = plugin_id.clone();
         let run = move |line: String| {
             if let Err(e) = call_fnptr(&engine, &ast, &handler, Dynamic::from(line)) {
                 eprintln!("[cordis:{plugin_id}] host.on: {e}");
@@ -1634,6 +1646,10 @@ impl Host {
                     }
                 });
                 self.inner.ctx.on(SESSION_EVENT, move |ev: &LogEvent| {
+                    // 这条事件没带页身份：认得出正在跑的那一页就按它的预设判断。
+                    if gated && !bound_on_exec_page(&gate_id) {
+                        return;
+                    }
                     if let Some(line) = event_line(ev) {
                         let _ = tx.send(line);
                     }
@@ -1641,6 +1657,9 @@ impl Host {
             }
             // 没有 tokio 运行时（只在同步测试里）：就地跑。
             Err(_) => self.inner.ctx.on(SESSION_EVENT, move |ev: &LogEvent| {
+                if gated && !bound_on_exec_page(&gate_id) {
+                    return;
+                }
                 if let Some(line) = event_line(ev) {
                     run(line);
                 }
@@ -1659,12 +1678,21 @@ impl Host {
         let engine = self.inner.engine.clone();
         let ast = self.inner.ast.clone();
         let plugin_id = self.inner.plugin_id.clone();
+        let gated = self.inner.disk_backed;
+        let root = self.inner.ctx.clone();
         let run = Arc::new(move |entry: Value| {
             // 处理器不在任何一轮里跑：记下这一条是哪一页的，`host.followup` 才知道在替谁跑。
             let page = entry
                 .get("identity")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            if gated
+                && page
+                    .as_deref()
+                    .is_some_and(|id| !bound_on_identity(&root, &plugin_id, id))
+            {
+                return;
+            }
             let _entry_page = EntryPage::enter(page);
             if let Err(e) = call_fnptr(&engine, &ast, &handler, json_to_dynamic(&entry)) {
                 eprintln!("[cordis:{plugin_id}] host.on(session/entry): {e}");
@@ -2028,6 +2056,38 @@ fn session_root(identity: &str, parent: impl Fn(&str) -> Option<String>) -> Opti
         id = parent(&id)?;
     }
     None
+}
+
+/// 插件目录装的插件在正在跑的那一页生效吗：看那一页预设的 `plugins` 名单（子代理
+/// 继承所属预设的）。不在任何一轮里、认不出页，放行。
+fn bound_on_exec_page(plugin_id: &str) -> bool {
+    crate::tools::registry::exec_ctx()
+        .and_then(|c| c.get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS))
+        .is_none_or(|p| p.allows_plugin(plugin_id))
+}
+
+/// 同 [`bound_on_exec_page`]，按页身份找：子代理顺着会话树找到主会话页，再看那一页的
+/// 预设。找不到（页关了、没挂分页服务）放行。
+fn bound_on_identity(root: &Context, plugin_id: &str, identity: &str) -> bool {
+    let main = match root.get::<crate::tools::task::Subagents>(crate::names::SUBAGENTS) {
+        Some(subs) => session_root(identity, |id| subs.snapshot(id).map(|s| s.parent)),
+        None => Some(identity.to_string()),
+    };
+    let Some(main) = main else {
+        return true;
+    };
+    let pages = match root.get::<crate::host::tabs::Tabs>(crate::names::TABS) {
+        Some(tabs) => tabs.contexts(),
+        None => vec![root.clone()],
+    };
+    pages
+        .into_iter()
+        .find(|c| {
+            c.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+                .is_some_and(|s| s.identity() == main)
+        })
+        .and_then(|c| c.get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS))
+        .is_none_or(|p| p.allows_plugin(plugin_id))
 }
 
 /// 正在跑的主会话页记下来，给定时器之类没有当前页的 `host.followup` / `host.card` 用。

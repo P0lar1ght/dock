@@ -5,6 +5,7 @@
 //!
 //! 内置只收**产品自带**的技能：dock 自述类（使用指南、配置手册），以及产品能力
 //! 自己的创作手册（`create-workflow` —— `workflow` 工具的描述直接指着它；
+//! `create-agent-preset` —— `task` 的名册提示让新建预设照它来；
 //! `cordis-plugin-development` —— `cordis_*` 工具同理，装了 dock 就得有）。
 //! 技能可以带 `references/` `examples/` 等附属文件，一并列在下表里物化。内容只依赖对外的产品面，不跟内部源码走。通用技能放仓库
 //! `skills/` 目录，不进二进制。
@@ -74,6 +75,10 @@ pub static BUILTIN_FILES: &[(&str, &str)] = &[
     (
         "cordis-plugin-development/references/ui.md",
         include_str!("builtin/cordis-plugin-development/references/ui.md"),
+    ),
+    (
+        "create-agent-preset/SKILL.md",
+        include_str!("builtin/create-agent-preset/SKILL.md"),
     ),
     (
         "create-workflow/SKILL.md",

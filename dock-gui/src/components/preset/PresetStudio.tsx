@@ -1,46 +1,89 @@
-// 预设编辑器：同 TUI `/preset` 画布，改人设、工具名单、子代理名册。盖在窗口最上层。
+// 预设编辑器：嵌在侧栏「Agent 预设」整页的右边，改一个预设，或新建一个。
 // 设计：wonder-ui/preset/PresetEditor*（emil 基本信息 / moyo 提示词 / tway 工具 / monk 名册 /
 // oban 子代理 / paty 内置 / slur 未保存 / rone 校验 / sero 损坏 / tamp 搜索无结果）。
-// 读写经 Dock `preset/get` / `preset/update` / `tool/catalog`；保存整份写回。
+//
+// 新建：草稿只在内存里，按「基本信息 → 提示词 → 工具 → 技能 → MCP → 插件 → 子代理 → 开场示例 →
+// 检查并创建」一步步配（也能随便跳）；点「创建预设」才 `preset/create { preset }` 一次写下整份，
+// 校验不过 Dock 什么都不留。改：`preset/get` 读、`preset/update` 整份写回。
+// 没保存就离开整页：草稿留在内存（stash），回来接着改。
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { openPath } from "@tauri-apps/plugin-opener";
 import {
   ArrowLeft,
+  ArrowRight,
+  Check,
   CircleAlert,
-  Sparkles,
   ExternalLink,
   FileText,
   FileWarning,
   Folder,
   GitFork,
   Info,
+  ListChecks,
   LoaderCircle,
+  MessageSquareText,
+  MessageSquarePlus,
+  Puzzle,
   RotateCcw,
+  Server,
+  Sparkles,
+  Trash2,
   TriangleAlert,
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import type { AiPresetDraft, CatalogTool, PresetDetail, PresetDraft, SubagentDraft } from "../../model";
+import type { CatalogTool, PresetDetail, PresetDraft, PresetOption, SubagentDraft } from "../../model";
 import { store } from "../../dock/store";
-import { TrafficLights } from "../chrome";
-import { ICON_LIBRARY } from "../presetIcon";
-import { DraftBanner, type Suggestions } from "./ai";
-import { AskPanel } from "./AskPanel";
 import { AgentEditor, AgentsSection, BasicSection, PromptSection, ToolsSection, type Errors } from "./sections";
+import { MAX_STARTER_CHARS, MAX_STARTERS, McpSection, PluginsSection, ReviewSection, SkillsSection, StartersSection, type ReviewTarget } from "./scopes";
 import { ToolModeSwitch, ToolPicker } from "./ToolPicker";
 import { charDelta, copyId, toolCountLabel } from "./util";
 
-type Section = "basic" | "prompt" | "tools" | "agents";
+type Section = ReviewTarget | "review";
 
-const NAV: { id: Section; label: string; icon: LucideIcon }[] = [
+const SECTIONS: { id: Section; label: string; icon: LucideIcon; scoped?: boolean }[] = [
   { id: "basic", label: "基本信息", icon: Info },
   { id: "prompt", label: "角色提示词", icon: FileText },
-  { id: "tools", label: "工具配置", icon: Wrench },
-  { id: "agents", label: "子代理名册", icon: GitFork },
+  { id: "tools", label: "工具", icon: Wrench },
+  { id: "skills", label: "技能", icon: Sparkles, scoped: true },
+  { id: "mcp", label: "MCP 服务", icon: Server, scoped: true },
+  { id: "plugins", label: "行为插件", icon: Puzzle, scoped: true },
+  { id: "agents", label: "子代理", icon: GitFork },
+  { id: "starters", label: "开场示例", icon: MessageSquareText, scoped: true },
+  { id: "review", label: "概览", icon: ListChecks },
 ];
 
+/** 从零新建时 Dock 自己补进按需名单的（同 presets.rs 的 SEED_EXTRA_ON_DEMAND）。 */
+const SEED_EXTRA_ON_DEMAND = ["scheduler_*", "cordis_*"];
+
 const ROLE_ID = /^[a-z0-9][a-z0-9-]{0,31}$|^[㐀-鿿]{1,16}$/;
+
+/** 编辑器在改什么：一个已有的预设，或一份还没落盘的新预设。 */
+export type EditorTarget = { kind: "edit"; id: string } | { kind: "create" };
+
+export const targetKey = (t: EditorTarget) => (t.kind === "edit" ? `edit:${t.id}` : "create");
+
+/** 整页切预设 / 关编辑器前问一句（有没保存的改动就弹确认）。 */
+export interface EditorHandle {
+  guard: (then: () => void) => void;
+}
+
+/** 没保存就离开整页时留下的草稿，按编辑对象记。 */
+interface Stash {
+  detail: PresetDetail;
+  original: PresetDraft;
+  draft: PresetDraft;
+  section: Section;
+  base: string | null;
+}
+const stashes = new Map<string, Stash>();
+
+/** 有没保存的新预设草稿吗（整页据此在列表顶上画一行「新预设（未创建）」）。 */
+export const hasCreateStash = () => stashes.has("create");
+
+/** 这个预设有没保存的改动留着吗（整页列表上画个点）。 */
+export const hasEditStash = (id: string) => stashes.has(`edit:${id}`);
 
 function toDraft(d: PresetDetail): PresetDraft {
   return {
@@ -51,14 +94,56 @@ function toDraft(d: PresetDetail): PresetDraft {
     persona: d.persona,
     replacePrompt: d.replacePrompt,
     tools: d.tools,
+    residentTools: d.residentTools,
+    onDemandTools: d.onDemandTools,
+    skills: d.skills,
+    mcpServers: d.mcpServers,
+    plugins: d.plugins,
+    hooks: d.hooks,
+    starters: d.starters,
     agents: d.agents.map((a) => ({ ...a })),
   };
+}
+
+const BLANK: PresetDraft = {
+  name: "",
+  description: "",
+  icon: "rocket",
+  order: null,
+  persona: "",
+  replacePrompt: false,
+  tools: null,
+  residentTools: [],
+  onDemandTools: null,
+  skills: null,
+  mcpServers: null,
+  plugins: null,
+  hooks: null,
+  starters: [],
+  agents: [],
+};
+
+/** 从零新建：照 Dock 的规矩抄一份默认预设的按需名单，界面上的「常驻 / 按需」才是真的。读不到就交给 Dock 补。 */
+async function blankDraft(): Promise<PresetDraft> {
+  const seed = await store
+    .getPreset("code")
+    .then((code) => [...new Set([...(code.onDemandTools ?? []), ...SEED_EXTRA_ON_DEMAND])])
+    .catch(() => null);
+  return { ...BLANK, onDemandTools: seed };
+}
+
+/** 新预设在编辑器里的「详情」：还没有 id、没有文件。 */
+function freshDetail(draft: PresetDraft): PresetDetail {
+  return { ...draft, id: "", origin: "user", builtin: false, available: true, error: null, path: null };
 }
 
 function validate(d: PresetDraft): Errors {
   const e: Errors = { agents: {} };
   if (!d.name.trim()) e.name = "预设名称不能为空";
   if (d.replacePrompt && !d.persona.trim()) e.persona = "整份替换系统提示时，角色提示词不能为空";
+  const starters = (d.starters ?? []).filter((t) => t.trim());
+  if (starters.length > MAX_STARTERS) e.starters = `开场示例最多 ${MAX_STARTERS} 条`;
+  else if (starters.some((t) => [...t.trim()].length > MAX_STARTER_CHARS)) e.starters = `开场示例每条最多 ${MAX_STARTER_CHARS} 字`;
   d.agents.forEach((a, i) => {
     const bad: { id?: string; persona?: string } = {};
     if (!a.id) bad.id = "子代理 id 不能为空";
@@ -70,79 +155,75 @@ function validate(d: PresetDraft): Errors {
   return e;
 }
 
-function errorCount(e: Errors) {
-  return (e.name ? 1 : 0) + (e.persona ? 1 : 0) + Object.values(e.agents).reduce((n, a) => n + (a.id ? 1 : 0) + (a.persona ? 1 : 0), 0);
+/** 校验结果摊平成「哪一步、什么问题」（概览 / 检查页列出来，点了跳过去）。 */
+function problemsOf(e: Errors): { section: ReviewTarget; text: string }[] {
+  const out: { section: ReviewTarget; text: string }[] = [];
+  if (e.name) out.push({ section: "basic", text: e.name });
+  if (e.persona) out.push({ section: "prompt", text: e.persona });
+  if (e.starters) out.push({ section: "starters", text: e.starters });
+  for (const [i, a] of Object.entries(e.agents)) {
+    for (const text of [a.id, a.persona]) if (text) out.push({ section: "agents", text: `第 ${Number(i) + 1} 个子代理：${text}` });
+  }
+  return out;
 }
 
 /** 未保存确认里的「改了什么」。 */
 function changes(a: PresetDraft, b: PresetDraft): string[] {
+  const same = (x: unknown, y: unknown) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
   const out: string[] = [];
   if (a.name !== b.name || a.description !== b.description || a.icon !== b.icon || a.order !== b.order) out.push("基本信息");
   if (a.persona !== b.persona) out.push(`角色提示词 (${charDelta(a.persona, b.persona)})`);
   else if (a.replacePrompt !== b.replacePrompt) out.push("替换模式");
-  if (JSON.stringify(a.tools) !== JSON.stringify(b.tools)) out.push("已选工具变更");
-  if (JSON.stringify(a.agents) !== JSON.stringify(b.agents)) out.push("子代理名册变更");
+  if (!same(a.tools, b.tools) || !same(a.residentTools, b.residentTools) || !same(a.onDemandTools, b.onDemandTools)) out.push("工具");
+  if (!same(a.skills, b.skills)) out.push("技能");
+  if (!same(a.mcpServers, b.mcpServers)) out.push("MCP 服务");
+  if (!same(a.plugins, b.plugins) || !same(a.hooks, b.hooks)) out.push("行为插件");
+  if (!same(a.agents, b.agents)) out.push("子代理");
+  if (!same(a.starters, b.starters)) out.push("开场示例");
   return out;
 }
 
-/** AI 起草的草稿 → 编辑器的「还没 id 的预设」。 */
-function fromAi(d: AiPresetDraft): PresetDetail {
-  return {
-    id: "",
-    name: d.name,
-    description: d.description,
-    icon: d.icon,
-    order: null,
-    persona: d.persona,
-    replacePrompt: d.replacePrompt,
-    tools: d.tools,
-    agents: d.agents.map((a) => ({ ...a, builtin: false, fresh: true })),
-    origin: "user",
-    builtin: false,
-    available: true,
-    error: null,
-    path: null,
-  };
-}
-
-const EMPTY: PresetDraft = {
-  name: "",
-  description: "",
-  icon: null,
-  order: null,
-  persona: "",
-  replacePrompt: false,
-  tools: null,
-  agents: [],
-};
-
 export function PresetStudio({
-  presetId: initialId,
-  aiDraft,
-  onClose,
-  onOpenMcp,
+  target,
+  presets,
+  ref,
   onSaved,
+  onCancelCreate,
+  onDeleted,
+  onOpenMcp,
+  onStartChat,
+  sidebarTop,
 }: {
-  /** `null` = 还没落盘的 AI 草稿（`aiDraft`），保存时先 preset/create。 */
-  presetId: string | null;
-  aiDraft?: { draft: AiPresetDraft; description: string } | null;
-  onClose: () => void;
-  /** 「管理外部 MCP 服务」：关掉编辑器、打开设置的 MCP 页。 */
+  target: EditorTarget;
+  /** 新建时「以哪个预设为起点」的候选。 */
+  presets: PresetOption[];
+  ref?: Ref<EditorHandle>;
+  /** 新预设创建成功，回它的 id（整页切过去改它）。 */
+  onSaved: (id: string) => void;
+  /** 新建时点了「取消」。 */
+  onCancelCreate: () => void;
+  /** 删掉了这个预设（或恢复了内置）。 */
+  onDeleted: (id: string) => void;
   onOpenMcp: () => void;
-  /** AI 草稿第一次保存成功，回新预设的 id。 */
-  onSaved?: (id: string) => void;
+  /** 用这个预设开新对话。 */
+  onStartChat: (presetId: string) => void;
+  /** 左栏顶上（整页的预设切换器 + 新建），分区导航接在它下面。 */
+  sidebarTop: ReactNode;
 }) {
-  const [presetId, setPresetId] = useState(initialId);
-  // AI 草稿：用户的原描述（重新生成 / 润色的背景）和挑工具的理由；保存后清掉。
-  const [ai, setAi] = useState(aiDraft ?? null);
-  const [regenerating, setRegenerating] = useState(false);
-  const [suggest, setSuggest] = useState<Suggestions | null>(null);
+  const creating = target.kind === "create";
+  const key = targetKey(target);
+  const scopes = store.canPresetScopes();
+  const shownSections = SECTIONS.filter((s) => scopes || !s.scoped);
   const [detail, setDetail] = useState<PresetDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<CatalogTool[] | null>(null);
   const [original, setOriginal] = useState<PresetDraft | null>(null);
   const [draft, setDraft] = useState<PresetDraft | null>(null);
   const [section, setSection] = useState<Section>("basic");
+  const [visited, setVisited] = useState<Set<Section>>(() => new Set(["basic"]));
+  const [restored, setRestored] = useState(false);
+  const [base, setBase] = useState<string | null>(null);
+  const [baseLoading, setBaseLoading] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
   const [picking, setPicking] = useState(false);
   // 子代理工具弹窗：名单空着时停在「自选」而不是「不用工具」（见 modeOf）。
@@ -152,39 +233,76 @@ export function PresetStudio({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [leaving, setLeaving] = useState<null | (() => void)>(null);
-  // 旁边的「问问 AI」：只回参考答案；关掉就清空。
-  const [asking, setAsking] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const go = (s: Section) => {
+    setSection(s);
+    setEditing(null);
+    setVisited((v) => (v.has(s) ? v : new Set(v).add(s)));
+  };
 
   const load = useCallback(async () => {
-    if (!presetId) {
-      // AI 草稿：什么都还没存，整份都算改动。
-      if (!aiDraft) throw new Error("没有预设");
-      const d = fromAi(aiDraft.draft);
+    if (target.kind === "edit") {
+      const d = await store.getPreset(target.id);
       setDetail(d);
-      setOriginal(EMPTY);
+      setOriginal(toDraft(d));
       setDraft(toDraft(d));
       return;
     }
-    const d = await store.getPreset(presetId);
-    setDetail(d);
-    setOriginal(toDraft(d));
-    setDraft(toDraft(d));
-    // 只在第一次读的时候定下；aiDraft 是初始参数。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [presetId]);
+    const blank = await blankDraft();
+    setDetail(freshDetail(blank));
+    setOriginal(blank);
+    setDraft(blank);
+  }, [target]);
 
   useEffect(() => {
-    load().catch((e) => setLoadError(e instanceof Error ? e.message : String(e)));
+    const stash = stashes.get(key);
+    if (stash) {
+      setDetail(stash.detail);
+      setOriginal(stash.original);
+      setDraft(stash.draft);
+      setSection(stash.section);
+      setBase(stash.base);
+      setVisited(new Set(SECTIONS.map((s) => s.id)));
+      setRestored(true);
+    } else {
+      load().catch((e) => setLoadError(e instanceof Error ? e.message : String(e)));
+    }
     store
       .toolCatalog()
       .then(setCatalog)
       .catch(() => setCatalog([]));
-  }, [load]);
+    // 编辑对象换了整个组件会重挂（key），这里只在挂上时跑。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const dirty = !!draft && !!original && JSON.stringify(draft) !== JSON.stringify(original);
   const errors = useMemo(() => (draft ? validate(draft) : null), [draft]);
+  const problems = errors ? problemsOf(errors) : [];
   const shown = attempted ? errors : null;
-  const bad = errors ? errorCount(errors) : 0;
+  const bad = problems.length;
+
+  // 没保存就被卸下（离开整页、切到别的会话）：草稿留着，回来接着改。只在卸下时看最后一次画出来的
+  // 状态；存成功 / 放弃 / 删除之后离开的不留（`settled`）。
+  const latest = useRef<{ dirty: boolean; stash: Stash | null }>({ dirty: false, stash: null });
+  latest.current = {
+    dirty,
+    stash: detail && original && draft ? { detail, original, draft, section, base } : null,
+  };
+  const settled = useRef(false);
+  useEffect(
+    () => () => {
+      const { dirty, stash } = latest.current;
+      if (!settled.current && dirty && stash) stashes.set(key, stash);
+    },
+    [key],
+  );
+  /** 不留草稿地离开（存好了、放弃了、删掉了）。 */
+  const leave = (then: () => void) => {
+    settled.current = true;
+    stashes.delete(key);
+    then();
+  };
 
   const patch = (p: Partial<PresetDraft>) => {
     setSaved(false);
@@ -193,100 +311,71 @@ export function PresetStudio({
   const patchAgent = (i: number, p: Partial<SubagentDraft>) =>
     patch({ agents: draft!.agents.map((a, j) => (j === i ? { ...a, ...p } : a)) });
 
+  /** 新建时换起点：照那个预设复制一份，名字 / 图标 / 一句话描述用户填过的留着。 */
+  const pickBase = async (id: string | null) => {
+    if (!draft) return;
+    setBase(id);
+    setBaseLoading(true);
+    try {
+      const from = id ? toDraft(await store.getPreset(id)) : await blankDraft();
+      setDraft((d) =>
+        d
+          ? {
+              ...from,
+              name: d.name,
+              icon: d.icon !== BLANK.icon ? d.icon : (from.icon ?? d.icon),
+              description: d.description.trim() ? d.description : from.description,
+              order: null,
+              agents: from.agents.map((a) => ({ ...a, builtin: false, fresh: true })),
+            }
+          : d,
+      );
+      setSaved(false);
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBaseLoading(false);
+    }
+  };
+
   const save = async (): Promise<boolean> => {
     if (!draft || !detail) return false;
     setAttempted(true);
     setSaveError(null);
-    const e = validate(draft);
-    if (errorCount(e)) {
-      // 跳到第一个出错的分区。
-      if (e.name) setSection("basic");
-      else if (e.persona) setSection("prompt");
-      else {
-        setSection("agents");
-        setEditing(null);
-      }
+    const first = problemsOf(validate(draft))[0];
+    if (first) {
+      go(first.section);
       return false;
     }
     setSaving(true);
     try {
-      let id = presetId;
-      if (!id) {
-        // AI 草稿第一次保存：先建一个空的用户层预设，再整份写进去。
-        id = await store.createPreset(draft.name.trim(), draft.icon ?? "rocket", null);
+      if (creating) {
+        const id = await store.createPresetFrom(draft);
+        leave(() => onSaved(id));
+        return true;
       }
-      await store.updatePreset(id, draft);
-      if (id !== presetId) {
-        setPresetId(id);
-        setAi(null);
-        onSaved?.(id);
-      } else {
-        await load();
-      }
+      await store.updatePreset(detail.id, draft);
+      stashes.delete(key);
+      await load();
       setAttempted(false);
       setSaved(true);
+      setRestored(false);
       return true;
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message.replace(/^preset\/update: /, "") : String(err));
+      setSaveError(err instanceof Error ? err.message.replace(/^preset\/(update|create): /, "") : String(err));
       return false;
     } finally {
       setSaving(false);
     }
   };
 
-  /** AI 草稿「重新生成」：同一段描述再起草一份，整份换掉。 */
-  const regenerate = async () => {
-    if (!ai) return;
-    setRegenerating(true);
+  const discard = () => {
+    stashes.delete(key);
+    if (original) setDraft(original);
+    setRestored(false);
+    setAttempted(false);
     setSaveError(null);
-    try {
-      const next = await store.draftPreset(ai.description, ICON_LIBRARY.map((i) => i.name));
-      setAi({ draft: next, description: ai.description });
-      setDraft(toDraft(fromAi(next)));
-      setEditing(null);
-    } catch (e) {
-      setSaveError(e instanceof Error ? e.message.replace(/^preset\/draft: /, "") : String(e));
-    } finally {
-      setRegenerating(false);
-    }
   };
-
-  /** 工具分区「按描述推荐」。 */
-  const askSuggest = async () => {
-    if (!draft) return;
-    setSuggest({ loading: true, error: null, picks: [], already: 0 });
-    try {
-      const picks = await store.suggestTools(ai?.description || draft.description || draft.name, draft.persona);
-      const have = draft.tools ?? [];
-      setSuggest({
-        loading: false,
-        error: null,
-        picks: picks.filter((p) => !have.includes(p.name)),
-        already: picks.filter((p) => have.includes(p.name)).length,
-      });
-    } catch (e) {
-      setSuggest({
-        loading: false,
-        error: e instanceof Error ? e.message.replace(/^preset\/suggestTools: /, "") : String(e),
-        picks: [],
-        already: 0,
-      });
-    }
-  };
-  const acceptSuggest = (names: string[]) => {
-    patch({ tools: [...(draft!.tools ?? []), ...names.filter((n) => !(draft!.tools ?? []).includes(n))] });
-    setSuggest((s) => {
-      if (!s) return s;
-      const picks = s.picks.filter((p) => !names.includes(p.name));
-      return picks.length ? { ...s, picks, already: s.already + names.length } : null;
-    });
-  };
-  const dismissSuggest = (name: string) =>
-    setSuggest((s) => {
-      if (!s) return s;
-      const picks = s.picks.filter((p) => p.name !== name);
-      return picks.length ? { ...s, picks } : null;
-    });
 
   // 离开前有改动就先问（设计 slur）。
   const guard = useCallback(
@@ -296,25 +385,25 @@ export function PresetStudio({
     },
     [dirty],
   );
+  useImperativeHandle(ref, () => ({ guard }), [guard]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
-      e.preventDefault();
       if (leaving) setLeaving(null);
       else if (picking) setPicking(false);
       else if (editing !== null) setEditing(null);
-      else guard(onClose);
+      else return;
+      e.preventDefault();
     };
-    // 捕获阶段：先于底下设置页的 Esc（它会关掉整个设置页）。
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [leaving, picking, editing, guard, onClose]);
+  }, [leaving, picking, editing]);
 
   const addAgent = () => {
     const agents = [
       ...draft!.agents,
-      { id: "", name: "", description: "", persona: "", tools: null, replacePrompt: false, listings: false, keepAlive: false, builtin: false, fresh: true },
+      { id: "", name: "", description: "", persona: "", tools: null, replacePrompt: false, listings: false, readOnly: false, keepAlive: false, builtin: false, fresh: true },
     ];
     patch({ agents });
     setEditing(agents.length - 1);
@@ -326,106 +415,122 @@ export function PresetStudio({
   };
   const removeAgent = (i: number) => patch({ agents: draft!.agents.filter((_, j) => j !== i) });
 
+  const remove = async () => {
+    if (!detail) return;
+    setSaving(true);
+    try {
+      await store.deletePreset(detail.id);
+      leave(() => onDeleted(detail.id));
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : String(e));
+      setSaving(false);
+      setDeleting(false);
+    }
+  };
+
   const originTag = !detail
     ? null
-    : detail.builtin
-      ? detail.origin === "shipped"
-        ? "系统内置"
-        : "内置 · 已修改"
-      : detail.origin === "project"
-        ? "当前项目"
-        : "用户全局";
+    : creating
+      ? "未创建"
+      : detail.builtin
+        ? detail.origin === "shipped"
+          ? "系统内置"
+          : "内置 · 已修改"
+        : detail.origin === "project"
+          ? "项目"
+          : "用户全局";
 
   // ---- 损坏的预设（设计 sero） ----
   if (detail && !detail.available) {
     return (
-      <Frame>
-        <Header
-          crumbs={["预设管理", "预设配置文件加载异常"]}
-          tag={<span className="rounded-full border border-[#ffd0cc] bg-[#fff1f0] px-2 py-0.5 text-[11px] font-medium text-[#ff3b30]">文件损坏</span>}
-          actions={
-            <button type="button" onClick={onClose} className={lightButton}>
-              返回预设管理
-            </button>
-          }
-        />
-        <div className="flex min-h-0 flex-1">
-          <Nav section={null} onSection={() => {}} disabled />
-          <Broken detail={detail} onClose={onClose} onRebuilt={load} />
-        </div>
+      <Frame side={sidebarTop}>
+        <Header crumbs={[detail.id]} tag={<Tag tone="red">文件损坏</Tag>} actions={null} />
+        <Broken detail={detail} onRebuilt={load} />
       </Frame>
     );
   }
 
   const agent = editing !== null ? draft?.agents[editing] : undefined;
-  const name = (draft?.name || detail?.name) ?? presetId ?? "新预设";
-  const reasons = ai ? Object.fromEntries(ai.draft.toolReasons.map((r) => [r.name, r.reason])) : undefined;
-  const aiSummary = draft
-    ? [
-        `写了 ${[...draft.persona].length} 字提示词`,
-        draft.tools === null ? "工具用全部" : `挑了 ${draft.tools.length} 个工具`,
-        draft.agents.length ? `配了 ${draft.agents.length} 个子代理` : null,
-      ]
-        .filter(Boolean)
-        .join("、") + "。"
-    : "";
-
-  const askToggle = draft && (
-    <button
-      type="button"
-      onClick={() => setAsking((v) => !v)}
-      aria-pressed={asking}
-      title="边配边问：AI 看得到当前草稿，只给参考，不会改你的配置"
-      className={
-        asking
-          ? "motion-colors flex h-[30px] items-center gap-1.5 rounded-lg border border-[#0a84ff4d] bg-[#0a84ff1a] px-3 text-[13px] font-medium text-accent"
-          : lightButton
+  const name = draft?.name.trim() || detail?.name || (creating ? "新预设" : "");
+  const step = shownSections.findIndex((s) => s.id === section);
+  const last = step === shownSections.length - 1;
+  const reviewLabel = creating ? "检查并创建" : "概览";
+  const sectionLabel = section === "review" ? reviewLabel : (SECTIONS.find((s) => s.id === section)?.label ?? "");
+  const nav = (
+    <Nav
+      sections={shownSections}
+      section={agent ? "agents" : section}
+      onSection={go}
+      creating={creating}
+      visited={visited}
+      reviewLabel={reviewLabel}
+      counts={
+        draft
+          ? {
+              tools: draft.tools === null ? "全部" : String(draft.tools.length),
+              agents: String(draft.agents.length),
+              ...(draft.skills != null ? { skills: String(draft.skills.length) } : {}),
+              ...(draft.mcpServers != null ? { mcp: String(draft.mcpServers.length) } : {}),
+              ...(draft.plugins != null ? { plugins: String(draft.plugins.length) } : {}),
+              ...((draft.starters ?? []).length ? { starters: String((draft.starters ?? []).length) } : {}),
+            }
+          : {}
       }
-    >
-      <Sparkles size={14} className={asking ? "" : "text-accent"} />问 AI
-    </button>
+      errors={
+        shown
+          ? {
+              basic: shown.name ? 1 : 0,
+              prompt: shown.persona ? 1 : 0,
+              starters: shown.starters ? 1 : 0,
+              agents: Object.keys(shown.agents).length,
+            }
+          : undefined
+      }
+    />
   );
 
   return (
-    <Frame>
-      {agent ? (
-        <Header
-          crumbs={[name, "子代理", `编辑子代理：${agent.id || "新子代理"}`]}
-          actions={
+    <Frame
+      side={
+        <>
+          {sidebarTop}
+          {nav}
+        </>
+      }
+    >
+      <Header
+        crumbs={agent ? [name, "子代理", agent.id || "新子代理"] : [name, sectionLabel]}
+        tag={originTag && <Tag tone={creating ? "violet" : detail?.builtin ? "blue" : "gray"}>{originTag}</Tag>}
+        actions={
+          agent ? (
             <>
-              {askToggle}
               <button type="button" onClick={() => setEditing(null)} className={lightButton}>
                 <ArrowLeft size={13} /> 返回名册
               </button>
+              {!creating && (
+                <button type="button" disabled={saving} onClick={async () => (await save()) && setEditing(null)} className={primaryButton}>
+                  {saving && <LoaderCircle size={13} className="animate-spin" />}
+                  完成并保存
+                </button>
+              )}
+            </>
+          ) : creating ? (
+            <>
+              <button type="button" onClick={() => guard(() => leave(onCancelCreate))} className={lightButton}>
+                取消
+              </button>
               <button
                 type="button"
-                disabled={saving}
-                onClick={async () => (await save()) && setEditing(null)}
+                disabled={!draft || saving}
+                onClick={() => (section === "review" ? save() : go("review"))}
                 className={primaryButton}
+                title={section === "review" ? "写进 ~/.dock/presets" : "先看一遍整份配置"}
               >
-                {saving && <LoaderCircle size={13} className="animate-spin" />}
-                完成并保存
+                {saving ? <LoaderCircle size={13} className="animate-spin" /> : <Check size={13} />}
+                {section === "review" ? "创建预设" : "检查并创建"}
               </button>
             </>
-          }
-        />
-      ) : (
-        <Header
-          crumbs={["预设管理", presetId ? `编辑预设：${name} (${presetId})` : `新预设：${name}`]}
-          tag={
-            ai ? (
-              <span className="ml-1 flex items-center gap-1 rounded-full border border-[#e4d9ff] bg-[#f5f3ff] px-2 py-0.5 text-[11px] font-medium text-[#7c3aed]">
-                <Sparkles size={10} /> AI 起草
-              </span>
-            ) : (
-              originTag && (
-                <span className="ml-1 rounded-full border border-[#d0e4ff] bg-[#eef5ff] px-2 py-0.5 text-[11px] font-medium text-accent">
-                  {originTag}
-                </span>
-              )
-            )
-          }
-          actions={
+          ) : (
             <>
               {dirty ? (
                 <span className="enter-fade mr-1 flex items-center gap-1.5 text-xs font-medium text-[#ff9500]">
@@ -435,144 +540,137 @@ export function PresetStudio({
               ) : (
                 saved && <span className="enter-fade mr-1 text-xs font-medium text-[#34c759]">已保存</span>
               )}
-              {askToggle}
-              <button type="button" onClick={() => guard(onClose)} className={lightButton}>
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={!draft || saving || (attempted && bad > 0)}
-                onClick={save}
-                className={primaryButton}
-              >
+              {!dirty && detail && (
+                <button type="button" onClick={() => onStartChat(detail.id)} className={lightButton} title="用这个预设开一个新对话">
+                  <MessageSquarePlus size={13} /> 开新对话
+                </button>
+              )}
+              {detail && detail.origin !== "shipped" && !detail.builtin && (
+                <button
+                  type="button"
+                  onClick={() => setDeleting(true)}
+                  title="删除这个预设（已经用它开过的会话不受影响）"
+                  className="motion-colors flex h-[30px] items-center rounded-lg px-2 text-[#ff3b30] hover:bg-[#ff3b3014]"
+                >
+                  <Trash2 size={14} />
+                </button>
+              )}
+              {dirty && (
+                <button type="button" onClick={discard} className={lightButton}>
+                  放弃修改
+                </button>
+              )}
+              <button type="button" disabled={!draft || saving || !dirty} onClick={save} className={primaryButton}>
                 {saving && <LoaderCircle size={13} className="animate-spin" />}
-                {detail?.builtin ? "保存全局覆盖" : presetId ? "保存修改" : "保存预设"}
+                {detail?.builtin ? "保存全局覆盖" : "保存"}
               </button>
             </>
-          }
-        />
-      )}
+          )
+        }
+      />
 
       {detail?.builtin && !agent && (
-        <div className="enter-fade flex h-11 shrink-0 items-center justify-between gap-4 border-b border-[#fef3c7] bg-[#fffbeb] px-6 text-[#92400e]">
-          <span className="flex min-w-0 items-center gap-2 text-[12.5px] font-medium">
-            <TriangleAlert size={15} className="shrink-0 text-[#d97706]" />
-            <span className="truncate">
-              系统内置预设：保存后在全局目录 (~/.dock/presets/{detail.id}/) 写一份覆盖，不影响安装包，可随时恢复内置。
-            </span>
+        <div className="enter-fade flex h-10 shrink-0 items-center justify-between gap-4 border-b border-[#fef3c7] bg-[#fffbeb] px-5 text-[#92400e]">
+          <span className="flex min-w-0 items-center gap-2 text-[12px] font-medium">
+            <TriangleAlert size={14} className="shrink-0 text-[#d97706]" />
+            <span className="truncate">内置预设：保存后在 ~/.dock/presets/{detail.id}/ 写一份覆盖，不影响安装包，可随时恢复内置。</span>
           </span>
-          {detail.origin !== "shipped" && <RestoreBuiltin id={detail.id} onDone={onClose} />}
+          {detail.origin !== "shipped" && <RestoreBuiltin id={detail.id} onDone={() => leave(() => onDeleted(detail.id))} />}
+        </div>
+      )}
+      {restored && dirty && !agent && (
+        <div className="enter-fade flex h-10 shrink-0 items-center justify-between gap-4 border-b border-[#d0e4ff] bg-[#f5f9ff] px-5 text-[12px] text-ink-2">
+          <span className="flex items-center gap-2">
+            <Info size={14} className="text-accent" />
+            {creating ? "接着上次没创建完的新预设。" : "接着上次没保存的改动。"}
+          </span>
+          <button type="button" onClick={discard} className="text-xs font-medium text-accent hover:underline">
+            {creating ? "从头来" : "丢掉这些改动"}
+          </button>
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1">
-        {!agent && (
-          <Nav
-            section={section}
-            onSection={setSection}
-            counts={draft ? { tools: toolCountShort(draft.tools), agents: String(draft.agents.length) } : undefined}
-            badges={{
-              ...(ai && draft
-                ? {
-                    basic: "AI 生成",
-                    prompt: "AI 生成",
-                    tools: draft.tools ? `AI (${draft.tools.length})` : "AI",
-                    ...(draft.agents.length ? { agents: `AI (${draft.agents.length})` } : {}),
-                  }
-                : {}),
-              ...(suggest?.picks.length ? { tools: `${suggest.picks.length} 待确认` } : {}),
-            }}
-            errors={
-              shown
-                ? {
-                    basic: shown.name ? 1 : 0,
-                    prompt: shown.persona ? 1 : 0,
-                    agents: Object.keys(shown.agents).length,
-                  }
-                : undefined
-            }
-            tip={
-              presetId
-                ? `在终端 TUI 里用 /preset 也能找到并编辑「${name}」。`
-                : "AI 草稿还没保存：检查各分区后点右上角「保存预设」。"
-            }
-          />
-        )}
-        <main
-          className={`thin-scroll flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-y-auto bg-white ${
-            agent ? "px-12 py-8" : section === "tools" ? "px-8 py-6" : "px-12 py-8"
-          }`}
-        >
-          {ai && draft && !agent && (
-            <DraftBanner summary={aiSummary} regenerating={regenerating} onRegenerate={regenerate} />
-          )}
-          {(loadError || saveError || (shown && bad > 0)) && (
-            <div className="enter-fade flex shrink-0 items-center justify-between gap-3 rounded-xl border border-[#ffd0cc] bg-[#fff5f5] px-4 py-3">
-              <span className="flex items-center gap-2.5 text-[13px] font-semibold text-[#d70015]">
-                <CircleAlert size={18} className="shrink-0 text-[#ff3b30]" />
-                {loadError
-                  ? `读不到这个预设：${loadError}`
-                  : saveError
-                    ? `保存失败：${saveError}`
-                    : `表单存在 ${bad} 项配置错误，请修正后再保存`}
+          <main
+            className={`thin-scroll flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-y-auto bg-white ${
+              section === "tools" && !agent ? "px-7 py-6" : "px-10 py-7"
+            }`}
+          >
+            {(loadError || saveError || (shown && bad > 0)) && (
+              <div className="enter-fade flex shrink-0 items-center justify-between gap-3 rounded-xl border border-[#ffd0cc] bg-[#fff5f5] px-4 py-3">
+                <span className="flex items-center gap-2.5 text-[13px] font-semibold text-[#d70015]">
+                  <CircleAlert size={18} className="shrink-0 text-[#ff3b30]" />
+                  {loadError
+                    ? `读不到这个预设：${loadError}`
+                    : saveError
+                      ? `${creating ? "创建" : "保存"}失败：${saveError}`
+                      : `还有 ${bad} 处要改，改好才能${creating ? "创建" : "保存"}`}
+                </span>
+                {!loadError && !saveError && <span className="shrink-0 text-xs text-ink-4">标红的地方改好就行</span>}
+              </div>
+            )}
+            {!draft || !detail ? (
+              !loadError && (
+                <span className="flex items-center gap-2 text-[12.5px] text-ink-4">
+                  <LoaderCircle size={14} className="animate-spin" /> 正在读取预设…
+                </span>
+              )
+            ) : agent && editing !== null ? (
+              <AgentEditor
+                key={editing}
+                agent={agent}
+                onChange={(p) => patchAgent(editing, p)}
+                errors={shown?.agents[editing]}
+                onPickTools={() => setPicking(true)}
+              />
+            ) : section === "basic" ? (
+              <BasicSection
+                detail={detail}
+                draft={draft}
+                patch={patch}
+                errors={shown}
+                start={creating ? { base, presets, onPick: pickBase, loading: baseLoading } : undefined}
+              />
+            ) : section === "prompt" ? (
+              <PromptSection draft={draft} patch={patch} errors={shown} />
+            ) : section === "tools" ? (
+              <ToolsSection draft={draft} patch={patch} catalog={catalog} onOpenMcp={() => guard(onOpenMcp)} />
+            ) : section === "skills" ? (
+              <SkillsSection draft={draft} patch={patch} />
+            ) : section === "mcp" ? (
+              <McpSection draft={draft} patch={patch} />
+            ) : section === "plugins" ? (
+              <PluginsSection draft={draft} patch={patch} />
+            ) : section === "agents" ? (
+              <AgentsSection draft={draft} errors={shown} onAdd={addAgent} onEdit={setEditing} onCopy={copyAgent} onRemove={removeAgent} />
+            ) : section === "starters" ? (
+              <StartersSection draft={draft} patch={patch} />
+            ) : (
+              <ReviewSection draft={draft} creating={creating} scopes={scopes} problems={problems} onSection={go} />
+            )}
+          </main>
+          {creating && !agent && draft && (
+            <div className="flex h-14 shrink-0 items-center justify-between border-t border-line bg-[#fbfbfb] px-6">
+              <button type="button" disabled={step <= 0} onClick={() => go(shownSections[step - 1].id)} className={`${lightButton} disabled:opacity-40`}>
+                <ArrowLeft size={13} /> 上一步
+              </button>
+              <span className="text-xs text-ink-4">
+                第 {step + 1} / {shownSections.length} 步 · 点「创建预设」之前不会写盘
               </span>
-              {!loadError && !saveError && <span className="shrink-0 text-xs text-ink-4">标红的输入框改好就能保存</span>}
+              {last ? (
+                <button type="button" disabled={saving} onClick={save} className={primaryButton}>
+                  {saving ? <LoaderCircle size={13} className="animate-spin" /> : <Check size={13} />}
+                  创建预设
+                </button>
+              ) : (
+                <button type="button" onClick={() => go(shownSections[step + 1].id)} className={primaryButton}>
+                  下一步：{shownSections[step + 1].id === "review" ? reviewLabel : shownSections[step + 1].label} <ArrowRight size={13} />
+                </button>
+              )}
             </div>
           )}
-          {!draft || !detail ? (
-            !loadError && (
-              <span className="flex items-center gap-2 text-[12.5px] text-ink-4">
-                <LoaderCircle size={14} className="animate-spin" /> 正在读取预设…
-              </span>
-            )
-          ) : agent && editing !== null ? (
-            <AgentEditor
-              key={editing}
-              agent={agent}
-              onChange={(p) => patchAgent(editing, p)}
-              errors={shown?.agents[editing]}
-              onPickTools={() => setPicking(true)}
-            />
-          ) : section === "basic" ? (
-            <BasicSection detail={detail} draft={draft} patch={patch} errors={shown} />
-          ) : section === "prompt" ? (
-            <PromptSection draft={draft} patch={patch} errors={shown} context={ai?.description || draft.description} />
-          ) : section === "tools" ? (
-            <ToolsSection
-              draft={draft}
-              patch={patch}
-              catalog={catalog}
-              onOpenMcp={() => guard(onOpenMcp)}
-              reasons={reasons}
-              suggest={suggest}
-              onSuggest={askSuggest}
-              onSuggestAccept={acceptSuggest}
-              onSuggestDismiss={dismissSuggest}
-              onSuggestClose={() => setSuggest(null)}
-            />
-          ) : (
-            <AgentsSection
-              draft={draft}
-              errors={shown}
-              onAdd={addAgent}
-              onEdit={setEditing}
-              onCopy={copyAgent}
-              onRemove={removeAgent}
-            />
-          )}
-        </main>
-        {asking && draft && (
-          <AskPanel
-            step={agent ? "agents" : section}
-            draft={draft}
-            agentId={agent && editing !== null ? agent.id : null}
-            onClose={() => setAsking(false)}
-          />
-        )}
-      </div>
 
       {picking && agent && editing !== null && (
-        <div className="enter-fade absolute inset-0 z-[60] flex items-center justify-center bg-[#00000040] backdrop-blur-[3px]">
+        <Dialog>
           <div className="glass-dialog pop-in flex h-[640px] max-h-[88%] w-[960px] max-w-[92%] flex-col gap-4 rounded-2xl border border-[#00000015] bg-white p-5 shadow-[0px_24px_64px_rgba(0,0,0,0.24)]">
             <div className="flex shrink-0 items-center justify-between gap-4">
               <span className="flex flex-col gap-0.5">
@@ -603,11 +701,36 @@ export function PresetStudio({
               compact
             />
           </div>
-        </div>
+        </Dialog>
+      )}
+
+      {deleting && detail && (
+        <Dialog>
+          <div role="alertdialog" aria-label="删除这个预设？" className="glass-dialog pop-in flex w-[420px] flex-col gap-3 rounded-2xl border border-[#00000015] bg-white p-6 shadow-[0px_24px_64px_rgba(0,0,0,0.24)]">
+            <span className="text-[16px] font-semibold text-ink">删除「{name}」？</span>
+            <span className="text-[13px] leading-relaxed text-ink-3">
+              删掉 {detail.path?.replace(/^\/Users\/[^/]+/, "~").replace(/\/agent\.yml$/, "/") ?? `~/.dock/presets/${detail.id}/`} 整个目录（含子代理文件）。已经用它开过的会话不受影响。
+            </span>
+            <div className="mt-2 flex justify-end gap-2">
+              <button type="button" onClick={() => setDeleting(false)} className={lightButton}>
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={remove}
+                className="motion-colors flex h-[30px] items-center gap-1.5 rounded-lg bg-[#ff3b30] px-3.5 text-[13px] font-medium text-white hover:bg-[#e0352b]"
+              >
+                {saving && <LoaderCircle size={13} className="animate-spin" />}
+                删除
+              </button>
+            </div>
+          </div>
+        </Dialog>
       )}
 
       {leaving && original && draft && (
-        <div className="enter-fade absolute inset-0 z-[70] flex items-center justify-center bg-[#00000040] backdrop-blur-[3px]">
+        <Dialog>
           <div
             role="alertdialog"
             aria-label="放弃未保存的更改？"
@@ -616,28 +739,31 @@ export function PresetStudio({
             <span className="mx-auto mb-3.5 flex size-12 items-center justify-center rounded-full bg-[#ff950018] text-[#ff9500]">
               <TriangleAlert size={24} />
             </span>
-            <span className="text-[17px] font-semibold tracking-[-0.2px] text-ink">放弃未保存的更改？</span>
+            <span className="text-[17px] font-semibold tracking-[-0.2px] text-ink">{creating ? "放弃这个新预设？" : "放弃未保存的更改？"}</span>
             <span className="mt-2 px-2 text-[13px] leading-relaxed text-ink-3">
-              当前预设「{name}」有尚未保存的修改。如果直接离开，修改的内容将会丢失，无法恢复。
+              {creating ? "它还没创建，离开后这份草稿就没了。" : `「${name}」有尚未保存的修改，直接离开会丢掉，无法恢复。`}
             </span>
-            <div className="mt-[18px] flex items-center justify-between gap-3 rounded-xl border border-line-strong bg-[#f5f5f7] px-3.5 py-2.5 text-left">
-              <span className="flex shrink-0 items-center gap-2 text-xs font-medium text-ink">
-                <span className="size-2 rounded-full bg-[#ff9500]" />
-                未保存修改项
-              </span>
-              <span className="truncate text-xs text-ink-4">{changes(original, draft).join(", ")}</span>
-            </div>
+            {!creating && (
+              <div className="mt-[18px] flex items-center justify-between gap-3 rounded-xl border border-line-strong bg-[#f5f5f7] px-3.5 py-2.5 text-left">
+                <span className="flex shrink-0 items-center gap-2 text-xs font-medium text-ink">
+                  <span className="size-2 rounded-full bg-[#ff9500]" />
+                  未保存修改项
+                </span>
+                <span className="truncate text-xs text-ink-4">{changes(original, draft).join(", ")}</span>
+              </div>
+            )}
             <div className="mt-6 flex items-center justify-between pt-1">
               <button
                 type="button"
                 onClick={() => {
                   const then = leaving;
                   setLeaving(null);
-                  then();
+                  setDraft(original);
+                  leave(then);
                 }}
                 className="motion-colors h-[34px] rounded-lg border border-[#ff3b3030] px-3.5 text-[13px] font-medium text-[#ff3b30] hover:bg-[#ff3b300d]"
               >
-                放弃修改
+                {creating ? "放弃" : "放弃修改"}
               </button>
               <span className="flex items-center gap-2">
                 <button
@@ -653,16 +779,17 @@ export function PresetStudio({
                   onClick={async () => {
                     const then = leaving;
                     setLeaving(null);
-                    if (await save()) then();
+                    // 新建的存好就已经切走了（onSaved）；改的存好再去要去的地方。
+                    if ((await save()) && !creating) leave(then);
                   }}
                   className={`${primaryButton} h-[34px] px-4`}
                 >
-                  保存并离开
+                  {creating ? "创建并离开" : "保存并离开"}
                 </button>
               </span>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
     </Frame>
   );
@@ -673,87 +800,103 @@ const lightButton =
 const primaryButton =
   "motion-colors flex h-[30px] items-center gap-1.5 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-white shadow hover:bg-[#0077ed] active:scale-[0.98] disabled:bg-line-strong disabled:text-ink-4 disabled:shadow-none";
 
-function toolCountShort(tools: string[] | null) {
-  return tools === null ? "全部" : String(tools.length);
-}
-
-function Frame({ children }: { children: React.ReactNode }) {
-  return <div className="glass-pane enter-fade relative flex h-full w-full flex-col overflow-hidden bg-white text-ink">{children}</div>;
-}
-
-function Header({ crumbs, tag, actions }: { crumbs: string[]; tag?: React.ReactNode; actions: React.ReactNode }) {
+/** 左栏（整页的预设切换器 + 分区导航）+ 右边的配置区。对话框盖住整块。 */
+function Frame({ side, children }: { side: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-line bg-[#fbfbfb] px-4" data-tauri-drag-region>
-      <div className="flex min-w-0 items-center gap-3.5" data-tauri-drag-region>
-        <TrafficLights />
-        <span className="h-4 w-px shrink-0 bg-line-strong" />
-        <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region>
-          {crumbs.map((c, i) => (
-            <span key={i} className="flex min-w-0 items-center gap-2">
-              {i > 0 && <span className="text-xs text-ink-4">/</span>}
-              <span className={`truncate text-[13px] ${i === crumbs.length - 1 ? "font-semibold text-ink" : "text-ink-4"}`}>{c}</span>
-            </span>
-          ))}
-          {tag}
-        </div>
+    <div className="enter-fade relative flex h-full min-h-0 w-full min-w-0 overflow-hidden bg-white text-ink">
+      <aside className="flex w-[232px] shrink-0 flex-col border-r border-line bg-sidebar">{side}</aside>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
+    </div>
+  );
+}
+
+/** 盖在编辑器上的对话框（只盖编辑器这一块，不盖整页列表）。 */
+function Dialog({ children }: { children: React.ReactNode }) {
+  return <div className="enter-fade absolute inset-0 z-[60] flex items-center justify-center bg-[#00000030] backdrop-blur-[3px]">{children}</div>;
+}
+
+function Tag({ tone, children }: { tone: "blue" | "gray" | "red" | "violet"; children: React.ReactNode }) {
+  const cls = {
+    blue: "border-[#d0e4ff] bg-[#eef5ff] text-accent",
+    gray: "border-line-strong bg-[#f5f5f7] text-ink-3",
+    red: "border-[#ffd0cc] bg-[#fff1f0] text-[#ff3b30]",
+    violet: "border-[#e4d9ff] bg-[#f5f3ff] text-[#7c3aed]",
+  }[tone];
+  return <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${cls}`}>{children}</span>;
+}
+
+/** 配置区顶上一行：「预设 › 分区」+ 状态标签 + 操作。整页没有别的标题行。 */
+function Header({ crumbs, tag, actions }: { crumbs: string[]; tag?: ReactNode; actions: ReactNode }) {
+  return (
+    <div className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-line px-6" data-tauri-drag-region>
+      <div className="flex min-w-0 items-center gap-2" data-tauri-drag-region>
+        {crumbs.map((c, i) => (
+          <span key={i} className="flex min-w-0 items-center gap-2">
+            {i > 0 && <span className="text-xs text-ink-5">›</span>}
+            <span className={`truncate text-[13px] ${i === crumbs.length - 1 ? "font-semibold text-ink" : "text-ink-4"}`}>{c}</span>
+          </span>
+        ))}
+        {tag}
       </div>
-      <div className="flex shrink-0 items-center gap-2.5">{actions}</div>
+      <div className="flex shrink-0 items-center gap-2">{actions}</div>
     </div>
   );
 }
 
 function Nav({
+  sections,
   section,
   onSection,
+  creating,
+  visited,
+  reviewLabel,
   counts,
   errors,
-  badges,
-  tip,
-  disabled = false,
 }: {
-  section: Section | null;
+  sections: typeof SECTIONS;
+  section: Section;
   onSection: (s: Section) => void;
-  counts?: { tools: string; agents: string };
+  creating: boolean;
+  visited: Set<Section>;
+  reviewLabel: string;
+  counts: Partial<Record<Section, string>>;
   errors?: Partial<Record<Section, number>>;
-  /** 小标签（「AI 生成」「3 待确认」），盖过计数。 */
-  badges?: Partial<Record<Section, string>>;
-  tip?: string;
-  disabled?: boolean;
 }) {
   return (
-    <nav className="flex w-[230px] shrink-0 flex-col gap-1 border-r border-line bg-sidebar p-3">
-      <span className="px-2 py-1 text-[11px] font-semibold tracking-[0.25px] text-ink-4">{disabled ? "预设分区 (已禁用)" : "预设分区"}</span>
-      {NAV.map(({ id, label, icon: Icon }) => {
+    <nav className="thin-scroll flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 pb-3 pt-1">
+      <span className="px-2 py-1 text-[11px] font-semibold tracking-[0.25px] text-ink-4">{creating ? "一步步配" : "分区"}</span>
+      {sections.map(({ id, label, icon: Icon }, i) => {
         const on = id === section;
         const err = errors?.[id] ?? 0;
-        const count = id === "tools" ? counts?.tools : id === "agents" ? counts?.agents : undefined;
+        const count = counts[id];
+        const done = creating && visited.has(id) && !on;
         return (
           <button
             key={id}
             type="button"
-            disabled={disabled}
             onClick={() => onSection(id)}
-            className={`motion-colors flex h-[34px] items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] disabled:opacity-60 ${
-              on ? "bg-line-strong font-semibold text-accent shadow" : "font-medium text-ink-2 enabled:hover:bg-hover"
+            className={`motion-colors flex h-[32px] items-center gap-2 rounded-lg px-2 text-left text-[12.5px] ${
+              on ? "bg-line-strong font-semibold text-accent shadow" : "font-medium text-ink-2 hover:bg-hover"
             }`}
           >
-            <Icon size={16} className={on ? "text-accent" : "text-ink-3"} />
-            <span className="flex-1">{label}</span>
-            {err > 0 ? (
-              <span className="pop-in rounded-full bg-[#ff3b30] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white">{err}</span>
-            ) : badges?.[id] ? (
+            {creating ? (
               <span
-                key={badges[id]}
-                className={`pop-in rounded-md px-1.5 py-0.5 text-[10.5px] font-medium leading-none ${
-                  badges[id]!.includes("待确认") ? "bg-accent text-white" : "bg-[#f5f3ff] text-[#7c3aed]"
+                className={`flex size-[18px] shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${
+                  on ? "bg-accent text-white" : done ? "bg-[#34c75926] text-[#1f9d47]" : "bg-line-strong text-ink-4"
                 }`}
               >
-                {badges[id]}
+                {done ? <Check size={10} strokeWidth={3} /> : i + 1}
               </span>
+            ) : (
+              <Icon size={15} className={on ? "text-accent" : "text-ink-3"} />
+            )}
+            <span className="flex-1 truncate">{id === "review" ? reviewLabel : label}</span>
+            {err > 0 ? (
+              <span className="pop-in rounded-full bg-[#ff3b30] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-white">{err}</span>
             ) : (
               count !== undefined && (
                 <span
-                  className={`rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none ${
+                  className={`rounded-full px-1.5 py-0.5 text-[10.5px] font-medium leading-none ${
                     on ? "bg-accent text-white" : "bg-line-strong text-ink-3"
                   }`}
                 >
@@ -764,12 +907,6 @@ function Nav({
           </button>
         );
       })}
-      {tip && (
-        <div className="mt-auto flex flex-col gap-1.5 border-t border-line px-1 pt-3">
-          <span className="text-[11.5px] font-medium text-ink-4">快捷提示</span>
-          <span className="text-[11.5px] leading-relaxed text-ink-4">{tip}</span>
-        </div>
-      )}
     </nav>
   );
 }
@@ -792,12 +929,7 @@ function RestoreBuiltin({ id, onDone }: { id: string; onDone: () => void }) {
       <button type="button" onClick={() => setConfirm(false)} className="rounded-md px-2 py-1 font-medium hover:bg-[#fef3c7]">
         取消
       </button>
-      <button
-        type="button"
-        disabled={busy}
-        onClick={restore}
-        className="h-7 rounded-md bg-[#d97706] px-2.5 font-semibold text-white hover:bg-[#b45309]"
-      >
+      <button type="button" disabled={busy} onClick={restore} className="h-7 rounded-md bg-[#d97706] px-2.5 font-semibold text-white hover:bg-[#b45309]">
         恢复内置
       </button>
     </span>
@@ -812,7 +944,7 @@ function RestoreBuiltin({ id, onDone }: { id: string; onDone: () => void }) {
   );
 }
 
-function Broken({ detail, onClose, onRebuilt }: { detail: PresetDetail; onClose: () => void; onRebuilt: () => Promise<void> }) {
+function Broken({ detail, onRebuilt }: { detail: PresetDetail; onRebuilt: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const rebuild = async () => {
@@ -820,16 +952,7 @@ function Broken({ detail, onClose, onRebuilt }: { detail: PresetDetail; onClose:
     setError(null);
     try {
       // 用默认模板重建：只留名字（= id），其余空；工具不限。
-      await store.updatePreset(detail.id, {
-        name: detail.id,
-        description: "",
-        icon: null,
-        order: null,
-        persona: "",
-        replacePrompt: false,
-        tools: null,
-        agents: [],
-      });
+      await store.updatePreset(detail.id, { ...BLANK, name: detail.id, icon: null, residentTools: [], onDemandTools: null });
       await onRebuilt();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -868,9 +991,6 @@ function Broken({ detail, onClose, onRebuilt }: { detail: PresetDetail; onClose:
               <ExternalLink size={13} /> 在外部编辑器打开
             </button>
           )}
-          <button type="button" onClick={onClose} className="px-2 text-[13px] text-ink-4 hover:text-ink">
-            返回
-          </button>
         </div>
       </div>
     </main>

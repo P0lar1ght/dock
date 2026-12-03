@@ -45,7 +45,6 @@ import {
   type JobsState,
 } from "dock-core";
 import type {
-  AiPresetDraft,
   CatalogTool,
   ComposerSettings,
   ContextBreakdown,
@@ -1429,6 +1428,25 @@ export class DockStore {
     return r.preset.id;
   };
 
+  /** 网关认不认预设的技能 / MCP / 插件 / hooks 范围、开场示例和一次写下整份的新建。 */
+  canPresetScopes = () => !!this.client.capabilities.presetScopes;
+
+  /**
+   * 新建自定义预设，一次写下整份定义（写 ~/.dock/presets）；回新预设的 id。
+   * 校验不过 Dock 什么都不留，抛它给的原因。老网关先建再整份写回。
+   */
+  createPresetFrom = async (preset: PresetDraft): Promise<string> => {
+    const body = { ...preset, agents: preset.agents.map(({ builtin: _b, fresh: _f, ...a }) => a) };
+    if (!this.canPresetScopes()) {
+      const id = await this.createPreset(preset.name.trim(), preset.icon ?? "rocket", null);
+      await this.updatePreset(id, preset);
+      return id;
+    }
+    const r = await this.client.call<{ preset: PresetOption }>("preset/create", { preset: body });
+    await this.refreshPresets();
+    return r.preset.id;
+  };
+
   /** 一个预设的整份定义（编辑器用）。 */
   getPreset = async (id: string) => (await this.client.call<{ preset: PresetDetail }>("preset/get", { id })).preset;
 
@@ -1439,25 +1457,9 @@ export class DockStore {
     await this.refreshPresets();
   };
 
-  /** 预设能选的工具（不含 MCP）。 */
-  toolCatalog = async () => (await this.client.call<{ tools: CatalogTool[] }>("tool/catalog")).tools;
-
-  /** AI 起草整份预设（Dock 用默认模型采样一次，不写盘）。`icons` 是图标库，模型只能从里面选。 */
-  draftPreset = async (description: string, icons: string[]) =>
-    (await this.client.call<{ draft: AiPresetDraft }>("preset/draft", { description, icons })).draft;
-
-  /** AI 润色 / 扩写角色提示词。 */
-  rewritePersona = async (persona: string, mode: "polish" | "expand", description: string) =>
-    (await this.client.call<{ persona: string }>("preset/rewrite", { persona, mode, description })).persona;
-
-  /** AI 按描述推荐工具（都在 tool/catalog 里）。 */
-  suggestTools = async (description: string, persona: string) =>
-    (await this.client.call<{ tools: { name: string; reason: string }[] }>("preset/suggestTools", { description, persona }))
-      .tools;
-
-  /** 预设编辑器旁的侧聊：带上之前的问答、当前草稿和所在步骤，回参考答案（不改草稿、不写盘）。 */
-  askPreset = async (question: string, history: AskTurn[], draft: PresetDraft, step: string) =>
-    (await this.client.call<{ answer: string }>("preset/ask", { question, history, draft, step })).answer;
+  /** 预设能选的工具；`includeMcp` 时另带 MCP 工具（`kind: "mcp"` + `server`）。 */
+  toolCatalog = async (includeMcp = false) =>
+    (await this.client.call<{ tools: CatalogTool[] }>("tool/catalog", includeMcp ? { includeMcp } : {})).tools;
 
   /** 删除自定义预设（内置的 Dock 会拒）。 */
   deletePreset = async (id: string) => {
@@ -1811,12 +1813,6 @@ export const store: DockStore = new Proxy({} as DockStore, {
     return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(current) : value;
   },
 });
-
-/** `preset/ask` 的一条历史。 */
-export interface AskTurn {
-  role: "user" | "assistant";
-  text: string;
-}
 
 export {
   useCanvas,

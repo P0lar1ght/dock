@@ -307,11 +307,16 @@ async fn run_dock_child(
     store.set_model(&id, model, effort);
 
     let mut preset = def.to_preset(&typ);
+    let parent_preset = parent_presets.as_ref().map(|p| p.current());
     // 角色没写按需名单就继承所属预设的。
     if preset.on_demand_tools.is_none() {
-        preset.on_demand_tools = parent_presets
+        preset.on_demand_tools = parent_preset
             .as_ref()
-            .and_then(|p| p.current().on_demand_tools);
+            .and_then(|p| p.on_demand_tools.clone());
+    }
+    // 技能 / MCP 服务 / 行为插件 / hooks 的范围跟着所属预设走：角色文件不写这几项。
+    if let Some(parent) = &parent_preset {
+        preset.inherit_scope(parent);
     }
     // 工具表的排序依据从父会话继承：子代理那张表要和主会话那张共用同一个分组，
     // 才会是它的真前缀，公共头（system + tools）才有得命中。

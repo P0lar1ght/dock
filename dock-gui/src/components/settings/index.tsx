@@ -9,7 +9,6 @@ import {
   Globe,
   Info,
   Keyboard,
-  LayoutGrid,
   Monitor,
   Palette,
   Plug,
@@ -30,7 +29,6 @@ import { GeneralPane } from "./General";
 import { AppearancePane } from "./Appearance";
 import { ShortcutsPane } from "./Shortcuts";
 import { ModelsPane } from "./Models";
-import { PresetsPane } from "./Presets";
 import { MemoryPane } from "./Memory";
 import { McpPane } from "./Mcp";
 import { PluginsPane } from "./Plugins";
@@ -49,7 +47,6 @@ export type SettingsSection =
   | "shortcuts"
   | "personalization"
   | "models"
-  | "presets"
   | "memory"
   | "mcp"
   | "plugins"
@@ -86,7 +83,6 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
     label: "模型与智能体",
     items: [
       { id: "models", label: "模型与密钥", icon: Cpu, keys: ["供应商", "API Key", "models.dev", "默认模型", "接口地址", "密钥", "协议", "上下文窗口", "推理", "单价", "测试连接"] },
-      { id: "presets", label: "预设管理", icon: LayoutGrid, keys: ["预设", "人设", "子代理"] },
       { id: "memory", label: "记忆", icon: Sparkles, keys: ["跨会话记忆", "自动整理", "定期归纳", "向量检索", "嵌入模型"] },
     ],
   },
@@ -182,8 +178,6 @@ export function Settings({
         return <PersonalizationPane onOpenMemory={() => onSection("memory")} />;
       case "models":
         return <ModelsPane />;
-      case "presets":
-        return <PresetsPane />;
       case "memory":
         return <MemoryPane />;
       case "mcp":

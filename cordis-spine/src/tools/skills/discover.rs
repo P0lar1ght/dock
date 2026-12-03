@@ -745,6 +745,8 @@ mod tests {
         // `workflow` 工具的描述直接指着 create-workflow：装了 dock 就得有这一份，
         // 不能只在仓库 `skills/` 里躺着。
         assert!(names.contains(&"create-workflow"), "{names:?}");
+        // 名册提示让新建预设照 create-agent-preset 来，同理要随二进制带着。
+        assert!(names.contains(&"create-agent-preset"), "{names:?}");
         let sc = skills.iter().find(|s| s.name == "dock-guide").unwrap();
         assert_eq!(sc.scope, SkillScope::Builtin);
         // 同名用户技能覆盖内置。

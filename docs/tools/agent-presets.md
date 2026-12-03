@@ -83,23 +83,51 @@
 - **没写这一项就沿用下层**：内置角色的用户层覆盖文件里没写 `keep_alive`（例如升级前
   落盘的那份），不会把内置的常驻标记悄悄抹掉；写 `keep_alive: false` 才是显式不要。
 
+### 技能 / MCP 服务 / 行为插件 / hooks 的范围
+
+- `agent.yml` 可以写四项范围，名单写法同 `tools`：不写 = 全部，`[]` = 都不给，列表 = 只这些。
+
+  ```yaml
+  skills: [review-*, dock-config]   # 名字或 `前缀*`
+  mcp_servers: [github]             # [mcp_servers.<名>] 的名字
+  plugins: [guard]                  # .dock/plugins/<id>/ 的 id
+  hooks: false                      # 不写 = 跑
+  ```
+
+- `skills`：名单外的不进技能目录 reminder，`skill` 工具加载被拒。
+  - 用户自己敲 `/名字` 不受限。
+  - 目录按「项目 + 名单」各冻结一份（`Skills::listing_text_filtered`）。
+- `mcp_servers`：名单外服务的工具不上工具表、`search_tool` 搜不到、调了被挡。
+  - 每页的 MCP 提醒也只列名单里的服务。
+  - 闸在 `Tools::outside_scope`：MCP 本来绕过允许名单，这里给它加了边界。
+- `plugins`：名单外的插件（插件目录装的）在这一页不跑钩子，它登记的工具也叫不动。
+  - 钩子按发起这一步的页判断（`exec_ctx`）；`session/entry` 按页身份找主会话页。
+  - `session/event` 没带页身份：认不出页（不在一轮里）时照跑。
+  - 工具归属记在登记时（`Tools::register_plugin_tool`）。
+- `hooks: false`：`hooks-bridge`（Claude Code / Codex 格式的 command hook）在这一页一条都不跑，也不问项目 hooks 的信任。
+- 子代理不写这四项：`task` 开子代理时照所属预设抄（`AgentPreset::inherit_scope`）。
+- 坏掉的预设放行一切（同允许名单）。
+- `tools/pre-execute` 在 `exec` 页的 scope 里跑：不在一轮里调工具（插件定时器、网关）也按发起页判断。
+
+### 开场示例（`starters`）
+
+- `agent.yml` 的 `starters`：新对话页选中这个预设时给的几条示例提问。
+- 客户端显示用，模型看不到。最多 6 条，每条最多 300 字（`MAX_STARTERS` / `MAX_STARTER_CHARS`）。
+- `preset/list` 每项带 `starters`。
+
+### 在会话里建预设
+
+- 没有专门的模型工具（`propose_preset` 已删）。
+- 内置技能 `create-agent-preset`：问清用途 → 起草整份给用户看 → 确认后才写盘 → 回读核对。
+- 名册提示（`subagent_role_hint`）和 `task` 的空名册报错都指着这个技能。
+
 ### GUI 预设编辑器
 
+- 桌面端侧栏「Agent 预设」整页：左栏顶上切换预设 / 新建，下面是分区导航；右边整块是配置区。
+- 新建：草稿只在界面里，一步步配，最后「检查并创建」一次 `preset/create { preset }` 写下整份。
+  - `AgentPresets::create_from`：先校验、再占 id、再写盘；校验不过不留目录，写盘失败收回目录。
 - 经网关 `preset/get` / `preset/update` / `tool/catalog` 编辑同一批文件。
+- 每个工具（含各 MCP 服务下的）都能展开看完整描述和参数表：`tool/catalog` 带 `description` / `parameters`。
 - `AgentPresets::update` 整份写下。
 - 内置预设写成用户层覆盖。
 - 损坏的预设整份重写。
-- AI 起草：`agent::preset_assist`（`draft_preset` / `rewrite_persona` / `suggest_tools`）。
-- 起草只采样一次、不写盘；模型输出按工具目录和 id 规矩过滤后才回。
-- 侧聊：`ask_preset`（网关 `preset/ask`）。无状态，客户端带之前的问答、当前草稿和所在步骤。
-  - 只回参考答案（Markdown），不改草稿、不写盘、不给工具。
-  - 历史只带最近 20 条；草稿 ≤32KB；`step` 是 basic / prompt / tools / agents。
-
-### `propose_preset`（会话里起草预设）
-
-- 用户说「帮我做个 xx agent」时模型调它：只起草，用户在编辑器里逐项审、自己保存。
-- 参数同 `preset/draft` 的模型输出（`name` `description` `persona` `tools[]` `subagents[]`），走同一个 `parse_draft` 校验。
-- 不写盘。回 JSON：`status` + `note` + `draft`。
-  - 网关在监听（有图形界面）：`awaiting_review`，桌面端把这次调用画成草稿卡。
-  - 否则（终端）：`no_reviewer`，`note` 让模型照旧写 `.dock/presets/<id>/agent.yml`。
-- 低频：`code` / `cordis` 都写在 `on_demand_tools`；`task` 的名册提示点了它的名字。

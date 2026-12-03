@@ -182,6 +182,12 @@ impl SubagentDef {
             read_only: self.read_only,
             order: None,
             icon: None,
+            // 技能 / MCP / 插件 / hooks 角色自己不写，`task` 开子代理时从所属预设继承。
+            skills: None,
+            mcp_servers: None,
+            plugins: None,
+            hooks: None,
+            starters: Vec::new(),
             agents: IndexMap::new(),
             broken: None,
             origin: PresetOrigin::User,
@@ -230,6 +236,28 @@ pub struct AgentPreset {
     /// 客户端显示用的图标名（lucide 名，如 `rocket`）；TUI 不用。没写就按 id 猜。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// 这个预设看得到的技能：名字，或以 `*` 结尾的前缀。`None` = 全部；`[]` = 一个
+    /// 都不给。管的是技能目录 reminder 和 `skill` 工具；用户自己敲 `/name` 不受限。
+    /// 子代理继承所属预设的。见 [`AgentPresets::allows_skill`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
+    /// 这个预设能用的 MCP 服务（`[mcp_servers.<名>]` 的名字）。`None` = 全部开着的；
+    /// `[]` = 一个都不给。名单外的服务的工具不进工具表、`search_tool` 搜不到、调了
+    /// 也挡。子代理继承。见 [`AgentPresets::allows_mcp_server`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<String>>,
+    /// 在这个预设的会话里生效的行为插件（`.dock/plugins/<id>/` 的 id）。`None` = 全部
+    /// 已加载的；`[]` = 一个都不挂。名单外的插件在这里不跑钩子、它的工具也叫不动。
+    /// 子代理继承。见 [`AgentPresets::allows_plugin`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<Vec<String>>,
+    /// Claude Code / Codex 格式的 command hooks（`hooks-bridge`）在这个预设下跑不跑。
+    /// `None` = 跑（默认）；`false` = 不跑。子代理继承。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<bool>,
+    /// 新对话页选中这个预设时给的几条示例提问（客户端显示用，模型看不到）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starters: Vec<String>,
     /// Child roster. Stored in `agents/*.yml`, not in `agent.yml`.
     #[serde(default, skip_serializing)]
     pub agents: IndexMap<String, SubagentDef>,
@@ -255,10 +283,23 @@ impl AgentPreset {
             read_only: false,
             order: None,
             icon: None,
+            skills: None,
+            mcp_servers: None,
+            plugins: None,
+            hooks: None,
+            starters: Vec::new(),
             agents: IndexMap::new(),
             broken: None,
             origin: PresetOrigin::User,
         }
+    }
+
+    /// 子代理照所属预设的技能 / MCP / 插件 / hooks 范围（角色文件不写这几项）。
+    pub fn inherit_scope(&mut self, parent: &AgentPreset) {
+        self.skills = parent.skills.clone();
+        self.mcp_servers = parent.mcp_servers.clone();
+        self.plugins = parent.plugins.clone();
+        self.hooks = parent.hooks;
     }
 
     pub fn builtin(&self) -> bool {
@@ -556,52 +597,13 @@ impl AgentPresets {
     /// 模板重建」）。名册里去掉的角色删掉它的文件；内置预设自带的角色删不掉（加载时会
     /// 从内置合回来），回错。
     pub fn update(&self, id: &str, edit: PresetEdit) -> Result<AgentPreset, String> {
-        let name = edit.name.trim().to_string();
-        if name.is_empty() {
-            return Err("预设名不能为空".into());
-        }
-        if let Some(icon) = &edit.icon {
-            check_icon(icon)?;
-        }
-        if edit.replace_prompt && edit.persona.trim().is_empty() {
-            return Err("整份替换系统提示时，角色提示词不能为空".into());
-        }
-        let mut agents = IndexMap::new();
-        for (role, mut def) in edit.agents {
-            if agents.contains_key(&role) {
-                return Err(format!("子代理 id 重复：{role}"));
-            }
-            if !valid_agent_type_id(&role) {
-                return Err(format!("子代理 id 无效（ascii slug 或 1–16 汉字）: {role}"));
-            }
-            if def.replace_prompt && def.persona.trim().is_empty() {
-                return Err(format!(
-                    "子代理 {role}：整份替换系统提示时，角色提示词不能为空"
-                ));
-            }
-            if def.name.trim().is_empty() {
-                def.name = role.clone();
-            }
-            def.tools = def.tools.map(dedup);
-            def.resident_tools = check_resident(dedup(def.resident_tools))
-                .map_err(|e| format!("子代理 {role}：{e}"))?;
-            def.on_demand_tools = def
-                .on_demand_tools
-                .map(|list| check_on_demand(dedup(list)))
-                .transpose()
-                .map_err(|e| format!("子代理 {role}：{e}"))?;
-            agents.insert(role, def);
-        }
-        let resident_tools = edit
-            .resident_tools
-            .map(|list| check_resident(dedup(list)))
-            .transpose()?;
-        let on_demand_tools = edit
-            .on_demand_tools
-            .map(|list| list.map(|l| check_on_demand(dedup(l))).transpose())
-            .transpose()?;
+        let edit = check_edit(edit)?;
         if let Some(shipped) = parse_shipped(id) {
-            if let Some(role) = shipped.agents.keys().find(|r| !agents.contains_key(*r)) {
+            if let Some(role) = shipped
+                .agents
+                .keys()
+                .find(|r| !edit.agents.contains_key(*r))
+            {
                 return Err(format!("内置子代理不能删除：{role}"));
             }
         }
@@ -613,26 +615,13 @@ impl AgentPresets {
             let removed = preset
                 .agents
                 .keys()
-                .filter(|r| !agents.contains_key(*r))
+                .filter(|r| !edit.agents.contains_key(*r))
                 .cloned()
                 .collect();
             if preset.broken.take().is_some() {
                 preset.agents.clear();
             }
-            preset.name = name;
-            preset.description = edit.description.trim().to_string();
-            preset.icon = edit.icon;
-            preset.order = edit.order;
-            preset.persona = edit.persona;
-            preset.replace_prompt = edit.replace_prompt;
-            preset.tools = edit.tools.map(dedup);
-            if let Some(list) = resident_tools {
-                preset.resident_tools = list;
-            }
-            if let Some(list) = on_demand_tools {
-                preset.on_demand_tools = list;
-            }
-            preset.agents = agents;
+            edit.apply(preset);
             if preset.origin == PresetOrigin::Shipped {
                 preset.origin = PresetOrigin::User;
             }
@@ -643,6 +632,33 @@ impl AgentPresets {
             self.remove_role_file(id, &role);
         }
         self.get(id).ok_or_else(|| format!("没有预设 {id}"))
+    }
+
+    /// 新建一个用户层预设，一次写下整份定义（GUI 预设页的「创建」）。先校验、再占 id、
+    /// 再写盘：校验不过什么都不留，写盘失败把占下的目录收回——不会留下半成品。
+    /// 没给按需名单就照从零新建的规矩抄一份（[`seed_on_demand`]）。不切当前预设。
+    pub fn create_from(&self, edit: PresetEdit) -> Result<AgentPreset, String> {
+        let edit = check_edit(edit)?;
+        let id = {
+            let mut inner = self.inner.lock().unwrap();
+            let id = mint_id(&inner, PresetOrigin::User)?;
+            let mut preset = AgentPreset {
+                on_demand_tools: seed_on_demand(),
+                ..AgentPreset::new(id.clone())
+            };
+            edit.apply(&mut preset);
+            preset.origin = PresetOrigin::User;
+            inner.presets.insert(id.clone(), preset);
+            if let Err(e) = persist_preset(&inner, &id) {
+                inner.presets.shift_remove(&id);
+                if inner.persist {
+                    let _ = std::fs::remove_dir_all(inner.user_dir.join(&id));
+                }
+                return Err(e);
+            }
+            id
+        };
+        self.get(&id).ok_or_else(|| format!("没有预设 {id}"))
     }
 
     /// 预设落盘的 `agent.yml` 路径（内置未改过的没有文件，回 `None`）。
@@ -1017,6 +1033,50 @@ impl AgentPresets {
         }
     }
 
+    /// 当前预设准用技能 `name` 吗（[`AgentPreset::skills`]）。坏掉的预设放行一切，同
+    /// [`Self::allows`]。
+    pub fn allows_skill(&self, name: &str) -> bool {
+        self.scope(|p| p.skills.as_ref().is_none_or(|l| resident_matches(l, name)))
+    }
+
+    /// 当前预设的技能名单（`None` = 全部）。技能目录按它过滤、按它分开冻结。
+    pub fn skill_filter(&self) -> Option<Vec<String>> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .presets
+            .get(&inner.current)
+            .filter(|p| p.broken.is_none())
+            .and_then(|p| p.skills.clone())
+    }
+
+    /// 当前预设准用 MCP 服务 `server` 吗（[`AgentPreset::mcp_servers`]）。
+    pub fn allows_mcp_server(&self, server: &str) -> bool {
+        self.scope(|p| {
+            p.mcp_servers
+                .as_ref()
+                .is_none_or(|l| l.iter().any(|s| s == server))
+        })
+    }
+
+    /// 行为插件 `id` 在当前预设下生效吗（[`AgentPreset::plugins`]）。
+    pub fn allows_plugin(&self, id: &str) -> bool {
+        self.scope(|p| p.plugins.as_ref().is_none_or(|l| l.iter().any(|s| s == id)))
+    }
+
+    /// Claude Code / Codex 格式的 hooks 在当前预设下跑吗（[`AgentPreset::hooks`]）。
+    pub fn hooks_enabled(&self) -> bool {
+        self.scope(|p| p.hooks != Some(false))
+    }
+
+    /// 拿当前预设判断；没有当前预设、或它坏掉了，放行（同 [`Self::allows`]）。
+    fn scope(&self, f: impl FnOnce(&AgentPreset) -> bool) -> bool {
+        let inner = self.inner.lock().unwrap();
+        match inner.presets.get(&inner.current) {
+            Some(p) if p.broken.is_none() => f(p),
+            _ => true,
+        }
+    }
+
     /// 当前预设把 `name` 设成常驻了吗（见 [`AgentPreset::resident_tools`]）。坏掉的
     /// 预设不常驻任何东西——它放行一切，但不该把按需目录整个塞进工具表。
     pub fn is_resident(&self, name: &str) -> bool {
@@ -1121,7 +1181,7 @@ impl AgentPresets {
         let roster = self.current_roster();
         if roster.is_empty() {
             return format!(
-                " This Agent mode has no agents/ roles; add agents/<id>.yml under {}, then call with reload_roster true. To add a new Agent mode (not a role) for the user, draft it with propose_preset so they review and save it in the preset editor; only if it reports no reviewer, write {}/<id>/agent.yml with id matching [a-z0-9][a-z0-9-]* then apply that id with /preset. Do not write ~/.dock/presets/ unless the user asks to save globally.",
+                " This Agent mode has no agents/ roles; add agents/<id>.yml under {}, then call with reload_roster true. To add a new Agent mode (not a role) or change one for the user, follow the create-agent-preset skill: ask, show the full draft, write {}/<id>/agent.yml (id [a-z0-9][a-z0-9-]*) only after they confirm, then apply that id with /preset. Do not write ~/.dock/presets/ unless the user asks to save globally.",
                 self.workspace_agents_dir(),
                 self.workspace_presets_dir()
             );
@@ -1144,7 +1204,7 @@ impl AgentPresets {
             })
             .collect();
         format!(
-            " subagent_type is a role id from this mode's agents/: {}. After writing a new agents/<id>.yml, call task with reload_roster true (no spawn) to refresh the subagent_type enum. Write new roles under {}/. New Agent modes for the user: draft with propose_preset (they review and save it); only if it reports no reviewer, write {}/<id>/agent.yml (id [a-z0-9][a-z0-9-]*), then /preset apply; Han display-name dirs overlay a shipped mode and do not create one. Only ~/.dock/presets/ if the user asks to save globally.",
+            " subagent_type is a role id from this mode's agents/: {}. After writing a new agents/<id>.yml, call task with reload_roster true (no spawn) to refresh the subagent_type enum. Write new roles under {}/. New Agent modes for the user: follow the create-agent-preset skill (draft, confirm, then write {}/<id>/agent.yml, id [a-z0-9][a-z0-9-]*), then /preset apply; Han display-name dirs overlay a shipped mode and do not create one. Only ~/.dock/presets/ if the user asks to save globally.",
             parts.join("; "),
             self.workspace_agents_dir(),
             self.workspace_presets_dir()
@@ -1294,8 +1354,172 @@ pub struct PresetEdit {
     /// `Some(None)` = 不设名单（覆盖内置预设时重新加载即沿用内置名单，其余预设
     /// 全部常驻）；`Some(Some(list))` = 这份名单，`[]` = 全部常驻。
     pub on_demand_tools: Option<Option<Vec<String>>>,
+    /// 技能名单，见 [`AgentPreset::skills`]。外层 `None` = 保持原样；`Some(None)` =
+    /// 全部技能；`Some(Some(list))` = 名单。
+    pub skills: Option<Option<Vec<String>>>,
+    /// MCP 服务名单，见 [`AgentPreset::mcp_servers`]。外层 `None` = 保持原样。
+    pub mcp_servers: Option<Option<Vec<String>>>,
+    /// 行为插件名单，见 [`AgentPreset::plugins`]。外层 `None` = 保持原样。
+    pub plugins: Option<Option<Vec<String>>>,
+    /// hooks 开关，见 [`AgentPreset::hooks`]。外层 `None` = 保持原样；`Some(None)` = 默认（跑）。
+    pub hooks: Option<Option<bool>>,
+    /// 开场示例，见 [`AgentPreset::starters`]。`None` = 保持原样。
+    pub starters: Option<Vec<String>>,
     /// 按顺序；id 不能重复。
     pub agents: Vec<(String, SubagentDef)>,
+}
+
+/// 开场示例最多几条、每条最多几个字。
+pub const MAX_STARTERS: usize = 6;
+pub const MAX_STARTER_CHARS: usize = 300;
+
+/// 技能名单的写法：名字，或以 `*` 结尾的前缀（同常驻工具）。
+fn check_skills(list: Vec<String>) -> Result<Vec<String>, String> {
+    check_resident(list).map_err(|e| e.replace("常驻工具", "技能"))
+}
+
+/// MCP 服务名 / 插件 id 的名单：全名，不收通配和空白。
+fn check_names(list: Vec<String>, what: &str) -> Result<Vec<String>, String> {
+    for entry in &list {
+        if entry.contains('*') || entry.chars().any(char::is_whitespace) {
+            return Err(format!("{what}要写全名：{entry}"));
+        }
+    }
+    Ok(list)
+}
+
+fn check_starters(list: Vec<String>) -> Result<Vec<String>, String> {
+    let list: Vec<String> = list
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if list.len() > MAX_STARTERS {
+        return Err(format!("开场示例最多 {MAX_STARTERS} 条"));
+    }
+    if let Some(long) = list.iter().find(|s| s.chars().count() > MAX_STARTER_CHARS) {
+        let head: String = long.chars().take(12).collect();
+        return Err(format!("开场示例每条最多 {MAX_STARTER_CHARS} 字：{head}…"));
+    }
+    Ok(list)
+}
+
+/// 校验过、规整过的 [`PresetEdit`]（`update` / `create_from` 共用）：写盘前什么都不动。
+struct CheckedEdit {
+    name: String,
+    description: String,
+    icon: Option<String>,
+    order: Option<i64>,
+    persona: String,
+    replace_prompt: bool,
+    tools: Option<Vec<String>>,
+    resident_tools: Option<Vec<String>>,
+    on_demand_tools: Option<Option<Vec<String>>>,
+    skills: Option<Option<Vec<String>>>,
+    mcp_servers: Option<Option<Vec<String>>>,
+    plugins: Option<Option<Vec<String>>>,
+    hooks: Option<Option<bool>>,
+    starters: Option<Vec<String>>,
+    agents: IndexMap<String, SubagentDef>,
+}
+
+fn check_edit(edit: PresetEdit) -> Result<CheckedEdit, String> {
+    let name = edit.name.trim().to_string();
+    if name.is_empty() {
+        return Err("预设名不能为空".into());
+    }
+    if let Some(icon) = &edit.icon {
+        check_icon(icon)?;
+    }
+    if edit.replace_prompt && edit.persona.trim().is_empty() {
+        return Err("整份替换系统提示时，角色提示词不能为空".into());
+    }
+    let mut agents = IndexMap::new();
+    for (role, mut def) in edit.agents {
+        if agents.contains_key(&role) {
+            return Err(format!("子代理 id 重复：{role}"));
+        }
+        if !valid_agent_type_id(&role) {
+            return Err(format!("子代理 id 无效（ascii slug 或 1–16 汉字）: {role}"));
+        }
+        if def.replace_prompt && def.persona.trim().is_empty() {
+            return Err(format!(
+                "子代理 {role}：整份替换系统提示时，角色提示词不能为空"
+            ));
+        }
+        if def.name.trim().is_empty() {
+            def.name = role.clone();
+        }
+        def.tools = def.tools.map(dedup);
+        def.resident_tools =
+            check_resident(dedup(def.resident_tools)).map_err(|e| format!("子代理 {role}：{e}"))?;
+        def.on_demand_tools = def
+            .on_demand_tools
+            .map(|list| check_on_demand(dedup(list)))
+            .transpose()
+            .map_err(|e| format!("子代理 {role}：{e}"))?;
+        agents.insert(role, def);
+    }
+    let list = |v: Option<Option<Vec<String>>>,
+                check: &dyn Fn(Vec<String>) -> Result<Vec<String>, String>|
+     -> Result<Option<Option<Vec<String>>>, String> {
+        v.map(|outer| outer.map(|l| check(dedup(l))).transpose())
+            .transpose()
+    };
+    Ok(CheckedEdit {
+        name,
+        description: edit.description.trim().to_string(),
+        icon: edit.icon,
+        order: edit.order,
+        persona: edit.persona,
+        replace_prompt: edit.replace_prompt,
+        tools: edit.tools.map(dedup),
+        resident_tools: edit
+            .resident_tools
+            .map(|l| check_resident(dedup(l)))
+            .transpose()?,
+        on_demand_tools: list(edit.on_demand_tools, &check_on_demand)?,
+        skills: list(edit.skills, &check_skills)?,
+        mcp_servers: list(edit.mcp_servers, &|l| check_names(l, "MCP 服务"))?,
+        plugins: list(edit.plugins, &|l| check_names(l, "插件"))?,
+        hooks: edit.hooks,
+        starters: edit.starters.map(check_starters).transpose()?,
+        agents,
+    })
+}
+
+impl CheckedEdit {
+    fn apply(self, preset: &mut AgentPreset) {
+        preset.name = self.name;
+        preset.description = self.description;
+        preset.icon = self.icon;
+        preset.order = self.order;
+        preset.persona = self.persona;
+        preset.replace_prompt = self.replace_prompt;
+        preset.tools = self.tools;
+        if let Some(list) = self.resident_tools {
+            preset.resident_tools = list;
+        }
+        if let Some(list) = self.on_demand_tools {
+            preset.on_demand_tools = list;
+        }
+        if let Some(list) = self.skills {
+            preset.skills = list;
+        }
+        if let Some(list) = self.mcp_servers {
+            preset.mcp_servers = list;
+        }
+        if let Some(list) = self.plugins {
+            preset.plugins = list;
+        }
+        if let Some(on) = self.hooks {
+            preset.hooks = on;
+        }
+        if let Some(list) = self.starters {
+            preset.starters = list;
+        }
+        preset.agents = self.agents;
+    }
 }
 
 /// 内置预设自带的子代理 id（不是内置预设为空）。这些角色在覆盖层里删不掉。
@@ -2860,6 +3084,7 @@ mod tests {
         let hint = presets.subagent_role_hint();
         assert!(hint.contains(".dock/presets/code/agents"), "{hint}");
         assert!(hint.contains("New Agent modes"), "{hint}");
+        assert!(hint.contains("create-agent-preset"), "{hint}");
         assert!(hint.contains("globally"), "{hint}");
         assert!(hint.contains(".dock/presets"), "{hint}");
         assert!(
@@ -2893,6 +3118,7 @@ mod tests {
         let hint = presets.subagent_role_hint();
         assert!(hint.contains("no agents/ roles"), "{hint}");
         assert!(hint.contains("new Agent mode"), "{hint}");
+        assert!(hint.contains("create-agent-preset"), "{hint}");
         assert!(hint.contains("[a-z0-9]"), "{hint}");
         assert!(hint.contains(".dock/presets"), "{hint}");
         assert!(hint.contains(".dock/presets/minimal/agents"), "{hint}");
@@ -3061,6 +3287,7 @@ mod tests {
             tools: Some(vec!["read_file".into(), "grep".into()]),
             resident_tools: Some(vec!["mcp_browser__*".into(), " mcp_browser__* ".into()]),
             on_demand_tools: None,
+            ..PresetEdit::default()
         };
         let mut roster = IndexMap::new();
         roster.insert("web".to_string(), role("只查网页"));
@@ -3155,6 +3382,7 @@ mod tests {
             tools: code.tools.clone(),
             resident_tools: None,
             on_demand_tools: None,
+            ..PresetEdit::default()
         };
         let mut dropped = code.agents.clone();
         let first = dropped.keys().next().unwrap().clone();
@@ -3194,6 +3422,222 @@ mod tests {
         assert!(fixed.broken.is_none());
         let reloaded = AgentPresets::load_layers(home.path().to_path_buf(), None);
         assert!(reloaded.get("broken").unwrap().broken.is_none());
+    }
+
+    fn scoped_edit() -> PresetEdit {
+        PresetEdit {
+            name: "审查员".into(),
+            description: "只读审代码".into(),
+            icon: Some("shield".into()),
+            persona: "你审代码。".into(),
+            tools: Some(vec!["read_file".into(), "grep".into(), "task".into()]),
+            on_demand_tools: Some(Some(vec!["task".into()])),
+            skills: Some(Some(vec!["review-*".into(), "dock-config".into()])),
+            mcp_servers: Some(Some(vec!["github".into()])),
+            plugins: Some(Some(vec!["guard".into()])),
+            hooks: Some(Some(false)),
+            starters: Some(vec!["  审一下 main 上最新的提交 ".into(), " ".into()]),
+            agents: vec![(
+                "explore".into(),
+                SubagentDef {
+                    description: "只读找代码".into(),
+                    persona: "你只读。".into(),
+                    tools: Some(vec!["read_file".into()]),
+                    read_only: true,
+                    ..SubagentDef::default()
+                },
+            )],
+            ..PresetEdit::default()
+        }
+    }
+
+    /// GUI 预设页「创建」：整份定义一次写下，重读回来一项不差；新加的键都落进 YAML。
+    #[test]
+    fn create_from_writes_the_whole_definition_once() {
+        let home = tempfile::tempdir().unwrap();
+        let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
+        let before = presets.current_id();
+        let made = presets.create_from(scoped_edit()).unwrap();
+        assert_eq!(made.origin, PresetOrigin::User);
+        assert_eq!(presets.current_id(), before, "新建不切当前预设");
+        let file = home.path().join(&made.id).join(AGENT_FILE);
+        let yaml = std::fs::read_to_string(&file).unwrap();
+        for key in [
+            "skills:",
+            "mcp_servers:",
+            "plugins:",
+            "hooks: false",
+            "starters:",
+        ] {
+            assert!(yaml.contains(key), "{key} 要落盘：{yaml}");
+        }
+        assert!(home
+            .path()
+            .join(&made.id)
+            .join(AGENTS_DIR)
+            .join("explore.yml")
+            .is_file());
+
+        let back = AgentPresets::load_layers(home.path().to_path_buf(), None)
+            .get(&made.id)
+            .unwrap();
+        assert_eq!(back.name, "审查员");
+        assert_eq!(
+            back.skills,
+            Some(vec!["review-*".into(), "dock-config".into()])
+        );
+        assert_eq!(back.mcp_servers, Some(vec!["github".into()]));
+        assert_eq!(back.plugins, Some(vec!["guard".into()]));
+        assert_eq!(back.hooks, Some(false));
+        assert_eq!(
+            back.starters,
+            vec!["审一下 main 上最新的提交"],
+            "去空白、丢空行"
+        );
+        assert_eq!(
+            back.on_demand_tools,
+            Some(vec!["task".into()]),
+            "给了名单就不抄默认的"
+        );
+        assert!(back.agents["explore"].read_only);
+    }
+
+    /// 校验不过什么都不留：不会先占一个 `custom` 目录、再写一半。
+    #[test]
+    fn create_from_leaves_nothing_behind_when_the_edit_is_invalid() {
+        let home = tempfile::tempdir().unwrap();
+        let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
+        let listed = presets.list().len();
+        let bad: Vec<PresetEdit> = vec![
+            PresetEdit {
+                name: " ".into(),
+                ..scoped_edit()
+            },
+            PresetEdit {
+                starters: Some((0..=MAX_STARTERS).map(|i| format!("问题 {i}")).collect()),
+                ..scoped_edit()
+            },
+            PresetEdit {
+                starters: Some(vec!["长".repeat(MAX_STARTER_CHARS + 1)]),
+                ..scoped_edit()
+            },
+            PresetEdit {
+                skills: Some(Some(vec!["*".into()])),
+                ..scoped_edit()
+            },
+            PresetEdit {
+                mcp_servers: Some(Some(vec!["git hub".into()])),
+                ..scoped_edit()
+            },
+            PresetEdit {
+                plugins: Some(Some(vec!["guard*".into()])),
+                ..scoped_edit()
+            },
+            PresetEdit {
+                agents: vec![("Bad Id".into(), SubagentDef::default())],
+                ..scoped_edit()
+            },
+        ];
+        for edit in bad {
+            assert!(presets.create_from(edit).is_err());
+        }
+        let left: Vec<_> = std::fs::read_dir(home.path())
+            .map(|d| d.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "校验不过不该留目录：{left:?}");
+        assert_eq!(presets.list().len(), listed);
+    }
+
+    /// 老客户端整份写回时不带新键：技能 / MCP / 插件 / hooks / 开场示例都保持原样。
+    #[test]
+    fn update_keeps_scopes_a_client_does_not_send() {
+        let home = tempfile::tempdir().unwrap();
+        let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
+        let made = presets.create_from(scoped_edit()).unwrap();
+        let kept = presets
+            .update(
+                &made.id,
+                PresetEdit {
+                    name: "改名".into(),
+                    agents: vec![("explore".into(), made.agents["explore"].clone())],
+                    ..PresetEdit::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(kept.name, "改名");
+        assert_eq!(kept.skills, made.skills);
+        assert_eq!(kept.mcp_servers, made.mcp_servers);
+        assert_eq!(kept.plugins, made.plugins);
+        assert_eq!(kept.hooks, Some(false));
+        assert_eq!(kept.starters, made.starters);
+
+        // 显式清掉：`Some(None)` = 全部、hooks 回默认、示例清空。
+        let cleared = presets
+            .update(
+                &made.id,
+                PresetEdit {
+                    name: "改名".into(),
+                    skills: Some(None),
+                    mcp_servers: Some(None),
+                    plugins: Some(None),
+                    hooks: Some(None),
+                    starters: Some(Vec::new()),
+                    agents: vec![("explore".into(), made.agents["explore"].clone())],
+                    ..PresetEdit::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(cleared.skills, None);
+        assert_eq!(cleared.mcp_servers, None);
+        assert_eq!(cleared.plugins, None);
+        assert_eq!(cleared.hooks, None);
+        assert!(cleared.starters.is_empty());
+        let yaml = std::fs::read_to_string(home.path().join(&made.id).join(AGENT_FILE)).unwrap();
+        assert!(
+            !yaml.contains("skills:") && !yaml.contains("hooks:"),
+            "{yaml}"
+        );
+    }
+
+    /// 范围判断：不写 = 全部；名单 = 只这些（技能认 `前缀*`）；坏掉的预设放行一切。
+    #[test]
+    fn scope_gates_follow_the_current_preset() {
+        let mut p = AgentPreset::new("scoped");
+        let open = AgentPresets::overlay(p.clone());
+        assert!(open.allows_skill("anything"));
+        assert!(open.allows_mcp_server("github"));
+        assert!(open.allows_plugin("guard"));
+        assert!(open.hooks_enabled());
+        assert_eq!(open.skill_filter(), None);
+
+        p.skills = Some(vec!["review-*".into(), "dock-config".into()]);
+        p.mcp_servers = Some(vec!["github".into()]);
+        p.plugins = Some(Vec::new());
+        p.hooks = Some(false);
+        let narrow = AgentPresets::overlay(p.clone());
+        assert!(narrow.allows_skill("review-pr"));
+        assert!(narrow.allows_skill("dock-config"));
+        assert!(!narrow.allows_skill("dock-guide"));
+        assert!(narrow.allows_mcp_server("github"));
+        assert!(!narrow.allows_mcp_server("browser"));
+        assert!(!narrow.allows_plugin("guard"), "[] = 一个都不挂");
+        assert!(!narrow.hooks_enabled());
+
+        p.broken = Some("坏了".into());
+        let broken = AgentPresets::overlay(p.clone());
+        assert!(broken.allows_skill("dock-guide"));
+        assert!(broken.allows_mcp_server("browser"));
+        assert!(broken.allows_plugin("guard"));
+        assert!(broken.hooks_enabled());
+
+        // 子代理照所属预设的范围。
+        let mut child = SubagentDef::default().to_preset("explore");
+        p.broken = None;
+        child.inherit_scope(&p);
+        assert_eq!(child.skills, p.skills);
+        assert_eq!(child.mcp_servers, p.mcp_servers);
+        assert_eq!(child.plugins, p.plugins);
+        assert_eq!(child.hooks, Some(false));
     }
 
     #[test]

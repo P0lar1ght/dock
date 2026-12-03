@@ -517,7 +517,7 @@ impl Mcp {
             return;
         }
         if let Some(sessions) = self.ctx.get::<Sessions>(SESSIONS) {
-            self.announce_to(&sessions);
+            self.announce_to(&self.ctx, &sessions);
         }
     }
 
@@ -526,8 +526,18 @@ impl Mcp {
     ///
     /// 「它知道什么」不另外记，从它这次采样看得到的历史里那几条 MCP 提醒反推：
     /// 换页重开、Dock 重启都不会重发；撤回到清单之前、压缩掉了，就照着补。
-    fn announce_to(&self, sessions: &Sessions) {
-        let servers = discover::visible_servers(&self.list());
+    ///
+    /// 只列 `page` 的预设准用的服务（预设的 `mcp_servers`）：名单外的连着也不提。
+    fn announce_to(&self, page: &cordis::Context, sessions: &Sessions) {
+        let presets = page.get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS);
+        let servers: Vec<_> = discover::visible_servers(&self.list())
+            .into_iter()
+            .filter(|s| {
+                presets
+                    .as_ref()
+                    .is_none_or(|p| p.allows_mcp_server(&s.name))
+            })
+            .collect();
         let _announcing = self.announcing.lock().unwrap();
         let known =
             discover::announced_from_history(&sessions.model_reminders(discover::is_mcp_reminder));
@@ -548,13 +558,15 @@ impl Mcp {
             return;
         }
         // 写进正在跑这一轮的那一页（waterfall 拿不到调用方 ctx，走 exec ctx）。
-        let sessions = crate::tools::registry::exec_ctx()
-            .and_then(|c| c.get::<Sessions>(SESSIONS))
-            .filter(|s| s.identity() == step.identity)
-            .or_else(|| self.ctx.get::<Sessions>(SESSIONS));
-        if let Some(sessions) = sessions {
+        let page = crate::tools::registry::exec_ctx()
+            .filter(|c| {
+                c.get::<Sessions>(SESSIONS)
+                    .is_some_and(|s| s.identity() == step.identity)
+            })
+            .unwrap_or_else(|| self.ctx.clone());
+        if let Some(sessions) = page.get::<Sessions>(SESSIONS) {
             self.dirty.store(false, Ordering::SeqCst);
-            self.announce_to(&sessions);
+            self.announce_to(&page, &sessions);
         }
     }
 

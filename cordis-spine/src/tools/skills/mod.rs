@@ -10,9 +10,12 @@ use std::sync::{Arc, Mutex};
 
 use cordis::{plugin, Context, Disposable, Inject, Plugin};
 
+use crate::agent::presets::AgentPresets;
 use crate::host::settings::AppSettings;
 use crate::host::slash::{ExtraSlashKind, Slash, SlashEntry};
-use crate::names::{PRE_STEP, SESSIONS, SETTINGS, SKILLS, SLASH, STEP_START, TOOLS, TOOLS_EXECUTE};
+use crate::names::{
+    AGENT_PRESETS, PRE_STEP, SESSIONS, SETTINGS, SKILLS, SLASH, STEP_START, TOOLS, TOOLS_EXECUTE,
+};
 use crate::prompt::listing::wants_listing;
 use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
@@ -32,17 +35,18 @@ const SKILL_TOOL_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type"
 /// `.dock/skills/`。桌面 GUI 每个会话一个项目，所以按目录各存一份。
 struct Catalog {
     skills: Vec<SkillInfo>,
-    /// First rendered listing. A catalog reminder that re-rendered on every
-    /// window / activation change would append a new copy per step, so the
-    /// text stays stable; mid-session discoveries get their own one-liners.
-    frozen_listing: Option<String>,
+    /// First rendered listing, per preset skill filter (`skills` in the preset
+    /// YAML; `None` = every skill). A catalog reminder that re-rendered on
+    /// every window / activation change would append a new copy per step, so
+    /// the text stays stable; mid-session discoveries get their own one-liners.
+    frozen_listing: std::collections::HashMap<Option<Vec<String>>, String>,
 }
 
 impl Catalog {
     fn scan(cwd: &std::path::Path) -> Self {
         Self {
             skills: discover::scan_all_at(cwd),
-            frozen_listing: None,
+            frozen_listing: std::collections::HashMap::new(),
         }
     }
 }
@@ -124,6 +128,18 @@ impl Skills {
             .or_else(|| self.ctx.get::<Sessions>(SESSIONS))
     }
 
+    /// 正在跑的那一页的预设（技能名单在它身上）；不在任何一轮里落回挂载时的那页。
+    fn target_presets(&self) -> Option<Arc<AgentPresets>> {
+        crate::tools::registry::exec_ctx()
+            .and_then(|ctx| ctx.get::<AgentPresets>(AGENT_PRESETS))
+            .or_else(|| self.ctx.get::<AgentPresets>(AGENT_PRESETS))
+    }
+
+    /// 正在跑的那一页的预设准用这个技能吗（`skills` 名单）。
+    pub fn allowed_here(&self, name: &str) -> bool {
+        self.target_presets().is_none_or(|p| p.allows_skill(name))
+    }
+
     /// 正在跑的会话的项目看得到的技能。
     pub fn catalog(&self) -> Vec<SkillInfo> {
         self.catalog_at(&Self::cwd())
@@ -138,9 +154,20 @@ impl Skills {
         self.listing_text_at(&Self::cwd())
     }
 
-    /// `cwd` 那个项目的技能 listing（第一次渲染后冻结）。
+    /// `cwd` 那个项目的技能 listing（第一次渲染后冻结），按正在跑的那一页的预设过滤。
     pub fn listing_text_at(&self, cwd: &std::path::Path) -> String {
-        if let Some(frozen) = self.with_catalog(cwd, |c, _| c.frozen_listing.clone()) {
+        let filter = self.target_presets().and_then(|p| p.skill_filter());
+        self.listing_text_filtered(cwd, filter)
+    }
+
+    /// `cwd` 那个项目、只留预设名单（`filter`）里的技能的 listing。每份名单各冻结一份。
+    pub fn listing_text_filtered(
+        &self,
+        cwd: &std::path::Path,
+        filter: Option<Vec<String>>,
+    ) -> String {
+        if let Some(frozen) = self.with_catalog(cwd, |c, _| c.frozen_listing.get(&filter).cloned())
+        {
             return frozen;
         }
         let window = self
@@ -157,12 +184,15 @@ impl Skills {
             })
             .unwrap_or(128_000);
         self.with_catalog(cwd, |c, activated| {
-            if let Some(frozen) = c.frozen_listing.clone() {
-                return frozen;
+            if let Some(frozen) = c.frozen_listing.get(&filter) {
+                return frozen.clone();
             }
-            let list = listable(&c.skills, activated);
+            let list: Vec<&SkillInfo> = listable(&c.skills, activated)
+                .into_iter()
+                .filter(|s| skill_in(filter.as_deref(), &s.name))
+                .collect();
             let text = render_listing(&list, listing_budget_chars(window));
-            c.frozen_listing = Some(text.clone());
+            c.frozen_listing.insert(filter.clone(), text.clone());
             text
         })
     }
@@ -189,16 +219,18 @@ impl Skills {
     /// is not re-rendered as activations change, so re-running `listable`
     /// against the live set would report skills the model was never told about.
     pub fn occupancy_rows(&self) -> Vec<(String, u64, String)> {
+        let filter = self.target_presets().and_then(|p| p.skill_filter());
         let (catalog, frozen, activated) = self.with_catalog(&Self::cwd(), |c, activated| {
             (
                 c.skills.clone(),
-                c.frozen_listing.clone(),
+                c.frozen_listing.get(&filter).cloned(),
                 activated.clone(),
             )
         });
         let listed = frozen.as_ref().map(|frozen| listed_names(frozen));
         let list = listable(&catalog, &activated);
         list.into_iter()
+            .filter(|s| skill_in(filter.as_deref(), &s.name))
             .filter(|s| listed.as_ref().is_none_or(|names| names.contains(&s.name)))
             .map(|s| {
                 let mut text = s.name.clone();
@@ -313,6 +345,10 @@ impl Skills {
         self.activate_for_paths(paths);
         if !new_names.is_empty() {
             self.sync_slash();
+            // 预设没开的技能不提：提了模型也加载不了。
+            new_names.retain(|n| self.allowed_here(n));
+        }
+        if !new_names.is_empty() {
             if let Some(sessions) = self.target_sessions() {
                 sessions.append(LogEvent::SystemReminder(format!(
                     "发现新技能：{}。用 `/name` 或 skill 工具加载全文。",
@@ -343,6 +379,7 @@ impl Skills {
                 }
             }
         }
+        newly.retain(|n| self.allowed_here(n));
         if newly.is_empty() {
             return;
         }
@@ -565,9 +602,13 @@ fn pending_listing(exec: &Context) -> Option<String> {
             )
         });
     }
+    // 只列这一页的预设开了的技能（预设 YAML 的 `skills`）。
+    let filter = exec
+        .get::<AgentPresets>(AGENT_PRESETS)
+        .and_then(|p| p.skill_filter());
     let listing = exec
         .get::<Skills>(SKILLS)?
-        .listing_text_at(&crate::session::cwd::session_cwd(exec));
+        .listing_text_filtered(&crate::session::cwd::session_cwd(exec), filter);
     if listing.trim().is_empty() {
         return None;
     }
@@ -621,6 +662,11 @@ pub fn skills() -> Plugin {
         });
         Ok(Some(ctx.provide(SKILLS, handle)?))
     })
+}
+
+/// 技能 `name` 在预设名单（`None` = 全部）里吗。写法同常驻工具：全名或 `前缀*`。
+fn skill_in(filter: Option<&[String]>, name: &str) -> bool {
+    filter.is_none_or(|l| crate::agent::presets::resident_matches(l, name))
 }
 
 fn arguments_for(ctx: &Context, result: &ToolResult) -> String {
@@ -702,6 +748,14 @@ fn run_skill_tool(ctx: &Context, call: ToolCall) -> ToolResult {
         return tool_result(
             call,
             format!("Error: skill {name:?} is user-invocable only (`/{name}`)"),
+        );
+    }
+    if !skills.allowed_here(&name) {
+        return tool_result(
+            call,
+            format!(
+                "Error: skill {name:?} is not enabled in this Agent preset (its `skills` list); the user can still run `/{name}`"
+            ),
         );
     }
     if let Some(patterns) = meta.paths.as_ref().filter(|p| !p.is_empty()) {
@@ -1310,6 +1364,74 @@ mod tests {
         assert!(
             catalog_reminder(&ctx, crate::session::log::ROOT_IDENTITY).is_none(),
             "停用说明只发一次"
+        );
+    }
+
+    /// 预设的 `skills` 名单：目录只列名单里的（认 `前缀*`），`skill` 工具加载名单外的
+    /// 被拒；不写名单照旧全列。
+    #[tokio::test]
+    async fn preset_skill_list_narrows_the_catalog_and_the_loader() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["review-pr", "review-diff", "deploy-app"] {
+            write_skill(
+                dir.path(),
+                name,
+                &format!("---\nname: {name}\ndescription: Skill {name} for the preset filter test.\n---\n\nBody of {name}.\n"),
+            );
+        }
+        let _env = cordis_base::test_env::scoped().home().cwd(dir.path());
+        let ctx = cordis::Context::new();
+        mount_skills(&ctx).await;
+        let all = catalog_reminder(&ctx, crate::session::log::ROOT_IDENTITY).expect("listing");
+        assert!(
+            all.contains("deploy-app") && all.contains("review-pr"),
+            "{all}"
+        );
+
+        let mut narrow = crate::agent::presets::AgentPreset::new("narrow");
+        narrow.skills = Some(vec!["review-*".into()]);
+        let page = ctx.isolate(AGENT_PRESETS);
+        page.provide(
+            AGENT_PRESETS,
+            crate::agent::presets::AgentPresets::overlay(narrow),
+        )
+        .unwrap();
+        let listed = catalog_reminder(&page, crate::session::log::ROOT_IDENTITY).expect("listing");
+        assert!(
+            listed.contains("review-pr") && listed.contains("review-diff"),
+            "{listed}"
+        );
+        assert!(!listed.contains("deploy-app"), "名单外的不列：{listed}");
+
+        let call = |name: &str| ToolCall {
+            id: "s".into(),
+            name: "skill".into(),
+            arguments: serde_json::json!({ "name": name }).to_string(),
+        };
+        let denied = crate::tools::registry::with_exec_ctx(&page, || {
+            run_skill_tool(&ctx, call("deploy-app"))
+        });
+        assert!(
+            denied.content.contains("not enabled in this Agent preset"),
+            "{}",
+            denied.content
+        );
+        let loaded = crate::tools::registry::with_exec_ctx(&page, || {
+            run_skill_tool(&ctx, call("review-pr"))
+        });
+        assert!(
+            loaded.content.contains("Body of review-pr"),
+            "{}",
+            loaded.content
+        );
+        // 根页没设名单：照旧能加载。
+        let open = crate::tools::registry::with_exec_ctx(&ctx, || {
+            run_skill_tool(&ctx, call("deploy-app"))
+        });
+        assert!(
+            open.content.contains("Body of deploy-app"),
+            "{}",
+            open.content
         );
     }
 
