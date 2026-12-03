@@ -2060,9 +2060,12 @@ async fn a_detached_child_still_winding_down_cannot_be_revived() {
     slash.run(&h.root, "new", "").await;
     let winding_down = sub.snapshot(&id).is_some_and(|s| !s.done);
     let revived = sub.revive(&h.root, &id, "接着说");
-    let kept = sub.snapshot(&id).is_some();
+    let kept = sub.snapshot(&id).is_some_and(|s| !s.done);
     gate.release.notify_waiters();
     assert!(winding_down, "采样卡在 gate 上，孩子应还没收完尾");
-    assert!(revived.is_err(), "还在收尾的孩子不能复活");
-    assert!(kept, "还在收尾的孩子的槽位不能被删");
+    // 钉住是哪一种拒绝：以前先删槽、再「从盘上接」也会是 Err（新会话里找不到它），
+    // 只看 is_err 拦不住那种回退。
+    let err = revived.expect_err("还在收尾的孩子不能复活");
+    assert!(err.contains("正在收尾"), "{err}");
+    assert!(kept, "还在收尾的孩子的槽位不能被删，也还没收完尾");
 }

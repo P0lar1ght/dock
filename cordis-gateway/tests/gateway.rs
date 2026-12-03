@@ -9740,3 +9740,151 @@ async fn background_jobs_project_onto_the_thread_that_started_them() {
         "已经结束的不再停：{again}"
     );
 }
+
+/// 子代理起的后台任务归派它的那一页；那一页换了会话、子代理跟着旧会话脱离后，它起的
+/// 任务不再列给这一页（`job/list`），也就不会出现在新会话的任务条里。
+#[tokio::test]
+async fn a_detached_childs_jobs_leave_the_page() {
+    let root = harness_root_tools(Some(Arc::new(EchoLastUser)), true).await;
+    root.plugin(agent_presets(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(tool_task(), TaskConfig::default())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(cordis_spine::jobs(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(
+        cordis_spine::tabs(),
+        cordis_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let h = Harness::boot_on(root).await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let _ = rpc.call("initialize", json!({})).await;
+    let dir = project_dir("detached-job");
+    let started = rpc
+        .call("thread/start", json!({ "cwd": dir.display().to_string() }))
+        .await;
+    let id = started["result"]["thread"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started}"))
+        .to_string();
+    let page = h
+        .ctx
+        .require::<cordis_spine::Tabs>(cordis_spine::TABS)
+        .unwrap()
+        .contexts()
+        .into_iter()
+        .find(|c| {
+            c.get::<Sessions>(SESSIONS)
+                .is_some_and(|s| s.identity() != "main")
+        })
+        .expect("thread/start 开出的那一页");
+    // `sleep` 不是只读命令：这一页设成自动批准，别让权限门等人。
+    let approved = rpc
+        .call(
+            "thread/approval/set",
+            json!({ "threadId": id, "mode": "auto" }),
+        )
+        .await;
+    assert!(approved.get("error").is_none(), "{approved}");
+
+    // 这一页派一个子代理，等它跑完第一轮停下。
+    let tools = h.ctx.require::<Tools>(TOOLS).unwrap();
+    let spawned = tools
+        .execute_on(
+            &page,
+            ToolCall {
+                id: "call-task".into(),
+                name: "task".into(),
+                arguments: json!({
+                    "prompt": "看一眼",
+                    "description": "派个孩子",
+                    "subagent_type": "general-purpose",
+                    "run_in_background": true
+                })
+                .to_string(),
+            },
+        )
+        .await;
+    let child_id = spawned
+        .content
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("agent_id:"))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| panic!("{}", spawned.content));
+    let sub = h
+        .ctx
+        .require::<cordis_spine::Subagents>(cordis_spine::SUBAGENTS)
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while sub.snapshot(&child_id).is_none_or(|s| s.running()) {
+        assert!(tokio::time::Instant::now() < deadline, "子代理没停下");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 以这个子代理的身份起一条后台命令：任务归它，列在派它的这一页上。
+    let child = page.isolate(SESSIONS);
+    child
+        .provide(
+            SESSIONS,
+            Sessions::isolated_as(child.clone(), child_id.clone()),
+        )
+        .unwrap();
+    let launched = tools
+        .execute_on(
+            &child,
+            ToolCall {
+                id: "call-bg".into(),
+                name: "bash".into(),
+                arguments: json!({ "command": "sleep 30", "is_background": true }).to_string(),
+            },
+        )
+        .await;
+    let job_id = launched
+        .content
+        .split_whitespace()
+        .find(|w| w.starts_with("job-"))
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .to_string()
+        })
+        .unwrap_or_else(|| panic!("{}", launched.content));
+    let listed = rpc.call("job/list", json!({ "threadId": id })).await;
+    let jobs = listed["result"]["jobs"].as_array().unwrap();
+    assert!(
+        jobs.iter()
+            .any(|j| j["jobId"] == job_id.as_str() && j["agentId"] == child_id.as_str()),
+        "子代理起的任务该列在派它的那一页：{listed}"
+    );
+
+    // 这一页换会话：子代理跟着旧会话脱离，它起的任务也不再归这一页。
+    page.require::<Sessions>(SESSIONS).unwrap().clear();
+    assert!(sub.is_detached(&child_id), "换会话后子代理应已脱离");
+    let listed = rpc.call("job/list", json!({ "threadId": id })).await;
+    assert!(
+        !listed["result"]["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|j| j["jobId"] == job_id.as_str()),
+        "脱离的子代理起的任务还列在这一页：{listed}"
+    );
+    h.ctx
+        .require::<cordis_spine::Jobs>(cordis_spine::JOBS)
+        .unwrap()
+        .kill(&job_id)
+        .await;
+}

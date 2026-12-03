@@ -113,7 +113,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest
+          # 钉版本：`.config/nextest.toml` 用了实验特性 setup-scripts，升级可能改它的行为。
+          tool: cargo-nextest@0.9.152
 
       # **一次** cargo 调用编完全部测试。以前按 crate 分四步各跑 `cargo test -p …`，
       # 每步的 -p 组合不同、依赖的 feature 合并结果不同，ring / rustls / reqwest /
@@ -148,7 +149,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest
+          # 钉版本：`.config/nextest.toml` 用了实验特性 setup-scripts，升级可能改它的行为。
+          tool: cargo-nextest@0.9.152
       - name: Test (kernel / markdown / mermaid)
         run: cargo nextest run --locked --profile ci -p cordis -p cordis-markdown -p xai-grok-mermaid
 
@@ -172,7 +174,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest
+          # 钉版本：`.config/nextest.toml` 用了实验特性 setup-scripts，升级可能改它的行为。
+          tool: cargo-nextest@0.9.152
       - name: Test (macOS)
         env:
           # macOS 上的后端是 Seatbelt（sandbox-exec），不可用就失败。
