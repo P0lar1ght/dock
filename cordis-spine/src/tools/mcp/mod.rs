@@ -1804,7 +1804,7 @@ startup_timeout_sec = 1
     }
 
     /// 回归：Dock 重启（重启 GUI）之后重开会话，又收到一份完整清单。「告诉过它哪些
-    /// 工具」以前只记在内存里，进程一换就没了；现在跟着会话落盘。
+    /// 工具」以前只记在内存里，进程一换就没了；现在从会话历史里的 MCP 提醒反推。
     #[tokio::test]
     async fn the_mcp_list_is_not_repeated_after_a_restart() {
         let (_env, _cwd) = isolated_config("");
