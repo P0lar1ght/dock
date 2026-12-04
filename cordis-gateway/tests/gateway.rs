@@ -10373,6 +10373,33 @@ async fn preset_preview_builds_the_first_request_without_leaving_a_session() {
         .unwrap_or(0);
     assert_eq!(left, 0, "预览不该落会话：{}", sessions_dir.display());
 
+    // 不选项目：借 `chats/` 下一个临时目录当日常聊天，用完删掉，不留成一个「会话目录」。
+    let chats = cordis_base::config::dock_home().join("chats");
+    let leftovers = || -> Vec<String> {
+        std::fs::read_dir(&chats)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.starts_with("_preview"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let chat = gui
+        .call("preset/preview", json!({ "id": id, "prompt": "随便聊聊" }))
+        .await;
+    let chat_cwd = chat["result"]["cwd"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{chat}"));
+    assert!(chat_cwd.contains("_preview-"), "{chat}");
+    assert!(
+        leftovers().is_empty(),
+        "预览借的目录要删掉：{:?}",
+        leftovers()
+    );
+    let threads = gui.call("thread/list", json!({ "scope": "all" })).await;
+    assert!(!threads.to_string().contains("_preview"), "{threads}");
+
     let unknown = gui
         .call(
             "preset/preview",

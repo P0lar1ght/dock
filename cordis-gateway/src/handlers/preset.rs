@@ -179,9 +179,19 @@ fn collab_list<T: serde::de::DeserializeOwned>(
 
 /// 预览时没给 `prompt` 用的那句（占用户第一句话的位置）。
 const PREVIEW_PROMPT: &str = "（这里是你的第一句话）";
-/// 不选项目时预览用的日常聊天目录：`chats/` 的直接子目录才算日常聊天（见
-/// [`super::chat::is_chat_dir`]），不落会话，只借它的身份。
-const PREVIEW_CHAT_DIR: &str = "_preview";
+/// 不选项目时预览借的日常聊天目录名的开头。要放在 `chats/` 下（Dock 按「`chats/` 的直接
+/// 子目录」认日常聊天，预览才和真的一样带日常聊天的提醒）；每次一个、用完就删（[`ScratchDir`]），
+/// 名字以 [`super::chat::SCRATCH_PREFIX`] 开头，网关不把它当会话目录。
+const PREVIEW_CHAT_DIR: &str = "_preview-";
+
+/// 预览借的目录：不管预览怎么结束，离开作用域就删掉。
+struct ScratchDir(std::path::PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// `preset/preview { id?, preset?, cwd?, role?, prompt? }`：这个预设开一个新会话、用户说
 /// 第一句话时，模型第一次采样收到的**完整**请求（不真发）。在 `cwd` 挂一张看不见的临时
@@ -211,6 +221,7 @@ pub async fn preview(gateway: &GatewayHandle, params: Value) -> Result<Value, Rp
     let id = text("id");
     let role = text("role").map(String::from);
     let prompt = text("prompt").unwrap_or(PREVIEW_PROMPT).to_string();
+    let mut scratch = None;
     let cwd = match text("cwd") {
         Some(cwd) => {
             let path = std::path::PathBuf::from(cwd);
@@ -220,9 +231,11 @@ pub async fn preview(gateway: &GatewayHandle, params: Value) -> Result<Value, Rp
             path
         }
         None => {
-            let dir = super::chat::chats_dir().join(PREVIEW_CHAT_DIR);
+            let short = &uuid::Uuid::new_v4().simple().to_string()[..8];
+            let dir = super::chat::chats_dir().join(format!("{PREVIEW_CHAT_DIR}{short}"));
             std::fs::create_dir_all(&dir)
                 .map_err(|e| RpcError::app("preview_failed", format!("建预览目录失败：{e}")))?;
+            scratch = Some(ScratchDir(dir.clone()));
             dir
         }
     };
@@ -295,6 +308,8 @@ pub async fn preview(gateway: &GatewayHandle, params: Value) -> Result<Value, Rp
         out
     })();
     let _ = fiber.dispose().await;
+    // 临时页拆了再删它借的目录（不选项目时才有）。
+    drop(scratch);
     // 临时页的会话事件让网关建了一份投影：拆掉，别留个没人认领的线程。
     gateway.drop_page(&identity);
     let first = built.map_err(|e| RpcError::app("preview_failed", e))?;
