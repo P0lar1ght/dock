@@ -25,9 +25,6 @@ pub const LIST_RESOURCES_NAME: &str = "list_resources";
 pub const READ_RESOURCE_NAME: &str = "read_resource";
 
 pub const INSTRUCTIONS_TAG: &str = "mcp-server-instructions";
-/// Short first-round index (server names only). Full instructions are
-/// attached later, when `search_tool` hits that server.
-pub const INDEX_TAG: &str = "mcp-server-index";
 
 const LIST_RESOURCES_DESC: &str = "List resources published by a connected MCP server \
 (forwards MCP resources/list). server_name is the Dock MCP server id — the key in \
@@ -270,18 +267,6 @@ impl Mcp {
         Ok(slot.profile.clone())
     }
 
-    /// Names of connected, enabled MCP servers (config id), in slot order.
-    pub fn connected_server_names(&self) -> Vec<String> {
-        self.inner
-            .lock()
-            .unwrap()
-            .slots
-            .iter()
-            .filter(|s| s.config.enabled && s.rpc.is_some())
-            .map(|s| s.config.name.clone())
-            .collect()
-    }
-
     /// Non-empty instructions of connected, enabled servers (name, text).
     pub fn published_instructions(&self) -> Vec<(String, String)> {
         self.inner
@@ -368,88 +353,8 @@ pub fn wrap_instructions(server: &str, body: &str) -> String {
     )
 }
 
-/// Short first-round index: connected server names plus a pointer to
-/// `search_tool`. No instruction bodies (those are attached when search hits).
-pub fn build_instructions_index(names: &[String]) -> Option<String> {
-    if names.is_empty() {
-        return None;
-    }
-    let listed = names.join("、");
-    let attr = names
-        .iter()
-        .map(|n| escape_attr(n))
-        .collect::<Vec<_>>()
-        .join(",");
-    Some(format!(
-        "<{INDEX_TAG} servers=\"{attr}\">\n已连接 MCP 服务器：{listed}。\n用 search_tool 搜索某台服务器或其工具，可拉取该服务器的完整使用说明。\n</{INDEX_TAG}>"
-    ))
-}
-
-/// Whether history already has an index covering exactly this server set.
-pub fn index_covers(history: &[LogEvent], names: &[String]) -> bool {
-    match latest_index_servers(history) {
-        Some(have) => same_name_set(&have, names),
-        None => false,
-    }
-}
-
-fn same_name_set(a: &[String], b: &[String]) -> bool {
-    let a: HashSet<&str> = a.iter().map(String::as_str).collect();
-    let b: HashSet<&str> = b.iter().map(String::as_str).collect();
-    a == b
-}
-
-/// Server names from the most recent `<mcp-server-index>` in model-visible history.
-pub fn latest_index_servers(history: &[LogEvent]) -> Option<Vec<String>> {
-    let mut last = None;
-    for event in history {
-        let text = match event {
-            LogEvent::SystemReminder(t) => t.as_str(),
-            LogEvent::ToolExecute { content, .. } => content.as_str(),
-            LogEvent::Prompt(t) => t.as_str(),
-            _ => continue,
-        };
-        if let Some(names) = last_index_servers_in(text) {
-            last = Some(names);
-        }
-    }
-    last
-}
-
-fn last_index_servers_in(text: &str) -> Option<Vec<String>> {
-    let open = format!("<{INDEX_TAG} ");
-    let mut rest = text;
-    let mut last = None;
-    while let Some(i) = rest.find(&open) {
-        rest = &rest[i + open.len()..];
-        let Some(names) = attr_servers(rest) else {
-            continue;
-        };
-        last = Some(names);
-    }
-    last
-}
-
-fn attr_servers(after_tag: &str) -> Option<Vec<String>> {
-    let key = "servers=\"";
-    let i = after_tag.find(key)?;
-    let rest = &after_tag[i + key.len()..];
-    let end = rest.find('"')?;
-    let raw = unescape_attr(&rest[..end]);
-    if raw.trim().is_empty() {
-        return Some(Vec::new());
-    }
-    Some(
-        raw.split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect(),
-    )
-}
-
 /// Servers whose full instructions already appear in the model-visible history
-/// (a previous `search_tool` result). The first-round index does not count.
+/// (a previous `search_tool` result). The first-round `<mcp_servers>` catalog does not count.
 pub fn instructions_in_context(history: &[LogEvent]) -> HashSet<String> {
     let mut out = HashSet::new();
     for event in history {
@@ -1018,33 +923,5 @@ mod tests {
         assert!(out.contains("mimeType: text/markdown"));
         assert!(out.contains("# Skill"));
         assert!(!out.trim_start().starts_with('{'));
-    }
-
-    #[test]
-    fn short_index_lists_names_without_bodies() {
-        let text = build_instructions_index(&["sungods".into(), "github".into()]).unwrap();
-        assert!(
-            text.contains("<mcp-server-index servers=\"sungods,github\">"),
-            "{text}"
-        );
-        assert!(
-            text.contains("已连接 MCP 服务器：sungods、github。"),
-            "{text}"
-        );
-        assert!(text.contains("search_tool"), "{text}");
-        assert!(!text.contains("<mcp-server-instructions"));
-        assert!(!text.contains("skill://"), "{text}");
-        assert!(build_instructions_index(&[]).is_none());
-    }
-
-    #[test]
-    fn index_covers_same_set_only() {
-        let text = build_instructions_index(&["sungods".into(), "github".into()]).unwrap();
-        let history = vec![LogEvent::SystemReminder(format!(
-            "<system-reminder>\n{text}\n</system-reminder>"
-        ))];
-        assert!(index_covers(&history, &["github".into(), "sungods".into()]));
-        assert!(!index_covers(&history, &["sungods".into()]));
-        assert!(!index_covers(&[], &["sungods".into()]));
     }
 }

@@ -533,13 +533,16 @@ impl Mcp {
         }
     }
 
-    /// 把这个会话还不知道的工具名变化（新连上、重连、断开、工具开关）写进它的
-    /// 历史。第一次列全量，之后只发新增 / 移除；模型在下一轮采样看到的就是这一条。
+    /// 把这个会话还不知道的 MCP 工具清单写进它的历史。格式是一份
+    /// `<mcp_servers>` 块：每个已连接服务器一个小节，列出全部工具公名。
+    /// 集合不变不重发；增删或重连导致集合变了就再发一份更新后的完整清单。
+    /// 没有已连接/已启用的服务器时不发空块。
     ///
     /// 「它知道什么」不另外记，从它这次采样看得到的历史里那几条 MCP 提醒反推：
     /// 换页重开、Dock 重启都不会重发；撤回到清单之前、压缩掉了，就照着补。
     ///
     /// 只列 `page` 的预设准用的服务（预设的 `mcp_servers`）：名单外的连着也不提。
+    /// 完整 Instructions 不在这里注入，等 `search_tool` 命中该服务器再附。
     fn announce_to(&self, page: &cordis::Context, sessions: &Sessions) {
         let presets = page.get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS);
         let servers: Vec<_> = discover::visible_servers(&self.list())
@@ -558,31 +561,6 @@ impl Mcp {
                 "<system-reminder>\n{text}\n</system-reminder>"
             )));
         }
-        self.announce_instructions_to(sessions, |name| {
-            presets.as_ref().is_none_or(|p| p.allows_mcp_server(name))
-        });
-    }
-
-    /// First-round (and post-compaction) short index of connected MCP
-    /// servers. Does **not** inject full `initialize` / `server/discover`
-    /// instructions; those are attached later when `search_tool` hits the
-    /// server. Skipped when no server is connected. Re-emitted only if the
-    /// connected set changed or the previous index left the model history.
-    fn announce_instructions_to(&self, sessions: &Sessions, allowed: impl Fn(&str) -> bool) {
-        let names: Vec<String> = self
-            .connected_server_names()
-            .into_iter()
-            .filter(|name| allowed(name))
-            .collect();
-        if resources::index_covers(&sessions.model_history(), &names) {
-            return;
-        }
-        let Some(text) = resources::build_instructions_index(&names) else {
-            return;
-        };
-        sessions.append(LogEvent::SystemReminder(format!(
-            "<system-reminder>\n{text}\n</system-reminder>"
-        )));
     }
 
     /// `agent/pre-step`：一轮开始前告诉模型有哪些 MCP 服务器。
@@ -1730,7 +1708,7 @@ startup_timeout_sec = 1
             .events()
             .iter()
             .filter_map(|e| match e {
-                LogEvent::SystemReminder(t) if t.contains("MCP 工具") => Some(t.clone()),
+                LogEvent::SystemReminder(t) if discover::is_mcp_reminder(t) => Some(t.clone()),
                 _ => None,
             })
             .collect()
@@ -1899,14 +1877,17 @@ startup_timeout_sec = 1
         let seen = mcp_reminders(&reopened);
         assert_eq!(seen.len(), 1, "重启后重开不该再发：{seen:?}");
 
-        // 重启期间多了一台服务器：只补新增的，不重发整份。
+        // 重启期间多了一台服务器：再发一份更新后的完整清单（含原来的和新的）。
         attach_fake(&after, "extra", &[("pong", "pong")]);
         reopened.append(LogEvent::User("more".into()));
         turn(&after, &reopened, &page);
         let seen = mcp_reminders(&reopened);
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert!(
-            seen[1].contains("MCP 工具新增") && seen[1].contains("extra"),
+            seen[1].contains("<mcp_servers>")
+                && seen[1].contains("## extra (1 tools)")
+                && seen[1].contains("mcp_extra__pong")
+                && seen[1].contains("probe"),
             "{seen:?}"
         );
     }
@@ -1950,8 +1931,15 @@ startup_timeout_sec = 1
     async fn a_history_with_repeated_lists_gets_no_more() {
         let (_ctx, mcp, _tools) = boot().await;
         attach_fake(&mcp, "probe", &[("ping", "ping")]);
-        let full =
-            "<system-reminder>\nMCP 工具：\n- probe（1 个）：mcp_probe__ping\n</system-reminder>";
+        let full = concat!(
+            "<system-reminder>\n",
+            "<mcp_servers>\n\n",
+            "## probe (1 tools)\n\n",
+            "Available tools:\n",
+            "- mcp_probe__ping\n\n",
+            "</mcp_servers>\n",
+            "</system-reminder>"
+        );
         let page = cordis::Context::new();
         let sessions = Sessions::tab(page.clone(), 2);
         page.provide(SESSIONS, sessions.clone()).unwrap();
@@ -1988,7 +1976,9 @@ startup_timeout_sec = 1
             sessions
                 .model_history()
                 .iter()
-                .filter(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("MCP 工具")))
+                .filter(
+                    |e| matches!(e, LogEvent::SystemReminder(t) if discover::is_mcp_reminder(t)),
+                )
                 .count()
         };
         assert_eq!(visible(), 1);
@@ -2433,35 +2423,26 @@ startup_timeout_sec = 1
                 _ => None,
             })
             .collect();
-        assert!(
-            reminders
-                .iter()
-                .any(|t| t.contains("MCP 工具：") && t.contains("mcp_probe__ping")),
-            "{reminders:?}"
+        assert_eq!(
+            reminders.len(),
+            1,
+            "unplug of the last server must not send an empty catalog: {reminders:?}"
         );
         assert!(
-            reminders
-                .iter()
-                .any(|t| t.contains("MCP 工具移除：") && t.contains("mcp_probe__ping")),
+            reminders[0].contains("<mcp_servers>")
+                && reminders[0].contains("## probe (1 tools)")
+                && reminders[0].contains("- mcp_probe__ping"),
             "{reminders:?}"
         );
         assert!(
             reminders.iter().all(|t| t.contains("<system-reminder>")),
             "{reminders:?}"
         );
-        // 工具清单 reminder 名字之外不写描述 / 工具数（短索引是另一条，单独检查）。
         assert!(
-            reminders
-                .iter()
-                .filter(|t| discover::is_mcp_reminder(t))
-                .all(|t| !t.contains("个工具") && !t.contains("MCP 服务器")),
+            reminders.iter().all(|t| !t.contains("mcp-server-index")
+                && !t.contains("MCP 工具")
+                && !t.contains("MCP 服务器")),
             "{reminders:?}"
-        );
-        assert!(
-            reminders
-                .iter()
-                .any(|t| t.contains("<mcp-server-index") && t.contains("probe")),
-            "first inject should include the short server index: {reminders:?}"
         );
         assert!(!tools.is_mcp("mcp_probe__ping"));
     }
@@ -2601,18 +2582,21 @@ startup_timeout_sec = 1
                 _ => None,
             })
             .collect();
+        // 重载卸掉全部服务器：不发空的 <mcp_servers>，只留下首轮那一份清单。
+        assert_eq!(
+            reminders.len(),
+            1,
+            "reload that removes every server must not send an empty catalog: {reminders:?}"
+        );
         assert!(
-            reminders
-                .iter()
-                .any(|t| t.contains("MCP 工具移除：") && t.contains("mcp_probe__ping")),
-            "重载要复用名字 delta 通道告诉模型：{reminders:?}"
+            reminders[0].contains("<mcp_servers>") && reminders[0].contains("mcp_probe__ping"),
+            "{reminders:?}"
         );
         assert!(
             reminders
                 .iter()
-                .filter(|t| discover::is_mcp_reminder(t))
-                .all(|t| !t.contains("MCP 服务器")),
-            "工具清单只报工具名，不报服务器说明：{reminders:?}"
+                .all(|t| !t.contains("MCP 工具") && !t.contains("mcp-server-index")),
+            "{reminders:?}"
         );
     }
 
@@ -2836,9 +2820,9 @@ startup_timeout_sec = 2
         let _ = body;
     }
 
-    /// 分阶段注入：首轮只给短索引（不含全文），search_tool 命中才注全文并去重。
+    /// 分阶段注入：首轮只发 <mcp_servers> 清单（不含 instructions 全文），search_tool 命中才注全文并去重。
     #[tokio::test]
-    async fn first_round_injects_short_index_not_full_instructions() {
+    async fn first_round_injects_catalog_not_full_instructions() {
         let (ctx, mcp, _tools) = boot().await;
         let _ = ctx.provide(SESSIONS, crate::session::log::Sessions::tab(ctx.clone(), 1));
         attach_fake(&mcp, "sungods", &[("ping", "ping the server")]);
@@ -2853,7 +2837,7 @@ startup_timeout_sec = 2
                 Some("Please read skill://sungods-mcp/SKILL.md first.".into());
         }
         let sessions = ctx.get::<Sessions>(SESSIONS).unwrap();
-        mcp.announce_instructions_to(&sessions, |_| true);
+        mcp.announce_to(&ctx, &sessions);
         let first = sessions
             .events()
             .iter()
@@ -2863,54 +2847,50 @@ startup_timeout_sec = 2
             })
             .collect::<Vec<_>>();
         assert_eq!(first.len(), 1, "{first:?}");
-        assert!(
-            first[0].contains("<mcp-server-index servers=\"sungods\">"),
-            "{first:?}"
-        );
-        assert!(
-            first[0].contains("已连接 MCP 服务器：sungods。"),
-            "{first:?}"
-        );
-        assert!(first[0].contains("search_tool"), "{first:?}");
+        assert!(first[0].contains("<mcp_servers>"), "{first:?}");
+        assert!(first[0].contains("## sungods (1 tools)"), "{first:?}");
+        assert!(first[0].contains("- mcp_sungods__ping"), "{first:?}");
+        assert!(!first[0].contains("mcp-server-index"), "{first:?}");
+        assert!(!first[0].contains("MCP 工具"), "{first:?}");
         assert!(
             !first[0].contains("<mcp-server-instructions"),
             "first round must not inject full instructions: {first:?}"
         );
         assert!(
             !first[0].contains("Please read skill://sungods-mcp/SKILL.md first."),
-            "index must not contain the instruction body: {first:?}"
+            "catalog must not contain the instruction body: {first:?}"
         );
         assert!(
             !first[0].contains("skill://"),
-            "index must not sneak in skill URIs from instructions: {first:?}"
+            "catalog must not sneak in skill URIs from instructions: {first:?}"
         );
 
-        mcp.announce_instructions_to(&sessions, |_| true);
+        mcp.announce_to(&ctx, &sessions);
         let reminders = sessions
             .events()
             .iter()
             .filter(|e| matches!(e, LogEvent::SystemReminder(_)))
             .count();
-        assert_eq!(reminders, 1, "short index should be deduped");
+        assert_eq!(reminders, 1, "unchanged catalog should be deduped");
 
-        // 没有已连接的 MCP 时不要注入空索引。
+        // 没有已连接的 MCP 时不要注入空的 <mcp_servers>。
         let (ctx2, mcp2, _) = boot().await;
         let _ = ctx2.provide(
             SESSIONS,
             crate::session::log::Sessions::tab(ctx2.clone(), 1),
         );
         let sessions2 = ctx2.get::<Sessions>(SESSIONS).unwrap();
-        mcp2.announce_instructions_to(&sessions2, |_| true);
+        mcp2.announce_to(&ctx2, &sessions2);
         let empty = sessions2
             .events()
             .iter()
             .filter(|e| matches!(e, LogEvent::SystemReminder(_)))
             .count();
-        assert_eq!(empty, 0, "no connected servers → no index");
+        assert_eq!(empty, 0, "no connected servers → no catalog");
     }
 
     #[tokio::test]
-    async fn search_attaches_full_instructions_after_index_and_dedups() {
+    async fn search_attaches_full_instructions_after_catalog_and_dedups() {
         let (ctx, mcp, tools) = boot().await;
         let _ = ctx.provide(SESSIONS, crate::session::log::Sessions::tab(ctx.clone(), 1));
         attach_fake(&mcp, "sungods", &[("ping", "ping the server")]);
@@ -2925,7 +2905,7 @@ startup_timeout_sec = 2
                 Some("Please read skill://sungods-mcp/SKILL.md first.".into());
         }
         let sessions = ctx.get::<Sessions>(SESSIONS).unwrap();
-        mcp.announce_instructions_to(&sessions, |_| true);
+        mcp.announce_to(&ctx, &sessions);
         let history = sessions.model_history();
         let out = discover::run_search(
             &tools,
@@ -2937,7 +2917,7 @@ startup_timeout_sec = 2
         );
         assert!(
             out.contains("<mcp-server-instructions server=\"sungods\">"),
-            "search should attach full instructions after the short index: {out}"
+            "search should attach full instructions after the catalog: {out}"
         );
         assert!(
             out.contains("Please read skill://sungods-mcp/SKILL.md first."),
@@ -3029,7 +3009,7 @@ startup_timeout_sec = 2
             slot.profile.resources = true;
         }
         let sessions = ctx.get::<Sessions>(SESSIONS).unwrap();
-        mcp.announce_instructions_to(&sessions, |_| true);
+        mcp.announce_to(&ctx, &sessions);
         let body = "Please read skill://sungods-mcp/SKILL.md first.";
 
         let used = discover::run_use_tool(

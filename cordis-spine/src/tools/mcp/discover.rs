@@ -212,9 +212,10 @@ pub fn run_search(
 
 /// When search_tool hits MCP tools, attach that server's full instructions
 /// unless they are already in the conversation (a previous search_tool
-/// result). The first-round name index does not count as a full injection.
-/// Several hits from the same server share one copy. Instructions are not
-/// first injected at `use_tool` / `list_resources` / `read_resource` time.
+/// result). The first-round `<mcp_servers>` catalog does not count as a
+/// full instructions injection. Several hits from the same server share
+/// one copy. Instructions are not first injected at `use_tool` /
+/// `list_resources` / `read_resource` time.
 fn attach_server_instructions(
     body: String,
     result_groups: &[Value],
@@ -488,8 +489,7 @@ pub(super) struct ServerTools {
     pub tools: Vec<String>,
 }
 
-/// 模型对一台服务器知道多少：工具总数，加上提醒里铺开的那些名字（小服务器是全部，
-/// 折叠的大服务器只有前 [`MAX_NAMES_PER_SERVER`] 个）。比的就是模型实际看到的东西。
+/// 模型对一台服务器已经在 `<mcp_servers>` 清单里见过的工具公名（全部列出，不截断）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Seen {
     pub total: usize,
@@ -500,25 +500,16 @@ impl Seen {
     fn of(tools: &[String]) -> Self {
         Seen {
             total: tools.len(),
-            names: tools[..tools.len().min(MAX_NAMES_PER_SERVER)].to_vec(),
+            names: tools.to_vec(),
         }
-    }
-
-    fn folded(&self) -> bool {
-        self.total > MAX_NAMES_PER_SERVER
     }
 }
 
-/// 一个会话已经知道的工具，按服务器分组。增量按组比较。
+/// 一个会话已经知道的工具，按服务器分组。集合变了就重发整份清单。
 pub(super) type Announced = std::collections::BTreeMap<String, Seen>;
 
-/// 完整清单那条提醒的开头。
-const FULL_HEADING: &str = "MCP 工具：\n";
-const ADDED: &str = "MCP 工具新增";
-const REMOVED: &str = "MCP 工具移除";
-const CHANGED: &str = "MCP 工具变动";
-const MORE: &str = "…（其余用 search_tool 搜）";
-const WHOLE_SERVER: &str = "（整台服务器）";
+pub(super) const SERVERS_OPEN: &str = "<mcp_servers>";
+pub(super) const SERVERS_CLOSE: &str = "</mcp_servers>";
 
 fn reminder_body(text: &str) -> &str {
     let text = text.trim();
@@ -528,108 +519,78 @@ fn reminder_body(text: &str) -> &str {
         .unwrap_or(text)
 }
 
-/// 这条系统提醒是不是 MCP 工具清单（完整的或增量的）。按开头认，引用了这段文字的
+/// 这条系统提醒是不是 MCP 工具清单。按开头认 `<mcp_servers>`，引用了这段文字的
 /// 别的提醒（工具输出、摘要）不算。
 pub(super) fn is_mcp_reminder(text: &str) -> bool {
-    let body = reminder_body(text);
-    body.starts_with(FULL_HEADING)
-        || [ADDED, REMOVED, CHANGED]
-            .iter()
-            .any(|h| body.starts_with(&format!("{h}：")))
+    reminder_body(text).starts_with(SERVERS_OPEN)
 }
 
-/// 按顺序重放模型看得到的那几条 MCP 提醒，得出它现在知道哪些工具。
+/// 按顺序重放模型看得到的那些 `<mcp_servers>` 清单，最后一份为准。
 ///
 /// 不另外记：撤回到清单之前、压缩掉了，历史里没有了，模型也就不知道了；
 /// Dock 重启、换页重开，历史还在，就照样知道。认不出的行跳过。
 pub(super) fn announced_from_history<S: AsRef<str>>(texts: &[S]) -> Announced {
     let mut known = Announced::new();
     for text in texts {
-        let body = reminder_body(text.as_ref());
-        if let Some(rest) = body.strip_prefix(FULL_HEADING) {
-            known.clear();
-            for entry in rest.lines().filter_map(|l| l.strip_prefix("- ")) {
-                if let Some((name, seen)) = parse_server_body(entry) {
-                    known.insert(name, seen);
-                }
-            }
-            continue;
-        }
-        let mut heading = "";
-        for line in body.lines() {
-            if let Some(h) = line
-                .strip_suffix("：")
-                .filter(|h| [ADDED, REMOVED, CHANGED].contains(h))
-            {
-                heading = h;
-                continue;
-            }
-            let Some(entry) = line.strip_prefix("- ") else {
-                continue;
-            };
-            match heading {
-                ADDED | CHANGED => match parse_server_body(entry) {
-                    Some((name, seen)) => {
-                        known.insert(name, seen);
-                    }
-                    None => add_name(&mut known, entry),
-                },
-                REMOVED => match entry.strip_suffix(WHOLE_SERVER) {
-                    Some(server) => {
-                        known.remove(server);
-                    }
-                    None => remove_name(&mut known, entry),
-                },
-                _ => {}
-            }
+        if let Some(parsed) = parse_catalog(reminder_body(text.as_ref())) {
+            known = parsed;
         }
     }
     known
 }
 
-/// [`server_body`] 的逆：`server（N 个）：a、b[…（其余用 search_tool 搜）]`。
-fn parse_server_body(entry: &str) -> Option<(String, Seen)> {
-    let (name, rest) = entry.split_once('（')?;
-    let (total, names) = rest.split_once(" 个）：")?;
-    let total = total.parse().ok()?;
-    let names = names.strip_suffix(MORE).unwrap_or(names);
-    let names = names
-        .split('、')
-        .filter(|n| !n.is_empty())
-        .map(str::to_string)
-        .collect();
-    Some((name.to_string(), Seen { total, names }))
-}
-
-/// 小服务器上单独新增的一个工具名（`mcp_server__tool`）。
-fn add_name(known: &mut Announced, name: &str) {
-    let Some((server, _)) = split_mcp_public_name(name) else {
-        return;
-    };
-    let seen = known.entry(server.to_string()).or_default();
-    if !seen.names.iter().any(|n| n == name) {
-        seen.names.push(name.to_string());
-        seen.names.sort();
-    }
-    seen.total = seen.names.len();
-}
-
-fn remove_name(known: &mut Announced, name: &str) {
-    let Some((server, _)) = split_mcp_public_name(name) else {
-        return;
-    };
-    if let Some(seen) = known.get_mut(server) {
-        seen.names.retain(|n| n != name);
-        seen.total = seen.names.len();
-        if seen.names.is_empty() {
-            known.remove(server);
+fn parse_catalog(body: &str) -> Option<Announced> {
+    let body = body.trim();
+    let rest = body.strip_prefix(SERVERS_OPEN)?;
+    let rest = rest.strip_suffix(SERVERS_CLOSE)?.trim();
+    let mut known = Announced::new();
+    let mut current: Option<(String, Vec<String>)> = None;
+    let mut in_list = false;
+    for line in rest.lines() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(name) = parse_heading(line) {
+            if let Some((prev, tools)) = current.take() {
+                known.insert(prev, Seen::of(&tools));
+            }
+            current = Some((name, Vec::new()));
+            in_list = false;
+            continue;
+        }
+        if line == "Available tools:" {
+            in_list = true;
+            continue;
+        }
+        if in_list {
+            if let Some(tool) = line.strip_prefix("- ") {
+                let tool = tool.trim();
+                if !tool.is_empty() {
+                    if let Some((_, tools)) = current.as_mut() {
+                        tools.push(tool.to_string());
+                    }
+                }
+            }
         }
     }
+    if let Some((prev, tools)) = current {
+        known.insert(prev, Seen::of(&tools));
+    }
+    Some(known)
 }
 
-/// 单台服务器最多铺开几个名字。第三方服务器一次挂几百个工具时，第一轮只列
-/// 前 `MAX_NAMES_PER_SERVER` 个，其余按关键词走 `search_tool`，不刷屏。
-const MAX_NAMES_PER_SERVER: usize = 12;
+/// `## browser (22 tools)`
+fn parse_heading(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("## ")?;
+    let (name, rest) = rest.rsplit_once(" (")?;
+    let _n = rest.strip_suffix(" tools)")?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some(name.to_string())
+}
 
 pub(super) fn visible_servers(list: &[McpStatus]) -> Vec<ServerTools> {
     list.iter()
@@ -652,140 +613,48 @@ pub(super) fn visible_servers(list: &[McpStatus]) -> Vec<ServerTools> {
         .collect()
 }
 
-#[cfg(test)]
-pub(super) fn snapshot_servers(servers: &[ServerTools]) -> Announced {
+fn snapshot_servers(servers: &[ServerTools]) -> Announced {
     servers
         .iter()
         .map(|s| (s.name.clone(), Seen::of(&s.tools)))
         .collect()
 }
 
-/// 内置服务器的用途一句话。名字之外只留这一行，第三方服务器不编说明。
-fn builtin_hint(server: &str) -> Option<&'static str> {
-    match server {
-        cordis_base::config::BROWSER_MCP_SERVER => Some(
-            "Dock 自带的 Chromium 浏览器：打开网页、点选、填表、读动态页面、截图；要登录 / 验证码的请用户在浏览器面板接手。",
-        ),
-        cordis_base::config::WHITEBOARD_MCP_SERVER => Some(
-            "项目白板（Excalidraw）：画流程图、架构图、原型草图；改之前先 whiteboard_read。",
-        ),
-        cordis_base::cua::CUA_DRIVER_SERVER => {
-            Some("本机桌面操作：会动用户的电脑，用户要求时才用。")
+fn format_catalog(servers: &[ServerTools]) -> String {
+    let mut text = String::from(SERVERS_OPEN);
+    text.push('\n');
+    for server in servers {
+        text.push('\n');
+        text.push_str(&format!(
+            "## {} ({} tools)\n\nAvailable tools:\n",
+            server.name,
+            server.tools.len()
+        ));
+        for name in &server.tools {
+            text.push_str("- ");
+            text.push_str(name);
+            text.push('\n');
         }
-        _ => None,
     }
+    text.push('\n');
+    text.push_str(SERVERS_CLOSE);
+    text
 }
 
-/// `server（N 个）：name、name…`，超过上限就截断。不含行首 `- `。
-fn server_body(server: &ServerTools) -> String {
-    let shown = server.tools.len().min(MAX_NAMES_PER_SERVER);
-    let mut body = format!(
-        "{}（{} 个）：{}",
-        server.name,
-        server.tools.len(),
-        server.tools[..shown].join("、")
-    );
-    if server.tools.len() > shown {
-        body.push_str(MORE);
-    }
-    if let Some(hint) = builtin_hint(&server.name) {
-        body.push_str("\n  ");
-        body.push_str(hint);
-    }
-    body
-}
-
-fn section(text: &mut String, heading: &str, entries: &[String]) {
-    if entries.is_empty() {
-        return;
-    }
-    if !text.is_empty() {
-        text.push('\n');
-    }
-    text.push_str(heading);
-    text.push_str("：\n");
-    for entry in entries {
-        text.push_str("- ");
-        text.push_str(entry);
-        text.push('\n');
-    }
-}
-
-/// 名字集合变了才发一条：第一次（旧集合为空）列全量，之后只列新增 / 移除；
-/// 单台服务器超过 [`MAX_NAMES_PER_SERVER`] 个工具时按服务器折叠。
+/// 名字集合变了才发一条完整的 `<mcp_servers>` 清单（每个服务器列出全部工具，
+/// 不截断）。集合没变不重发。没有已连接/已启用的服务器时不发空清单——若上一份
+/// 还在历史里，模型会暂时看到过期内容，直到之后又有服务器连上并重发，或清单被压缩掉。
 ///
 /// schema 由 `search_tool` 按名字取，描述留在各工具自己的 spec 里；
 /// `search_tool` 的按需名单从不收录 MCP 名字，所以这里不存在重复。
 pub(super) fn build_delta_reminder(old: &Announced, new: &[ServerTools]) -> Option<String> {
-    if old.is_empty() {
-        if new.is_empty() {
-            return None;
-        }
-        let mut text = String::from(FULL_HEADING);
-        for server in new {
-            text.push_str("- ");
-            text.push_str(&server_body(server));
-            text.push('\n');
-        }
-        return Some(text.trim_end().to_string());
-    }
-
-    let mut added: Vec<String> = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
-    let mut changed: Vec<String> = Vec::new();
-    let new_names: std::collections::HashMap<&str, &Vec<String>> =
-        new.iter().map(|s| (s.name.as_str(), &s.tools)).collect();
-    for server in new {
-        match old.get(&server.name) {
-            // 整台服务器是新的：连名字带服务器名和用途说明一起发。首轮之后才连上的
-            // 小服务器（浏览器、cua 常见）也要带 `builtin_hint`，不能拆成光秃秃的
-            // 单个工具名。
-            None => added.push(server_body(server)),
-            Some(prev) if prev != &Seen::of(&server.tools) => {
-                if prev.folded() || server.tools.len() > MAX_NAMES_PER_SERVER {
-                    changed.push(server_body(server));
-                } else {
-                    let before: std::collections::HashSet<&str> =
-                        prev.names.iter().map(String::as_str).collect();
-                    let now: std::collections::HashSet<&str> =
-                        server.tools.iter().map(String::as_str).collect();
-                    added.extend(
-                        server
-                            .tools
-                            .iter()
-                            .filter(|name| !before.contains(name.as_str()))
-                            .cloned(),
-                    );
-                    removed.extend(
-                        prev.names
-                            .iter()
-                            .filter(|name| !now.contains(name.as_str()))
-                            .cloned(),
-                    );
-                }
-            }
-            Some(_) => {}
-        }
-    }
-    for (name, seen) in old
-        .iter()
-        .filter(|(name, _)| !new_names.contains_key(name.as_str()))
-    {
-        // 小服务器照名字报，大服务器折叠成一行，免得断开时再刷一遍几百条。
-        if seen.folded() {
-            removed.push(format!("{name}{WHOLE_SERVER}"));
-        } else {
-            removed.extend(seen.names.iter().cloned());
-        }
-    }
-    if added.is_empty() && removed.is_empty() && changed.is_empty() {
+    if new.is_empty() {
         return None;
     }
-    let mut text = String::new();
-    section(&mut text, ADDED, &added);
-    section(&mut text, REMOVED, &removed);
-    section(&mut text, CHANGED, &changed);
-    Some(text.trim_end().to_string())
+    if old == &snapshot_servers(new) {
+        return None;
+    }
+    Some(format_catalog(new))
 }
 
 fn catalog_group(tools: &Tools, name: &str) -> String {
@@ -1259,103 +1128,106 @@ mod tests {
         }
     }
 
-    /// 第一次列全量名字；之后只发新增 / 移除；内置服务器留一句用途。
+    /// 第一次发完整 `<mcp_servers>` 清单（全部工具，不截断）；集合不变不重发；
+    /// 变了再发一份更新后的完整清单。没有服务器时不发空块。
     #[test]
-    fn delta_reminder_lists_names_and_keeps_builtin_hints() {
+    fn catalog_lists_every_tool_and_rededups() {
         let empty = Announced::new();
         let servers = vec![
-            server("browser", &["mcp_browser__browser_click"]),
-            server("probe", &["mcp_probe__ping", "mcp_probe__pong"]),
+            server(
+                "browser",
+                &[
+                    "mcp_browser__browser_click",
+                    "mcp_browser__browser_close",
+                    "mcp_browser__browser_navigate",
+                    "mcp_browser__browser_fill_form",
+                ],
+            ),
+            server(
+                "whiteboard",
+                &[
+                    "mcp_whiteboard__whiteboard_read",
+                    "mcp_whiteboard__whiteboard_graph",
+                    "mcp_whiteboard__whiteboard_edit",
+                ],
+            ),
         ];
         let text = build_delta_reminder(&empty, &servers).unwrap();
-        assert!(text.contains("MCP 工具："), "{text}");
-        assert!(text.contains("mcp_probe__ping"), "{text}");
-        assert!(text.contains("mcp_browser__browser_click"), "{text}");
-        assert!(
-            text.contains("Dock 自带的 Chromium 浏览器"),
-            "内置服务器要留一句什么时候用：{text}"
+        assert_eq!(
+            text,
+            "<mcp_servers>\n\n\
+## browser (4 tools)\n\n\
+Available tools:\n\
+- mcp_browser__browser_click\n\
+- mcp_browser__browser_close\n\
+- mcp_browser__browser_navigate\n\
+- mcp_browser__browser_fill_form\n\n\
+## whiteboard (3 tools)\n\n\
+Available tools:\n\
+- mcp_whiteboard__whiteboard_read\n\
+- mcp_whiteboard__whiteboard_graph\n\
+- mcp_whiteboard__whiteboard_edit\n\n\
+</mcp_servers>"
         );
+        assert!(!text.contains("MCP 工具"), "{text}");
+        assert!(!text.contains("mcp-server-index"), "{text}");
+        assert!(is_mcp_reminder(&format!(
+            "<system-reminder>\n{text}\n</system-reminder>"
+        )));
 
-        // 首轮之后才连上的小服务器：整台是新的，服务器名和用途说明都要在。
-        let before = snapshot_servers(&[server("probe", &["mcp_probe__ping"])]);
-        let late = vec![
-            server("browser", &["mcp_browser__browser_click"]),
+        assert!(build_delta_reminder(&snapshot_servers(&servers), &servers).is_none());
+
+        // 工具集变了：重发完整更新后的清单，而不是中文「新增 / 移除」增量。
+        let changed = vec![
+            server(
+                "browser",
+                &["mcp_browser__browser_click", "mcp_browser__browser_close"],
+            ),
             server("probe", &["mcp_probe__ping"]),
         ];
-        let late_delta = build_delta_reminder(&before, &late).unwrap();
-        assert!(
-            late_delta.contains("browser（1 个）：mcp_browser__browser_click"),
-            "晚连上的服务器不能被拆成单个工具名：{late_delta}"
-        );
-        assert!(
-            late_delta.contains("Dock 自带的 Chromium 浏览器"),
-            "晚连上的内置服务器也要带用途说明：{late_delta}"
-        );
+        let delta = build_delta_reminder(&snapshot_servers(&servers), &changed).unwrap();
+        assert!(delta.starts_with("<mcp_servers>"), "{delta}");
+        assert!(delta.contains("## browser (2 tools)"), "{delta}");
+        assert!(delta.contains("## probe (1 tools)"), "{delta}");
+        assert!(delta.contains("- mcp_probe__ping"), "{delta}");
+        assert!(!delta.contains("whiteboard"), "{delta}");
+        assert!(!delta.contains("MCP 工具"), "{delta}");
 
-        let old = snapshot_servers(&servers);
-        let changed = vec![
-            server("browser", &["mcp_browser__browser_click"]),
-            server("probe", &["mcp_probe__pong", "mcp_foo__bar"]),
-        ];
-        let delta = build_delta_reminder(&old, &changed).unwrap();
-        assert!(delta.contains("MCP 工具新增："), "{delta}");
-        assert!(delta.contains("mcp_foo__bar"), "{delta}");
-        assert!(delta.contains("MCP 工具移除："), "{delta}");
-        assert!(delta.contains("mcp_probe__ping"), "{delta}");
-        assert!(
-            !delta.contains("mcp_probe__pong"),
-            "没变的名字不进增量：{delta}"
-        );
-        assert!(
-            !delta.contains("browser"),
-            "没变的服务器整个不进增量：{delta}"
-        );
-
-        let gone = build_delta_reminder(&old, &[]).unwrap();
-        assert!(gone.contains("MCP 工具移除："), "{gone}");
-        assert!(gone.contains("mcp_probe__ping"), "{gone}");
-        assert!(build_delta_reminder(&old, &servers).is_none());
+        // 全部断开：不发空的 <mcp_servers>。
+        assert!(build_delta_reminder(&snapshot_servers(&servers), &[]).is_none());
+        assert!(build_delta_reminder(&empty, &[]).is_none());
     }
 
-    /// 一台服务器挂几百个工具时，第一轮只铺前几个名字，其余按关键词搜。
+    /// 一台服务器挂很多工具时，清单仍然列出全部名字，不再截断。
     #[test]
-    fn delta_reminder_folds_a_wide_server() {
-        let names: Vec<String> = (0..MAX_NAMES_PER_SERVER + 3)
-            .map(|i| format!("mcp_big__tool_{i:02}"))
-            .collect();
+    fn catalog_lists_every_tool_on_a_wide_server() {
+        let names: Vec<String> = (0..15).map(|i| format!("mcp_big__tool_{i:02}")).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let servers = vec![server("big", &refs)];
         let text = build_delta_reminder(&Announced::new(), &servers).unwrap();
-        assert!(
-            text.contains(&format!("big（{} 个）", names.len())),
-            "{text}"
-        );
+        assert!(text.contains("## big (15 tools)"), "{text}");
         assert!(text.contains("mcp_big__tool_00"), "{text}");
-        assert!(text.contains("其余用 search_tool 搜"), "{text}");
-        assert!(!text.contains("mcp_big__tool_12"), "{text}");
+        assert!(text.contains("mcp_big__tool_14"), "{text}");
+        assert!(!text.contains("其余用 search_tool 搜"), "{text}");
+        assert_eq!(text.matches("mcp_big__tool_").count(), 15, "{text}");
 
-        let old = snapshot_servers(&servers);
         let mut more = names.clone();
         more.push("mcp_big__zzz".into());
         let more_refs: Vec<&str> = more.iter().map(String::as_str).collect();
-        let delta = build_delta_reminder(&old, &[server("big", &more_refs)]).unwrap();
-        assert!(delta.contains("MCP 工具变动："), "{delta}");
-        assert!(delta.contains("其余用 search_tool 搜"), "{delta}");
-        assert!(
-            !delta.contains("mcp_big__zzz"),
-            "折叠的服务器不逐条铺：{delta}"
-        );
+        let delta = build_delta_reminder(&snapshot_servers(&servers), &[server("big", &more_refs)])
+            .unwrap();
+        assert!(delta.contains("## big (16 tools)"), "{delta}");
+        assert!(delta.contains("mcp_big__zzz"), "{delta}");
     }
 
-    /// 从历史反推的状态要和发提醒时用的一致：一串变化里每一步都是。不一致的话，
-    /// 下一轮会多发（误报变动）或漏发。
+    /// 从历史反推的状态要和发提醒时用的一致。全部断开时不发空清单，反推仍是上一份。
     #[test]
     fn history_replays_to_what_was_announced() {
-        let big =
-            |n: usize| -> Vec<String> { (0..n).map(|i| format!("mcp_big__tool_{i:02}")).collect() };
         fn refs(v: &[String]) -> Vec<&str> {
             v.iter().map(String::as_str).collect()
         }
+        let big =
+            |n: usize| -> Vec<String> { (0..n).map(|i| format!("mcp_big__tool_{i:02}")).collect() };
         let (b15, b16) = (big(15), big(16));
         let steps: Vec<Vec<ServerTools>> = vec![
             vec![server("browser", &["mcp_browser__browser_click"])],
@@ -1373,14 +1245,10 @@ mod tests {
                 server("big", &refs(&b16)),
             ],
             vec![server("probe", &["mcp_probe__zap"])],
-            vec![],
-            vec![
-                server("browser", &["mcp_browser__browser_click"]),
-                server("big", &refs(&b15)),
-            ],
         ];
         let mut history: Vec<String> =
             vec!["<system-reminder>\n不相干的提醒\n</system-reminder>".into()];
+        let mut last_nonempty = Announced::new();
         for (i, servers) in steps.iter().enumerate() {
             let known = announced_from_history(&history);
             if let Some(text) = build_delta_reminder(&known, servers) {
@@ -1396,10 +1264,30 @@ mod tests {
                 build_delta_reminder(&replayed, servers).is_none(),
                 "第 {i} 步没变化还要发：{history:#?}"
             );
+            last_nonempty = replayed;
         }
+
+        // 全部断开：不发空块，历史里仍是上一份清单。
+        let known = announced_from_history(&history);
+        assert!(build_delta_reminder(&known, &[]).is_none());
+        assert_eq!(announced_from_history(&history), last_nonempty);
+
+        // 再次连上：发更新后的完整清单。
+        let again = vec![
+            server("browser", &["mcp_browser__browser_click"]),
+            server("big", &refs(&b15)),
+        ];
+        let text = build_delta_reminder(&announced_from_history(&history), &again).unwrap();
+        history.push(format!("<system-reminder>\n{text}\n</system-reminder>"));
+        assert_eq!(announced_from_history(&history), snapshot_servers(&again));
+
         assert!(history.iter().skip(1).all(|t| is_mcp_reminder(t)));
         assert!(!is_mcp_reminder(
-            "<system-reminder>\n[bash]\nMCP 工具：引用\n</system-reminder>"
+            "<system-reminder>\n[bash]\n<mcp_servers>\n引用\n</mcp_servers>\n</system-reminder>"
+        ));
+        // 开头不是 <mcp_servers> 的引用不算清单（上面这条 strip 后以 [bash] 开头）。
+        assert!(!is_mcp_reminder(
+            "<system-reminder>\nMCP 工具：引用\n</system-reminder>"
         ));
     }
 
