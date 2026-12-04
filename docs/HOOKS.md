@@ -4,7 +4,7 @@
 实现在 `cordis-spine/src/host/hooks_bridge/`（插件 `hooks-bridge` + `/hooks` 命令
 `command-hooks`），语义照 DSH 的 `hooks-claude-code` / `hooks-codex` 对齐。要 Dock
 独有的东西（卡片、定时器、叫醒 agent、问模型）就写 Rhai 插件，见技能
-`cordis-plugin-development`。
+`dock-harness`（`references/plugins.md`）。
 
 ## 读哪些文件
 

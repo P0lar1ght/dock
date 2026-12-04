@@ -245,9 +245,19 @@ impl Skills {
             .collect()
     }
 
+    /// 按名字找；名字没对上再按别名（`aliases`）找，所以 `/dock` 和 `/dock-harness`
+    /// 落到同一个技能。真名优先：别名撞上别的技能的真名时，那个技能赢。
     pub fn get(&self, name: &str) -> Option<SkillInfo> {
         self.with_catalog(&Self::cwd(), |c, _| {
-            c.skills.iter().find(|s| s.name == name).cloned()
+            c.skills
+                .iter()
+                .find(|s| s.name == name)
+                .or_else(|| {
+                    c.skills
+                        .iter()
+                        .find(|s| s.aliases.iter().any(|a| a == name))
+                })
+                .cloned()
         })
     }
 
@@ -442,6 +452,23 @@ impl Skills {
             };
             if let Ok(d) = slash.register(entry) {
                 extras.push(d);
+            }
+            // 别名各登记一条斜杠；撞上内置命令或别的技能的真名就让给它们。
+            for alias in &skill.aliases {
+                if slash.is_builtin(alias) || catalog.iter().any(|s| &s.name == alias) {
+                    continue;
+                }
+                let entry = SlashEntry {
+                    command: alias.clone(),
+                    description: format!("= /{}：{}", skill.name, skill.description),
+                    kind: ExtraSlashKind::Prompt,
+                    text: format!("/{alias}"),
+                    title: String::new(),
+                    send: true,
+                };
+                if let Ok(d) = slash.register(entry) {
+                    extras.push(d);
+                }
             }
         }
         let mut inner = self.inner.lock().unwrap();
@@ -1068,7 +1095,7 @@ mod tests {
             .iter()
             .find(|c| c.label == "技能")
             .expect("技能 legend even without project skills");
-        // 项目层没有技能也要有图例；内置技能（dock-guide/dock-config）始终存在。
+        // 项目层没有技能也要有图例；内置技能（dock-harness）始终存在。
         assert!(extra.tokens > 0, "{extra:?}");
     }
 
@@ -1237,22 +1264,54 @@ mod tests {
         let ctx = cordis::Context::new();
         mount_skills(&ctx).await;
         let skills = ctx.get::<Skills>(SKILLS).unwrap();
-        let sc = skills.get("dock-guide").expect("builtin dock-guide");
+        let sc = skills.get("dock-harness").expect("builtin dock-harness");
         assert_eq!(sc.scope, discover::SkillScope::Builtin);
         let listing = skills.listing_text();
-        assert!(listing.contains("dock-guide"), "{listing}");
+        assert!(listing.contains("dock-harness"), "{listing}");
         let tools = ctx.require::<Tools>(TOOLS).unwrap();
         let out = tools
             .execute(cordis_base::types::ToolCall {
                 id: "b1".into(),
                 name: "skill".into(),
-                arguments: r#"{"name":"dock-guide"}"#.into(),
+                arguments: r#"{"name":"dock-harness"}"#.into(),
             })
             .await;
         assert!(
-            out.content.contains("<skill name=\"dock-guide\""),
+            out.content.contains("<skill name=\"dock-harness\""),
             "{}",
             out.content
+        );
+        // 正文里的 $SKILL_DIR 换成物化目录的绝对路径：脚本和参考文件的路径要能直接用。
+        assert!(!out.content.contains("$SKILL_DIR"), "{}", out.content);
+        assert!(
+            out.content
+                .contains("bundled/skills/dock-harness/scripts/check.sh"),
+            "{}",
+            out.content
+        );
+    }
+
+    /// 别名（`aliases: [dock]`）：`/dock` 和 `/dock-harness` 是同一个技能——都登记成斜杠、
+    /// 都能加载；目录里只列真名一次。
+    #[tokio::test]
+    async fn a_skill_alias_is_a_second_slash_for_the_same_skill() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = cordis_base::test_env::scoped().home().cwd(dir.path());
+        let ctx = cordis::Context::new();
+        mount_skills(&ctx).await;
+        let skills = ctx.get::<Skills>(SKILLS).unwrap();
+        let by_alias = skills.get("dock").expect("alias resolves");
+        assert_eq!(by_alias.name, "dock-harness");
+        let (loaded, body) = skills.load("dock", "怎么接 MCP").unwrap();
+        assert_eq!(loaded.name, "dock-harness");
+        assert!(body.contains("怎么接 MCP"), "$ARGUMENTS 换成了别名后面的话");
+        let listing = skills.listing_text();
+        assert!(!listing.contains("`dock`"), "别名不进目录：{listing}");
+        let slash = ctx.get::<Slash>(SLASH).unwrap();
+        let commands: Vec<String> = slash.list().into_iter().map(|e| e.command).collect();
+        assert!(
+            commands.iter().any(|c| c == "dock") && commands.iter().any(|c| c == "dock-harness"),
+            "{commands:?}"
         );
     }
 

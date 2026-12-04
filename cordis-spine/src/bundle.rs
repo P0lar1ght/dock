@@ -108,6 +108,56 @@ pub async fn install_foundation(ctx: &Context) -> Result<Fiber> {
     Ok(fiber)
 }
 
+/// 离线的一棵树，给 `dock check` 这类一次性检查用：真实的工具表、预设、技能、工作流、
+/// 插件宿主都在，但**不碰外部**——不连 MCP、不拉浏览器 / 桌面控制、不装磁盘插件、
+/// 不起定时任务（`"cron"` 是内存里的一份）、不跑 hooks，模型是不出网的假模型。
+/// 工具名单因此少了 MCP 的、桌面控制的（它们本来就不进预设的允许名单）。
+pub async fn install_offline(ctx: &Context) -> Result<()> {
+    install_core(ctx).await?;
+    ctx.plugin(settings(), ())?.wait().await?;
+    ctx.plugin(turn(), ())?.wait().await?;
+    ctx.plugin(permissions(), ())?.wait().await?;
+    ctx.plugin(roster(), ())?.wait().await?;
+    ctx.plugin(jobs(), ())?.wait().await?;
+    ctx.plugin(slash(), ())?.wait().await?;
+    ctx.provide(crate::names::CRON, crate::tools::cron::Cron::new())?;
+    ctx.plugin(skills(), ())?.wait().await?;
+    ctx.plugin(tui_slots(), ())?.wait().await?;
+    ctx.plugin(status_items(), ())?.wait().await?;
+    ctx.plugin(tool_views(), ())?.wait().await?;
+    ctx.plugin(turn_cards(), ())?.wait().await?;
+    ctx.plugin(plugin_settings(), ())?.wait().await?;
+    ctx.plugin(agent_presets(), ())?.wait().await?;
+    ctx.plugin(workspace_tools(), ())?.wait().await?;
+    ctx.plugin(tool_web(), web_fetch_params())?.wait().await?;
+    ctx.plugin(todo_service(), ())?.wait().await?;
+    ctx.plugin(todo_tool_registration(), ())?.wait().await?;
+    ctx.plugin(tool_ask_user(), ())?.wait().await?;
+    ctx.plugin(tool_jobs(), ())?.wait().await?;
+    ctx.plugin(tool_scheduler(), ())?.wait().await?;
+    ctx.plugin(tool_task(), TaskConfig::default())?
+        .wait()
+        .await?;
+    ctx.plugin(tool_memory(), ())?.wait().await?;
+    ctx.plugin(tool_monitor(), ())?.wait().await?;
+    ctx.plugin(crate::tools::project_task::tool_project_task(), ())?
+        .wait()
+        .await?;
+    ctx.plugin(goal_service(), ())?.wait().await?;
+    ctx.plugin(goal_tool_registration(), ())?.wait().await?;
+    ctx.plugin(crate::session::page::page_service(), ())?
+        .wait()
+        .await?;
+    ctx.plugin(tool_canvas(), ())?.wait().await?;
+    ctx.plugin(tool_lsp(), ())?.wait().await?;
+    ctx.plugin(tool_skills(), ())?.wait().await?;
+    ctx.plugin(tool_workflow(), ())?.wait().await?;
+    ctx.plugin(dynamic_runner(), ())?.wait().await?;
+    ctx.plugin(tool_cordis(), ())?.wait().await?;
+    ctx.plugin(llm(), LlmConfig::default())?.wait().await?;
+    Ok(())
+}
+
 /// App bundle: workspace tools + capability plugins that `register` into `"tools"`.
 /// Settings + cron are live-looked-up; the loop is not included so the harness can swap it.
 pub async fn install_app(ctx: &Context) -> Result<()> {

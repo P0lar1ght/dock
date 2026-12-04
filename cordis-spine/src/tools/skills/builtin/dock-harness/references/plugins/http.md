@@ -11,7 +11,7 @@
 [permissions]
 http = ["api.github.com", "*.qianxin.com"]   # *.x 只配子域
 ```
-完整例子：`$SKILL_DIR/examples/api-tool.rhai`。
+完整例子：`$SKILL_DIR/examples/plugins/api-tool.rhai`。
 
 ## `http_request(#{ … })`
 

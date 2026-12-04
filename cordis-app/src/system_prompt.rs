@@ -9,7 +9,7 @@
 //! the workspace conventions (`project-instructions` / `AGENTS.md`) are
 //! history-tail reminders, not system sections — `AGENTS.md` is repo content,
 //! so it stays out of the harness's own voice. Cordis authoring lives in the
-//! `cordis-plugin-development` skill, not a system section. Tool how-to lives
+//! `dock-harness` skill, not a system section. Tool how-to lives
 //! on `ToolSpec.description`, not here — the subagent roster used to violate
 //! that and has moved onto the `task` tool.
 //!

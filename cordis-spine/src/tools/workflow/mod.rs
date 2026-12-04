@@ -55,6 +55,33 @@ fn scan_catalog() -> Vec<WorkflowListing> {
 
 /// One workflow's metadata plus its full Rhai script (builtin + disk), for the
 /// `/context` drill-down.
+/// `dock check workflow` 的结果：同 `workflow` 工具 `validate_only: true` 那一份。
+#[derive(Clone, Debug)]
+pub struct WorkflowCheck {
+    pub name: String,
+    pub phases: usize,
+    /// canned host 那一条路径走到哪：`complete(...)` 的摘要，或 pause / 失败的说明。
+    pub summary: String,
+}
+
+/// 冒烟一段工作流脚本：校验元数据、编译、用 `args` 和 canned host 结果走**一条**路径
+/// （同 `workflow` 工具的 `validate_only`，同样的局限：不枚举分支、不碰真实工具）。
+/// 会阻塞（引擎在 host 函数里同步等回执）：在异步上下文里放进 `spawn_blocking`。
+pub fn check_workflow_script(
+    script: &str,
+    args: Option<serde_json::Value>,
+    agent_budget: Option<u64>,
+) -> Result<WorkflowCheck, String> {
+    let budget = agent_budget.unwrap_or(host::DEFAULT_AGENT_BUDGET);
+    xai_workflow::validate_script_with_agent_budget(script, args, budget)
+        .map(|r| WorkflowCheck {
+            name: r.name,
+            phases: r.phases,
+            summary: r.outcome_summary,
+        })
+        .map_err(|e| e.to_string())
+}
+
 pub fn workflow_detail(name: &str) -> Option<(WorkflowInfo, String)> {
     let cwd = crate::session::cwd::current_cwd();
     let (registry, listings) = registry::workflow_snapshot(Some(&cwd));
@@ -297,7 +324,7 @@ const DESC: &str = "启动工作流：一段 Rhai 脚本，把子代理编排成
 source 只能有一个：已注册 name、内联 script、script_path。\
 可选 args（绑到脚本 args）和 agent_budget（子代理调用上限，默认 128，最大 1024）。\
 调用立即返回；进度看 /workflow runs，完成后会自动汇报，不要轮询 job。\
-**动手写或改脚本之前先读 `create-workflow` 技能的 SKILL.md**：脚本形状、host API、\
+**动手写或改脚本之前先读 `dock-harness` 技能的 references/workflows.md**：脚本形状、host API、\
 方言规则、保存位置和 dock 的限制都在那儿。\
 validate_only: true 只做冒烟检查（元数据、编译、一条 canned-host 路径），不证明每个分支或真实工具可用。\
 停一次在跑的 run 让用户走 /workflow stop <name>。";

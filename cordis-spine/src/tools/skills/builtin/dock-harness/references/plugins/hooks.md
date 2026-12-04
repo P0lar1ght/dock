@@ -137,6 +137,11 @@ host.on("tools/execute", |r| {
 
 返回字符串 = 替换模型看到的内容；`()` = 不动。
 
+判断「这条命令成没成」：`bash` 的命令退出码不为 0 时，正文开头是 `exit …`（例如
+`exit exit status: 1`，被信号杀掉是 `exit signal: 9`），`is_error` 跟着是 `true`；退出码 0 时
+`is_error` 是 `false`。别用 `content.contains("pytest")` 这类子串判断「跑了什么」——
+`echo pytest` 也会命中；看 `r.args.command` 的命令词（`regex_is_match`，见 `http.md`）。
+
 Rhai 没有 `slice`（字符串截取用 `sub_string(start, len)`）；写错函数名会在钩子里抛错，
 而钩子抛错 = 当没意见（fail-open）——**钩子静默失效**，不会报错给你看。
 

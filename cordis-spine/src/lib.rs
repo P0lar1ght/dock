@@ -20,9 +20,9 @@ pub use agent::agents::{agents, Agent, Agents};
 pub use agent::collab::{SharedState, TeamDef};
 pub use agent::loop_plugin::agent_loop;
 pub use agent::presets::{
-    agent_presets, blocked_tool_message, is_shipped, shipped_roles, AgentPreset, AgentPresets,
-    PresetEdit, PresetOrigin, SubagentDef, CORDIS_PRESET_ID, DEFAULT_PRESET_ID, MINIMAL_PRESET_ID,
-    WARDEN_PRESET_ID,
+    agent_presets, blocked_tool_message, is_shipped, lint_preset_dir, shipped_roles, AgentPreset,
+    AgentPresets, PresetEdit, PresetLint, PresetOrigin, SubagentDef, CORDIS_PRESET_ID,
+    DEFAULT_PRESET_ID, MINIMAL_PRESET_ID, WARDEN_PRESET_ID,
 };
 pub use agent::runtime::{
     preview_first_request, BoxFuture, Driver, FirstRequest, GrokStep, LoopHandle,
@@ -34,7 +34,7 @@ pub use auth::{
     GrokProvider, LoginState,
 };
 pub use bundle::{
-    install_app, install_core, install_fakes, install_foundation, install_spine,
+    install_app, install_core, install_fakes, install_foundation, install_offline, install_spine,
     install_without_llm,
 };
 pub use cordis_base::acp::PermissionOptionKind;
@@ -194,8 +194,8 @@ pub use tools::goal::{
     tool_goal, Goal, GoalBudget, CHECKIN_EVERY, GOAL_RESERVED_SUBCOMMANDS, STALL_LIMIT,
 };
 pub use tools::jobs::{
-    job_notify, jobs, page_showing, route as job_route, tool_jobs, JobChanged, JobEnd, JobFinished,
-    JobInfo, JobReported, JobRoute, JobSnapshot, Jobs,
+    job_notify, jobs, page_showing, route as job_route, set_dock_bin, tool_jobs, JobChanged,
+    JobEnd, JobFinished, JobInfo, JobReported, JobRoute, JobSnapshot, Jobs, DOCK_BIN_ENV,
 };
 pub use tools::lsp::{
     lsp_auto_setup, lsp_composer_fill, lsp_status_report, tool_lsp, LspBackendAdapter, LspHub,
@@ -213,7 +213,10 @@ pub use tools::memory::{
 };
 pub use tools::monitor::tool_monitor;
 pub use tools::project_task::{tool_project_task, PROJECT_TASK};
-pub use tools::registry::{own_registered, tools, workspace_tools, ToolBody, Tools};
+pub use tools::registry::{
+    own_registered, simulate_pre_execute, tools, workspace_tools, PreExecuteVerdict, ToolBody,
+    Tools,
+};
 pub use tools::sched::{
     expired_task_notice, format_fire_note, format_scheduled_fire_reminder,
     format_scheduled_task_prompt, format_scheduled_task_reminder, interval_to_human, loop_command,
@@ -231,14 +234,14 @@ pub use tools::todo_write::{
     todo_service, todo_tool_registration, tool_todo, TodoItem, TodoStats, TodoStatus, Todos,
     TEST_BUILD_COMMANDS, TODO_ALL_CLOSED, TODO_ALL_DONE, TODO_BOOKKEEPING_SENTINEL,
 };
-pub use tools::tool_cordis::tool_cordis;
+pub use tools::tool_cordis::{check_plugin_dir, tool_cordis, PluginCheck};
 pub use tools::tool_images::{
     cap_images, user_image_from_bytes, user_image_from_path, IMAGE_INLINE_PLACEHOLDER,
     MAX_TOOL_IMAGES,
 };
 pub use tools::web_fetch::{tool_web, web_fetch_params, WebFetchParams};
 pub use tools::workflow::{
-    extra_tool_slash_arguments, tool_workflow, workflow_command, workflow_command_arguments,
-    workflow_slash_arguments, WorkflowAgentRow, WorkflowChanged, WorkflowInfo, WorkflowRunSnap,
-    Workflows, WORKFLOW_TOOL_NAME,
+    check_workflow_script, extra_tool_slash_arguments, tool_workflow, workflow_command,
+    workflow_command_arguments, workflow_slash_arguments, WorkflowAgentRow, WorkflowChanged,
+    WorkflowCheck, WorkflowInfo, WorkflowRunSnap, Workflows, WORKFLOW_TOOL_NAME,
 };

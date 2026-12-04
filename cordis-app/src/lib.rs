@@ -1,5 +1,6 @@
 //! Standalone TUI app: fake spine + session actor. No grok-build.
 
+mod check_cli;
 mod cron_driver;
 mod error;
 mod names;
@@ -9,6 +10,7 @@ mod setup;
 mod system_prompt;
 mod tab;
 
+pub use check_cli::{parse_check_args, run_check, CheckCmd, CHECK_USAGE};
 pub use cron_driver::{cron_driver, cron_driver_closing_after, CLOSE_IDLE_AFTER};
 pub use error::{Error, Result};
 pub use names::SESSION;

@@ -155,7 +155,7 @@ GUI 预设编辑器「概览」里看「开新会话、用户说第一句话时�
 ### 在会话里建预设
 
 - 没有专门的模型工具（`propose_preset` 已删）。
-- 内置技能 `create-agent-preset`：问清用途 → 起草整份给用户看 → 确认后才写盘 → 回读核对。
+- 内置技能 `dock-harness` 的 `references/presets.md`：问清用途 → 起草整份给用户看 → 确认后才写盘 → `dock check preset` 检查 → 回读核对。
 - 名册提示（`subagent_role_hint`）和 `task` 的空名册报错都指着这个技能。
 
 ### GUI 预设编辑器

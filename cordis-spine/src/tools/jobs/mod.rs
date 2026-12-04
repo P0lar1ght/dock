@@ -15,6 +15,21 @@ use cordis::{plugin, Context, Inject, Plugin};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::host::sandbox::SandboxRun;
+
+/// 模型跑的命令里拿得到的「Dock 自己这个二进制」：技能脚本用它调 `dock check …`，
+/// 不依赖 `dock` 在不在 PATH 上（开发版、自定义安装目录都一样）。
+pub const DOCK_BIN_ENV: &str = "DOCK_BIN";
+
+static DOCK_BIN: OnceLock<PathBuf> = OnceLock::new();
+
+/// 组合根（`cordis-app`）启动时登记一次；没登记（测试、嵌入）就不导出这个变量。
+pub fn set_dock_bin(path: PathBuf) {
+    let _ = DOCK_BIN.set(path);
+}
+
+fn dock_bin() -> Option<&'static PathBuf> {
+    DOCK_BIN.get()
+}
 use crate::names::{JOBS, JOB_CHANGED, JOB_FINISHED, JOB_REPORTED, SESSIONS, TABS, TOOLS};
 use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
@@ -1115,6 +1130,9 @@ async fn run_job(
     }
     if let Some(audit) = &audit {
         builder.envs(audit.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    }
+    if let Some(bin) = dock_bin() {
+        builder.env(DOCK_BIN_ENV, bin);
     }
     let spawned = builder.spawn();
     let mut child = match spawned {

@@ -30,6 +30,7 @@ enum Mode {
     McpWhiteboard,
     Device(DeviceCmd),
     Schedule(cordis_app::ScheduleCmd),
+    Check(cordis_app::CheckCmd),
     Init,
     Doctor,
     Upgrade(cordis_app::UpgradeArgs),
@@ -143,6 +144,14 @@ fn parse_args() -> (Mode, ResumeArg) {
             Err(e) => usage_error(&e),
         };
     }
+    if args.peek().is_some_and(|a| a == "check") {
+        args.next();
+        let rest: Vec<String> = args.by_ref().collect();
+        return match cordis_app::parse_check_args(&rest) {
+            Ok(cmd) => (Mode::Check(cmd), resume),
+            Err(e) => usage_error(&e),
+        };
+    }
     let serve = args.peek().is_some_and(|a| a == "serve");
     if serve {
         args.next();
@@ -238,6 +247,7 @@ Usage:
   dock serve --remote [--bind <addr>] [options]
   dock device add <name> | list | revoke <name|id>
   dock schedule list | run <id> [--input <text>] | pause <id> | resume <id>
+  dock check plugin <dir> [--call <tool> [<json>]] | workflow <file.rhai> [--args <json>] | preset <dir>
   dock mcp browser
   dock mcp whiteboard
 
@@ -261,6 +271,12 @@ reports versions.
   DOCK_VERSION / DOCK_BASE_URL / DOCK_INSTALL_DIR   same knobs as install.sh
 
 update: always --check only (never installs). Use dock upgrade to install.
+
+check: validate a plugin / workflow / Agent preset with Dock's own rules, without a
+session (offline tree: real tool table and plugin host, no MCP, no disk plugins).
+plugin compiles and runs apply like `cordis_plugin reload` (--call invokes one of its
+tools); workflow is the `validate_only` smoke run; preset lints agent.yml + agents/*.yml.
+Exit 0 = pass, 1 = problems, 2 = usage.
 
 serve: run headless for a parent process (the desktop GUI). The gateway listens
 on loopback right away; stdout carries one JSON line per event: first
@@ -367,8 +383,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
+    if let Mode::Check(cmd) = mode {
+        let code = cordis_app::run_check(cmd, &mut std::io::stdout()).await;
+        std::process::exit(code);
+    }
     // 内置浏览器行拉起的就是自己这个二进制（`dock mcp browser`）。
     if let Ok(exe) = std::env::current_exe() {
+        // 模型跑的命令里给 `$DOCK_BIN`：技能脚本靠它调 `dock check`。
+        cordis_spine::set_dock_bin(exe.clone());
         cordis_spine::register_builtin_browser_mcp(exe);
     }
     let root = cordis::Context::new();
@@ -450,6 +472,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         | Mode::McpWhiteboard
         | Mode::Device(_)
         | Mode::Schedule(_)
+        | Mode::Check(_)
         | Mode::Init
         | Mode::Doctor
         | Mode::Upgrade(_) => {

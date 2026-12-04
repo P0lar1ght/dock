@@ -441,6 +441,21 @@ mod tests {
         );
     }
 
+    /// 模型跑的命令拿得到 `$DOCK_BIN`（Dock 自己这个二进制）：技能脚本靠它调 `dock check`。
+    #[tokio::test]
+    async fn commands_see_the_dock_binary() {
+        let _env = cordis_base::test_env::scoped().home();
+        crate::tools::jobs::set_dock_bin(std::path::PathBuf::from("/opt/dock/bin/dock"));
+        let jobs = Jobs::new();
+        let out = bash::run(
+            r#"{"command":"echo bin=$DOCK_BIN"}"#,
+            &|| false,
+            Some(&jobs),
+        )
+        .await;
+        assert!(out.contains("bin=/opt/dock/bin/dock"), "{out}");
+    }
+
     /// 取消（用户按 Esc）仍然是**杀掉**，不是转后台——那是明确要它停。
     #[tokio::test]
     async fn bash_cancel_still_kills() {

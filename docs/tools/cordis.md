@@ -52,7 +52,7 @@ reload 回执会提醒。
 - **ctx**：→ `"tools"`（inject `"dynamicCordisRunner"`）
 - **模型工具**：`cordis_inspect`、`cordis_plugin`。创造预设（`cordis`）里常驻；
   `code` / `minimal` / `warden` 不带；从零新建的预设默认按需（种子 `on_demand_tools` 带
-  `cordis_*`）。不进系统提示；写法在内置技能 `cordis-plugin-development`（见文末）。
+  `cordis_*`）。不进系统提示；写法在内置技能 `dock-harness` 的 `references/plugins.md`（见文末）。
 
 ### `cordis_inspect`（只读，免确认，可并行）
 
@@ -98,7 +98,7 @@ MCP 要等模型来调；插件包在模型外面，每一次调用、每一轮�
 脚本里的「当前页」：工具体、钩子里是发起这一步的那一页；定时器、卡片按钮这类不在任何一轮里
 的回调，用这颗插件最近打过交道的那一页（卡片按钮用卡片所在的那一页）。
 
-技能 `cordis-plugin-development` 带三个行为插件例子，都有测试：`guard.rhai`（项目规约守门）、
+技能 `dock-harness` 带三个行为插件例子，都有测试：`guard.rhai`（项目规约守门）、
 `done-check.rhai`（改了 `.rs` 没跑测试不许收尾 + 卡片）、`trim-output.rhai`（去 ANSI、裁头尾）。
 已有 Claude Code / Codex hooks 配置的不用写插件，见 [HOOKS](../HOOKS.md)。
 
@@ -126,13 +126,14 @@ MCP 要等模型来调；插件包在模型外面，每一次调用、每一轮�
 - 用户文本 `@<id>` 在 `agent/pre-step` 注入那个插件的目录、名字、状态（不含源码）。
 - `/cordis` 列出插件目录与状态。
 
-### 技能 `cordis-plugin-development`（内置）
+### 技能 `dock-harness`（内置）
 
-随二进制发，启动物化到 `$DOCK_HOME/bundled/skills/`，任何项目都能加载。
-源码在 `cordis-spine/src/tools/skills/builtin/cordis-plugin-development/`，分三层：
-- `SKILL.md`：选载体、插件目录、标准流程、两颗工具、路由表、交付规矩。只有这层随 `skill` 加载。
-- `references/*.md`：package / host-api / ui / hooks / http / lifecycle / rhai-pitfalls / troubleshooting，按需 `read_file`。
-- `examples/`：`plugin.toml`、`ping.rhai`、`memo.rhai`、`api-tool.rhai`。
+随二进制发，启动物化到 `$DOCK_HOME/bundled/skills/`，任何项目都能加载（`/dock`、`/dock-harness`）。
+写插件的部分在 `cordis-spine/src/tools/skills/builtin/dock-harness/` 下：
+- `references/plugins.md`：选载体、插件目录、标准流程（含离线检查）、两颗工具、路由表、交付规矩。
+- `references/plugins/*.md`：package / host-api / ui / hooks / http / lifecycle / rhai-pitfalls / troubleshooting，按需 `read_file`。
+- `examples/plugins/`：`plugin.toml`、`ping.rhai`、`memo.rhai`、`api-tool.rhai` 和三个行为插件。
+- `scripts/check.sh plugin <目录> [--call …]`：调 `dock check plugin`，和 reload 同一条路离线编译、跑 `apply`、试调工具。
 加文件要登记进 `builtin.rs` 的 `BUILTIN_FILES`（`shipped_skills_conform_to_spec` 会查）。
 模型可见文字（工具描述、技能全部文件）只许点名活着的 `cordis_*` 工具、不许提退役的那几个：
 `every_cordis_name_in_model_text_is_a_live_tool` 守着。

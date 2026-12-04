@@ -23,4 +23,4 @@ reload 回执里已经带了原因和「下一步」；照它做。这张表是�
 | 权限被拒 | 不要重复申请同一次 reload，除非用户要求 |
 | 工具在 `search_tool` 里搜不到 | 插件没在跑（`cordis_inspect` 看状态），或名字写错 |
 | 改了文件没生效 | reload 读的是那一刻的快照：改完要再 reload |
-| 想写 JS / JSX / Wasm / 浏览器端 | Dock 插件只有 Rhai；重活或别的语言写成 MCP 服务器（`dock-config` 技能） |
+| 想写 JS / JSX / Wasm / 浏览器端 | Dock 插件只有 Rhai；重活或别的语言写成 MCP 服务器（`references/config.md`） |
