@@ -211,9 +211,10 @@ pub fn run_search(
 }
 
 /// When search_tool hits MCP tools, attach that server's full instructions
-/// unless they are already in the conversation (first-round reminder or a
-/// previous search_tool result). Several hits from the same server share
-/// one copy.
+/// unless they are already in the conversation (a previous search_tool
+/// result). The first-round name index does not count as a full injection.
+/// Several hits from the same server share one copy. Instructions are not
+/// first injected at `use_tool` / `list_resources` / `read_resource` time.
 fn attach_server_instructions(
     body: String,
     result_groups: &[Value],

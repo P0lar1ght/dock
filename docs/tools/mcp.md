@@ -44,12 +44,13 @@ HTTP 握手与工具清单（`2026-07-28`）：
 
 ### MCP Server instructions 注入（去重）
 
-握手拿到的 `instructions`（2026-07-28 在 `server/discover` 结果里；initialize 时代在 `initialize` 结果里）会进模型上下文，但同一台服务器只注一次：
+握手拿到的 `instructions`（2026-07-28 在 `server/discover` 结果里；initialize 时代在 `initialize` 结果里）采用**分阶段注入（Progressive Context Injection）**，同一台服务器的全文只注一次：
 
-- **首轮**：MCP 目录 reminder 之后，把尚未出现在本会话模型历史里的服务器 instructions 写成一条 `<system-reminder>`，每台服务器一块 `<mcp-server-instructions server="…">`。这样模型在第一轮就能读到「请去读 skill://sungods-mcp/SKILL.md」这类指引，再用 `read_resource` 按需加载。
-- **`search_tool`**：命中某台 MCP 服务器的工具时，若该服务器的 instructions 还没在上下文里（上面的 reminder 或更早的 `search_tool` 结果），就附在这次搜索输出后面。同一服务器的多个工具只附一份。
-- 两路共用同一套标记扫描历史（含压缩前的 `model_history`）：已经在上下文里的不再注。压缩掉之后，下一次首轮或 `search_tool` 会再补上。
-- 预设的 `mcp_servers` 名单外的服务器不注入。
+- **首轮**：MCP 目录 reminder 之后，只注入一份短索引（`<mcp-server-index>`）：列出已连接、且当前预设准用的服务器名，并提示用 `search_tool` 再拉该服务的完整说明。索引里**不含** `initialize.instructions` 正文，也不夹带 `skill://` 等正文内容。没有已连接的 MCP 时不注入空索引。连接集合变了，或压缩把索引带出上下文后，会再发一份。
+- **`search_tool`**：命中某台 MCP 服务器的工具时，若该服务器的完整 instructions 还没在上下文里，就附在这次搜索输出后面（`<mcp-server-instructions server="…">`）。同一服务器的多个工具只附一份。首轮的短索引不算「已经注过全文」。
+- **不会**等到真正调用 `use_tool` / `list_resources` / `read_resource` 时才首次注入 instructions。资源正文仍由 `list_resources` / `read_resource` 按需读入。
+- 全文去重扫描本会话模型可见历史（含压缩前的 `model_history`）：已经在上下文里的不再注。压缩掉标记后，下一次 `search_tool` 会再补全文。
+- 预设的 `mcp_servers` 名单外的服务器不进索引，也不会在 `search_tool` 里注入。
 
 ### MCP Elicitation（向用户要信息）
 
