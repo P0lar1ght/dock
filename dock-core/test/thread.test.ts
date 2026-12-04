@@ -431,6 +431,24 @@ test('子代理发给主会话的话与回合结束：item/agent_message 落成�
   const again = reduceThread(s, { ...message, seq: s.seq + 1 });
   assert.equal(again.turns[0].items.length, 3, '同一条不重复');
   assert.equal(parseEvent('item/agent_message', { seq: 9, threadId: 'th', turnId: 't2', text: 'x' }), null, '没有 from 不认');
+  assert.equal(first.kind === 'agentMessage' && first.to, null, '发给主会话的没有 to');
+});
+
+test('同组组员之间直接发的话：带 to，主会话闲着时挂在最近那一轮上，不另开一轮', () => {
+  seq = 0;
+  const s = run(
+    note('turn/started', {}, 't1'),
+    note('item/message_delta', { delta: '派好了' }, 't1'),
+    note('turn/completed', { status: 'completed' }, 't1'),
+    note('item/agent_message', { itemId: 'agent-message-4', from: 'kid-a', to: 'kid-b', kind: 'message', text: '你那边查到了吗' }, 't1'),
+  );
+  assert.equal(s.turns.length, 1);
+  assert.equal(isRunning(s), false, '组员互发不让主会话变成在跑');
+  const last = s.turns[0].items.at(-1)!;
+  assert.deepEqual(
+    last.kind === 'agentMessage' && [last.from, last.to, last.type, last.text],
+    ['kid-a', 'kid-b', 'message', '你那边查到了吗'],
+  );
 });
 
 test('注入块：item/system_reminder 落成 systemReminder，没有 itemId 时按序号起', () => {

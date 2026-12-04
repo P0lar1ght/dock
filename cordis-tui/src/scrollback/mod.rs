@@ -1071,7 +1071,11 @@ fn build_frame_with(
                     .get(&id)
                     .copied()
                     .unwrap_or(tool::ToolMode::Collapsed);
-                let card = notice::lines(*kind, title, body, &theme, width, mode);
+                // 组员互发的 body 前两行是发件人、收件人（给投影拆），标题已经写了
+                // `from → to`，卡上只出正文。
+                let note = cordis_spine::agent_message_note(event);
+                let shown = note.as_ref().map_or(body.as_str(), |n| n.text.as_str());
+                let card = notice::lines(*kind, title, shown, &theme, width, mode);
                 if !card.is_empty() {
                     tool_headers.push((lines.len(), id));
                     lines.extend(card);
@@ -2092,6 +2096,32 @@ mod tests {
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect()
+    }
+
+    /// 组员互发的卡：标题写 `from → to`，展开后正文只有那句话，不再各印一行发件人、
+    /// 收件人（body 里那两行是给投影拆的）。
+    #[test]
+    fn a_teammate_message_card_shows_only_the_message() {
+        let event = cordis_spine::agent_message_notice("agent-a1", "agent-b2", "你查 runner");
+        let LogEvent::Notice { title, body, .. } = &event else {
+            unreachable!()
+        };
+        let fold = HashMap::from([(notice::header_id(0, title, body), tool::ToolMode::Expanded)]);
+        let text: Vec<String> = lines_from_events_with(std::slice::from_ref(&event), 80, &fold)
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert!(
+            text.iter().any(|l| l.contains("agent-a1 → agent-b2")),
+            "{text:?}"
+        );
+        assert!(text.iter().any(|l| l.contains("你查 runner")), "{text:?}");
+        assert!(
+            !text
+                .iter()
+                .any(|l| l.trim() == "agent-a1" || l.trim() == "agent-b2"),
+            "{text:?}"
+        );
     }
 
     /// 「已压缩上下文。」不是助手说的话：画成一行灰的分界。只有最后那条、且这次

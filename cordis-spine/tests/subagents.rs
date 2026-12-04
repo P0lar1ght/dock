@@ -1379,6 +1379,119 @@ async fn call_on(tools: &Tools, ctx: &Context, name: &str, args: serde_json::Val
         .content
 }
 
+/// 用户消息里带 `LIST_TOOLS` 就回这一轮模型看得到的工具名，否则回声。
+struct ToolNames;
+
+impl Sampler for ToolNames {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        mut on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        Box::pin(async move {
+            let last = last_user(&request.history);
+            let text = if last.contains("LIST_TOOLS") {
+                let names: Vec<&str> = request.tools.iter().map(|t| t.name.as_str()).collect();
+                format!("TOOLS: {}", names.join(","))
+            } else {
+                last
+            };
+            on_delta(StreamDelta::Text(text.clone()));
+            LlmOutput {
+                text,
+                ..LlmOutput::default()
+            }
+        })
+    }
+}
+
+async fn spawn_in_team(tools: &Tools, prompt: &str, subagent_type: &str, team: &str) -> String {
+    let started = tools
+        .execute(ToolCall {
+            id: "t0".into(),
+            name: "task".into(),
+            arguments: serde_json::json!({
+                "prompt": prompt,
+                "description": "team test",
+                "subagent_type": subagent_type,
+                "run_in_background": true,
+                "team": team,
+            })
+            .to_string(),
+        })
+        .await;
+    parse_id(&started.content)
+}
+
+/// 只占个名字的工具：这里只看它在不在模型的工具表上，不真跑。
+fn stub_tool(tools: &Tools, name: &str) -> cordis::Disposable {
+    let body: cordis_spine::ToolBody = Arc::new(|call: ToolCall| {
+        Box::pin(async move {
+            cordis_spine::ToolResult {
+                call_id: call.id,
+                name: call.name,
+                ..Default::default()
+            }
+        })
+    });
+    tools
+        .register(
+            cordis_spine::ToolSpec {
+                name: name.into(),
+                description: format!("stub {name}"),
+                parameters_json: r#"{"type":"object","properties":{}}"#.into(),
+            },
+            body,
+        )
+        .unwrap()
+}
+
+fn tool_list(output: &str) -> Vec<String> {
+    output
+        .trim()
+        .strip_prefix("TOOLS: ")
+        .unwrap_or_else(|| panic!("not a tool list: {output}"))
+        .split(',')
+        .map(str::to_string)
+        .collect()
+}
+
+/// 组员被叫醒的那一轮跑在「它自己那一档 ∩ 发件组员的上限」：能写的组员叫醒只读的
+/// explore，explore 这一轮仍是只读。`use_tool` 能派发到 MCP / 动态包——它们绕过角色
+/// 允许名单，只有能力档位挡得住——所以它在不在表上就是这一轮的档位。
+#[tokio::test]
+async fn a_writer_waking_a_read_only_teammate_keeps_it_read_only() {
+    let h = boot(Arc::new(ToolNames)).await;
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let _use_tool = stub_tool(&tools, "use_tool");
+    let _read_file = stub_tool(&tools, "read_file");
+    let writer = spawn_in_team(&tools, "LIST_TOOLS", "general-purpose", "t").await;
+    let reader = spawn_in_team(&tools, "先等着", "explore", "t").await;
+    let own = tool_list(&wait_output_contains(&sub, &writer, "TOOLS:").await);
+    assert!(
+        own.iter().any(|n| n == "use_tool"),
+        "前提：能写的组员自己那一轮看得到 use_tool：{own:?}"
+    );
+    wait_idle(&sub, &reader).await;
+
+    let from_writer = child_ctx(&h, &writer, "general-purpose");
+    let ack = call_on(
+        &tools,
+        &from_writer,
+        "send_message",
+        serde_json::json!({"agent_id": reader, "message": "LIST_TOOLS", "wake": true}),
+    )
+    .await;
+    assert!(!ack.starts_with("Error"), "{ack}");
+    let woken = tool_list(&wait_output_contains(&sub, &reader, "TOOLS:").await);
+    assert!(
+        !woken.iter().any(|n| n == "use_tool"),
+        "只读组员被能写的叫醒，这一轮不该升到对方的档位：{woken:?}"
+    );
+    assert!(woken.iter().any(|n| n == "read_file"), "{woken:?}");
+}
+
 /// `report` 并进了 `send_message`：子代理用同一颗工具、填启动它的会话 id 回话，
 /// 消息排进父信箱，等父级采样时才进历史，不改父级的现场历史。
 #[tokio::test]

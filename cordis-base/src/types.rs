@@ -214,6 +214,8 @@ pub enum NoticeKind {
     WorkflowDone,
     /// 智能授权替用户做了决定（见 [`approval_notice`]）：不是卡片，挂在那次工具调用上。
     Approval,
+    /// 同组的两个子代理之间直接发了一条话（见 [`agent_message_notice`]）：记在父会话里给人看。
+    AgentMessage,
     Other,
 }
 
@@ -223,6 +225,7 @@ impl NoticeKind {
             Self::WorkflowReport => "workflow-report",
             Self::WorkflowDone => "workflow-done",
             Self::Approval => "approval",
+            Self::AgentMessage => "agent-message",
             Self::Other => "other",
         }
     }
@@ -232,6 +235,7 @@ impl NoticeKind {
             "workflow-report" => Self::WorkflowReport,
             "workflow-done" => Self::WorkflowDone,
             "approval" => Self::Approval,
+            "agent-message" => Self::AgentMessage,
             _ => Self::Other,
         }
     }
@@ -283,6 +287,41 @@ pub fn approval_notice(call_id: &str, by: ApprovalBy, reason: &str) -> LogEvent 
     }
 }
 
+/// 子代理 `from` 直接发给兄弟 `to` 的一条话，记进父会话：只给人看（不进模型上下文），
+/// 落盘跟着父会话走，界面画成一条「from → @to」的消息。`body` 是 `<from>\n<to>\n<正文>`。
+pub fn agent_message_notice(from: &str, to: &str, text: &str) -> LogEvent {
+    LogEvent::Notice {
+        kind: NoticeKind::AgentMessage,
+        title: format!("{from} → {to}"),
+        body: format!("{from}\n{to}\n{text}"),
+    }
+}
+
+/// [`agent_message_notice`] 拆回来的样子。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentMessageNote {
+    pub from: String,
+    pub to: String,
+    pub text: String,
+}
+
+/// [`agent_message_notice`] 的反面：认得出就拆回来。
+pub fn agent_message_note(event: &LogEvent) -> Option<AgentMessageNote> {
+    let LogEvent::Notice {
+        kind: NoticeKind::AgentMessage,
+        body,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let mut parts = body.splitn(3, '\n');
+    let from = parts.next()?.to_string();
+    let to = parts.next()?.to_string();
+    let text = parts.next().unwrap_or_default().to_string();
+    Some(AgentMessageNote { from, to, text })
+}
+
 /// [`approval_notice`] 的反面：认得出就拆回来。
 pub fn approval_note(event: &LogEvent) -> Option<ApprovalNote> {
     let LogEvent::Notice {
@@ -323,6 +362,20 @@ mod side_note_tests {
             body: "call-1\njudge".into(),
         };
         assert_eq!(approval_note(&other), None);
+        let sibling = agent_message_notice("a", "b", "第一行\n第二行");
+        assert_eq!(
+            agent_message_note(&sibling),
+            Some(AgentMessageNote {
+                from: "a".into(),
+                to: "b".into(),
+                text: "第一行\n第二行".into(),
+            })
+        );
+        assert_eq!(agent_message_note(&other), None);
+        assert_eq!(
+            NoticeKind::from_str_lenient(NoticeKind::AgentMessage.as_str()),
+            NoticeKind::AgentMessage
+        );
         assert_eq!(
             NoticeKind::from_str_lenient("approval"),
             NoticeKind::Approval

@@ -2,7 +2,7 @@
 
 #![allow(dead_code)] // Grok-copied API kept for later wiring.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use cordis::Disposable;
 use tokio::sync::Notify;
 
+use crate::agent::capability::CapabilityMode;
 use crate::agent::turn::TurnControl;
 use crate::session::log::Sessions;
 use cordis_base::types::LogEvent;
@@ -32,11 +33,27 @@ pub(super) struct ChildSlot {
     pub sessions: Mutex<Option<Sessions>>,
     pub turn: Mutex<Option<Arc<TurnControl>>>,
     pub hold: Mutex<Vec<Disposable>>,
-    pub queued: Mutex<VecDeque<String>>,
+    pub queued: Mutex<VecDeque<Inbound>>,
+    /// 同组兄弟发来、没要求叫醒的话（它闲着时到的）：不开新一轮，等它下一轮开跑时
+    /// 排在那一轮开头一起带上。
+    pub held: Mutex<Vec<Inbound>>,
+    /// 派活时 `task` 的 `team`：同一父级、同一组的孩子之间才能互发。
+    pub team: Mutex<Option<String>>,
+    /// 它自己能做到哪一档（角色工具集 + 委派收窄）。它叫醒兄弟时，兄弟那一轮按两边的
+    /// 交集跑（[`CapabilityMode::intersect`]），只读的叫不动能写的去写。
+    pub ceiling: Mutex<CapabilityMode>,
+    /// 挂在它会话上的那一档（组员才挂，见 runner）。兄弟开的那一轮临时收窄，跑完还原。
+    pub cap_base: Mutex<Option<CapabilityMode>>,
+    /// 派它的那一页（ctx）：兄弟互发在那一页的会话里记一条 `Notice`（给人看，不进模型
+    /// 上下文）。会话在调用点现取。
+    pub parent_page: Mutex<Option<cordis::Context>>,
     pub urgent: Mutex<Option<String>>,
     pub(crate) wake: Notify,
     /// 复活时往回拨到第一次启动的时刻（[`ChildStore::restore_identity`]），所以要能改。
     pub started_at: Mutex<Instant>,
+    /// 这一轮开跑的时刻（每轮开跑时 [`ChildStore::mark_running`] 重置）。回合结束通知的
+    /// Duration 从这里算。
+    pub turn_started_at: Mutex<Instant>,
     /// When the child last parked idle; `None` while it is running. Drives the
     /// idle sweep.
     pub parked_at: Mutex<Option<Instant>>,
@@ -125,7 +142,35 @@ pub(super) struct ChildStore {
     /// 复活（`Subagents::revive`）的临界区：「同 id 没有活着的槽位」到「放回槽位」之间不能
     /// 插进第二次复活——两次都从盘上读到同一份、各自 spawn 一次。
     pub(super) revive_lock: Arc<Mutex<()>>,
+    /// 兄弟互发的账：按（父级, 组）记父级没插话以来互发了几条，以及哪些父级按了 Stop
+    /// 之后还没重新开放（关着时兄弟叫不醒闲着的组员）。
+    teams: Arc<Mutex<TeamBook>>,
     on_change: Arc<OnceLock<ChangeHook>>,
+}
+
+#[derive(Default)]
+struct TeamBook {
+    hops: HashMap<(String, String), u32>,
+    closed: HashSet<String>,
+}
+
+/// 父级不插话时，同一组之间最多互发几条。到了就拒，让它们先把结论回报给父级。
+pub(super) const TEAM_HOP_LIMIT: u32 = 24;
+
+/// 发给一个子代理的一条话。`from` 是发话的兄弟；父级发的是 `None`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Inbound {
+    pub from: Option<String>,
+    pub text: String,
+}
+
+impl Inbound {
+    pub(super) fn from_parent(text: impl Into<String>) -> Self {
+        Self {
+            from: None,
+            text: text.into(),
+        }
+    }
 }
 
 struct ParentInbox {
@@ -201,6 +246,7 @@ impl ChildStore {
             parent_wakes: Arc::new(Mutex::new(HashMap::new())),
             held_jobs: Arc::new(Mutex::new(HashMap::new())),
             revive_lock: Arc::new(Mutex::new(())),
+            teams: Arc::new(Mutex::new(TeamBook::default())),
             on_change: Arc::new(OnceLock::new()),
         }
     }
@@ -404,6 +450,7 @@ impl ChildStore {
                 .filter(|e| matches!(e, LogEvent::ToolExecute { .. }))
                 .count() as u64,
             output: cap_chars(snap.output.trim(), META_OUTPUT_CHARS),
+            team: slot.team.lock().unwrap().clone(),
         };
         if let Err(e) = crate::session::persist::save_subagent_meta(&dir, &meta) {
             tracing::warn!(agent = id, error = %e, "subagent: failed to write subagent.json");
@@ -426,11 +473,13 @@ impl ChildStore {
         }
     }
 
-    /// 开下一轮（第一轮或接着聊）。
+    /// 开下一轮（第一轮或接着聊）。这一轮的用时从这里算：上一轮收尾时队列里已经有
+    /// 下一条的，中间不经过 idle，也要重新起算。
     pub fn mark_running(&self, id: &str) {
         let Some(slot) = self.get(id) else {
             return;
         };
+        *slot.turn_started_at.lock().unwrap() = Instant::now();
         let was = slot.life();
         slot.set_life(SubagentLife::Running);
         if was != SubagentLife::Running {
@@ -514,9 +563,15 @@ impl ChildStore {
             turn: Mutex::new(None),
             hold: Mutex::new(Vec::new()),
             queued: Mutex::new(VecDeque::new()),
+            held: Mutex::new(Vec::new()),
+            team: Mutex::new(None),
+            ceiling: Mutex::new(CapabilityMode::All),
+            cap_base: Mutex::new(None),
+            parent_page: Mutex::new(None),
             urgent: Mutex::new(None),
             wake: Notify::new(),
             started_at: Mutex::new(now),
+            turn_started_at: Mutex::new(now),
             parked_at: Mutex::new(None),
             owner,
             parent: parent.to_owned(),
@@ -693,6 +748,7 @@ impl ChildStore {
     /// 这里按槽位直接停。与协调器同一口径：workflow 派的归那次 run 管，不收；
     /// 空闲的没在干活，不收。
     pub fn cancel_running_children_of(&self, parent: &str) -> Vec<String> {
+        self.close_team_wakes(parent);
         let running: Vec<String> = self
             .inner
             .lock()
@@ -716,6 +772,7 @@ impl ChildStore {
     /// 收掉（对话已落在旧会话的 `subagents/<id>/`，回到那段会话还能接着聊），信箱里
     /// 它们还没送到的通知一起丢掉。workflow 派的归那次 run 管，不动。
     pub fn detach_children_of(&self, page: &str) -> Vec<String> {
+        self.close_team_wakes(page);
         let ids: Vec<String> = self
             .inner
             .lock()
@@ -796,6 +853,11 @@ impl ChildStore {
     /// Returns `true` if the child was already running (message waits for
     /// this turn). `false` means it was idle: life flips to running now.
     pub fn enqueue_queued(&self, id: &str, message: String) -> Result<bool, String> {
+        self.enqueue_inbound(id, Inbound::from_parent(message))
+    }
+
+    /// 同 [`Self::enqueue_queued`]，带上是谁发的（兄弟发的进同一个队列）。
+    pub fn enqueue_inbound(&self, id: &str, message: Inbound) -> Result<bool, String> {
         let slot = self
             .get(id)
             .ok_or_else(|| format!("unknown subagent {id}"))?;
@@ -869,7 +931,7 @@ impl ChildStore {
         (!stranded.is_empty()).then(|| stranded.join("\n\n"))
     }
 
-    pub fn take_queued(&self, id: &str) -> Option<String> {
+    pub fn take_queued(&self, id: &str) -> Option<Inbound> {
         self.get(id)
             .and_then(|s| s.queued.lock().unwrap().pop_front())
     }
@@ -878,15 +940,181 @@ impl ChildStore {
     ///
     /// 只在孩子 `Running` 时取：idle 的孩子由 `wait_next` 拿消息开下一轮，
     /// 这里抢走就会让那一轮起不来。
-    pub fn take_queued_for_step(&self, id: &str) -> Vec<String> {
+    pub fn take_queued_for_step(&self, id: &str) -> Vec<Inbound> {
         let Some(slot) = self.get(id) else {
             return Vec::new();
         };
         if slot.life() != SubagentLife::Running || slot.disposed() {
             return Vec::new();
         }
-        let drained = slot.queued.lock().unwrap().drain(..).collect();
+        // 闲着时收着的兄弟消息：它被别人叫起来了，下一步一并读到（开跑前没赶上的那批）。
+        let mut drained: Vec<Inbound> = std::mem::take(&mut *slot.held.lock().unwrap());
+        drained.extend(slot.queued.lock().unwrap().drain(..));
         drained
+    }
+
+    /// 兄弟发来、不叫醒的一条：收着，等它下一轮开跑时一起带上（[`Self::take_held`]）。
+    pub fn hold_for_next_turn(&self, id: &str, message: Inbound) -> Result<(), String> {
+        let slot = self
+            .get(id)
+            .ok_or_else(|| format!("unknown subagent {id}"))?;
+        if slot.life() == SubagentLife::Done || slot.disposed() {
+            return Err(format!("subagent {id} is done; message was not delivered"));
+        }
+        slot.held.lock().unwrap().push(message);
+        Ok(())
+    }
+
+    /// 这一轮开跑前取走收着的兄弟消息（按到达顺序）。
+    pub fn take_held(&self, id: &str) -> Vec<Inbound> {
+        self.get(id)
+            .map(|s| std::mem::take(&mut *s.held.lock().unwrap()))
+            .unwrap_or_default()
+    }
+
+    /// 派活时定下它属于哪一组（`None` = 不在组里）。写进落盘抬头。
+    pub fn set_team(&self, id: &str, team: Option<String>) {
+        let Some(slot) = self.get(id) else {
+            return;
+        };
+        *slot.team.lock().unwrap() = team;
+        self.write_meta(id);
+    }
+
+    pub fn team_of(&self, id: &str) -> Option<String> {
+        self.get(id).and_then(|s| s.team.lock().unwrap().clone())
+    }
+
+    /// 和 `id` 同一父级、同一组、还能续的兄弟（不含它自己；脱离的不算）。
+    pub fn teammates_of(&self, id: &str) -> Vec<SubagentSnap> {
+        let Some(me) = self.get(id) else {
+            return Vec::new();
+        };
+        let Some(team) = me.team.lock().unwrap().clone() else {
+            return Vec::new();
+        };
+        let mut mates: Vec<SubagentSnap> = self
+            .inner
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(other, s)| {
+                other.as_str() != id
+                    && s.parent == me.parent
+                    && !s.detached.load(Ordering::Relaxed)
+                    && s.life() != SubagentLife::Done
+                    && s.team.lock().unwrap().as_deref() == Some(team.as_str())
+            })
+            .map(|(other, s)| snap(other, s))
+            .collect();
+        mates.sort_by_key(|s| s.started_wall);
+        mates
+    }
+
+    pub fn set_ceiling(&self, id: &str, ceiling: CapabilityMode) {
+        if let Some(slot) = self.get(id) {
+            *slot.ceiling.lock().unwrap() = ceiling;
+        }
+    }
+
+    pub fn ceiling_of(&self, id: &str) -> CapabilityMode {
+        self.get(id)
+            .map(|s| *s.ceiling.lock().unwrap())
+            .unwrap_or(CapabilityMode::ReadOnly)
+    }
+
+    pub fn set_cap_base(&self, id: &str, base: CapabilityMode) {
+        if let Some(slot) = self.get(id) {
+            *slot.cap_base.lock().unwrap() = Some(base);
+        }
+    }
+
+    pub fn set_parent_page(&self, id: &str, page: cordis::Context) {
+        if let Some(slot) = self.get(id) {
+            *slot.parent_page.lock().unwrap() = Some(page);
+        }
+    }
+
+    /// 在派 `id` 的那一页记一条兄弟互发（`from` → `id`）。
+    pub fn note_sibling_message(&self, from: &str, to: &str, text: &str) {
+        // 两边同一个父级，先看发件人的：它正在跑、发着话，父页早挂上了；收件人可能
+        // 刚派出来、runner 还没走到挂父页那一步。
+        let page_of = |id: &str| {
+            self.get(id)
+                .and_then(|s| s.parent_page.lock().unwrap().clone())
+        };
+        let page = page_of(from)
+            .or_else(|| page_of(to))
+            .and_then(|ctx| ctx.get::<Sessions>(crate::names::SESSIONS));
+        if let Some(page) = page {
+            page.append(cordis_base::types::agent_message_notice(from, to, text));
+        }
+    }
+
+    pub fn cap_base(&self, id: &str) -> Option<CapabilityMode> {
+        self.get(id).and_then(|s| *s.cap_base.lock().unwrap())
+    }
+
+    /// 记一条组内互发。父级没插话以来已经满 [`TEAM_HOP_LIMIT`] 条就拒（不记）。
+    pub fn take_team_hop(&self, parent: &str, team: &str) -> Result<u32, String> {
+        let mut book = self.teams.lock().unwrap();
+        let n = book
+            .hops
+            .entry((parent.to_string(), team.to_string()))
+            .or_default();
+        if *n >= TEAM_HOP_LIMIT {
+            return Err(format!(
+                "组「{team}」在父级没插话的情况下已经互发了 {TEAM_HOP_LIMIT} 条；先把结论用 send_message 回报给 {parent}，等它接着安排"
+            ));
+        }
+        *n += 1;
+        Ok(*n)
+    }
+
+    /// 父级插话了（给组员发了话）：这一组的互发重新计数。
+    pub fn reset_team_hops(&self, parent: &str, team: &str) {
+        self.teams
+            .lock()
+            .unwrap()
+            .hops
+            .remove(&(parent.to_string(), team.to_string()));
+    }
+
+    /// 兄弟现在能不能叫醒 `parent` 名下闲着的组员。Stop 之后关上，父级下一次开一轮
+    /// （[`Self::reopen_team_wakes`]）才放开——不然 Stop 之后还在收尾的组员一句话
+    /// 就把用户叫停的活又叫起来了。
+    pub fn team_wakes_open(&self, parent: &str) -> bool {
+        !self.teams.lock().unwrap().closed.contains(parent)
+    }
+
+    /// Stop / 换会话：关上兄弟叫醒，清掉 `parent` 名下各组的计数和收着没送的兄弟消息。
+    pub(super) fn close_team_wakes(&self, parent: &str) {
+        {
+            let mut book = self.teams.lock().unwrap();
+            book.closed.insert(parent.to_string());
+            book.hops.retain(|(p, _), _| p != parent);
+        }
+        for slot in self.inner.lock().unwrap().values() {
+            if slot.parent == parent {
+                slot.held.lock().unwrap().clear();
+            }
+        }
+    }
+
+    /// `parent` 开了新的一轮：兄弟又可以叫醒闲着的组员了。`None` = 所有会话。
+    /// 用户开了新的一轮，互发计数也从头算。
+    pub fn reopen_team_wakes(&self, parent: Option<&str>) {
+        let mut book = self.teams.lock().unwrap();
+        match parent {
+            Some(p) => {
+                book.closed.remove(p);
+                book.hops.retain(|(owner, _), _| owner != p);
+            }
+            None => {
+                book.closed.clear();
+                book.hops.clear();
+            }
+        }
     }
 
     /// 子代理发给父级的消息（`send_message` 子→父方向）的落点。
@@ -990,13 +1218,17 @@ impl ChildStore {
             id: id.to_string(),
             subagent_type: slot.subagent_type.clone(),
             description: slot.description.clone(),
-            duration_ms: slot.started_at.lock().unwrap().elapsed().as_millis() as u64,
+            duration_ms: slot.turn_started_at.lock().unwrap().elapsed().as_millis() as u64,
             cancelled,
             output,
         };
         // 用户自己开的一轮（界面上跟子代理聊）：结果照样送达，但不替用户叫醒父级。
+        // 组员不走「回报过就不叫醒」：组里互相等着时谁都不会再找父级，不叫醒的话整组
+        // 闲下来、父级也不醒，会话就静默挂住了。
+        let in_team = slot.team.lock().unwrap().is_some();
         let quiet = slot.user_turn.load(Ordering::Relaxed)
-            || (slot.reported_this_turn.load(Ordering::Relaxed)
+            || (!in_team
+                && slot.reported_this_turn.load(Ordering::Relaxed)
                 && !cancelled
                 && !slot.failed.load(Ordering::Relaxed));
         let parent = slot.parent.clone();

@@ -86,6 +86,8 @@ export type TurnItem =
       id: string;
       /** 子代理的 agent id。 */
       from: string;
+      /** 同组组员之间直接发的：收件组员的 agent id。`null` = 发给主会话。 */
+      to: string | null;
       type: 'message' | 'turn_end';
       text: string;
       interrupted: boolean;
@@ -300,6 +302,7 @@ export function reduceThread(state: ThreadState, event: DockEvent): ThreadState 
           kind: 'agentMessage',
           id: event.itemId,
           from: event.from,
+          to: event.to,
           type: event.kind,
           text: event.text,
           interrupted: event.interrupted,

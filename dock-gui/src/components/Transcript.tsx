@@ -457,10 +457,15 @@ const TurnView = memo(function TurnView({
   // （一轮结束后才写进来的笔记落在末尾，算进去会把回复整段折进过程里）。
   // 子代理发来的话是这一轮收到的消息（信箱续跑的那一轮就是它开的）：和用户消息一样排在
   // 最上面，不随过程折起来。
-  const incoming = turn.items.filter((i) => i.kind === "agentMessage");
-  const all = turn.items.filter((i) => i.kind !== "user" && i.kind !== "agentMessage" && !isPending(i));
-  const notes = all.filter((i) => i.kind === "sideNote");
-  const work = all.filter((i) => i.kind !== "sideNote");
+  // 同组组员之间直接发的话（带 to）不是发给这一页的：主会话的模型看不到它，它也不开轮。
+  // 和侧聊笔记一样按到达顺序排在回复后面——主会话闲着时到的，就挂在最近那一轮的末尾。
+  const isTeamMessage = (i: TurnItem) => i.kind === "agentMessage" && i.to !== null;
+  const incoming = turn.items.filter((i) => i.kind === "agentMessage" && !isTeamMessage(i));
+  const all = turn.items.filter(
+    (i) => i.kind !== "user" && (i.kind !== "agentMessage" || isTeamMessage(i)) && !isPending(i),
+  );
+  const notes = all.filter((i) => i.kind === "sideNote" || isTeamMessage(i));
+  const work = all.filter((i) => i.kind !== "sideNote" && !isTeamMessage(i));
   // 过程 = 到最后一条非文字为止；之后的助手文字是这轮的回复，始终露出来。
   let cut = work.length;
   while (cut > 0 && work[cut - 1].kind === "text") cut--;
@@ -974,6 +979,9 @@ function AgentMessageItem({ item }: { item: Extract<TurnItem, { kind: "agentMess
   const subagents = useSubagents(threadId);
   const from = handleOf(subagents, item.from);
   const onOpen = () => store.openSubagent(threadId, item.from);
+  if (item.to !== null) {
+    return <AgentBubble from={from} to={handleOf(subagents, item.to)} text={item.text} outgoing={false} onOpen={onOpen} />;
+  }
   if (item.type === "turn_end") {
     return (
       <AgentTurnEnd from={from} interrupted={item.interrupted} durationMs={item.durationMs} text={item.text} onOpen={onOpen} />

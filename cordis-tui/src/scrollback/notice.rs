@@ -126,7 +126,7 @@ fn accent_of(kind: NoticeKind, theme: &Theme) -> Color {
     match kind {
         NoticeKind::WorkflowReport => theme.accent_running,
         NoticeKind::WorkflowDone => theme.accent_success,
-        NoticeKind::Approval | NoticeKind::Other => theme.gray_bright,
+        NoticeKind::Approval | NoticeKind::AgentMessage | NoticeKind::Other => theme.gray_bright,
     }
 }
 
@@ -135,6 +135,7 @@ fn label_of(kind: NoticeKind) -> &'static str {
         NoticeKind::WorkflowReport => "上报",
         NoticeKind::WorkflowDone => "工作流",
         NoticeKind::Approval => "授权",
+        NoticeKind::AgentMessage => "子代理互发",
         NoticeKind::Other => "通知",
     }
 }
