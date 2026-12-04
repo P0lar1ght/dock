@@ -87,36 +87,66 @@ interface Choice {
 
 const chip = "flex h-7 items-center gap-1 rounded-full bg-[#f5f5f7] px-2.5 text-xs font-medium text-ink-3 hover:bg-[#ececf0]";
 
-/** 切走再回来时留着没发出去的草稿（按网关 + 会话）。图不带走。 */
+/** 切走再回来时留着没发出去的草稿（按网关 + 会话）。图默认不带走。 */
 const drafts = new Map<string, string>();
+/** 新对话页 `draftScope` 才记图：换项目 / 预设时会话 id 会变。 */
+const imageDrafts = new Map<string, ImageInput[]>();
+/** 发出去之后卸页前先忘掉，免得 cleanup 把刚发的字又写回 `new-chat`。 */
+const forgotten = new Set<string>();
+
+function draftKeyOf(gw: string, scope: string) {
+  return `${gw}\n${scope}`;
+}
+
+/** 发出去成功：清掉这个 scope 的草稿，卸载时也不再写回。 */
+export function forgetDraft(gw: string, scope: string) {
+  const id = draftKeyOf(gw, scope);
+  drafts.delete(id);
+  imageDrafts.delete(id);
+  forgotten.add(id);
+}
 
 export function Composer({
   threadId,
   settings,
   running,
   stopping,
+  draftScope,
   ...on
-}: { threadId: string; settings: ComposerSettings; running: boolean; stopping: boolean } & ComposerActions) {
+}: {
+  threadId: string;
+  settings: ComposerSettings;
+  running: boolean;
+  stopping: boolean;
+  /** 草稿不跟会话 id（新对话页换项目 / 预设时会话会换，字和图还要留着）。 */
+  draftScope?: string;
+} & ComposerActions) {
   const composerItems = useComposerItems();
   const threadWatchers = useThreadWatchers();
   const gw = useGatewayId();
-  const draftId = `${gw}\n${threadId}`;
+  const draftId = `${gw}\n${draftScope ?? threadId}`;
   const [text, setText] = useState(() => drafts.get(draftId) ?? "");
   const textRef = useRef(text);
   textRef.current = text;
+  const [images, setImages] = useState<ImageInput[]>(() => (draftScope ? (imageDrafts.get(draftId) ?? []) : []));
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
   const draftKey = useRef(draftId);
   if (draftKey.current !== draftId) {
     drafts.set(draftKey.current, textRef.current);
+    if (draftScope) imageDrafts.set(draftKey.current, imagesRef.current);
     draftKey.current = draftId;
     setText(drafts.get(draftId) ?? "");
+    if (draftScope) setImages(imageDrafts.get(draftId) ?? []);
   }
   useEffect(
     () => () => {
+      if (forgotten.delete(draftId)) return;
       drafts.set(draftId, textRef.current);
+      if (draftScope) imageDrafts.set(draftId, imagesRef.current);
     },
-    [draftId],
+    [draftId, draftScope],
   );
-  const [images, setImages] = useState<ImageInput[]>([]);
   const [focused, setFocused] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -149,8 +179,15 @@ export function Composer({
   useEffect(
     () =>
       store.onFill(threadId, (t, mode, imgs) => {
-        setText((cur) => (mode === "append" && cur.trim() ? `${cur.replace(/\s*$/, " ")}${t}` : t));
-        if (imgs) setImages(imgs);
+        setText((cur) => {
+          const next = mode === "append" && cur.trim() ? `${cur.replace(/\s*$/, " ")}${t}` : t;
+          textRef.current = next;
+          return next;
+        });
+        if (imgs) {
+          imagesRef.current = imgs;
+          setImages(imgs);
+        }
         ref.current?.focus();
       }),
     [threadId],

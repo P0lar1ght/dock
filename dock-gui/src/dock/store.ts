@@ -377,8 +377,10 @@ export class DockStore {
   private asideParent = new Map<string, string>();
   /** 正在看的会话（`focus`，分屏时两个）；它们跑完不算通知。 */
   private viewing = new Set<string>();
-  /** 新对话页先开着、还没发的那一页：不进侧栏。 */
-  private pendingNew: string | null = null;
+  /** 新对话页先开着、还没发的页：不进侧栏。可能同时有被取消、还没关掉的。 */
+  private pendingNew = new Set<string>();
+  /** `thread/start` 已返回、effect 还没确认 `live` 的页：不进侧栏。 */
+  private unconfirmed = new Set<string>();
   /** 每个会话最后一次在看的时间：闲着的后台页太多时先关最久没看的（`trimIdlePages`）。 */
   private seenAt = new Map<string, number>();
   /** 每个会话开始等用户的时间（通知菜单写「N 分钟前」）。 */
@@ -820,7 +822,7 @@ export class DockStore {
     const sessions: SessionSummary[] = this.wire
       // 第 1 页是 `dock serve` 起步时的那一页，GUI 不用它开会话。
       // 新对话页先开着、还没发过的那一页不进侧栏（发了再露）。
-      .filter((t) => t.cwd && t.alias !== "live" && t.id !== this.pendingNew)
+      .filter((t) => t.cwd && t.alias !== "live" && !this.pendingNew.has(t.id) && !this.unconfirmed.has(t.id))
       .map((t) => ({
         id: t.id,
         // 按项目分组：换进工作树（`/sandbox worktree`）的页 `cwd` 是工作树，项目还是原来那个。
@@ -847,6 +849,7 @@ export class DockStore {
 
   private isOpen(id: string) {
     if (this.asideParent.has(id)) return true;
+    if (this.unconfirmed.has(id) || this.pendingNew.has(id)) return true;
     return this.wire.find((t) => t.id === id)?.open ?? false;
   }
 
@@ -976,9 +979,10 @@ export class DockStore {
 
   /**
    * 开新会话：`cwd` 是项目目录；`null` = 日常聊天（目录由网关建）。
-   * `pending`：新对话页先开着、还没发——不进侧栏，输入框走现有会话的环境接口。
+   * `silent`：先记进 `unconfirmed` 再拉列表（过滤器会藏着），确认 live 后再 `hidePending`。
    */
-  startThread = async (cwd: string | null, presetId: string, pending = false): Promise<string | null> => {
+  startThread = async (cwd: string | null, presetId: string, silent = false): Promise<string | null> => {
+    let id: string | undefined;
     try {
       const r = await this.client.call<{ thread: WireThread }>(
         "thread/start",
@@ -986,27 +990,41 @@ export class DockStore {
       );
       // 新对话默认值（常规 › 新对话）：和 Dock 默认一样的就不发。
       const p = prefs.get();
-      const id = r.thread.id;
+      id = r.thread.id;
       if (p.approval !== "ask") await this.client.call("thread/approval/set", { threadId: id, mode: p.approval }).catch(() => {});
       if (!p.thinking) await this.client.call("thread/reasoning/set", { threadId: id, effort: "none" }).catch(() => {});
       // 在移除过的项目里开了新对话：项目回到侧栏，不然新会话看不见。
       if (cwd !== null && this.removed.delete(projectId(presetId, cwd))) localStorage.setItem(this.scoped(REMOVED_KEY), JSON.stringify([...this.removed]));
-      if (pending) this.pendingNew = id;
+      if (silent) this.unconfirmed.add(id);
       await this.refreshThreads();
       await this.load(id);
-      void this.trimIdlePages();
-      return r.thread.id;
+      if (!silent) void this.trimIdlePages();
+      return id;
     } catch (e) {
+      if (id) {
+        this.unconfirmed.delete(id);
+        this.pendingNew.delete(id);
+        await this.client.call("thread/close", { threadId: id }).catch(() => {});
+        await this.refreshThreads().catch(() => {});
+      }
       this.fail(e);
       return null;
     }
   };
 
-  /** 新对话发出去了：这一页进侧栏。 */
-  revealPending = (id: string) => {
-    if (this.pendingNew !== id) return;
-    this.pendingNew = null;
+  /** 新对话页确认留下这一页：不进侧栏，等发出去再 `revealPending`。 */
+  hidePending = (id: string) => {
+    this.unconfirmed.delete(id);
+    if (this.pendingNew.has(id)) return;
+    this.pendingNew.add(id);
     this.rebuildSessions();
+  };
+
+  /** 新对话发出去了：这一页进侧栏。列表可能刚写了标题，重拉一次。 */
+  revealPending = async (id: string) => {
+    this.pendingNew.delete(id);
+    this.unconfirmed.delete(id);
+    await this.refreshThreads();
   };
 
   /**
@@ -1111,7 +1129,8 @@ export class DockStore {
     await this.client.call("thread/close", { threadId: id });
     this.forgetAside(id, true);
     this.subscribed.delete(id);
-    if (this.pendingNew === id) this.pendingNew = null;
+    this.pendingNew.delete(id);
+    this.unconfirmed.delete(id);
     await this.refreshThreads();
   }
 
@@ -1559,7 +1578,8 @@ export class DockStore {
     this.workflows.delete(id);
     this.jobs.delete(id);
     this.subscribed.delete(id);
-    if (this.pendingNew === id) this.pendingNew = null;
+    this.pendingNew.delete(id);
+    this.unconfirmed.delete(id);
     this.forgetAside(id, true);
     const finished = new Map(this.app.finished);
     finished.delete(id);

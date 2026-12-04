@@ -1,14 +1,15 @@
 // 新对话页：打开就能输入。中间一句欢迎语，底部是输入框；输入框上面一行选在哪跑
 // （「此计算机」/ 远程 Dock 的名字）和项目（可选）。不选项目 = 日常聊天，目录由 Dock 建。
-// 预设在输入框上面选。发第一条之前就 `thread/start`（不进侧栏），输入框复用现有会话的
-// Composer：模型 / 推理 / 审批走 `thread/environment/get` 同一套。发出去再进侧栏。
+// 预设在输入框上面选。发第一条之前就 `thread/start`（silent，确认 live 后再 hidePending），
+// 输入框复用 Composer：模型 / 推理 / 审批走 `thread/environment/get`。草稿用 draftScope，
+// 不跟会话 id，换项目 / 预设 / 切走再回来字和图都还在。发出去再进侧栏。
 
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Folder, FolderOpen, Laptop, MessageCircle, Server, X } from "lucide-react";
 import { isRunning } from "dock-core";
 import type { PresetOption } from "../model";
-import { CHAT_LABEL, basename, store, useApp, useEnv, useThreadSelector, type DirProject } from "../dock/store";
-import { Composer } from "./Composer";
+import { CHAT_LABEL, basename, store, useApp, useEnv, useGatewayId, useThreadSelector, type DirProject } from "../dock/store";
+import { Composer, forgetDraft } from "./Composer";
 import { MenuButton, Popover } from "./Popover";
 import { pickDirectory } from "./pickDirectory";
 import { presetIcon } from "./presetIcon";
@@ -53,7 +54,11 @@ export function NewChat({
   const [cwd, setCwd] = useState<string | null>(initialCwd);
   const [picked, setPicked] = useState<string | null>(initialPreset);
   const [threadId, setThreadId] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
   const keep = useRef(false);
+  const seeded = useRef(false);
+  const gw = useGatewayId();
   const env = useEnv(threadId);
   const running = useThreadSelector(threadId, isRunning);
   const stopping = useApp().stopping.has(threadId ?? "");
@@ -83,6 +88,7 @@ export function NewChat({
   const needsProject = !cwd && !canChat;
 
   // 预设和目录定了就开会话：输入框才能走现有会话的模型 / 推理 / 审批。
+  // 先 silent 开会话，确认这次 effect 还活着再 hidePending，避免被取消的那次更晚结束把当前页挤进侧栏。
   useEffect(() => {
     if (!presetId || needsProject) {
       setThreadId(null);
@@ -91,12 +97,18 @@ export function NewChat({
     let live = true;
     let created: string | null = null;
     keep.current = false;
+    setStartError(null);
     store.startThread(cwd, presetId, true).then((id) => {
       if (!live) {
         if (id) void store.remove(id);
         return;
       }
+      if (!id) {
+        setStartError("没能开出会话，点这里再试一次。");
+        return;
+      }
       created = id;
+      store.hidePending(id);
       setThreadId(id);
     });
     return () => {
@@ -104,9 +116,15 @@ export function NewChat({
       setThreadId(null);
       if (created && !keep.current) void store.remove(created);
     };
-  }, [cwd, presetId, needsProject]);
+  }, [cwd, presetId, needsProject, retry]);
+  // 开会话之前点的开场示例：Composer 挂上再填。之后换项目不重填，免得盖掉正在打的字。
   useEffect(() => {
-    if (threadId && draft) store.fillComposer(threadId, draft, "replace");
+    if (!threadId) return;
+    if (!seeded.current && draft) {
+      store.fillComposer(threadId, draft, "replace");
+      draft = "";
+    }
+    seeded.current = true;
   }, [threadId]);
 
   return (
@@ -131,8 +149,8 @@ export function NewChat({
                 type="button"
                 title="填进输入框，可以先改再发"
                 onClick={() => {
-                  draft = t.trim();
                   if (threadId) store.fillComposer(threadId, t.trim(), "replace");
+                  else draft = t.trim();
                 }}
                 className="motion-colors max-w-[360px] truncate rounded-full border border-line-strong bg-white px-3 py-1.5 text-xs text-ink-2 shadow-sm hover:border-accent hover:text-accent"
               >
@@ -186,6 +204,7 @@ export function NewChat({
         {threadId ? (
           <Composer
             threadId={threadId}
+            draftScope="new-chat"
             settings={env}
             running={running}
             stopping={stopping}
@@ -197,7 +216,8 @@ export function NewChat({
                 return false;
               }
               draft = "";
-              store.revealPending(threadId);
+              forgetDraft(gw, "new-chat");
+              await store.revealPending(threadId);
               onStarted(threadId);
               return true;
             }}
@@ -215,7 +235,8 @@ export function NewChat({
                 return false;
               }
               draft = "";
-              store.revealPending(threadId);
+              forgetDraft(gw, "new-chat");
+              await store.revealPending(threadId);
               onStarted(threadId);
               return true;
             }}
@@ -223,8 +244,16 @@ export function NewChat({
             onCompact={() => void store.compact(threadId)}
           />
         ) : (
-          <div className="glass-card relative mx-4 mb-3 flex h-[108px] items-center justify-center rounded-[22px] border border-line-strong bg-white text-xs text-ink-4 shadow-[0px_8px_28px_rgba(0,0,0,0.1)]">
-            {needsProject ? "先在上面选一个项目" : "正在开会话…"}
+          <div className="glass-card relative mx-4 mb-3 flex h-[108px] items-center justify-center rounded-[22px] border border-line-strong bg-white px-4 text-xs text-ink-4 shadow-[0px_8px_28px_rgba(0,0,0,0.1)]">
+            {needsProject ? (
+              "先在上面选一个项目"
+            ) : startError ? (
+              <button type="button" onClick={() => setRetry((n) => n + 1)} className="text-accent hover:underline">
+                {startError}
+              </button>
+            ) : (
+              "正在开会话…"
+            )}
           </div>
         )}
       </div>
