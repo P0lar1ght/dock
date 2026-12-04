@@ -197,8 +197,8 @@ async fn run_dock_child(
     //
     // 只在真要收窄时隔离：不隔离才继承得到父会话那一份（虽然 `MAX_SUBAGENT_DEPTH`
     // 目前不允许孙子，但别让这条依赖埋在这里）。
-    // 组员也挂一档（没收窄就是 `All`，等于不设限）：兄弟叫醒它的那一轮要临时收窄，
-    // 得有一份它自己的可改。
+    // 组员也挂一档，得有一份它自己的可改：角色解析出来后收到它自己那一档，兄弟叫醒它
+    // 的那一轮再临时收窄。
     let in_team = store.team_of(&id).is_some();
     let cap_mode = run
         .request
@@ -260,10 +260,8 @@ async fn run_dock_child(
         }
     }
     // 能力档位只在收窄时才挂：没挂等于不设限，主会话永远没有这一项。
+    // 组员这里先挂一份，等角色解析出来再收到它自己那一档（见下面 `set_cap_base`）。
     if let Some(mode) = cap_mode {
-        if in_team {
-            store.set_cap_base(&id, mode);
-        }
         match child.provide(CAPABILITY, mode) {
             Ok(d) => hold.push(d),
             Err(e) => {
@@ -339,13 +337,22 @@ async fn run_dock_child(
             CapabilityMode::covering(tools.iter().map(String::as_str))
         })
     };
-    store.set_ceiling(
-        &id,
-        run.request
-            .runtime_overrides
-            .capability_mode
-            .map_or(role_ceiling, |m| m.intersect(role_ceiling)),
-    );
+    let ceiling = run
+        .request
+        .runtime_overrides
+        .capability_mode
+        .map_or(role_ceiling, |m| m.intersect(role_ceiling));
+    store.set_ceiling(&id, ceiling);
+    // 组员平时就跑在自己这一档：角色档压在前面挂的那一档上（没收窄时那是 `All`）。
+    // 组员叫醒它的那一轮再拿这一档和发件人的上限求交（`turn_capability`），不然只读
+    // 角色被能写的兄弟叫醒，就跑在对方的档位上——MCP / 动态包绕过角色允许名单，只有
+    // 档位挡得住。设不上就不起这个孩子。
+    if in_team {
+        if let Err(e) = child.set(CAPABILITY, ceiling) {
+            return failed(&id, &store, wall, format!("child capability: {e}"), false);
+        }
+        store.set_cap_base(&id, ceiling);
+    }
     store.set_parent_page(&id, parent.clone());
     // 工具表的排序依据从父会话继承：子代理那张表要和主会话那张共用同一个分组，
     // 才会是它的真前缀，公共头（system + tools）才有得命中。
@@ -504,9 +511,13 @@ async fn drive_child(
             store.set_events(&id, s.events());
         }
         // 这一轮的临时收窄到此为止。
+        // 还原不上就停在收窄档：只会更严，不会越权；记一笔，下一轮开头
+        // `turn_capability` 会再设一次，那次也设不上就不跑。
         if opener.take().is_some() {
             if let Some(base) = store.cap_base(&id) {
-                let _ = child.set(CAPABILITY, base);
+                if let Err(e) = child.set(CAPABILITY, base) {
+                    tracing::warn!(target: "dock::task", agent = %id, "能力档位还原失败：{e}");
+                }
             }
         }
         // 一轮跑完算一次这个孩子的上下文占用：跟主会话同一套算法，锚点取它自己的

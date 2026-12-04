@@ -714,6 +714,26 @@ mod team_tests {
         );
     }
 
+    /// 收件人刚派出来、runner 还没给它挂上父页时，组员已经发话了：通知照样记在
+    /// 父页上（两边同一个父级，从发件人那边找得到）。
+    #[tokio::test]
+    async fn a_message_to_a_just_spawned_teammate_is_still_noted() {
+        let sub = subagents();
+        idle_kid(&sub, "a", Some("review"));
+        idle_kid(&sub, "b", Some("review"));
+        let page = cordis::Context::new().isolate(crate::names::SESSIONS);
+        let _s = page
+            .provide(crate::names::SESSIONS, Sessions::tab(page.clone(), 3))
+            .unwrap();
+        sub.store.set_parent_page("a", page.clone());
+
+        sub.send_between("a", "b", "先别动 store", false).unwrap();
+        let events = page.get::<Sessions>(SESSIONS).unwrap().events();
+        let notes: Vec<_> = events.iter().filter_map(agent_message_note).collect();
+        assert_eq!(notes.len(), 1, "{events:?}");
+        assert_eq!(notes[0].text, "先别动 store");
+    }
+
     /// 组员的 `list_agents` 列出同组还能续的兄弟。
     #[test]
     fn a_teammate_lists_its_team() {

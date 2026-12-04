@@ -1037,9 +1037,14 @@ impl ChildStore {
 
     /// 在派 `id` 的那一页记一条兄弟互发（`from` → `id`）。
     pub fn note_sibling_message(&self, from: &str, to: &str, text: &str) {
-        let page = self
-            .get(to)
-            .and_then(|s| s.parent_page.lock().unwrap().clone())
+        // 两边同一个父级，先看发件人的：它正在跑、发着话，父页早挂上了；收件人可能
+        // 刚派出来、runner 还没走到挂父页那一步。
+        let page_of = |id: &str| {
+            self.get(id)
+                .and_then(|s| s.parent_page.lock().unwrap().clone())
+        };
+        let page = page_of(from)
+            .or_else(|| page_of(to))
             .and_then(|ctx| ctx.get::<Sessions>(crate::names::SESSIONS));
         if let Some(page) = page {
             page.append(cordis_base::types::agent_message_notice(from, to, text));
