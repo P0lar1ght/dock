@@ -96,7 +96,7 @@
 - `system-prompt/assemble`：追加一段系统提示，不是整份替换
 - `host.card` / `host.every`：一轮下面挂卡片；定时检查外部状态并叫醒 agent
 
-另外可以登记工具、斜杠、面板、状态项、设置卡。目录是项目 `.dock/plugins/<id>/`（覆盖用户级 `~/.dock/plugins/<id>/`），`cordis_plugin reload` 热装；新版跑不起来时上一版照跑。写法见技能 `cordis-plugin-development`。
+另外可以登记工具、斜杠、面板、状态项、设置卡。不知道从哪下手就 `/dock 写个插件：…`：内置技能 `dock-harness` 会先问清楚、起草给你看、用 `dock check` 离线检查过再装。目录是项目 `.dock/plugins/<id>/`（覆盖用户级 `~/.dock/plugins/<id>/`），`cordis_plugin reload` 热装；新版跑不起来时上一版照跑。写法见技能 `cordis-plugin-development`。
 
 界面边界：视图树（面板、工具卡、状态项、设置卡）TUI 和桌面端都会画；**web 面板**（插件自带 HTML）只在桌面端，终端退回普通视图。
 
@@ -376,7 +376,7 @@ dock/
 └── config.toml.example   # 用户 / 项目模型目录样例
 ```
 
-内置技能（`cordis-plugin-development`、`dock-guide` 等）在 `cordis-spine/src/tools/skills/builtin/`，启动时物化到 `$DOCK_HOME/bundled/skills/`。
+内置技能 `dock-harness`（`/dock`）在 `cordis-spine/src/tools/skills/builtin/`，启动时物化到 `$DOCK_HOME/bundled/skills/`：Dock 的实现、用法、配置，以及写预设 / 工作流 / 插件 / 技能的手册和脚本。
 
 ---
 
@@ -399,7 +399,7 @@ dock/
 | [CHANGELOG.md](CHANGELOG.md) | 用户可见变更（Keep a Changelog 格式） |
 | [embed-sdk/README.md](embed-sdk/README.md) | 浏览器 SDK 属性、事件、配对 |
 | [dock-gui/README.md](dock-gui/README.md) | 桌面端结构与开发 |
-| [cordis-spine/src/tools/skills/builtin/cordis-plugin-development/SKILL.md](cordis-spine/src/tools/skills/builtin/cordis-plugin-development/SKILL.md) | 写插件：能力边界、流程、host API（内置技能） |
+| [cordis-spine/src/tools/skills/builtin/dock-harness/SKILL.md](cordis-spine/src/tools/skills/builtin/dock-harness/SKILL.md) | Dock 自述与扩展手册：实现、预设、子代理、工作流、插件、技能（内置技能） |
 | [.agents/skills/](.agents/skills/) | 仓库流程 skills：git-commit、create-pr |
 
 Crate README 管该包的 API。产品面的权威清单：`TOOLS.md`（模型工具）、`CLI.md`（斜杠 / 快捷键 / overlay）；实现细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。

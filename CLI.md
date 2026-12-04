@@ -6,7 +6,7 @@
 
 进程入口（`cargo run -p cordis-app -- …`）：`--resume` 恢复本 cwd 最近一次落盘会话，`--resume <id>` 指定 id，`--help` 看用法。`dock serve --origin <origin> [--application <id>] [--bind <addr>]` 是给父进程（桌面 GUI）用的**无头**入口：不挂 TUI，网关挂载即在回环上监听（默认 `127.0.0.1:0` 由 OS 分配端口）；stdout 一行一个 JSON——先 `{"event":"ready","ws":…,"ticket":…}`，之后 stdin 每写一行 `{"cmd":"ticket"}` 回一张新 ticket；stdin 关闭即退出。ticket 只经这条管道交给父进程，不开放 HTTP 领取，也不留下 Origin 绑定。对话在 `$DOCK_HOME/sessions/<cwd-key>/<id>/`（`meta.json` + `chat_history.jsonl`），不是项目 `.dock/`。
 
-装机与维护子命令（不起 TUI）：`dock init`、`dock doctor`、`dock upgrade` / `dock update --check`，见下节。
+装机与维护子命令（不起 TUI）：`dock init`、`dock doctor`、`dock upgrade` / `dock update --check`、`dock check`，见下节。
 
 ---
 
@@ -18,6 +18,7 @@
 | `dock doctor` | 中文汇报：PATH / 当前二进制、`$DOCK_HOME/config.toml` 是否存在、模型目录是否可用、macOS quarantine、Linux glibc 提示、`--version` 自检。全部通过 exit 0，有问题非 0 |
 | `dock upgrade` | 从 GitHub Release 拉预编译包：下载 → sha256 → 同目录随机名 `.dock.new.*` → `rename` → `--version`（与 `install.sh` 同原子路径）。若检测到其它 `dock` 进程或 `$DOCK_HOME` 下**正被持有**的锁（如 `schedules.json.lock`、sessions 下 `*.lock`；锁文件用完不删，只看锁不看文件在不在），拒绝升级并要求 `--force` |
 | `dock schedule list` / `run <id> [--input <文本>]` / `pause <id>` / `resume <id>` | 从命令行（脚本、git hook、本机 CI、快捷指令）看 / 跑 / 暂停定时任务。直接读写 `$DOCK_HOME/schedules.json`（同一把 `flock`），不经网关：持有任务的 Dock 一秒内照办；没有 Dock 在运行时 `run` 记下来，下次打开 Dock 接管时马上跑（`list` 里标「没有 Dock 在跑」）。`run` 不占次数、不动排期，`--input` 附在这次的提问上给模型看。id 可以只写不重的开头几位；找不到 / 有歧义时报错并 exit 1 |
+| `dock check plugin <目录> [--call <工具名> [<JSON>]] [--pre-execute <工具名> <JSON>]…` / `workflow <脚本.rhai> [--args <JSON>] [--budget <N>]` / `preset <预设目录>` | 不开会话、用 Dock 自己的规则检查扩展，跑在一棵离线树上（`install_offline`：真实工具表与插件宿主，不连 MCP、不装磁盘插件、不起定时任务）。`plugin` 和 `cordis_plugin reload` 同一条路编译、跑 `apply`、列出登记了什么（不写信任记录、不改 `enabled`），`--call` 再真调一颗工具（30 秒超时），`--pre-execute` 只跑一次 `tools/pre-execute` 看钩子的裁决（放行 / 要确认 / 拒绝 / 改写，工具不执行）；`workflow` 即 `workflow` 工具的 `validate_only`（不给 `--args` 时引擎用占位参数，测缺参数分支传 `null`）；`preset` 按加载规则查 `agent.yml` + `agents/*.yml`，另报拼错的键、不存在的工具名、按需工具不在允许名单里、写坏被当成空角色的子代理文件等。通过 exit 0，有问题 1，用法错 2。内置技能 `dock-harness` 的 `scripts/check.sh` 经 `$DOCK_BIN` 调它 |
 | `dock upgrade --check` / `dock update --check` | 只对比当前与远端版本，**不改二进制**。`dock update`（无参或带 `--check`）**只检查、不安装**；真正升级只用 `dock upgrade` |
 
 环境变量（与 `install.sh` 对齐）：
@@ -98,7 +99,7 @@
 | `/cd` | 切换**当前这一页**的工作目录：相对路径按这页的 cwd 展开，之后这页的工具、状态栏、`@` 补全、`/lsp` 都按新目录走；别的页与进程 cwd 不动，从这页开出的新分页继承它。cwd 只是这一页**沙箱工作区**里的当前目录（[docs/SANDBOX.md](docs/SANDBOX.md)「隔离：工作区」）：目标在工作区里时，会话归档、会话面板的「这里」、项目的 `AGENTS.md`、限制模式的可写根都还是整个工作区；目标在工作区外才算换项目（flash 写 `工作区 <路径>`），还没聊过的页连归档一起换过去，聊过的那一份还记在原来的项目下。项目级 `.dock/config.toml`、skills、动态插件只认**启动目录**——目标目录里有这些时 flash 会注明「只在启动目录生效」。只在 Dock 终端生效；浏览器 companion 会拒绝 |
 | `/help` | 显示斜杠命令 |
 | `/skills` | 额外命令（`"slash"` extras，不是 CATALOG）：Notice 列出已发现技能的斜杠名、来源层、路径。撞名技能 `skills` 时本 overlay 优先，该技能只能用 `skill` 工具 |
-| `/<技能名> [参数]` | 每个 `user-invocable` 技能登记成 extra（`kind: prompt`，发送）。用户气泡保持 `/name args`（skill 色）；`agent/pre-step` 把 SKILL.md 全文注入 `SystemReminder`（`$ARGUMENTS` / `$SKILL_DIR`），不先调 `skill` 工具。不可盖命令表里的命令（如 `/help`）。`disable-model-invocation` 的技能仍可斜杠，但不进目录 / `skill` 工具。目录 reminder **只发给主会话**，子代理要在 `agents/<type>.yml` 写 `listings: true` 才带（内置只有 `general-purpose` 打开；工作流目录同一开关）；另外 header 点名的 `skill` / `workflow` 不在当前预设 allowlist 里时整段不发（`warden` 即如此） |
+| `/<技能名> [参数]` | 每个 `user-invocable` 技能登记成 extra（`kind: prompt`，发送）。用户气泡保持 `/name args`（skill 色）；`agent/pre-step` 把 SKILL.md 全文注入 `SystemReminder`（`$ARGUMENTS` / `$SKILL_DIR`），不先调 `skill` 工具。不可盖命令表里的命令（如 `/help`）。frontmatter 的 `aliases` 各再登记一条（内置 `dock-harness` 的 `/dock`），落到同一个技能。`disable-model-invocation` 的技能仍可斜杠，但不进目录 / `skill` 工具。目录 reminder **只发给主会话**，子代理要在 `agents/<type>.yml` 写 `listings: true` 才带（内置只有 `general-purpose` 打开；工作流目录同一开关）；另外 header 点名的 `skill` / `workflow` 不在当前预设 allowlist 里时整段不发（`warden` 即如此） |
 | `/quit` `/exit` | 退出 |
 
 **换会话与子代理**（`/new`、`/resume`、桌面端换线程）：

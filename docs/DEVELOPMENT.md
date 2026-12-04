@@ -299,7 +299,7 @@ npm run pack:skin      # 打包 pet skin
 | 动挂载顺序 | `install_app`（`cordis-spine`）或 `cordis-app` 的 `main` |
 | 回环网关 / `dock.1` | `cordis-gateway/` |
 | 宿主页注入 | `embed-sdk/` |
-| 插件（`.dock/plugins/<id>/`，`cordis_plugin` 热装） | 内置 skill `cordis-spine/src/tools/skills/builtin/cordis-plugin-development/SKILL.md` |
+| 插件（`.dock/plugins/<id>/`，`cordis_plugin` 热装） | 内置 skill `dock-harness` 的 `references/plugins.md`（`cordis-spine/src/tools/skills/builtin/dock-harness/`） |
 | Agent 预设 YAML | 内置在 `cordis-spine/presets/`；用户 / 项目覆盖在 `~/.dock/presets/`、`.dock/presets/` |
 
 `.agents/skills/` 与 `skills/` 都会被运行时扫描（前者 Agents scope，后者 Bundled）。同名时项目 `.dock/skills` > `.agents/skills` > `~/.dock/skills` > `skills/` > 内置 `$DOCK_HOME/bundled/skills/`（编译期嵌入，启动物化到缓存）。
@@ -319,6 +319,6 @@ npm run pack:skin      # 打包 pet skin
 
 - `.agents/skills/git-commit/SKILL.md` — 提交（Conventional Commits、只 stage 任务相关文件）
 - `.agents/skills/create-pr/SKILL.md` — 开 PR
-- `cordis-spine/src/tools/skills/builtin/cordis-plugin-development/` — 动态 Cordis 插件工作流（内置技能）
+- `cordis-spine/src/tools/skills/builtin/dock-harness/` — Dock 自述与扩展手册（内置技能，含插件 / 工作流 / 预设的参考、例子和脚本）
 
 贡献流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)；安全上报见 [SECURITY.md](../SECURITY.md)。

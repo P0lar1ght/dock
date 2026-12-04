@@ -1,9 +1,4 @@
----
-name: dock-config
-description: Dock 的配置手册：config.toml 的位置与全部常用字段（模型、MCP server、browser）、环境变量、DOCK_HOME 目录布局、技能与 workflow 与 Agent 预设的发现目录。用户想配模型 / 换 API / 接 MCP / 调 browser 显示 / 加技能或 workflow / 找会话存档，或问「某个配置在哪改、某个目录存了什么」时，用本技能回答；改配置前先读它，不要猜字段。
----
-
-# Dock 配置手册
+# Dock 怎么配
 
 ## 配置文件
 
@@ -72,8 +67,28 @@ output = 0.42
   **不能与 `api_key` / `env_key` 同时写**（算配置错误）；挂在 `[provider]` 下面
   时也不继承供应商的密钥。地址由鉴权 provider 给，`api_base_url` 可以不写。
   没写 `auth` 的模型行为一点不变。
-  登录用 `/auth`（= `/auth login`）；要自查这条通道跑得通，用仓库里的
-  `scripts/chatgpt-siwc-check.py`（详见 `docs/CHATGPT-SIWC.md`）。
+  登录用 `/auth`（= `/auth login`）。
+
+## 供应商与密钥
+
+同一家的多个模型共用连接时写 `[provider.<id>]`，模型挂 `provider = "<id>"`：
+
+```toml
+[provider.deepseek]
+api_base_url = "https://api.deepseek.com"
+api_backends = ["chat_completions", "messages"]
+env_key = "DEEPSEEK_API_KEY"
+
+[model."deepseek/deepseek-chat"]
+provider = "deepseek"
+api_model = "deepseek-chat"
+context_window = 128000
+```
+
+- 供应商只收连接键（`api_base_url` / `api_backends` / `auth_scheme` / `env_key` / `api_key`）和协议块；
+  模型自己写了的连接键盖过供应商的。
+- `env_key` 先找同名环境变量，没有再找 `$DOCK_HOME/secrets.json` 里同名的那项（桌面端设置页填的
+  API Key 存在这里，0600）。**别把密钥写进项目的 `.dock/config.toml`，也别在回复里回显。**
 
 ## MCP server
 
@@ -100,6 +115,31 @@ headed = true   # 缺省 false（无头）
 
 `/browser` 驾驶舱里按 `h` 同样切换并写回 config.toml；环境变量
 `DOCK_BROWSER_HEADED`（任意非空）强制有头。
+
+## 其它常用节
+
+```toml
+[approval]            # 智能授权的判断模型（只认用户级配置）；不写用当前会话的模型
+model = "deepseek/deepseek-chat"
+
+[toolset.web_fetch]   # web_fetch 的超时、域名白名单、代理；项目级逐字段覆盖用户级
+timeout_secs = 60
+proxy_endpoint = "http://127.0.0.1:7890"
+
+[memory]              # 跨会话记忆，默认关（DOCK_MEMORY=1/0 覆盖）
+enabled = true
+
+[hooks]               # 读 Claude Code / Codex 的 command hooks 配置
+claude_code = true
+codex = true
+
+[sandbox]             # 命令沙箱 = 审计 + 策略 + 可选限制，默认关，只认用户级配置
+enabled = false
+```
+
+`[sandbox]` 的限制项（`confine`、`network`、`writable_roots`……）和 `[[sandbox.rules]]` 策略、
+`[memory.embedding]` 混合检索等完整写法见 Dock 仓库根目录的 `config.toml.example`。改配置前先读用户现在的
+`config.toml`，只改要改的那几行。
 
 ## 环境变量
 
@@ -134,8 +174,8 @@ $DOCK_HOME/
 4. `{cwd}/.agents/skills/`
 5. `{cwd}/.dock/skills/`
 
-技能是「目录 + `SKILL.md`」，frontmatter 支持 `name`、`description`、
-`when-to-use`、`paths`、`user-invocable`、`disable-model-invocation`。
+技能是「目录 + `SKILL.md`」，frontmatter 支持 `name`、`description`、`aliases`、
+`when-to-use`、`paths`、`user-invocable`、`disable-model-invocation`（写法见 `skills.md`）。
 带 `paths:` 的技能渐进披露：匹配文件被触碰前不进技能列表、`skill` 工具
 也拒载；用户 `/name` 不受限。`/skills` 查看当前全部技能。
 
@@ -152,5 +192,5 @@ Rhai 脚本目录（同名不覆盖已有）：内置 → `{cwd}/.dock/workflows
 `a` 应用、`x` 删除。子代理写在预设的 `agents/<type>.yml`（人设 + 工具
 允许名单），写完在会话里即刻生效。
 桌面端在侧栏「Agent 预设」页里建和改。
-用户要你新建或改一个预设：照 `create-agent-preset` 技能来（问清、起草、确认后才写盘），
-那里有全部字段（技能 / MCP 服务 / 行为插件 / hooks 的范围、开场示例等）。
+用户要你新建或改一个预设：照 `presets.md` 来（问清、起草、确认后才写盘），
+那里有全部字段（技能 / MCP 服务 / 行为插件 / hooks 的范围、分组、共享状态、开场示例等）。

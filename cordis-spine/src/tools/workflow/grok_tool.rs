@@ -15,7 +15,7 @@ pub enum WorkflowSource {
     },
     Script {
         #[schemars(
-            description = "Inline Rhai workflow script. It must start with a pure-literal `let meta = #{ name: ..., description: ... };` map. Before authoring, read the `create-workflow` skill's SKILL.md. Run the path-specific `validate_only` smoke check with representative args."
+            description = "Inline Rhai workflow script. It must start with a pure-literal `let meta = #{ name: ..., description: ... };` map. Before authoring, read references/workflows.md of the `dock-harness` skill. Run the path-specific `validate_only` smoke check with representative args."
         )]
         script: String,
     },

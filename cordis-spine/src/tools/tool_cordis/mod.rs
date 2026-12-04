@@ -36,10 +36,10 @@ type ExecFut = Pin<Box<dyn Future<Output = ToolResult> + Send + 'static>>;
 pub(crate) const INSPECT: &str = "cordis_inspect";
 pub(crate) const PLUGIN: &str = "cordis_plugin";
 
-const INSPECT_DESC: &str = "Read-only view of the plugin host; never runs plugin code. No arguments: this session's plugin directories and every plugin with its status (running, failed and why, disabled). `plugin`: one plugin — directory, enabled, what its running version registered (tools, slash commands, slots, hooks), declared HTTP hosts, last error. `what`: one reference section — services (what a Rhai host can reach), tools (live tool names), builtins (Rhai host API signatures), events (hook names and payloads), slots (panels). Load the cordis-plugin-development skill before writing a plugin.";
+const INSPECT_DESC: &str = "Read-only view of the plugin host; never runs plugin code. No arguments: this session's plugin directories and every plugin with its status (running, failed and why, disabled). `plugin`: one plugin — directory, enabled, what its running version registered (tools, slash commands, slots, hooks), declared HTTP hosts, last error. `what`: one reference section — services (what a Rhai host can reach), tools (live tool names), builtins (Rhai host API signatures), events (hook names and payloads), slots (panels). Load the dock-harness skill (references/plugins.md) before writing a plugin.";
 const INSPECT_PARAMS: &str = r#"{"type":"object","properties":{"plugin":{"type":"string","description":"Plugin id (its directory name under .dock/plugins/)."},"what":{"type":"string","enum":["plugins","services","tools","builtins","events","slots"],"description":"One reference section. Ignored when plugin is given."}}}"#;
 
-const PLUGIN_DESC: &str = "Load, hot-reload, or disable a plugin. A plugin is a directory: .dock/plugins/<id>/ in the project (scope \"user\": ~/.dock/plugins/<id>/) holding source.rhai and an optional plugin.toml. Write and edit those files with the file tools, then action \"reload\" compiles them as they are now and starts them, replacing the running version; if the new version fails, the previous one keeps running and the error (with line and position) comes back. Reload also sets enabled = true. Action \"disable\" stops the plugin and writes enabled = false; files stay. Asks the user like bash; the request lists the plugin's hooks and declared HTTP hosts, and choosing always covers later reloads of that plugin until it adds a hook or an HTTP host. Changes reach every session and survive restart. After reload, call the tools it registered through use_tool to verify. Load the cordis-plugin-development skill before writing a plugin.";
+const PLUGIN_DESC: &str = "Load, hot-reload, or disable a plugin. A plugin is a directory: .dock/plugins/<id>/ in the project (scope \"user\": ~/.dock/plugins/<id>/) holding source.rhai and an optional plugin.toml. Write and edit those files with the file tools, then action \"reload\" compiles them as they are now and starts them, replacing the running version; if the new version fails, the previous one keeps running and the error (with line and position) comes back. Reload also sets enabled = true. Action \"disable\" stops the plugin and writes enabled = false; files stay. Asks the user like bash; the request lists the plugin's hooks and declared HTTP hosts, and choosing always covers later reloads of that plugin until it adds a hook or an HTTP host. Changes reach every session and survive restart. After reload, call the tools it registered through use_tool to verify. Load the dock-harness skill (references/plugins.md) before writing a plugin.";
 const PLUGIN_PARAMS: &str = r#"{"type":"object","required":["action","id"],"properties":{"action":{"type":"string","enum":["reload","disable"]},"id":{"type":"string","description":"Plugin id = directory name: 2–32 chars, lowercase letter first, then a-z 0-9 -."},"scope":{"type":"string","enum":["project","user"],"description":"Which plugins root. Default: project if .dock/plugins/<id>/ exists there, else user."}}}"#;
 
 /// The registered surface, for the text guard below.
@@ -243,6 +243,70 @@ fn plugin_tool(ctx: Context, call: ToolCall) -> ExecFut {
     })
 }
 
+/// `dock check plugin` 的结果。
+#[derive(Clone, Debug)]
+pub struct PluginCheck {
+    /// 编译通过、`apply` 跑完、要的服务都在。
+    pub ok: bool,
+    /// 同 `cordis_plugin reload` 的回执（状态、登记了什么、报错与行号、下一步）。
+    pub report: String,
+    /// 登记上的模型工具（`--call` 从这里挑）。
+    pub tools: Vec<String>,
+}
+
+/// 按 `cordis_plugin reload` 的同一条路把插件目录 `dir` 装到 `ctx` 上（一棵离线树，
+/// 见 [`crate::install_offline`]）：读 `plugin.toml`、拍快照、编译、跑 `apply`，回执
+/// 和 reload 一样。不写信任记录（用一份临时的）、不改 `enabled`，所以检查不会让项目插件
+/// 下次免确认、也不会悄悄启用一个停用的插件。`apply` 真的会跑：它往插件存储里写的东西
+/// （`host.save`）会落盘。
+pub async fn check_plugin_dir(ctx: &Context, dir: &std::path::Path) -> Result<PluginCheck, String> {
+    let runner = ctx
+        .get::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
+        .ok_or_else(|| "插件宿主没有挂载".to_string())?;
+    let dir = dir
+        .canonicalize()
+        .map_err(|e| format!("找不到插件目录 {}：{e}", dir.display()))?;
+    let id = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    if !crate::tools::dynamic_runner::valid_disk_id(&id) {
+        return Err(format!(
+            "插件目录名就是插件 id：{id:?} 不合法（2–32 位，小写字母开头，只含 a-z 0-9 -）"
+        ));
+    }
+    let trust =
+        std::env::temp_dir().join(format!("dock-check-trust-{}-{id}.json", std::process::id()));
+    runner.set_trust_store(&trust);
+    // 按它实际所在的那一层报（回执里写「用户级 / 项目级」）；信任记录写的是上面那份临时的。
+    let user_root = dock_home().join("plugins");
+    let scope = if user_root
+        .canonicalize()
+        .is_ok_and(|root| dir.starts_with(root))
+    {
+        PersistScope::User
+    } else {
+        PersistScope::Project
+    };
+    let mut spec = crate::tools::dynamic_runner::load_dir(&dir, &id, scope)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let was_disabled = !spec.enabled;
+    spec.enabled = true;
+    let receipt = runner.reload_disk(&spec).await;
+    let _ = std::fs::remove_file(&trust);
+    let r = receipt?;
+    let mut report = render_reload(&spec, &r, None);
+    if was_disabled {
+        report.push_str("\n注意：plugin.toml 写着 enabled = false，检查时照样装了一次；文件没改。");
+    }
+    Ok(PluginCheck {
+        ok: r.status == ReloadStatus::Running,
+        report,
+        tools: r.surface.tools.clone(),
+    })
+}
+
 /// reload 回执：状态、登记了什么、下一步。给模型的「下一步」只有一条，按结果挑。
 fn render_reload(spec: &DiskSpec, r: &ReloadReceipt, shadowed: Option<&std::path::Path>) -> String {
     let mut lines = Vec::new();
@@ -302,7 +366,7 @@ fn next_step(spec: &DiskSpec, r: &ReloadReceipt) -> String {
             let error = r.error.as_deref().unwrap_or("");
             if error.contains("Function not found") || error.contains("Syntax error") || error.contains("rhai syntax") {
                 format!(
-                    "按报错的行号改 {source}，再 cordis_plugin reload {}。Rhai 不是 JS：报 Function not found 先读技能里的 references/rhai-pitfalls.md。别另起一个插件目录。",
+                    "按报错的行号改 {source}，再 cordis_plugin reload {}。Rhai 不是 JS：报 Function not found 先读 dock-harness 技能的 references/plugins/rhai-pitfalls.md。别另起一个插件目录。",
                     r.id
                 )
             } else {
@@ -543,13 +607,13 @@ mod tests {
         // at it). References and examples get the same two checks.
         let skill_files: Vec<_> = crate::tools::skills::builtin::BUILTIN_FILES
             .iter()
-            .filter(|(rel, _)| rel.starts_with("cordis-plugin-development/"))
+            .filter(|(rel, _)| rel.starts_with("dock-harness/"))
             .collect();
         assert!(
             skill_files
                 .iter()
                 .any(|(rel, _)| rel.ends_with("/SKILL.md")),
-            "cordis-plugin-development is not a bundled skill"
+            "dock-harness is not a bundled skill"
         );
         for (rel, text) in skill_files {
             check(rel, text);

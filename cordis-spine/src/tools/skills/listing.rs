@@ -100,6 +100,7 @@ mod tests {
             paths: None,
             user_invocable: true,
             disable_model_invocation: false,
+            aliases: Vec::new(),
             path: PathBuf::from(format!("/tmp/{name}/SKILL.md")),
             dir: PathBuf::from(format!("/tmp/{name}")),
             scope: SkillScope::Project,

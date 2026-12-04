@@ -389,7 +389,7 @@ pub fn write_disk_enabled(dir: &Path, enabled: bool) -> Result<(), String> {
 
 /// 读一个插件目录。`plugin.toml` 可以没有（只有 `source.rhai` 就是一个 Rhai 插件，
 /// 名字取目录名）；有的话每个键都可选。
-fn load_dir(dir: &Path, id: &str, scope: PersistScope) -> Result<DiskSpec, String> {
+pub(crate) fn load_dir(dir: &Path, id: &str, scope: PersistScope) -> Result<DiskSpec, String> {
     let manifest_path = dir.join("plugin.toml");
     let mut warnings = Vec::new();
     let man: PluginManifest = match std::fs::read_to_string(&manifest_path) {

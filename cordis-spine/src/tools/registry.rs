@@ -59,6 +59,45 @@ pub fn exec_ctx() -> Option<Context> {
 
 /// 在 `f` 执行期间挂上「当前正在跑的 agent 的 ctx」。同步版的
 /// [`EXEC_CTX`] scope，给循环里那几个同步 waterfall 用。
+/// [`simulate_pre_execute`] 的结论：这次调用过了 `tools/pre-execute` 会怎样。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreExecuteVerdict {
+    /// 照原样放行（之后还要过权限门）。
+    Allowed,
+    /// 有钩子要用户点头（自动批准也不算）。
+    Ask(String),
+    /// 有钩子拒了，理由是给模型看的工具结果。
+    Denied(String),
+    /// 被改写：改道成别的工具或换了参数。
+    Rewritten { name: String, arguments: String },
+}
+
+/// 只跑一次 `tools/pre-execute` waterfall，**不执行工具**：看挂在 `ctx` 上的钩子会怎么
+/// 处理一次 `name(arguments)` 的调用。`dock check plugin --pre-execute` 用它离线验证钩子
+/// 插件（拦 `rm -rf` 的插件不用真跑 `rm -rf` 来试）。
+pub fn simulate_pre_execute(ctx: &Context, name: &str, arguments: &str) -> PreExecuteVerdict {
+    let seed = PreExecute::new(name, arguments, cordis_base::types::ROOT_IDENTITY);
+    let fallback = seed.clone();
+    let pre = with_exec_ctx(ctx, || {
+        CALL_ID.sync_scope("dock-check".to_string(), || {
+            ctx.waterfall(TOOLS_PRE_EXECUTE, seed, move || fallback)
+        })
+    });
+    if let Some(reason) = pre.denial() {
+        return PreExecuteVerdict::Denied(reason.to_string());
+    }
+    if let Some(reason) = pre.ask_reason() {
+        return PreExecuteVerdict::Ask(reason.to_string());
+    }
+    if pre.redirected() || pre.arguments() != arguments {
+        return PreExecuteVerdict::Rewritten {
+            name: pre.name().to_string(),
+            arguments: pre.arguments().to_string(),
+        };
+    }
+    PreExecuteVerdict::Allowed
+}
+
 pub(crate) fn with_exec_ctx<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
     EXEC_CTX.sync_scope(ctx.clone(), f)
 }

@@ -1230,7 +1230,7 @@ impl AgentPresets {
         let roster = self.current_roster();
         if roster.is_empty() {
             return format!(
-                " This Agent mode has no agents/ roles; add agents/<id>.yml under {}, then call with reload_roster true. To add a new Agent mode (not a role) or change one for the user, follow the create-agent-preset skill: ask, show the full draft, write {}/<id>/agent.yml (id [a-z0-9][a-z0-9-]*) only after they confirm, then apply that id with /preset. Do not write ~/.dock/presets/ unless the user asks to save globally.",
+                " This Agent mode has no agents/ roles; add agents/<id>.yml under {}, then call with reload_roster true. To add a new Agent mode (not a role) or change one for the user, follow references/presets.md of the dock-harness skill: ask, show the full draft, write {}/<id>/agent.yml (id [a-z0-9][a-z0-9-]*) only after they confirm, then apply that id with /preset. Do not write ~/.dock/presets/ unless the user asks to save globally.",
                 self.workspace_agents_dir(),
                 self.workspace_presets_dir()
             );
@@ -1253,7 +1253,7 @@ impl AgentPresets {
             })
             .collect();
         format!(
-            " subagent_type is a role id from this mode's agents/: {}. After writing a new agents/<id>.yml, call task with reload_roster true (no spawn) to refresh the subagent_type enum. Write new roles under {}/. New Agent modes for the user: follow the create-agent-preset skill (draft, confirm, then write {}/<id>/agent.yml, id [a-z0-9][a-z0-9-]*), then /preset apply; Han display-name dirs overlay a shipped mode and do not create one. Only ~/.dock/presets/ if the user asks to save globally.",
+            " subagent_type is a role id from this mode's agents/: {}. After writing a new agents/<id>.yml, call task with reload_roster true (no spawn) to refresh the subagent_type enum. Write new roles under {}/. New Agent modes for the user: follow references/presets.md of the dock-harness skill (draft, confirm, then write {}/<id>/agent.yml, id [a-z0-9][a-z0-9-]*), then /preset apply; Han display-name dirs overlay a shipped mode and do not create one. Only ~/.dock/presets/ if the user asks to save globally.",
             parts.join("; "),
             self.workspace_agents_dir(),
             self.workspace_presets_dir()
@@ -1603,6 +1603,295 @@ impl CheckedEdit {
         prune_collab(preset);
     }
 }
+
+/// `dock check preset` 的结果：`errors` 让这份预设加载失败或写不进去，`warnings` 能加载
+/// 但多半不是作者想要的（拼错的键被静默忽略、名单里有这台 Dock 没有的工具……）。
+#[derive(Clone, Debug, Default)]
+pub struct PresetLint {
+    pub id: String,
+    pub name: String,
+    pub roles: Vec<String>,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+const PRESET_KEYS: &[&str] = &[
+    "name",
+    "description",
+    "persona",
+    "tools",
+    "resident_tools",
+    "on_demand_tools",
+    "replace_prompt",
+    "listings",
+    "read_only",
+    "order",
+    "icon",
+    "skills",
+    "mcp_servers",
+    "plugins",
+    "hooks",
+    "starters",
+    "teams",
+    "shared_state",
+];
+const ROLE_KEYS: &[&str] = &[
+    "name",
+    "description",
+    "persona",
+    "tools",
+    "resident_tools",
+    "on_demand_tools",
+    "replace_prompt",
+    "listings",
+    "read_only",
+    "keep_alive",
+];
+/// 只读角色不该给的写工具。
+const WRITE_TOOLS: &[&str] = &["write_file", "search_replace"];
+
+fn unknown_keys(raw: &str, known: &[&str]) -> Result<Vec<String>, String> {
+    let value: serde_yaml::Value =
+        serde_yaml::from_str(raw).map_err(|e| format!("不是合法 YAML：{e}"))?;
+    let Some(map) = value.as_mapping() else {
+        return Err("YAML 顶层必须是字段映射".into());
+    };
+    Ok(map
+        .keys()
+        .filter_map(|k| k.as_str())
+        .filter(|k| !known.contains(k))
+        .map(str::to_string)
+        .collect())
+}
+
+/// 检查一个预设目录（`<presets>/<id>/agent.yml` + `agents/*.yml`），和 Dock 加载、
+/// 保存时同一套规则（[`check_edit`]、[`collab::check`]），外加几条「能加载但多半写错了」
+/// 的提醒。`live_tools` 是这台 Dock 的工具名（MCP 的不在里面，MCP 用 `mcp_servers` 管）；
+/// 给空就不查工具名。不写盘。
+pub fn lint_preset_dir(dir: &Path, live_tools: &[String]) -> PresetLint {
+    let id = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let mut lint = PresetLint {
+        id: id.clone(),
+        ..PresetLint::default()
+    };
+    let shipped_by_name = SHIPPED
+        .iter()
+        .map(parse_shipped_mode)
+        .find(|p| p.name == id)
+        .map(|p| p.id);
+    if !valid_id(&id) && shipped_by_name.is_none() {
+        lint.errors.push(format!(
+            "目录名就是预设 id：{id:?} 不合法（小写字母、数字、-，字母或数字开头，最长 32）"
+        ));
+    }
+    let agent_path = dir.join(AGENT_FILE);
+    let Ok(raw) = std::fs::read_to_string(&agent_path) else {
+        lint.errors.push(format!(
+            "没有 {}（预设就是这个目录里的 agent.yml）",
+            agent_path.display()
+        ));
+        return lint;
+    };
+    match unknown_keys(&raw, PRESET_KEYS) {
+        Err(e) => {
+            lint.errors.push(format!("agent.yml {e}"));
+            return lint;
+        }
+        Ok(keys) => {
+            for k in keys {
+                let hint = if k == "agents" {
+                    "：子代理写在 agents/<id>.yml，不写进 agent.yml"
+                } else {
+                    "（拼错了？会被静默忽略）"
+                };
+                lint.warnings
+                    .push(format!("agent.yml 不认识的键 `{k}`{hint}"));
+            }
+        }
+    }
+    let base_id = shipped_by_name.clone().unwrap_or_else(|| id.clone());
+    let preset = parse_yaml_preset(&raw, &base_id, PresetOrigin::User);
+    if let Some(e) = &preset.broken {
+        lint.errors.push(format!("agent.yml {e}"));
+        return lint;
+    }
+    lint.name = preset.name.clone();
+    let mut agents: Vec<(String, SubagentDef)> = Vec::new();
+    let agents_dir = dir.join(AGENTS_DIR);
+    if agents_dir.is_dir() {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&agents_dir)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        files.sort();
+        for path in files {
+            let Some(stem) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            if path.extension().and_then(|e| e.to_str()) != Some("yml") {
+                if path.is_file() {
+                    lint.warnings.push(format!(
+                        "agents/{} 不是 .yml，不会被当成子代理",
+                        path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
+                    ));
+                }
+                continue;
+            }
+            if !valid_agent_type_id(&stem) {
+                lint.errors.push(format!(
+                    "子代理文件名就是它的 id：{stem:?} 不合法（ascii slug 或 1–16 个汉字），不会被加载"
+                ));
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                lint.errors.push(format!("读不了 agents/{stem}.yml"));
+                continue;
+            };
+            match unknown_keys(&text, ROLE_KEYS) {
+                Err(e) => {
+                    lint.errors.push(format!(
+                        "agents/{stem}.yml {e}——Dock 会把它当成一个空角色加载"
+                    ));
+                    continue;
+                }
+                Ok(keys) => {
+                    for k in keys {
+                        lint.warnings.push(format!(
+                            "agents/{stem}.yml 不认识的键 `{k}`（拼错了？会被静默忽略）"
+                        ));
+                    }
+                }
+            }
+            match serde_yaml::from_str::<SubagentDef>(&text) {
+                Ok(def) => agents.push((stem, def)),
+                Err(e) => lint.errors.push(format!(
+                    "agents/{stem}.yml 字段写法不对：{e}——Dock 会把它当成一个空角色加载"
+                )),
+            }
+        }
+    }
+    lint.roles = agents.iter().map(|(r, _)| r.clone()).collect();
+    let edit = PresetEdit {
+        name: preset.name.clone(),
+        description: preset.description.clone(),
+        icon: preset.icon.clone(),
+        order: preset.order,
+        persona: preset.persona.clone(),
+        replace_prompt: preset.replace_prompt,
+        tools: preset.tools.clone(),
+        resident_tools: Some(preset.resident_tools.clone()),
+        on_demand_tools: Some(preset.on_demand_tools.clone()),
+        skills: Some(preset.skills.clone()),
+        mcp_servers: Some(preset.mcp_servers.clone()),
+        plugins: Some(preset.plugins.clone()),
+        hooks: Some(preset.hooks),
+        starters: Some(preset.starters.clone()),
+        teams: preset.teams.clone().map(Some),
+        shared_state: preset.shared_state.clone().map(Some),
+        agents: agents.clone(),
+    };
+    if let Err(e) = check_edit(edit) {
+        lint.errors.push(e);
+    }
+    // 下面是能加载、但多半写错了的。
+    let known = |name: &str| {
+        live_tools.is_empty()
+            || live_tools.iter().any(|t| t == name)
+            || name.starts_with("mcp_")
+            || DISCOVERY_TOOL_NAMES.contains(&name)
+    };
+    let mut check_tools = |who: &str,
+                           def_tools: &Option<Vec<String>>,
+                           on_demand: &Option<Vec<String>>,
+                           read_only: bool| {
+        if let Some(tools) = def_tools {
+            for t in tools {
+                if !known(t) {
+                    lint.warnings.push(format!(
+                        "{who} 的 tools 里 `{t}` 不是这台 Dock 的工具名（照别的产品写的？）；MCP 工具不写进 tools，用 mcp_servers"
+                    ));
+                }
+            }
+            if let Some(list) = on_demand {
+                for entry in list {
+                    let covered = if let Some(prefix) = entry.strip_suffix('*') {
+                        tools.iter().any(|t| t.starts_with(prefix)) || entry.starts_with("mcp_")
+                    } else {
+                        tools.contains(entry)
+                    };
+                    if !covered {
+                        lint.warnings.push(format!(
+                            "{who} 的 on_demand_tools 里 `{entry}` 不在它的 tools 允许名单里：叫不动，白占地方"
+                        ));
+                    }
+                }
+            }
+            if read_only {
+                for w in WRITE_TOOLS {
+                    if tools.iter().any(|t| t == w) {
+                        lint.warnings.push(format!(
+                            "{who} 标了 read_only 却给了 `{w}`：只读的角色别给写文件的工具"
+                        ));
+                    }
+                }
+            }
+        }
+    };
+    check_tools(
+        "agent.yml",
+        &preset.tools,
+        &preset.on_demand_tools,
+        preset.read_only,
+    );
+    for (role, def) in &agents {
+        check_tools(
+            &format!("agents/{role}.yml"),
+            &def.tools,
+            &def.on_demand_tools,
+            def.read_only,
+        );
+    }
+    if !agents.is_empty()
+        && preset
+            .tools
+            .as_ref()
+            .is_some_and(|t| !t.iter().any(|x| x == SPAWN_TOOL_NAME))
+    {
+        lint.warnings
+            .push("有子代理，但 agent.yml 的 tools 里没有 task：主代理派不出它们".into());
+    }
+    for (role, def) in &agents {
+        if def
+            .tools
+            .as_ref()
+            .is_some_and(|t| !t.iter().any(|x| x == "send_message"))
+        {
+            lint.warnings.push(format!(
+                "agents/{role}.yml 没给 send_message：它没法向主代理回报阶段进度（只剩回合结束通知）"
+            ));
+        }
+        if def.persona.trim().is_empty() {
+            lint.warnings
+                .push(format!("agents/{role}.yml 没写 persona"));
+        }
+        if def.description.trim().is_empty() {
+            lint.warnings.push(format!(
+                "agents/{role}.yml 没写 description：主代理按它决定派给谁"
+            ));
+        }
+    }
+    lint
+}
+
+/// 不管预设怎么写都在场的发现工具（MCP 客户端登记，离线检查的树里没有）。
+const DISCOVERY_TOOL_NAMES: &[&str] = &["search_tool", "use_tool"];
 
 /// 名册改了而分组 / 共享状态没跟着传：去掉已经不在名册里的成员、写入人，成员不到
 /// 两个的组整组去掉，免得系统提示里讲一个派不出来的角色。
@@ -3201,7 +3490,7 @@ mod tests {
         let hint = presets.subagent_role_hint();
         assert!(hint.contains(".dock/presets/code/agents"), "{hint}");
         assert!(hint.contains("New Agent modes"), "{hint}");
-        assert!(hint.contains("create-agent-preset"), "{hint}");
+        assert!(hint.contains("dock-harness"), "{hint}");
         assert!(hint.contains("globally"), "{hint}");
         assert!(hint.contains(".dock/presets"), "{hint}");
         assert!(
@@ -3235,7 +3524,7 @@ mod tests {
         let hint = presets.subagent_role_hint();
         assert!(hint.contains("no agents/ roles"), "{hint}");
         assert!(hint.contains("new Agent mode"), "{hint}");
-        assert!(hint.contains("create-agent-preset"), "{hint}");
+        assert!(hint.contains("dock-harness"), "{hint}");
         assert!(hint.contains("[a-z0-9]"), "{hint}");
         assert!(hint.contains(".dock/presets"), "{hint}");
         assert!(hint.contains(".dock/presets/minimal/agents"), "{hint}");

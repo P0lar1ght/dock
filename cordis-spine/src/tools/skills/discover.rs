@@ -44,6 +44,9 @@ pub struct SkillInfo {
     pub paths: Option<Vec<String>>,
     pub user_invocable: bool,
     pub disable_model_invocation: bool,
+    /// 用户敲斜杠时的别名（`aliases: [dock]` → `/dock` 等同 `/<name>`）。只管用户入口：
+    /// 技能目录和 `skill` 工具仍按 `name` 列、按 `name`（或别名）加载。名字规则同 `name`。
+    pub aliases: Vec<String>,
     pub path: PathBuf,
     pub dir: PathBuf,
     pub scope: SkillScope,
@@ -224,7 +227,13 @@ pub fn parse_skill_file(path: &Path, scope: SkillScope) -> Option<SkillInfo> {
     if description.is_empty() {
         description = peek_description(&extract_skill_body(&raw)).unwrap_or_else(|| name.clone());
     }
-    description.truncate(MAX_DESCRIPTION_LEN);
+    truncate_on_char(&mut description, MAX_DESCRIPTION_LEN);
+    let mut aliases: Vec<String> = Vec::new();
+    for alias in fm.aliases {
+        if valid_skill_name(&alias) && alias != name && !aliases.contains(&alias) {
+            aliases.push(alias);
+        }
+    }
     Some(SkillInfo {
         name,
         description,
@@ -233,6 +242,7 @@ pub fn parse_skill_file(path: &Path, scope: SkillScope) -> Option<SkillInfo> {
         paths: fm.paths,
         user_invocable: fm.user_invocable,
         disable_model_invocation: fm.disable_model_invocation,
+        aliases,
         path: path.to_path_buf(),
         dir,
         scope,
@@ -247,6 +257,7 @@ struct Frontmatter {
     paths: Option<Vec<String>>,
     user_invocable: bool,
     disable_model_invocation: bool,
+    aliases: Vec<String>,
 }
 
 fn parse_frontmatter(raw: &str) -> Frontmatter {
@@ -258,6 +269,7 @@ fn parse_frontmatter(raw: &str) -> Frontmatter {
         paths: None,
         user_invocable: true,
         disable_model_invocation: false,
+        aliases: Vec::new(),
     };
     let Some(yaml) = frontmatter_yaml(raw) else {
         return out;
@@ -281,6 +293,7 @@ fn parse_frontmatter(raw: &str) -> Frontmatter {
     }
     out.disable_model_invocation = yaml_true(map.get(yaml_key("disable-model-invocation")))
         || yaml_true(map.get(yaml_key("disable_model_invocation")));
+    out.aliases = string_list(map.get(yaml_key("aliases"))).unwrap_or_default();
     out
 }
 
@@ -353,6 +366,18 @@ pub fn extract_skill_body(raw: &str) -> String {
     s.to_string()
 }
 
+/// 截到不超过 `max` 字节的最后一个字符边界（`String::truncate` 截在多字节字符中间会 panic）。
+fn truncate_on_char(s: &mut String, max: usize) {
+    if s.len() <= max {
+        return;
+    }
+    let mut cut = max;
+    while !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.truncate(cut);
+}
+
 fn peek_description(body: &str) -> Option<String> {
     for line in body.lines() {
         let t = line.trim();
@@ -360,7 +385,7 @@ fn peek_description(body: &str) -> Option<String> {
             continue;
         }
         let mut s = t.to_string();
-        s.truncate(MAX_DESCRIPTION_LEN);
+        truncate_on_char(&mut s, MAX_DESCRIPTION_LEN);
         return Some(s);
     }
     None
@@ -514,6 +539,26 @@ fn match_segment(pat: &str, seg: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// 描述按字节截到上限：截点落在一个汉字中间时，`String::truncate` 会 panic，整个
+    /// 技能目录就扫不出来。截到字符边界。
+    #[test]
+    fn a_long_chinese_description_is_cut_on_a_char_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("long");
+        std::fs::create_dir_all(&skill).unwrap();
+        // 2 个 ASCII 打头，让 1024 落在三字节汉字的中间。
+        let desc = format!("ab{}", "汉".repeat(400));
+        std::fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: long\ndescription: {desc}\n---\nbody\n"),
+        )
+        .unwrap();
+        let parsed = super::parse_skill_file(&skill.join("SKILL.md"), super::SkillScope::Project)
+            .expect("parses");
+        assert!(parsed.description.len() <= super::MAX_DESCRIPTION_LEN);
+        assert!(parsed.description.starts_with("ab汉"));
+    }
+
     use super::*;
 
     #[test]
@@ -717,13 +762,16 @@ mod tests {
         // 幂等：再次物化不报错。
         let _ = materialize_bundled();
         // 升级：缓存里是旧版正文 / 旧版留下的文件，物化后要换成二进制里的这份。
-        let stale = root.join("dock-guide").join("SKILL.md");
+        let stale = root.join("dock-harness").join("SKILL.md");
         std::fs::write(
             &stale,
-            "---\nname: dock-guide\ndescription: old\n---\nold\n",
+            "---\nname: dock-harness\ndescription: old\n---\nold\n",
         )
         .unwrap();
-        let leftover = root.join("dock-guide").join("references").join("gone.md");
+        let leftover = root
+            .join("dock-harness")
+            .join("retired-dir")
+            .join("gone.md");
         std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
         std::fs::write(&leftover, "old").unwrap();
         let retired = root.join("retired-skill").join("SKILL.md");
@@ -732,7 +780,7 @@ mod tests {
         let _ = materialize_bundled();
         let shipped = crate::tools::skills::builtin::BUILTIN_FILES
             .iter()
-            .find(|(rel, _)| *rel == "dock-guide/SKILL.md")
+            .find(|(rel, _)| *rel == "dock-harness/SKILL.md")
             .unwrap()
             .1;
         assert_eq!(std::fs::read_to_string(&stale).unwrap(), shipped);
@@ -740,27 +788,36 @@ mod tests {
         assert!(!retired.exists() && !retired.parent().unwrap().exists());
         let skills = scan_all_at(&std::env::current_dir().unwrap());
         let names: Vec<_> = skills.iter().map(|s| s.name.as_str()).collect();
-        assert!(names.contains(&"dock-guide"), "{names:?}");
-        assert!(names.contains(&"dock-config"), "{names:?}");
-        // `workflow` 工具的描述直接指着 create-workflow：装了 dock 就得有这一份，
-        // 不能只在仓库 `skills/` 里躺着。
-        assert!(names.contains(&"create-workflow"), "{names:?}");
-        // 名册提示让新建预设照 create-agent-preset 来，同理要随二进制带着。
-        assert!(names.contains(&"create-agent-preset"), "{names:?}");
-        let sc = skills.iter().find(|s| s.name == "dock-guide").unwrap();
+        // `workflow` 工具、`task` 的名册提示、`cordis_*` 工具的描述都指着 dock-harness：装了
+        // dock 就得有这一份，不能只在仓库 `skills/` 里躺着。合并之前的五份不再出货。
+        assert!(names.contains(&"dock-harness"), "{names:?}");
+        for retired in [
+            "dock-guide",
+            "dock-config",
+            "create-workflow",
+            "create-agent-preset",
+            "cordis-plugin-development",
+        ] {
+            assert!(
+                !names.contains(&retired),
+                "{retired} 并进了 dock-harness：{names:?}"
+            );
+        }
+        let sc = skills.iter().find(|s| s.name == "dock-harness").unwrap();
+        assert_eq!(sc.aliases, vec!["dock".to_string()], "/dock 是它的别名");
         assert_eq!(sc.scope, SkillScope::Builtin);
         // 同名用户技能覆盖内置。
         let user_dir = cordis_base::config::dock_home()
             .join("skills")
-            .join("dock-guide");
+            .join("dock-harness");
         std::fs::create_dir_all(&user_dir).unwrap();
         std::fs::write(
             user_dir.join("SKILL.md"),
-            "---\nname: dock-guide\ndescription: user override\n---\nUser body.\n",
+            "---\nname: dock-harness\ndescription: user override\n---\nUser body.\n",
         )
         .unwrap();
         let skills = scan_all_at(&std::env::current_dir().unwrap());
-        let sc = skills.iter().find(|s| s.name == "dock-guide").unwrap();
+        let sc = skills.iter().find(|s| s.name == "dock-harness").unwrap();
         assert_eq!(sc.scope, SkillScope::User);
         assert_eq!(sc.description, "user override");
     }

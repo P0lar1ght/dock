@@ -3211,13 +3211,13 @@ async fn example_trajectory_plugin_serves_its_web_panel() {
     assert!(slots.render("trajectory").unwrap().contains("GUI"));
 }
 
-/// `cordis-plugin-development` 技能里的例子是模型照抄的起点：每一份都要能拷进插件
+/// `dock-harness` 技能里的插件例子是模型照抄的起点：每一份都要能拷进插件
 /// 目录、reload 起来，注册的工具按例子里写的那样工作。
 #[tokio::test]
 async fn bundled_skill_examples_define_run_and_work() {
     const DIR: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/tools/skills/builtin/cordis-plugin-development/examples/"
+        "/src/tools/skills/builtin/dock-harness/examples/plugins/"
     );
     let read = |name: &str| std::fs::read_to_string(format!("{DIR}{name}")).unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -4209,7 +4209,7 @@ async fn prompt_and_stop_hooks_shape_the_turn() {
 
 fn skill_example(name: &str) -> String {
     std::fs::read_to_string(format!(
-        "{}/src/tools/skills/builtin/cordis-plugin-development/examples/{name}",
+        "{}/src/tools/skills/builtin/dock-harness/examples/plugins/{name}",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap()

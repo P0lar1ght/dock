@@ -12,6 +12,7 @@ Rhai 长得像 JS / Rust，但不是。下面每条左边是会报错的写法�
 | `Expecting ';' to terminate this statement` | 两条语句之间漏分号 | 除块里最后一个表达式外，每条语句以 `;` 结尾 |
 | 同上，出在 map 字面量 | `{ a: 1 }` | map 字面量是 `#{ a: 1 }`；`{ }` 是语句块 |
 | `'null' is a reserved keyword` | `null`（也没有 JS 那套空值） | 空值是 `()`，判断用 `x == ()` |
+| `Expecting ';' to terminate this statement`，指在 `let mut` | `let mut x = 0;`（Rust 写法） | Rhai 的 `let` 本来就可变：`let x = 0;`；不可变用 `const` |
 
 ## 函数
 

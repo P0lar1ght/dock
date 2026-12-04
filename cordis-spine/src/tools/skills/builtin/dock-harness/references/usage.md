@@ -1,12 +1,7 @@
----
-name: dock-guide
-description: Dock 的日常使用指南：斜杠命令速查、快捷键、权限模式、会话管理、任务与子代理面板、技能与 workflow 的调用方式、浏览器与桌面控制。用户问「怎么用 dock / 有什么命令 / 这个功能怎么开 / 怎么恢复会话 / 怎么看用量」时用本技能回答；也可以在用户不熟悉 dock 时主动按它引导操作。
----
+# Dock 怎么用
 
-# Dock 使用指南
-
-Dock 是跑在终端里的编码 agent。底部输入框发消息，`/` 唤出命令下拉，
-`/help` 看全部命令，`Ctrl+X` 看快捷键。
+Dock 有终端（`dock`）和桌面端两个界面，背后是同一个 agent。终端里底部输入框发消息，
+`/` 唤出命令下拉，`/help` 看全部命令，`Ctrl+X` 看快捷键。桌面端的同名功能在侧栏和输入框菜单里。
 
 ## 快捷键
 
@@ -41,7 +36,7 @@ Dock 是跑在终端里的编码 agent。底部输入框发消息，`/` 唤出�
 ## 模型
 
 `/model` 切换模型；模型目录在 config.toml 的 `[models]` /
-`[model.<id>]`，配法见 `dock-config` 技能。`/effort` 调推理强度，
+`[model.<id>]`，配法见 `config.md`。`/effort` 调推理强度，
 `/timestamps` 开关时间戳，`/theme` 换配色。
 
 `/auth` 管订阅通道（ChatGPT 套餐）：`login` 打开官方授权页登录（`login new`
@@ -63,7 +58,7 @@ Dock 是跑在终端里的编码 agent。底部输入框发消息，`/` 唤出�
 ## 技能与 workflow
 
 - `/skills` 列出已发现技能；`/<技能名> [参数]` 直接调用（如
-  `/dock-config`）；模型也会按任务自动调用匹配的技能。
+  `/dock 怎么接 MCP`）；模型也会按任务自动调用匹配的技能。
 - 想装新技能：把「目录 + SKILL.md」放进 `{cwd}/.dock/skills/`（项目）、
   `~/.dock/skills/`（全局）或 `{cwd}/skills/`。
 - `/<工作流名> [参数]` 运行 workflow 脚本（放 `.dock/workflows/` 或
@@ -83,6 +78,24 @@ Dock 是跑在终端里的编码 agent。底部输入框发消息，`/` 唤出�
 - `/lsp setup` 自动探测并配置语言服务器（rust-analyzer、tsserver、
   gopls、pyright），写入项目 `.dock/lsp.json`。
 
-## 插件
+## 记忆
 
-- `/cordis` 查看已挂载的插件（项目 `.dock/plugins/` 与会话内存插件）。
+默认关；`config.toml` 写 `[memory] enabled = true`（或 `DOCK_MEMORY=1`）打开。开着时每一步开头会带上
+全局与当前工作区 `MEMORY.md` 索引（`# 长期记忆` 提醒），模型用 `memory_search` / `memory_get` 读全文，
+写笔记就是在记忆目录的 `topics/` 或 `observations/_inbox/` 下写 `.md`（笔记之间用 `[[文件名]]` 链接）。
+
+- `/remember <一句话>` 记一条；`/flush` 把本会话要点沉淀成观察；`/dream` 把观察整理成主题。
+- `/memory` 浏览；桌面端侧栏「记忆」页有关系图，能改、能链接、能遗忘。
+- 记忆是历史不是规矩：要 agent 一定照做的写插件钩子（见 `plugins.md`）。
+
+## 插件与 hooks
+
+- `/cordis` 查看插件目录与状态（项目 `.dock/plugins/` 覆盖用户 `~/.dock/plugins/`）。
+- `/hooks` 查看这个项目生效的 command hooks（Dock / Claude Code / Codex 格式）。
+
+## 桌面端
+
+- 侧栏：新对话、项目、定时任务、记忆、插件、Agent 预设、设置。会话按项目归档，也能不选项目开「日常聊天」。
+- 「Agent 预设」页一步步配预设；概览里有按配置画的协作图和**第一次采样的完整上下文**。
+- 右侧面板：改动审查、子代理、文件、画布、浏览器 / 桌面实时画面。
+- `/btw <问题>` 侧边聊天：从当前会话分叉出只读的一页回答插话，`/tab merge` 把结论带回主线。
