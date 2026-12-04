@@ -14,8 +14,9 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::collab::{self, SharedState, TeamDef};
 use crate::names::{AGENT_PRESETS, CONTEXT};
-use crate::prompt::assemble::ORDER_PERSONA;
+use crate::prompt::assemble::{ORDER_COLLAB, ORDER_PERSONA};
 use crate::prompt::context_book::{own_sections, ContextBook};
 use cordis_base::types::ToolSpec;
 
@@ -188,9 +189,12 @@ impl SubagentDef {
             plugins: None,
             hooks: None,
             starters: Vec::new(),
+            teams: None,
+            shared_state: None,
             agents: IndexMap::new(),
             broken: None,
             origin: PresetOrigin::User,
+            is_role: true,
         }
     }
 }
@@ -258,6 +262,14 @@ pub struct AgentPreset {
     /// 新对话页选中这个预设时给的几条示例提问（客户端显示用，模型看不到）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub starters: Vec<String>,
+    /// 子代理分组：同组的孩子之间能直接 `send_message`，`task` 派组里的角色时自动入组。
+    /// `None` = 没写（覆盖内置预设时沿用内置的）；`[]` = 不分组。子代理继承所属预设的。
+    /// 见 [`super::collab`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teams: Option<Vec<TeamDef>>,
+    /// 大家都看的共享状态（工作区文件 / 记忆笔记）和谁来写。`None` / `[]` 同 [`Self::teams`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_state: Option<Vec<SharedState>>,
     /// Child roster. Stored in `agents/*.yml`, not in `agent.yml`.
     #[serde(default, skip_serializing)]
     pub agents: IndexMap<String, SubagentDef>,
@@ -265,6 +277,10 @@ pub struct AgentPreset {
     pub broken: Option<String>,
     #[serde(skip)]
     pub origin: PresetOrigin,
+    /// 这是一个子代理角色（[`SubagentDef::to_preset`] 出来的），不是主会话的预设。
+    /// 协作段据此决定讲给谁听。
+    #[serde(skip)]
+    pub is_role: bool,
 }
 
 impl AgentPreset {
@@ -288,9 +304,12 @@ impl AgentPreset {
             plugins: None,
             hooks: None,
             starters: Vec::new(),
+            teams: None,
+            shared_state: None,
             agents: IndexMap::new(),
             broken: None,
             origin: PresetOrigin::User,
+            is_role: false,
         }
     }
 
@@ -300,10 +319,20 @@ impl AgentPreset {
         self.mcp_servers = parent.mcp_servers.clone();
         self.plugins = parent.plugins.clone();
         self.hooks = parent.hooks;
+        self.teams = parent.teams.clone();
+        self.shared_state = parent.shared_state.clone();
     }
 
     pub fn builtin(&self) -> bool {
         self.origin == PresetOrigin::Shipped
+    }
+
+    /// 这份预设套上一份编辑之后的样子，不写盘（预设编辑器预览没保存的草稿）。校验和
+    /// [`AgentPresets::update`] 同一套。
+    pub fn with_edit(mut self, edit: PresetEdit) -> Result<Self, String> {
+        check_edit(edit)?.apply(&mut self);
+        self.broken = None;
+        Ok(self)
     }
 }
 
@@ -1154,6 +1183,26 @@ impl AgentPresets {
         assembled.push_str(&format!("{PERSONA_OPEN}{text}{PERSONA_CLOSE}"));
     }
 
+    /// 系统提示里的 `<collaboration>` 段（[`collab::render`]）。主会话看全貌；子代理的
+    /// overlay 预设 id 就是它的角色 id，看自己的组。预设坏了 / 没声明就没有。
+    pub fn collab_section(&self) -> Option<String> {
+        let preset = self.current();
+        if preset.broken.is_some() {
+            return None;
+        }
+        let teams = preset.teams.as_deref().unwrap_or_default();
+        let shared = preset.shared_state.as_deref().unwrap_or_default();
+        let me = preset.is_role.then_some(preset.id.as_str());
+        collab::render(teams, shared, me)
+    }
+
+    /// 预设声明里 `role` 属于哪一组（`task` 派它时自动入组）。
+    pub fn declared_team(&self, role: &str) -> Option<String> {
+        let preset = self.current();
+        let teams = preset.teams.as_deref().unwrap_or_default();
+        collab::team_of(teams, role).map(|t| t.name.clone())
+    }
+
     pub fn current_roster(&self) -> IndexMap<String, SubagentDef> {
         self.resync();
         self.current().agents
@@ -1365,6 +1414,11 @@ pub struct PresetEdit {
     pub hooks: Option<Option<bool>>,
     /// 开场示例，见 [`AgentPreset::starters`]。`None` = 保持原样。
     pub starters: Option<Vec<String>>,
+    /// 分组，见 [`AgentPreset::teams`]。外层 `None` = 保持原样；`Some(None)` = 不写（沿用
+    /// 内置）；`Some(Some(list))` = 这份。
+    pub teams: Option<Option<Vec<TeamDef>>>,
+    /// 共享状态，见 [`AgentPreset::shared_state`]。写法同 `teams`。
+    pub shared_state: Option<Option<Vec<SharedState>>>,
     /// 按顺序；id 不能重复。
     pub agents: Vec<(String, SubagentDef)>,
 }
@@ -1420,6 +1474,8 @@ struct CheckedEdit {
     plugins: Option<Option<Vec<String>>>,
     hooks: Option<Option<bool>>,
     starters: Option<Vec<String>>,
+    teams: Option<Option<Vec<TeamDef>>>,
+    shared_state: Option<Option<Vec<SharedState>>>,
     agents: IndexMap<String, SubagentDef>,
 }
 
@@ -1460,6 +1516,23 @@ fn check_edit(edit: PresetEdit) -> Result<CheckedEdit, String> {
             .map_err(|e| format!("子代理 {role}：{e}"))?;
         agents.insert(role, def);
     }
+    // 分组 / 共享状态按这次的名册校验；只传了一样时另一样也照名册过一遍会更严，但
+    // 没传的那样保持原样、在 `apply` 里按新名册修剪（删了角色不留悬空的成员）。
+    let roles: Vec<String> = agents.keys().cloned().collect();
+    let (teams, shared_state) = match (edit.teams, edit.shared_state) {
+        (None, None) => (None, None),
+        (teams, shared) => {
+            let (t, s) = collab::check(
+                teams.clone().flatten().unwrap_or_default(),
+                shared.clone().flatten().unwrap_or_default(),
+                &roles,
+            )?;
+            (
+                teams.map(|outer| outer.map(|_| t)),
+                shared.map(|outer| outer.map(|_| s)),
+            )
+        }
+    };
     let list = |v: Option<Option<Vec<String>>>,
                 check: &dyn Fn(Vec<String>) -> Result<Vec<String>, String>|
      -> Result<Option<Option<Vec<String>>>, String> {
@@ -1484,6 +1557,8 @@ fn check_edit(edit: PresetEdit) -> Result<CheckedEdit, String> {
         plugins: list(edit.plugins, &|l| check_names(l, "插件"))?,
         hooks: edit.hooks,
         starters: edit.starters.map(check_starters).transpose()?,
+        teams,
+        shared_state,
         agents,
     })
 }
@@ -1518,7 +1593,39 @@ impl CheckedEdit {
         if let Some(list) = self.starters {
             preset.starters = list;
         }
+        if let Some(list) = self.teams {
+            preset.teams = list;
+        }
+        if let Some(list) = self.shared_state {
+            preset.shared_state = list;
+        }
         preset.agents = self.agents;
+        prune_collab(preset);
+    }
+}
+
+/// 名册改了而分组 / 共享状态没跟着传：去掉已经不在名册里的成员、写入人，成员不到
+/// 两个的组整组去掉，免得系统提示里讲一个派不出来的角色。
+fn prune_collab(preset: &mut AgentPreset) {
+    let roles: HashSet<String> = preset.agents.keys().cloned().collect();
+    if let Some(teams) = preset.teams.as_mut() {
+        for t in teams.iter_mut() {
+            t.members.retain(|m| roles.contains(m));
+            if t.hub.as_ref().is_some_and(|h| !t.members.contains(h)) {
+                t.hub = None;
+            }
+        }
+        teams.retain(|t| t.members.len() >= 2);
+    }
+    if let Some(shared) = preset.shared_state.as_mut() {
+        for s in shared.iter_mut() {
+            if s.owner
+                .as_ref()
+                .is_some_and(|o| o != collab::MAIN_OWNER && !roles.contains(o))
+            {
+                s.owner = None;
+            }
+        }
     }
 }
 
@@ -1646,6 +1753,9 @@ pub fn agent_presets() -> Plugin {
                     } else {
                         Some(persona)
                     }
+                })?,
+                book.section(ORDER_COLLAB, "collab", |exec| {
+                    exec.get::<AgentPresets>(AGENT_PRESETS)?.collab_section()
                 })?,
                 book.section(ORDER_PERSONA, "persona", |exec| {
                     let presets = exec.get::<AgentPresets>(AGENT_PRESETS)?;
@@ -1892,6 +2002,13 @@ fn absorb_mode_overlay(
         // 旧覆盖把工具表整个撑回去。要全部常驻写 `on_demand_tools: []`。
         if overlay.on_demand_tools.is_none() {
             overlay.on_demand_tools = base.on_demand_tools.clone();
+        }
+        // 分组 / 共享状态同理：覆盖文件没写就沿用内置的；写 `[]` 才是不要。
+        if overlay.teams.is_none() {
+            overlay.teams = base.teams.clone();
+        }
+        if overlay.shared_state.is_none() {
+            overlay.shared_state = base.shared_state.clone();
         }
         let mut merged = base.agents.clone();
         for (k, v) in overlay.agents {
@@ -4007,6 +4124,90 @@ mod tests {
         .unwrap();
         let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
         assert!(!presets.is_on_demand("canvas_create"), "[] = 全部常驻");
+    }
+
+    /// 内置守望声明的分组 / 共享状态本身要过得了校验（写盘前那一关），协作段讲给主代理
+    /// 的是全貌、讲给组员的是自己的组和枢纽。
+    #[test]
+    fn shipped_warden_collaboration_is_valid_and_rendered() {
+        let warden = parse_shipped(WARDEN_PRESET_ID).unwrap();
+        assert!(warden.broken.is_none(), "{:?}", warden.broken);
+        let roles: Vec<String> = warden.agents.keys().cloned().collect();
+        let (teams, shared) = collab::check(
+            warden.teams.clone().unwrap(),
+            warden.shared_state.clone().unwrap(),
+            &roles,
+        )
+        .unwrap();
+        assert_eq!(teams.len(), 1);
+        assert_eq!(teams[0].hub.as_deref(), Some("观"));
+        assert_eq!(
+            teams[0].members.len(),
+            roles.len(),
+            "守望的每个角色都在组里"
+        );
+        assert!(shared
+            .iter()
+            .any(|s| s.memory.as_deref() == Some("warden-findings")));
+
+        let main = AgentPresets::overlay(warden.clone())
+            .collab_section()
+            .unwrap();
+        assert!(main.contains("自动进对应的组"), "{main}");
+        let mut role = warden.agents["甲"].to_preset("甲");
+        role.inherit_scope(&warden);
+        let hunter = AgentPresets::overlay(role).collab_section().unwrap();
+        assert!(
+            hunter.contains("枢纽是观") && hunter.contains("[[warden-findings]]"),
+            "{hunter}"
+        );
+    }
+
+    /// 覆盖文件没写分组 / 共享状态就沿用内置的（旧覆盖不该把协作方式整个抹掉）；写 `[]`
+    /// 才是不要。编辑写盘前按名册校验。
+    #[test]
+    fn overlays_keep_the_shipped_collaboration_unless_they_say_otherwise() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(WARDEN_PRESET_ID);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(AGENT_FILE),
+            "name: 守望
+persona: 旧覆盖
+",
+        )
+        .unwrap();
+        let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
+        let warden = presets.get(WARDEN_PRESET_ID).unwrap();
+        assert_eq!(warden.teams.as_ref().map(Vec::len), Some(1), "沿用内置分组");
+        assert!(warden.shared_state.as_ref().is_some_and(|s| !s.is_empty()));
+
+        std::fs::write(
+            dir.join(AGENT_FILE),
+            "name: 守望
+persona: 新覆盖
+teams: []
+shared_state: []
+",
+        )
+        .unwrap();
+        let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
+        let warden = presets.get(WARDEN_PRESET_ID).unwrap();
+        assert_eq!(warden.teams.as_deref(), Some(&[][..]), "[] = 不分组");
+
+        let bad = PresetEdit {
+            name: "守望".into(),
+            agents: vec![("甲".into(), SubagentDef::default())],
+            teams: Some(Some(vec![TeamDef {
+                name: "组".into(),
+                members: vec!["甲".into(), "无名".into()],
+                hub: None,
+                note: String::new(),
+            }])),
+            ..Default::default()
+        };
+        let err = presets.update(WARDEN_PRESET_ID, bad).unwrap_err();
+        assert!(err.contains("不是这个预设的子代理"), "{err}");
     }
 
     /// 从零新建的预设把默认名单写进自己的 YAML，之后改它就是改那份文件。

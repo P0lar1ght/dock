@@ -1366,3 +1366,32 @@ body {
   visibility: hidden;
   pointer-events: none;
 }
+
+/* 预设协作图：连线上的虚线顺着方向流动（谁把话交给谁），新画出来的线从起点描到终点。 */
+@keyframes collab-flow {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+.collab-flow {
+  stroke-dasharray: 6 4;
+  animation: collab-flow 1.2s linear infinite;
+}
+@keyframes collab-draw {
+  from {
+    stroke-dashoffset: var(--len, 400);
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.collab-draw {
+  stroke-dasharray: var(--len, 400);
+  animation: collab-draw 700ms var(--ease-out) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .collab-flow,
+  .collab-draw {
+    animation: none;
+  }
+}

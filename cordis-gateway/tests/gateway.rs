@@ -10227,3 +10227,160 @@ async fn thread_start_chat_opens_a_fresh_dir_under_dock_home() {
         "{project}"
     );
 }
+
+/// `preset/preview`：开一个新会话时模型第一次采样收到的完整请求——系统提示（人设、
+/// 预设声明的协作段）、第 0 步提醒 + 用户这句话、工具表——照真实一轮拼出来，不发。
+/// 子代理按派活时的样子拼（组员看自己的组、「做完要回报」那句）；草稿不写盘；临时页
+/// 不落会话、不进线程列表。只给受信连接。
+#[tokio::test]
+async fn preset_preview_builds_the_first_request_without_leaving_a_session() {
+    let _presets = presets_disk().await;
+    let root = harness_root().await;
+    root.plugin(agent_presets(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(
+        cordis_spine::tabs(),
+        cordis_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let _ = gui.call("initialize", json!({})).await;
+
+    let made = gui
+        .call(
+            "preset/create",
+            json!({ "preset": {
+                "name": "协作预览",
+                "persona": "你是调度员，只派活。",
+                "agents": [
+                    { "id": "观", "name": "观", "persona": "你汇总。", "tools": ["send_message"] },
+                    { "id": "甲", "name": "甲", "persona": "你猎洞。", "tools": ["send_message"] }
+                ],
+                "teams": [{ "name": "守望", "members": ["观", "甲"], "hub": "观" }],
+                "sharedState": [{ "path": ".dock/x/STATE.md", "owner": "观", "note": "看板" }]
+            } }),
+        )
+        .await;
+    let id = made["result"]["preset"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{made}"))
+        .to_string();
+    let got = gui.call("preset/get", json!({ "id": id })).await;
+    assert_eq!(
+        got["result"]["preset"]["teams"][0]["hub"], "观",
+        "分组要原样存下：{got}"
+    );
+
+    let dir = project_dir("preset-preview");
+    let main = gui
+        .call(
+            "preset/preview",
+            json!({ "id": id, "cwd": dir.display().to_string(), "prompt": "查一下登录" }),
+        )
+        .await;
+    let r = &main["result"];
+    let system = r["system"]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{main}"));
+    assert!(system.contains("你是调度员，只派活。"), "{system}");
+    assert!(
+        system.contains("<collaboration>") && system.contains("自动进对应的组"),
+        "主代理看全貌：{system}"
+    );
+    assert!(
+        r["system"]["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "collab"),
+        "{main}"
+    );
+    let messages = r["messages"].as_array().unwrap();
+    let last = messages.last().unwrap();
+    assert_eq!(
+        (last["kind"].as_str(), last["text"].as_str()),
+        (Some("user"), Some("查一下登录")),
+        "{main}"
+    );
+    assert!(!r["tools"].as_array().unwrap().is_empty(), "{main}");
+    assert!(r["totals"]["all"].as_u64().unwrap() > 0, "{main}");
+
+    // 子代理：它自己的组、枢纽，任务开头是「[角色] 描述」。
+    let role = gui
+        .call(
+            "preset/preview",
+            json!({ "id": id, "cwd": dir.display().to_string(), "role": "甲", "prompt": "看 auth" }),
+        )
+        .await;
+    let rs = role["result"]["system"]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{role}"));
+    assert!(
+        rs.contains("你猎洞。") && rs.contains("你在组「守望」") && rs.contains("枢纽是观"),
+        "{rs}"
+    );
+    assert!(!rs.contains("你是调度员"), "子代理不带主代理的人设：{rs}");
+    let task = role["result"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["kind"] == "user")
+        .unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        task.starts_with("[甲] ") && task.contains("看 auth"),
+        "{task}"
+    );
+
+    // 草稿：预览改过的人设，盘上那份不动。
+    let draft = gui
+        .call(
+            "preset/preview",
+            json!({ "id": id, "cwd": dir.display().to_string(),
+                    "preset": { "name": "协作预览", "persona": "草稿里的人设。" } }),
+        )
+        .await;
+    assert!(
+        draft["result"]["system"]["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("草稿里的人设。")),
+        "{draft}"
+    );
+    let still = gui.call("preset/get", json!({ "id": id })).await;
+    assert_eq!(
+        still["result"]["preset"]["persona"], "你是调度员，只派活。",
+        "{still}"
+    );
+    // 草稿删了名册：分组跟着修剪（不讲派不出来的角色），共享状态的写入人也摘掉。
+    let ds = draft["result"]["system"]["text"].as_str().unwrap();
+    assert!(!ds.contains("## 分组"), "{ds}");
+    assert!(ds.contains("`.dock/x/STATE.md`（谁都可以写）"), "{ds}");
+
+    // 临时页不落会话。
+    let sessions_dir = cordis_spine::sessions_cwd_dir(&dir);
+    let left = std::fs::read_dir(&sessions_dir)
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0, "预览不该落会话：{}", sessions_dir.display());
+
+    let unknown = gui
+        .call(
+            "preset/preview",
+            json!({ "id": id, "cwd": dir.display().to_string(), "role": "无名" }),
+        )
+        .await;
+    assert_eq!(
+        unknown["error"]["details"]["code"], "invalid_params",
+        "{unknown}"
+    );
+}

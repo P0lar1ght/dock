@@ -682,6 +682,14 @@ impl Sessions {
         *self.disk_cwd.lock().unwrap() = Some(home);
     }
 
+    /// [`Self::attach_disk`] 的反面：这一页从此只在内存里，不落盘、没有会话 id（预览用的
+    /// 临时页，见 `Tabs::mount_scratch`）。已经写过盘的不动。
+    pub fn detach_disk(&self) {
+        *self.disk_cwd.lock().unwrap() = None;
+        self.live_id.lock().unwrap().clear();
+        self.archive.lock().unwrap().clear();
+    }
+
     /// Restore the newest on-disk session for this cwd (Grok `--resume`).
     /// Archives a non-empty live log first. Usage ledger still resets.
     pub fn resume_latest(&self) -> bool {

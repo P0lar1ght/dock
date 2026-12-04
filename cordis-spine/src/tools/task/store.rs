@@ -1035,6 +1035,29 @@ impl ChildStore {
         }
     }
 
+    /// `id` 是不是派它的那一页的预设里，组 `team` 声明的枢纽（按角色认）。父页还没挂上、
+    /// 预设没声明枢纽都算不是。
+    pub fn is_declared_hub(&self, id: &str, team: &str) -> bool {
+        let Some(slot) = self.get(id) else {
+            return false;
+        };
+        let Some(page) = slot.parent_page.lock().unwrap().clone() else {
+            return false;
+        };
+        let Some(presets) =
+            page.get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS)
+        else {
+            return false;
+        };
+        let preset = presets.current();
+        preset
+            .teams
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|t| t.name == team && t.hub.as_deref() == Some(slot.subagent_type.as_str()))
+    }
+
     /// 在派 `id` 的那一页记一条兄弟互发（`from` → `id`）。
     pub fn note_sibling_message(&self, from: &str, to: &str, text: &str) {
         // 两边同一个父级，先看发件人的：它正在跑、发着话，父页早挂上了；收件人可能

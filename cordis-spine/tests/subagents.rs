@@ -2182,3 +2182,69 @@ async fn a_detached_child_still_winding_down_cannot_be_revived() {
     assert!(err.contains("正在收尾"), "{err}");
     assert!(kept, "还在收尾的孩子的槽位不能被删，也还没收完尾");
 }
+
+/// 在测试的用户层写一份带分组的预设并切过去：`观`、`甲` 在组「守望」（枢纽观），`岑` 不在组里。
+fn apply_team_preset(h: &Harness) {
+    let dir = h._home.path().join("teamtest");
+    std::fs::create_dir_all(dir.join("agents")).unwrap();
+    std::fs::write(
+        dir.join("agent.yml"),
+        "name: 组测\npersona: 你派活。\nteams:\n  - name: 守望\n    members: [观, 甲]\n    hub: 观\n",
+    )
+    .unwrap();
+    for role in ["观", "甲", "岑"] {
+        std::fs::write(
+            dir.join("agents").join(format!("{role}.yml")),
+            format!("name: {role}\npersona: 你是{role}。\n"),
+        )
+        .unwrap();
+    }
+    let presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
+    presets.resync();
+    presets.apply("teamtest").unwrap();
+}
+
+/// 预设里声明了组：`task` 派组里的角色不用写 `team` 就进那一组（组员互相看得到）；
+/// 传了别的组被拒；没声明的角色照旧不进组。
+#[tokio::test]
+async fn declared_teams_place_roles_without_a_team_argument() {
+    let h = boot(Arc::new(LastUser)).await;
+    apply_team_preset(&h);
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let hub = spawn_bg(&tools, "HUB", "观").await;
+    let hunter = spawn_bg(&tools, "HUNT", "甲").await;
+    let loner = spawn_bg(&tools, "LONE", "岑").await;
+    for id in [&hub, &hunter, &loner] {
+        wait_idle(&sub, id).await;
+    }
+    let listed = call_on(
+        &tools,
+        &child_ctx(&h, &hunter, "甲"),
+        "list_agents",
+        serde_json::json!({}),
+    )
+    .await;
+    assert!(
+        listed.contains("teammates (team 守望)") && listed.contains(&hub),
+        "甲 没写 team 也该在组「守望」里：{listed}"
+    );
+    assert!(!listed.contains(&loner), "岑 没声明组：{listed}");
+
+    let wrong = tools
+        .execute(ToolCall {
+            id: "t1".into(),
+            name: "task".into(),
+            arguments: serde_json::json!({
+                "prompt": "x", "description": "wrong team", "subagent_type": "甲",
+                "run_in_background": true, "team": "别的组",
+            })
+            .to_string(),
+        })
+        .await;
+    assert!(
+        wrong.content.starts_with("Error") && wrong.content.contains("属于组「守望」"),
+        "{}",
+        wrong.content
+    );
+}

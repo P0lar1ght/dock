@@ -224,6 +224,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 | `preset/get { id }` | 整份定义，编辑器用（见下） |
 | `preset/update { id, preset }` | 整份写回（见下） |
 | `tool/catalog { includeMcp? }` | 预设能选的工具（见下） |
+| `preset/preview { id?, preset?, cwd?, role?, prompt? }`（能力 `presetPreview`，只认受信连接） | 第一次采样的完整请求，不发：在 `cwd`（不给 = 日常聊天）挂一张临时页套上预设（`preset` 给了就是这份草稿，字段同 `preset/update`，不写盘），照真实一轮拼系统提示、第 0 步提醒和工具表；`role` 给了看那个子代理被派活时的第一次采样。回 `{ presetId, role, cwd, model, system: { text, tokens, parts[] }, tools[], messages[{ kind: reminder\|user, text, tokens }], totals, notes[] }`，`tokens` 是估算。临时页不落会话、不进线程列表 |
 | `preset/delete { id }` | 删用户 / 项目层预设；未改过的内置预设回错，改过的内置预设删掉覆盖层、恢复内置版本。已用它开过的会话不受影响 |
 
 #### 预设编辑器（`preset/get` / `preset/update` / `tool/catalog`）
@@ -238,6 +239,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
   - 让本来藏在 `search_tool` 后面的工具（MCP、按需、动态包）直接进模型工具表。
 - `onDemandTools`（预设与 `agents[]` 各一份）：按需工具，写法同上，见 `docs/tools/agent-presets.md`。
   - `null` = 不设名单：覆盖内置预设时沿用内置名单，其余预设全部常驻；子代理继承预设的。`[]` = 全部常驻。
+- `teams`：子代理分组 `[{ name, members, hub?, note? }]`；`sharedState`：共享状态 `[{ path | memory, owner?, note? }]`（能力 `presetPreview`，见 `docs/tools/agent-presets.md`）。不传 = 保持原样，`null` = 不写（覆盖内置时沿用内置的），`[]` = 不要；按名册校验，不过回 `invalid_params`。
 - `agents[].builtin`：内置预设自带的角色。
 - `path`：落盘的 `agent.yml`；内置没改过为 `null`。
 - 损坏的预设照样回：`available: false` + `error`。

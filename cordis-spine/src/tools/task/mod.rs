@@ -20,6 +20,7 @@ pub mod coordinator;
 mod coordinator_state;
 mod execute;
 pub(crate) mod format;
+mod preview;
 mod runner;
 mod store;
 mod tool_error;
@@ -42,6 +43,7 @@ use cordis_base::types::{LogEvent, StepStart, ToolCall, ORDER_STEP_START_ROSTER}
 use admission::SubagentLimits;
 use backend::{ChannelBackend, SubagentBackend};
 use coordinator::{CoordinatorConfig, SubagentCoordinator};
+pub use preview::preview_role_request;
 use runner::DockChildRunner;
 use store::ChildStore;
 pub use store::WorkflowReport;

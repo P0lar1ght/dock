@@ -104,7 +104,45 @@ export interface PresetDraft {
   hooks?: boolean | null;
   /** 新对话页的示例提问（最多 6 条）。 */
   starters?: string[];
+  /** 子代理分组：同组的孩子能直接互发，`task` 派组里的角色自动入组。老 Dock 没有。 */
+  teams?: TeamDraft[];
+  /** 大家都看的共享状态（工作区文件 / 记忆笔记）和谁来写。老 Dock 没有。 */
+  sharedState?: SharedStateDraft[];
   agents: SubagentDraft[];
+}
+
+/** 预设里的一组子代理（`agent.yml` 的 `teams`）。 */
+export interface TeamDraft {
+  name: string;
+  /** 角色 id；一个角色只能在一组。 */
+  members: string[];
+  /** 枢纽：组员每一跳的结论直接发给它。 */
+  hub?: string | null;
+  note?: string;
+}
+
+/** 一份共享状态（`agent.yml` 的 `shared_state`）：`path` 和 `memory` 二选一。 */
+export interface SharedStateDraft {
+  /** 工作区里的相对路径；目录以 `/` 结尾。 */
+  path?: string | null;
+  /** 工作区记忆里的一篇主题笔记（文件名，不带 `.md`）。 */
+  memory?: string | null;
+  /** 谁写：角色 id，或 `main`（主代理）；空 = 谁都可以写。 */
+  owner?: string | null;
+  note?: string;
+}
+
+/** `preset/preview`：开新会话时模型第一次采样收到的完整请求（不发）。 */
+export interface PresetPreview {
+  presetId: string;
+  role: string | null;
+  cwd: string;
+  model: string;
+  system: { text: string; tokens: number; parts: { id: string; text: string; tokens: number }[] };
+  tools: { name: string; description: string; parameters: unknown; tokens: number }[];
+  messages: { kind: "reminder" | "user"; text: string; tokens: number }[];
+  totals: { system: number; tools: number; messages: number; all: number };
+  notes: string[];
 }
 
 export interface PresetDetail extends PresetDraft {

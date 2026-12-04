@@ -494,6 +494,24 @@ impl Tabs {
         self.open_at_from(self.active_ctx(), cwd, archived).await
     }
 
+    /// 在 `cwd` 挂一张看不见的临时页：不入册（TUI、网关的线程列表里都没有）、不落盘、
+    /// 不切过去。给「第一次采样长什么样」这类预览用：调用方用完自己 `fiber.dispose()`。
+    /// 设置、预设从当前页继承，同 [`Self::open_at`]。
+    pub async fn mount_scratch(&self, cwd: &Path) -> Result<(Context, Fiber), String> {
+        let (_, child, fiber) = self
+            .mount_page(TabKind::Normal, None, self.active_ctx())
+            .await?;
+        // 常驻页一挂上就接了盘：摘掉，预览往会话里写的东西不能变成一份真会话。
+        if let Some(sessions) = child.get::<Sessions>(SESSIONS) {
+            sessions.detach_disk();
+        }
+        if let Err(e) = crate::enter_workspace(&child, cwd) {
+            let _ = fiber.dispose().await;
+            return Err(e);
+        }
+        Ok((child, fiber))
+    }
+
     /// 把开着的会话 `source_session_id` 分叉成一张新的常驻页，**不切过去**：新页在
     /// `cwd` 下落盘成一份新会话，设置（模型、权限模式）和预设从来源页继承，历史种
     /// `snapshot`（[`Sessions::fork_snapshot`]）。来源页不动。网关 `thread/fork` 用。

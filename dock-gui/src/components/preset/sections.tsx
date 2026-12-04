@@ -34,6 +34,8 @@ export interface Errors {
   starters?: string;
   /** 按子代理下标。 */
   agents: Record<number, { id?: string; persona?: string }>;
+  /** 分组 / 共享状态的问题（一句一条）。 */
+  collab?: string[];
 }
 
 type Patch = (p: Partial<PresetDraft>) => void;

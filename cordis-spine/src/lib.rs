@@ -17,13 +17,16 @@ mod session;
 mod tools;
 
 pub use agent::agents::{agents, Agent, Agents};
+pub use agent::collab::{SharedState, TeamDef};
 pub use agent::loop_plugin::agent_loop;
 pub use agent::presets::{
     agent_presets, blocked_tool_message, is_shipped, shipped_roles, AgentPreset, AgentPresets,
     PresetEdit, PresetOrigin, SubagentDef, CORDIS_PRESET_ID, DEFAULT_PRESET_ID, MINIMAL_PRESET_ID,
     WARDEN_PRESET_ID,
 };
-pub use agent::runtime::{BoxFuture, Driver, GrokStep, LoopHandle};
+pub use agent::runtime::{
+    preview_first_request, BoxFuture, Driver, FirstRequest, GrokStep, LoopHandle,
+};
 pub use agent::turn::{steer, turn, TurnControl};
 pub use auth::{
     auth_commands, auth_manager, chatgpt_auth, chatgpt_policy, grok_auth, grok_policy,
@@ -221,7 +224,9 @@ pub use tools::skills::{
     scan_all_with_shadowed, skills, tool_skills, SkillInfo, SkillScope, Skills,
 };
 pub use tools::task::admission::SubagentLimits;
-pub use tools::task::{tool_task, SubagentChanged, SubagentSnap, Subagents, TaskConfig};
+pub use tools::task::{
+    preview_role_request, tool_task, SubagentChanged, SubagentSnap, Subagents, TaskConfig,
+};
 pub use tools::todo_write::{
     todo_service, todo_tool_registration, tool_todo, TodoItem, TodoStats, TodoStatus, Todos,
     TEST_BUILD_COMMANDS, TODO_ALL_CLOSED, TODO_ALL_DONE, TODO_BOOKKEEPING_SENTINEL,

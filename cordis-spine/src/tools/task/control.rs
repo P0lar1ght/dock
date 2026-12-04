@@ -171,7 +171,8 @@ impl Subagents {
     /// - 在跑的对方下一步读到；闲着的默认不叫醒，收着等它下一轮开跑时带上。`wake` 才
     ///   开新一轮，而且 Stop 之后、父级下一次开一轮之前叫不醒（[`ChildStore::team_wakes_open`]），
     ///   那一轮按两边能力档位的交集跑（runner 里收窄）。
-    /// - 父级不插话时一组最多互发 [`super::store::TEAM_HOP_LIMIT`] 条。
+    /// - 父级不插话时一组最多互发 [`super::store::TEAM_HOP_LIMIT`] 条；发给预设声明的枢纽
+    ///   （组员每一跳向它汇报）不计数。
     /// - 每条都在父级那一页记一条只给人看的 `Notice`：父级的模型看不到（组员停下时的回合
     ///   结束通知才带结果给它），用户看得到组里在说什么。
     fn send_to_teammate(
@@ -204,7 +205,11 @@ impl Subagents {
                 me.parent
             ));
         }
-        self.store.take_team_hop(&me.parent, &team)?;
+        // 发给预设声明的枢纽不计数：组员 → 枢纽是单向汇报，单靠它转不成圈；圈里总有一条
+        // 从枢纽发出去、或组员之间直发的消息，那些照数，来回停不下照样会被拦住。
+        if !self.store.is_declared_hub(target, &team) {
+            self.store.take_team_hop(&me.parent, &team)?;
+        }
         let inbound = super::store::Inbound {
             from: Some(sender.to_string()),
             text: message.to_string(),
@@ -646,6 +651,51 @@ mod team_tests {
         sub.send_between(PAGE, "a", "我看过了，继续", false)
             .unwrap();
         assert!(sub.send_between("a", "b", "继续", false).is_ok());
+    }
+
+    /// 组员发给预设声明的枢纽（每一跳一条的汇报）不占互发额度；枢纽发出去的照数——
+    /// 来回停不下的圈里总有这一边。
+    #[tokio::test]
+    async fn reports_to_the_declared_hub_do_not_spend_the_hop_budget() {
+        use crate::agent::collab::TeamDef;
+        use crate::agent::presets::{AgentPreset, AgentPresets};
+        let sub = subagents();
+        for (id, role) in [("h", "观"), ("a", "甲")] {
+            sub.store.ensure_owned(
+                id,
+                "d".into(),
+                role.into(),
+                SubagentOwner::Task,
+                PAGE,
+                false,
+            );
+            sub.store.set_team(id, Some("守望".into()));
+            sub.store.park_idle(id, String::new(), false);
+        }
+        let mut preset = AgentPreset::new("warden");
+        preset.teams = Some(vec![TeamDef {
+            name: "守望".into(),
+            members: vec!["观".into(), "甲".into()],
+            hub: Some("观".into()),
+            note: String::new(),
+        }]);
+        let page = cordis::Context::new().isolate(crate::names::AGENT_PRESETS);
+        let _p = page
+            .provide(crate::names::AGENT_PRESETS, AgentPresets::overlay(preset))
+            .unwrap();
+        for id in ["h", "a"] {
+            sub.store.set_parent_page(id, page.clone());
+        }
+        for n in 0..TEAM_HOP_LIMIT * 2 {
+            sub.send_between("a", "h", "这一跳没有发现", false)
+                .unwrap_or_else(|e| panic!("第 {n} 条汇报：{e}"));
+        }
+        for n in 0..TEAM_HOP_LIMIT {
+            sub.send_between("h", "a", "再看看", false)
+                .unwrap_or_else(|e| panic!("枢纽第 {n} 条：{e}"));
+        }
+        let err = sub.send_between("h", "a", "再看看", false).unwrap_err();
+        assert!(err.contains("回报给 main#3"), "{err}");
     }
 
     /// Stop 之后兄弟叫不醒闲着的组员、收着的话也清掉；用户开下一轮再放开。

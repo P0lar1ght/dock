@@ -156,6 +156,23 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
         }
         Some(t) => Some(t.to_string()),
     };
+    // 预设里声明了这个角色在哪一组：自动入组；传了别的组就拒（系统提示里讲给它的是
+    // 声明的那一组，跑在另一组会对不上）。没声明的角色照旧只认参数。
+    let declared = caller
+        .get::<AgentPresets>(AGENT_PRESETS)
+        .and_then(|p| p.declared_team(&subagent_type));
+    let team = match (declared, team) {
+        (Some(d), Some(t)) if d != t => {
+            return tool_result(
+                call,
+                format!(
+                    "Error: {subagent_type} 在预设里属于组「{d}」，不能派进「{t}」；省掉 team 就会自动进「{d}」"
+                ),
+            );
+        }
+        (Some(d), _) => Some(d),
+        (None, t) => t,
+    };
 
     spawn_child(
         sub,
