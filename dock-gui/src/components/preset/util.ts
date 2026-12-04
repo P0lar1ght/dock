@@ -1,5 +1,7 @@
 // 预设编辑器的样式串和小函数。单独放：组件文件只导出组件，Fast Refresh 才不整页重挂。
 
+import type { PresetDraft, SharedStateDraft, TeamDraft } from "../../model";
+
 export const input =
   "motion-colors h-9 w-full rounded-lg border border-[#d1d1d6] bg-white px-3 text-[13px] text-ink shadow-[0px_1px_0px_rgba(0,0,0,0.05)] outline-none select-text placeholder:text-ink-5 focus:border-accent";
 export const inputError = "border-[#ff3b30] bg-[#fff5f5] focus:border-[#ff3b30]";
@@ -81,4 +83,88 @@ export function withTier(
 /** 名单型字段的说明：`null` = 全部。 */
 export function scopeLabel(list: readonly string[] | null | undefined, all: string, unit: string): string {
   return list == null ? all : list.length === 0 ? `不用${unit}` : `${list.length} 个${unit}`;
+}
+
+// ---- 分组 / 共享状态（`teams` / `sharedState`） ----
+
+
+/** 主代理在 `sharedState.owner` 里的写法。 */
+export const MAIN_OWNER = "main";
+
+/** 角色改了 id：分组成员、枢纽、共享状态的写入人跟着改。 */
+export function renameRole(d: PresetDraft, from: string, to: string): Partial<PresetDraft> {
+  if (!from || from === to) return {};
+  const swap = (id: string) => (id === from ? to : id);
+  return {
+    teams: d.teams?.map((t) => ({ ...t, members: t.members.map(swap), hub: t.hub ? swap(t.hub) : t.hub })),
+    sharedState: d.sharedState?.map((s) => ({ ...s, owner: s.owner ? swap(s.owner) : s.owner })),
+  };
+}
+
+/** 删了角色：从组里摘掉（不到两人的组整组去掉），共享状态的写入人清空。同 Dock 的修剪。 */
+export function dropRole(d: PresetDraft, id: string): Partial<PresetDraft> {
+  if (!id) return {};
+  return {
+    teams: d.teams
+      ?.map((t) => ({ ...t, members: t.members.filter((m) => m !== id), hub: t.hub === id ? null : t.hub }))
+      .filter((t) => t.members.length >= 2),
+    sharedState: d.sharedState?.map((s) => (s.owner === id ? { ...s, owner: null } : s)),
+  };
+}
+
+/** 保存前的检查（Dock 也会拒，这里先标出来）：回一句句问题。 */
+export function collabProblems(d: PresetDraft): string[] {
+  const roles = new Set(d.agents.map((a) => a.id));
+  const out: string[] = [];
+  const seen = new Map<string, string>();
+  (d.teams ?? []).forEach((t: TeamDraft, i) => {
+    const label = t.name.trim() || `第 ${i + 1} 组`;
+    if (!t.name.trim()) out.push(`第 ${i + 1} 组没有组名`);
+    if ([...t.name.trim()].length > 40) out.push(`组「${label}」的名字超过 40 字`);
+    if (t.members.length < 2) out.push(`组「${label}」至少要两个成员`);
+    for (const m of t.members) {
+      if (!roles.has(m)) out.push(`组「${label}」里的 ${m} 不在子代理名册里`);
+      const other = seen.get(m);
+      if (other) out.push(`${m} 同时在组「${other}」和「${label}」里`);
+      seen.set(m, label);
+    }
+    if (t.hub && !t.members.includes(t.hub)) out.push(`组「${label}」的枢纽不在组里`);
+  });
+  (d.sharedState ?? []).forEach((s: SharedStateDraft, i) => {
+    const path = s.path?.trim();
+    const memory = s.memory?.trim();
+    if (!path && !memory) out.push(`第 ${i + 1} 条共享状态没写路径或记忆笔记`);
+    if (path && (path.startsWith("/") || path.startsWith("~") || path.split("/").includes("..")))
+      out.push(`共享状态 ${path} 要写工作区里的相对路径`);
+    if (memory && /[\s/\\]/.test(memory)) out.push(`记忆笔记 ${memory} 只写文件名`);
+    if (s.owner && s.owner !== MAIN_OWNER && !roles.has(s.owner)) out.push(`共享状态的写入人 ${s.owner} 不在名册里`);
+  });
+  return out;
+}
+
+/** 预览里一条提醒的标题：`<system-reminder>` 下面第一行（`# 长期记忆` → 长期记忆）。 */
+export function reminderTitle(text: string): string {
+  const body = text.replace(/^<system-reminder>\s*/, "");
+  const first = body.split("\n").find((l) => l.trim()) ?? "";
+  const tag = first.match(/^<([a-z-]+)>/)?.[1];
+  const named: Record<string, string> = { agents: "工程规约（AGENTS.md）", memory: "长期记忆" };
+  if (tag && named[tag]) return named[tag];
+  const clean = first.replace(/^#+\s*/, "").trim();
+  return [...clean].length > 40 ? `${[...clean].slice(0, 40).join("")}…` : clean || "提醒";
+}
+
+/** 系统提示各段的中文名。 */
+export function promptPartLabel(id: string): string {
+  switch (id) {
+    case "base":
+      return "Dock 基础提示";
+    case "persona":
+      return "角色提示词";
+    case "persona-replace":
+      return "角色提示词（整份替换）";
+    case "collab":
+      return "协作方式";
+    default:
+      return id;
+  }
 }

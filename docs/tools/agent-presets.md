@@ -109,6 +109,43 @@
 - 坏掉的预设放行一切（同允许名单）。
 - `tools/pre-execute` 在 `exec` 页的 scope 里跑：不在一轮里调工具（插件定时器、网关）也按发起页判断。
 
+### 分组与共享状态（`teams` / `shared_state`）
+
+角色之间怎么配合写在 `agent.yml`，不写死在人设里（实现 `agent::collab`）：
+
+```yaml
+teams:
+  - name: 守望
+    hub: 观            # 可选：组员每一跳的结论直接发给它
+    members: [观, 岑, 甲, 乙]
+    note: 一句话说这组怎么配合
+shared_state:
+  - path: .dock/warden/STATE.md   # 工作区里的相对路径，目录以 / 结尾
+    owner: 观                      # 角色 id 或 main；不写 = 谁都可以写
+    note: 全局看板
+  - memory: warden-findings        # 工作区记忆 topics/ 下的一篇笔记（不带 .md）
+    owner: 观
+    note: 跨审计仍成立的关键结论
+```
+
+- 一个角色只能在一组；组至少两人；枢纽要在组里。`owner` 只认名册里的角色或 `main`。
+- 运行时两件事：
+  - 渲染成系统提示里的 `<collaboration>` 段（`ORDER_COLLAB`，紧跟人设）。主代理看全貌（自动入组、组员怎么交接）；组员看自己的组、枢纽是谁、共享状态归谁写。静态，只由预设决定，不影响前缀缓存。
+  - `task` 派组里的角色时自动入那一组，不用传 `team`；传了别的组被拒（见 [task](task.md)「组员互发」）。
+- 记忆笔记：记忆开着时每一步开头的记忆索引会带上笔记的最新标题行，所以适合放「大家要及时知道」的结论；读全文用 `memory_get`。记忆关着时协作段让代理跳过它、只用文件。写记忆目录走普通的写文件权限。
+- 子代理继承所属预设的这两项（`inherit_scope`）。
+- 覆盖内置预设的文件没写这两项就沿用内置的；写 `[]` 才是不要（同 `on_demand_tools`）。
+- 编辑时名册里删了 / 改了角色而没同时传这两项：成员、枢纽、写入人按新名册修剪（`prune_collab`），成员不到两个的组整组去掉。
+- 内置 `warden`（守望）用它：全员一组、观当枢纽，看板 / inbox / 提示 / LOCALE 是文件，跨审计结论是记忆笔记 `warden-findings`。
+
+### 第一次采样预览（`preset/preview`）
+
+GUI 预设编辑器「概览」里看「开新会话、用户说第一句话时模型收到的完整请求」，也能看任一子代理被派活时的第一次采样。
+
+- 网关在选定项目（不选 = 日常聊天）挂一张看不见的临时页（`Tabs::mount_scratch`：不入册、`Sessions::detach_disk` 不落盘），套上要看的预设（可以是没保存的草稿，`AgentPreset::with_edit`），照真实一轮走到采样之前（`preview_first_request`）：系统提示按段、第 0 步 `agent/step-start` 的提醒（按真实位置插在第一句话前后）、这一页的工具表。用完拆掉。
+- 子代理（`preview_role_request`）照 `task` 派它时搭：角色预设（`role_preset`，与派活共用）、组员挂自己那一档能力、`[角色] 描述` 和「做完要回报」那句。
+- 不跑 `agent/pre-step`（`UserPromptSubmit` hooks）、`SessionStart` hooks，项目的行为插件不加载：预览不替用户执行命令。回包的 `notes` 写明这些差别。
+
 ### 开场示例（`starters`）
 
 - `agent.yml` 的 `starters`：新对话页选中这个预设时给的几条示例提问。

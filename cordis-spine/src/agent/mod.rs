@@ -5,6 +5,7 @@
 
 pub mod agents;
 pub mod capability;
+pub mod collab;
 pub mod loop_plugin;
 pub mod presets;
 pub mod runtime;

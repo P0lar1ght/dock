@@ -16,6 +16,9 @@ use crate::prompt::context_book::ContextBook;
 /// 整份系统提示只由预设决定，`/cd` 不再让前缀作废，主会话与子代理共享的头也更长。
 /// Cordis 的写法在技能 `cordis-plugin-development` 和 `cordis_*` 的描述里，不占这里的槽。
 pub const ORDER_PERSONA: i32 = 20;
+/// 预设声明的协作方式（`teams` / `shared_state`，见 `agent::collab`）。紧跟人设：它是
+/// 人设的一部分，只由预设决定，同样不随 cwd 变。
+pub const ORDER_COLLAB: i32 = 22;
 /// 磁盘插件的 `host.on("system-prompt/assemble")` 段。排在人设之后：这一段是
 /// 插件自己加的上下文，晚一步。
 pub const ORDER_HOOKS: i32 = 45;

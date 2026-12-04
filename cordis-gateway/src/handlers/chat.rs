@@ -24,11 +24,19 @@ pub fn new_chat_dir() -> Result<PathBuf, RpcError> {
         .map_err(|e| RpcError::app("chat_dir", format!("建日常聊天目录失败：{e}")))
 }
 
-/// `cwd` 是不是某个日常聊天自己的目录（`chats/` 下的直接子目录）。
+/// 网关自己用的临时目录前缀（`preset/preview` 不选项目时借的那一个）：放在 `chats/` 下才
+/// 像一次真的日常聊天，但它不是谁的会话。真的日常聊天目录以时间开头，不会撞上。
+pub const SCRATCH_PREFIX: &str = "_";
+
+/// `cwd` 是不是某个日常聊天自己的目录（`chats/` 下的直接子目录，网关的临时目录除外）。
 pub fn is_chat_dir(cwd: &Path) -> bool {
     let root = chats_dir();
     let root = root.canonicalize().unwrap_or(root);
     cwd.parent() == Some(root.as_path())
+        && !cwd
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(SCRATCH_PREFIX))
 }
 
 #[cfg(test)]
@@ -42,6 +50,10 @@ mod tests {
         assert!(is_chat_dir(&root.join("20261203-101010-abcdef")));
         assert!(!is_chat_dir(&root));
         assert!(!is_chat_dir(&root.join("a").join("b")));
+        assert!(
+            !is_chat_dir(&root.join("_preview-abc123")),
+            "预览借的临时目录不是会话"
+        );
         assert!(!is_chat_dir(Path::new("/tmp/project")));
     }
 }

@@ -52,6 +52,7 @@ import type {
   ImageInput,
   PresetDetail,
   PresetDraft,
+  PresetPreview,
   PresetGroup,
   Project,
   PresetOption,
@@ -1445,6 +1446,29 @@ export class DockStore {
     const r = await this.client.call<{ preset: PresetOption }>("preset/create", { preset: body });
     await this.refreshPresets();
     return r.preset.id;
+  };
+
+  /** 网关认不认预设的分组 / 共享状态和 `preset/preview`。 */
+  canPresetPreview = () => !!this.client.capabilities.presetPreview;
+
+  /**
+   * 第一次采样的完整请求（不发）。给了 `draft` 就预览这份没保存的草稿；`role` 预览派它时
+   * 那个子代理的第一次采样；`cwd` 不给 = 日常聊天。
+   */
+  previewPreset = async (params: {
+    id?: string | null;
+    draft?: PresetDraft | null;
+    cwd?: string | null;
+    role?: string | null;
+    prompt?: string;
+  }): Promise<PresetPreview> => {
+    const body: Record<string, unknown> = {};
+    if (params.id) body.id = params.id;
+    if (params.draft) body.preset = { ...params.draft, agents: params.draft.agents.map(({ builtin: _b, fresh: _f, ...a }) => a) };
+    if (params.cwd) body.cwd = params.cwd;
+    if (params.role) body.role = params.role;
+    if (params.prompt?.trim()) body.prompt = params.prompt;
+    return this.client.call<PresetPreview>("preset/preview", body);
   };
 
   /** 一个预设的整份定义（编辑器用）。 */

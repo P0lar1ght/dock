@@ -466,6 +466,48 @@ async fn bookkeeping_step(
     Ok(())
 }
 
+/// 第一次采样会发出去的那份请求，[`preview_first_request`] 回它（不真发）。
+pub struct FirstRequest {
+    /// 系统提示按段拆开（人设、协作、插件加的……），按渲染顺序。
+    pub system_parts: Vec<crate::prompt::assemble::PromptPart>,
+    /// 原样的请求：`system` 是拼好的整份，`history` 是第 0 步提醒 + 用户这句话，`tools`
+    /// 是这一页模型的工具表。
+    pub request: PromptRequest,
+}
+
+/// 照 [`grok_turn`] 第一次采样之前的那几步走一遍，但不采样：用户这句话进会话、拼系统
+/// 提示、跑第 0 步的 `agent/step-start`（规约、记忆、目录、名册……按真实位置插进历史）、
+/// 取这一页的工具表。`ctx` 得是一张**还没对话过的临时页**——这一路会往它的会话里写。
+///
+/// 不跑 `agent/pre-step`：那一环会执行用户的 `UserPromptSubmit` hooks，预览不该替用户
+/// 跑命令。
+pub fn preview_first_request(ctx: &Context, prompt: &str) -> Result<FirstRequest> {
+    let sessions = ctx.require::<Sessions>(SESSIONS)?;
+    let tools = ctx.require::<Tools>(TOOLS)?;
+    let system_prompt = ctx.require::<SystemPrompt>(SYSTEM_PROMPT)?;
+    sessions.append(LogEvent::User(prompt.to_string().into()));
+    let assembly = system_prompt.assemble_parts_on(ctx);
+    let (preamble, tail) =
+        crate::tools::registry::with_exec_ctx(ctx, || step_start_reminders(ctx, &sessions, 0));
+    for reminder in preamble {
+        sessions.insert_preamble(LogEvent::SystemReminder(reminder));
+    }
+    for reminder in tail {
+        sessions.append(LogEvent::SystemReminder(reminder));
+    }
+    let mut system_parts = assembly.inspect();
+    // 和 `render` 同一个顺序：同 order 的按 id。
+    system_parts.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+    Ok(FirstRequest {
+        system_parts,
+        request: PromptRequest {
+            system: assembly.render(),
+            history: sessions.model_history(),
+            tools: tools.specs_for_model_on(ctx),
+        },
+    })
+}
+
 /// Run `agent/turn-end` and return the winning vote, if any. No handlers
 /// (or no votes) means the turn may end — fail-open.
 fn turn_end_decision(

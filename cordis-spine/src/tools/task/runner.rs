@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::capability::CapabilityMode;
-use crate::agent::presets::AgentPresets;
+use crate::agent::presets::{AgentPreset, AgentPresets, SubagentDef};
 use crate::agent::runtime::{GrokStep, LoopHandle};
 use crate::agent::turn::TurnControl;
 use crate::names::{AGENT_PRESETS, CAPABILITY, MODEL_OVERRIDE, SESSIONS, TURN};
@@ -129,8 +129,41 @@ fn validate_roster(ctx: &Context, subagent_type: &str) -> SubagentValidateTypeOu
     }
 }
 
-fn child_prompt(subagent_type: &str, description: &str, prompt: &str) -> String {
+pub(super) fn child_prompt(subagent_type: &str, description: &str, prompt: &str) -> String {
     format!("[{subagent_type}] {description}\n\n{prompt}")
+}
+
+/// 角色跑起来用的那份预设：角色文件 + 从所属预设继承的按需名单与范围（技能 / MCP /
+/// 插件 / hooks / 分组 / 共享状态）。派活和预览走同一份。
+pub(super) fn role_preset(
+    def: &SubagentDef,
+    typ: &str,
+    parent_presets: Option<&AgentPresets>,
+) -> AgentPreset {
+    let mut preset = def.to_preset(typ);
+    let parent_preset = parent_presets.map(|p| p.current());
+    // 角色没写按需名单就继承所属预设的。
+    if preset.on_demand_tools.is_none() {
+        preset.on_demand_tools = parent_preset
+            .as_ref()
+            .and_then(|p| p.on_demand_tools.clone());
+    }
+    // 角色文件不写这几项，跟着所属预设走。
+    if let Some(parent) = &parent_preset {
+        preset.inherit_scope(parent);
+    }
+    preset
+}
+
+/// 角色自己那一档：只读角色就是只读，否则按工具集算最窄一档（不写工具集 = 全部）。
+pub(super) fn role_ceiling(preset: &AgentPreset) -> CapabilityMode {
+    if preset.read_only {
+        CapabilityMode::ReadOnly
+    } else {
+        preset.tools.as_ref().map_or(CapabilityMode::All, |tools| {
+            CapabilityMode::covering(tools.iter().map(String::as_str))
+        })
+    }
 }
 
 async fn run_dock_child(
@@ -316,27 +349,10 @@ async fn run_dock_child(
         });
     store.set_model(&id, model, effort);
 
-    let mut preset = def.to_preset(&typ);
-    let parent_preset = parent_presets.as_ref().map(|p| p.current());
-    // 角色没写按需名单就继承所属预设的。
-    if preset.on_demand_tools.is_none() {
-        preset.on_demand_tools = parent_preset
-            .as_ref()
-            .and_then(|p| p.on_demand_tools.clone());
-    }
-    // 技能 / MCP 服务 / 行为插件 / hooks 的范围跟着所属预设走：角色文件不写这几项。
-    if let Some(parent) = &parent_preset {
-        preset.inherit_scope(parent);
-    }
+    let preset = role_preset(&def, &typ, parent_presets.as_deref());
     // 它能做到哪一档：只读角色就是只读，否则按工具集算，再压上这次委派的收窄。它叫醒
     // 组员时，组员那一轮不会超过这一档。
-    let role_ceiling = if preset.read_only {
-        CapabilityMode::ReadOnly
-    } else {
-        preset.tools.as_ref().map_or(CapabilityMode::All, |tools| {
-            CapabilityMode::covering(tools.iter().map(String::as_str))
-        })
-    };
+    let role_ceiling = role_ceiling(&preset);
     let ceiling = run
         .request
         .runtime_overrides

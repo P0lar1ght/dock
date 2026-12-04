@@ -38,7 +38,10 @@ import { store } from "../../dock/store";
 import { AgentEditor, AgentsSection, BasicSection, PromptSection, ToolsSection, type Errors } from "./sections";
 import { MAX_STARTER_CHARS, MAX_STARTERS, McpSection, PluginsSection, ReviewSection, SkillsSection, StartersSection, type ReviewTarget } from "./scopes";
 import { ToolModeSwitch, ToolPicker } from "./ToolPicker";
-import { charDelta, copyId, toolCountLabel } from "./util";
+import { charDelta, collabProblems, copyId, dropRole, renameRole, toolCountLabel } from "./util";
+import { CollabDiagram, CollabEditor, FirstSamplePreview } from "./collab";
+import { SectionHeader } from "./ui";
+import { ICON_LIBRARY, presetIcon } from "../presetIcon";
 
 type Section = ReviewTarget | "review";
 
@@ -85,6 +88,9 @@ export const hasCreateStash = () => stashes.has("create");
 /** 这个预设有没保存的改动留着吗（整页列表上画个点）。 */
 export const hasEditStash = (id: string) => stashes.has(`edit:${id}`);
 
+/** 协作图上主代理用的图标：草稿选的，没选按 id 猜。 */
+const presetIconOf = (d: PresetDraft, id: string) => (d.icon && ICON_LIBRARY.find((i) => i.name === d.icon)?.icon) || presetIcon(id || null);
+
 function toDraft(d: PresetDetail): PresetDraft {
   return {
     name: d.name,
@@ -101,6 +107,9 @@ function toDraft(d: PresetDetail): PresetDraft {
     plugins: d.plugins,
     hooks: d.hooks,
     starters: d.starters,
+    // 老 Dock 不带这两项：不传，保存时就保持盘上原样。
+    ...(d.teams ? { teams: d.teams.map((t) => ({ ...t, members: [...t.members] })) } : {}),
+    ...(d.sharedState ? { sharedState: d.sharedState.map((x) => ({ ...x })) } : {}),
     agents: d.agents.map((a) => ({ ...a })),
   };
 }
@@ -120,6 +129,8 @@ const BLANK: PresetDraft = {
   plugins: null,
   hooks: null,
   starters: [],
+  teams: [],
+  sharedState: [],
   agents: [],
 };
 
@@ -152,6 +163,8 @@ function validate(d: PresetDraft): Errors {
     if (a.replacePrompt && !a.persona.trim()) bad.persona = "整份替换系统提示时，提示词不能为空";
     if (bad.id || bad.persona) e.agents[i] = bad;
   });
+  const collab = collabProblems(d);
+  if (collab.length) e.collab = collab;
   return e;
 }
 
@@ -164,6 +177,7 @@ function problemsOf(e: Errors): { section: ReviewTarget; text: string }[] {
   for (const [i, a] of Object.entries(e.agents)) {
     for (const text of [a.id, a.persona]) if (text) out.push({ section: "agents", text: `第 ${Number(i) + 1} 个子代理：${text}` });
   }
+  for (const text of e.collab ?? []) out.push({ section: "agents", text: `协作方式：${text}` });
   return out;
 }
 
@@ -179,6 +193,7 @@ function changes(a: PresetDraft, b: PresetDraft): string[] {
   if (!same(a.mcpServers, b.mcpServers)) out.push("MCP 服务");
   if (!same(a.plugins, b.plugins) || !same(a.hooks, b.hooks)) out.push("行为插件");
   if (!same(a.agents, b.agents)) out.push("子代理");
+  if (!same(a.teams, b.teams) || !same(a.sharedState, b.sharedState)) out.push("协作方式");
   if (!same(a.starters, b.starters)) out.push("开场示例");
   return out;
 }
@@ -234,6 +249,9 @@ export function PresetStudio({
   const [saved, setSaved] = useState(false);
   const [leaving, setLeaving] = useState<null | (() => void)>(null);
   const [deleting, setDeleting] = useState(false);
+  const preview = store.canPresetPreview();
+  // 概览里看谁的第一次采样（`null` = 主代理）；协作图上点代理也改它。
+  const [previewRole, setPreviewRole] = useState<string | null>(null);
 
   const go = (s: Section) => {
     setSection(s);
@@ -308,8 +326,12 @@ export function PresetStudio({
     setSaved(false);
     setDraft((d) => (d ? { ...d, ...p } : d));
   };
+  // 改 id / 删角色时，分组和共享状态里提到它的地方跟着改，不留悬空的成员。
   const patchAgent = (i: number, p: Partial<SubagentDraft>) =>
-    patch({ agents: draft!.agents.map((a, j) => (j === i ? { ...a, ...p } : a)) });
+    patch({
+      ...(p.id !== undefined ? renameRole(draft!, draft!.agents[i].id, p.id) : {}),
+      agents: draft!.agents.map((a, j) => (j === i ? { ...a, ...p } : a)),
+    });
 
   /** 新建时换起点：照那个预设复制一份，名字 / 图标 / 一句话描述用户填过的留着。 */
   const pickBase = async (id: string | null) => {
@@ -413,7 +435,8 @@ export function PresetStudio({
     const id = copyId(a.id, draft!.agents.map((x) => x.id));
     patch({ agents: [...draft!.agents, { ...a, id, name: a.name ? `${a.name} 副本` : "", builtin: false, fresh: true }] });
   };
-  const removeAgent = (i: number) => patch({ agents: draft!.agents.filter((_, j) => j !== i) });
+  const removeAgent = (i: number) =>
+    patch({ ...dropRole(draft!, draft!.agents[i].id), agents: draft!.agents.filter((_, j) => j !== i) });
 
   const remove = async () => {
     if (!detail) return;
@@ -641,11 +664,30 @@ export function PresetStudio({
             ) : section === "plugins" ? (
               <PluginsSection draft={draft} patch={patch} />
             ) : section === "agents" ? (
-              <AgentsSection draft={draft} errors={shown} onAdd={addAgent} onEdit={setEditing} onCopy={copyAgent} onRemove={removeAgent} />
+              <>
+                <AgentsSection draft={draft} errors={shown} onAdd={addAgent} onEdit={setEditing} onCopy={copyAgent} onRemove={removeAgent} />
+                {preview && <CollabEditor draft={draft} patch={patch} />}
+              </>
             ) : section === "starters" ? (
               <StartersSection draft={draft} patch={patch} />
             ) : (
-              <ReviewSection draft={draft} creating={creating} scopes={scopes} problems={problems} onSection={go} />
+              <>
+                <ReviewSection draft={draft} creating={creating} scopes={scopes} problems={problems} onSection={go} />
+                {preview && (
+                  <>
+                    <SectionHeader
+                      title="协作方式"
+                      subtitle="按当前配置画：谁派活、谁回报、组里交给谁、共享状态归谁写。点一个代理，下面换成它的第一次采样"
+                    />
+                    <CollabDiagram draft={draft} icon={presetIconOf(draft, detail.id)} selected={previewRole} onSelect={setPreviewRole} />
+                    <SectionHeader
+                      title={previewRole ? `子代理 ${previewRole} 的第一次采样` : "第一次采样的完整上下文"}
+                      subtitle="照真实的一轮拼出模型第一次采样收到的请求（不发）：系统提示、工具表、提醒和第一句话。预览的是当前草稿，含没保存的改动"
+                    />
+                    <FirstSamplePreview presetId={creating ? null : detail.id} draft={draft} role={previewRole} onRole={setPreviewRole} />
+                  </>
+                )}
+              </>
             )}
           </main>
           {creating && !agent && draft && (

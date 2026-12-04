@@ -2,12 +2,14 @@
 //! {presetId}`），之后不在会话中途换，所以不给切换方法。
 //! `preset/create` / `preset/delete`：GUI 的自定义预设（写用户层 `~/.dock/presets`）。
 //! `preset/get` / `preset/update` / `tool/catalog`：GUI 预设编辑器（同 TUI `/preset` 画布）。
+//! `preset/preview`：预设编辑器概览里的「首次采样上下文」。
 
 use serde_json::{json, Value};
 
 use cordis_spine::{
-    is_shipped, shipped_roles, AgentPreset, AgentPresets, PresetEdit, PresetOrigin, SubagentDef,
-    Tools, AGENT_PRESETS, TOOLS,
+    estimate_text_tokens, is_shipped, preview_first_request, preview_role_request, shipped_roles,
+    AgentPreset, AgentPresets, FirstRequest, LogEvent, PresetEdit, PresetOrigin, Sessions,
+    SubagentDef, Tabs, Tools, AGENT_PRESETS, SESSIONS, SETTINGS, TABS, TOOLS,
 };
 
 use crate::handle::GatewayHandle;
@@ -131,6 +133,11 @@ pub fn get(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     obj.insert("mcpServers".into(), json!(p.mcp_servers));
     obj.insert("plugins".into(), json!(p.plugins));
     obj.insert("hooks".into(), json!(p.hooks));
+    obj.insert("teams".into(), json!(p.teams.clone().unwrap_or_default()));
+    obj.insert(
+        "sharedState".into(),
+        json!(p.shared_state.clone().unwrap_or_default()),
+    );
     obj.insert("agents".into(), json!(agents));
     obj.insert("path".into(), json!(path));
     Ok(json!({ "preset": item }))
@@ -154,6 +161,242 @@ pub fn update(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError>
     Ok(json!({ "preset": summary(saved) }))
 }
 
+/// `teams` / `sharedState`：不传 = 保持原样；`null` = 不写（覆盖内置预设时沿用内置的）；
+/// 数组 = 这一份（字段同 `preset/get`，`[]` = 不要）。逐项的校验在预设服务里。
+fn collab_list<T: serde::de::DeserializeOwned>(
+    v: &Value,
+    key: &str,
+) -> Result<Option<Option<Vec<T>>>, RpcError> {
+    match v.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(items @ Value::Array(_)) => serde_json::from_value(items.clone())
+            .map(|list| Some(Some(list)))
+            .map_err(|e| RpcError::invalid_params(format!("{key} 写法不对：{e}"))),
+        Some(_) => Err(RpcError::invalid_params(format!("{key} 是数组或 null"))),
+    }
+}
+
+/// 预览时没给 `prompt` 用的那句（占用户第一句话的位置）。
+const PREVIEW_PROMPT: &str = "（这里是你的第一句话）";
+/// 不选项目时预览借的日常聊天目录名的开头。要放在 `chats/` 下（Dock 按「`chats/` 的直接
+/// 子目录」认日常聊天，预览才和真的一样带日常聊天的提醒）；每次一个、用完就删（[`ScratchDir`]），
+/// 名字以 [`super::chat::SCRATCH_PREFIX`] 开头，网关不把它当会话目录。
+const PREVIEW_CHAT_DIR: &str = "_preview-";
+
+/// 预览借的目录：不管预览怎么结束，离开作用域就删掉。
+struct ScratchDir(std::path::PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `preset/preview { id?, preset?, cwd?, role?, prompt? }`：这个预设开一个新会话、用户说
+/// 第一句话时，模型第一次采样收到的**完整**请求（不真发）。在 `cwd` 挂一张看不见的临时
+/// 页（不给 = 日常聊天），套上这个预设，照真实的一轮走到采样之前：系统提示拼装、第 0 步
+/// 的 `agent/step-start` 提醒（规约、记忆、技能 / 工作流目录、名册……按真实位置插进历史）、
+/// 这一页模型的工具表。用完就拆，不落盘、不进线程列表。
+///
+/// - `preset` 给了就预览这份草稿（字段同 `preset/update`，没传的照 `id` 那份），不写盘；
+///   只给 `id` 预览盘上那份。
+/// - `role` 给了就预览这个预设派它（`task`）时**它**的第一次采样：角色预设、组员档位、
+///   「做完要回报」那句都照派活时的样子。
+/// - `prompt` 是用户第一句话（子代理是派给它的任务），不给用一句占位。
+///
+/// 回 `{ presetId, role, cwd, model, system: { text, tokens, parts: [{ id, text, tokens }] },
+/// tools: [{ name, description, parameters, tokens }], messages: [{ kind: "reminder" |
+/// "user", text, tokens }], totals: { system, tools, messages, all }, notes: [..] }`。
+/// `tokens` 是估算（同 `/context`）。`notes` 说预览和真实一轮还差在哪（没跑的 hooks 等）。
+pub async fn preview(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
+    let presets = service(gateway)?;
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let id = text("id");
+    let role = text("role").map(String::from);
+    let prompt = text("prompt").unwrap_or(PREVIEW_PROMPT).to_string();
+    let mut scratch = None;
+    let cwd = match text("cwd") {
+        Some(cwd) => {
+            let path = std::path::PathBuf::from(cwd);
+            if !path.is_dir() {
+                return Err(RpcError::invalid_params(format!("目录不存在：{cwd}")));
+            }
+            path
+        }
+        None => {
+            let short = &uuid::Uuid::new_v4().simple().to_string()[..8];
+            let dir = super::chat::chats_dir().join(format!("{PREVIEW_CHAT_DIR}{short}"));
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| RpcError::app("preview_failed", format!("建预览目录失败：{e}")))?;
+            scratch = Some(ScratchDir(dir.clone()));
+            dir
+        }
+    };
+    presets.resync();
+    let base = id.and_then(|id| presets.get_at(&cwd, id));
+    if id.is_some() && base.is_none() && params.get("preset").is_none() {
+        return Err(RpcError::app(
+            "not_found",
+            format!("没有预设 {}", id.unwrap_or("")),
+        ));
+    }
+    let preset = match params.get("preset") {
+        Some(body) if body.is_object() => {
+            let edit = parse_edit(body, base.as_ref())?;
+            base.clone()
+                .unwrap_or_else(|| AgentPreset::new(id.unwrap_or("draft")))
+                .with_edit(edit)
+                .map_err(|e| RpcError::app("invalid_params", e))?
+        }
+        Some(_) => return Err(RpcError::invalid_params("preset 是对象")),
+        None => base
+            .clone()
+            .ok_or_else(|| RpcError::invalid_params("id 或 preset 至少给一个"))?,
+    };
+    if let Some(err) = &preset.broken {
+        return Err(RpcError::app("invalid_params", format!("预设坏了：{err}")));
+    }
+    if let Some(role) = &role {
+        if !preset.agents.contains_key(role) {
+            return Err(RpcError::invalid_params(format!(
+                "这个预设没有子代理 {role}"
+            )));
+        }
+    }
+    let preset_id = preset.id.clone();
+    let tabs = gateway
+        .ctx()
+        .get::<Tabs>(TABS)
+        .ok_or_else(|| RpcError::app("unavailable", "分页服务没有挂载"))?;
+    let (page, fiber) = tabs
+        .mount_scratch(&cwd)
+        .await
+        .map_err(|e| RpcError::app("preview_failed", e))?;
+    let identity = page
+        .get::<Sessions>(SESSIONS)
+        .map(|s| s.identity().to_string())
+        .unwrap_or_default();
+    let model = page
+        .get::<cordis_spine::AppSettings>(SETTINGS)
+        .map(|s| s.model())
+        .unwrap_or_default();
+    let built = (|| -> Result<FirstRequest, String> {
+        // 这一页的预设换成要看的那份（草稿不进注册表）；工具排序依据照这一页的。
+        let order = page
+            .get::<AgentPresets>(AGENT_PRESETS)
+            .map(|p| p.universal_tools())
+            .unwrap_or_default();
+        let scoped = page.isolate(AGENT_PRESETS);
+        let provided = scoped
+            .provide(
+                AGENT_PRESETS,
+                AgentPresets::overlay_with_order(preset, order),
+            )
+            .map_err(|e| e.to_string())?;
+        let out = match &role {
+            None => preview_first_request(&scoped, &prompt).map_err(|e| e.to_string()),
+            Some(role) => preview_role_request(&scoped, role, &prompt),
+        };
+        provided.dispose_sync();
+        out
+    })();
+    let _ = fiber.dispose().await;
+    // 临时页拆了再删它借的目录（不选项目时才有）。
+    drop(scratch);
+    // 临时页的会话事件让网关建了一份投影：拆掉，别留个没人认领的线程。
+    gateway.drop_page(&identity);
+    let first = built.map_err(|e| RpcError::app("preview_failed", e))?;
+    Ok(preview_json(
+        &preset_id,
+        role.as_deref(),
+        &cwd,
+        &model,
+        first,
+    ))
+}
+
+fn preview_json(
+    preset_id: &str,
+    role: Option<&str>,
+    cwd: &std::path::Path,
+    model: &str,
+    first: FirstRequest,
+) -> Value {
+    let tokens = |t: &str| estimate_text_tokens(t);
+    let request = first.request;
+    let parts: Vec<Value> = first
+        .system_parts
+        .iter()
+        .map(|p| json!({ "id": p.id, "text": p.body, "tokens": tokens(&p.body) }))
+        .collect();
+    let system_tokens = tokens(&request.system);
+    let tools: Vec<Value> = request
+        .tools
+        .iter()
+        .map(|t| {
+            let parameters =
+                serde_json::from_str::<Value>(&t.parameters_json).unwrap_or(Value::Null);
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "parameters": parameters,
+                "tokens": tokens(&t.name) + tokens(&t.description) + tokens(&t.parameters_json),
+            })
+        })
+        .collect();
+    let tools_tokens: u64 = tools
+        .iter()
+        .map(|t| t["tokens"].as_u64().unwrap_or(0))
+        .sum();
+    let messages: Vec<Value> = request
+        .history
+        .iter()
+        .filter_map(|e| match e {
+            LogEvent::SystemReminder(text) => Some(("reminder", text.clone())),
+            LogEvent::User(msg) => Some(("user", msg.text.clone())),
+            _ => None,
+        })
+        .map(|(kind, text)| json!({ "kind": kind, "tokens": tokens(&text), "text": text }))
+        .collect();
+    let messages_tokens: u64 = messages
+        .iter()
+        .map(|m| m["tokens"].as_u64().unwrap_or(0))
+        .sum();
+    let mut notes = vec![
+        "没有跑 UserPromptSubmit / SessionStart hooks：预览不替你执行命令，它们加的上下文不在这里。".to_string(),
+        "项目的行为插件（.dock/plugins）没有在临时页上加载；它们往系统提示里加的段不在这里。".to_string(),
+    ];
+    if role.is_some() {
+        notes.push(
+            "子代理第一句话开头的「[角色] 描述」里，描述在真实派活时是 task 的 description。"
+                .into(),
+        );
+    }
+    json!({
+        "presetId": preset_id,
+        "role": role,
+        "cwd": cwd.display().to_string(),
+        "model": model,
+        "system": { "text": request.system, "tokens": system_tokens, "parts": parts },
+        "tools": tools,
+        "messages": messages,
+        "totals": {
+            "system": system_tokens,
+            "tools": tools_tokens,
+            "messages": messages_tokens,
+            "all": system_tokens + tools_tokens + messages_tokens,
+        },
+        "notes": notes,
+    })
+}
+
 /// 名单字段：不传 = 保持原样（外层 `None`）；`null` = 不设名单（全部）；数组 = 名单。
 fn opt_list(v: &Value, key: &str) -> Result<Option<Option<Vec<String>>>, RpcError> {
     match v.get(key) {
@@ -174,12 +417,12 @@ fn opt_list(v: &Value, key: &str) -> Result<Option<Option<Vec<String>>>, RpcErro
 
 /// `preset/update` / `preset/create` 的 `preset`：`name` `description` `icon` `order`
 /// `persona` `replacePrompt` `tools` `residentTools` `onDemandTools` `skills`
-/// `mcpServers` `plugins` `hooks` `starters` `agents[]`。
+/// `mcpServers` `plugins` `hooks` `starters` `teams` `sharedState` `agents[]`。
 ///
 /// 后来加的字段**不传就保持原样**（`existing` 里的；新建时是默认），免得不认识它们的
 /// 老客户端整份写回时把 yml 里配的清掉：`residentTools` / `onDemandTools`（预设和各
-/// 子代理都是）、`skills` / `mcpServers` / `plugins` / `hooks` / `starters`、子代理的
-/// `keepAlive`。名单字段传 `null` = 不设名单（全部；`onDemandTools` 是全部常驻、子代理
+/// 子代理都是）、`skills` / `mcpServers` / `plugins` / `hooks` / `starters` /
+/// `teams` / `sharedState`、子代理的 `keepAlive`。名单字段传 `null` = 不设名单（全部；`onDemandTools` 是全部常驻、子代理
 /// 继承预设的）；`hooks: null` = 默认（跑）。
 fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit, RpcError> {
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
@@ -251,6 +494,8 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
         Some(_) => return Err(RpcError::invalid_params("starters 是数组或 null")),
     };
     Ok(PresetEdit {
+        teams: collab_list(body, "teams")?,
+        shared_state: collab_list(body, "sharedState")?,
         name: text(body, "name"),
         description: text(body, "description"),
         icon: body
@@ -414,6 +659,17 @@ pub fn gateway_presets() -> Plugin {
                         protocol::PRESET_UPDATE,
                         MethodPolicy::default(),
                         method(|gw, params| async move { update(&gw, params) }),
+                    ),
+                    (
+                        protocol::PRESET_PREVIEW,
+                        // 拼出来的是这台机器上的规约、记忆、技能原文：只给受信连接；挂一张
+                        // 临时页要一会儿，放到连接锁外跑。
+                        MethodPolicy {
+                            detached: true,
+                            trusted_only: true,
+                            ..MethodPolicy::default()
+                        },
+                        method(|gw, params| async move { preview(&gw, params).await }),
                     ),
                     (
                         protocol::TOOL_CATALOG,
