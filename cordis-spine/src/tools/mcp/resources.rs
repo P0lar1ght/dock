@@ -353,27 +353,10 @@ pub fn wrap_instructions(server: &str, body: &str) -> String {
     )
 }
 
-pub fn build_instructions_reminder(entries: &[(String, String)]) -> Option<String> {
-    if entries.is_empty() {
-        return None;
-    }
-    let mut text = String::from(
-        "The following MCP servers published usage instructions. Read them before using their tools. \
-Resources (any URI scheme, including skill://) can be listed with list_resources(server_name) and \
-read into context with read_resource(server_name, uri). server_name is the Dock MCP server id \
-(the [mcp_servers.<name>] key, e.g. sungods), not the skill:// host.\n",
-    );
-    for (server, body) in entries {
-        text.push('\n');
-        text.push_str(&wrap_instructions(server, body));
-        text.push('\n');
-    }
-    Some(text.trim_end().to_string())
-}
-
-/// Servers whose instructions already appear in the model-visible history
-/// (first-round reminder or a previous search_tool result). Covers both
-/// injection paths so the same server is never attached twice.
+/// Servers whose full instructions already appear in the model-visible history
+/// (a previous `<mcp-server-instructions>` `SystemReminder`, or an older
+/// `search_tool` result that still had the block inlined). The first-round
+/// `<mcp_servers>` catalog does not count.
 pub fn instructions_in_context(history: &[LogEvent]) -> HashSet<String> {
     let mut out = HashSet::new();
     for event in history {
@@ -445,19 +428,35 @@ pub fn pending_instructions(
     out
 }
 
-/// Append not-yet-injected server instructions after a search_tool JSON body.
-pub fn append_instructions(body: String, entries: &[(String, String)]) -> String {
+/// Format pending server instructions as a standalone system reminder.
+///
+/// The body is *not* appended to a tool result: the GUI parses tool output
+/// as JSON, so instructions go in a following `LogEvent::SystemReminder`.
+pub fn format_instructions_reminder(entries: &[(String, String)]) -> Option<String> {
     if entries.is_empty() {
-        return body;
+        return None;
     }
-    let mut out = body;
-    out.push('\n');
-    for (server, text) in entries {
-        out.push('\n');
-        out.push_str(&wrap_instructions(server, text));
-        out.push('\n');
+    let mut text = String::new();
+    for (server, body) in entries {
+        text.push_str(&wrap_instructions(server, body));
+        text.push('\n');
     }
-    out
+    Some(format!("<system-reminder>\n{text}</system-reminder>"))
+}
+
+/// Server names from a clean `search_tool` JSON body (`results[].server`).
+pub fn servers_from_search_body(content: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<Value>(content) else {
+        return Vec::new();
+    };
+    let Some(results) = value.get("results").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    results
+        .iter()
+        .filter_map(|g| g.get("server").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect()
 }
 
 pub fn cache_root() -> PathBuf {
@@ -813,9 +812,14 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].0, "other");
 
-        let search = append_instructions("{}".into(), &pending);
+        let reminder = format_instructions_reminder(&pending).unwrap();
+        assert!(reminder.starts_with("<system-reminder>"), "{reminder}");
+        assert!(
+            !reminder.contains("{}"),
+            "must not wrap a tool-result body: {reminder}"
+        );
         let mut found = HashSet::new();
-        collect_instruction_servers(&search, &mut found);
+        collect_instruction_servers(&reminder, &mut found);
         assert!(found.contains("other"));
         assert!(!found.contains("sungods-mcp"));
     }
