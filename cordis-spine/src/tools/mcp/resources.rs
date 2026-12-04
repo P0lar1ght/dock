@@ -1,9 +1,11 @@
 //! MCP Resources (`resources/list` + `resources/read`) and SEP-2640 skills.
 //!
+//! Model-facing host tools are only `list_resources` and `read_resource`.
 //! URI schemes are not restricted: `skill://` and other custom schemes are
 //! read through the originating server, same as `file://` or `https://`.
-//! `skills/list` and `skills/get` are only issued after the server declares
-//! `capabilities.extensions["io.modelcontextprotocol/skills"]`.
+//! Handshake recognition of `capabilities.extensions["io.modelcontextprotocol/skills"]`
+//! and internal `skills/get` (for manifest cache / digest checks) stay in the
+//! client; those methods are not exposed as model tools.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -19,44 +21,27 @@ use super::protocol::{ServerProfile, SKILLS_EXTENSION};
 use super::tools_list;
 use super::{Mcp, RpcFn};
 
-pub const LIST_RESOURCES_NAME: &str = "list_mcp_resources";
-pub const READ_RESOURCE_NAME: &str = "read_mcp_resource";
-pub const LIST_SKILLS_NAME: &str = "list_mcp_skills";
-pub const GET_SKILL_NAME: &str = "get_mcp_skill";
+pub const LIST_RESOURCES_NAME: &str = "list_resources";
+pub const READ_RESOURCE_NAME: &str = "read_resource";
 
 pub const INSTRUCTIONS_TAG: &str = "mcp-server-instructions";
 
 const LIST_RESOURCES_DESC: &str = "List resources published by a connected MCP server \
-(MCP resources/list). URIs may use any scheme, including custom ones such as skill://. \
-Use this to discover files a server exposes (for example skill://sungods-mcp/SKILL.md) \
-and then read them with read_mcp_resource. \
-If server is omitted, every connected server is listed.";
+(forwards MCP resources/list). server_name is the Dock MCP server id — the key in \
+[mcp_servers.<name>] / the name in /mcps, e.g. \"sungods\" — not the skill:// authority \
+(skill://sungods-mcp/... still belongs to server_name \"sungods\"). \
+URIs may use any scheme, including skill://. Use list_resources then read_resource to \
+load a file (for example skill://sungods-mcp/SKILL.md) into context.";
 
-const LIST_RESOURCES_PARAMS: &str = r#"{"type":"object","properties":{"server":{"type":"string","description":"MCP server name as configured (the name in /mcps). Omit to list every connected server."}},"additionalProperties":false}"#;
+const LIST_RESOURCES_PARAMS: &str = r#"{"type":"object","properties":{"server_name":{"type":"string","description":"Dock MCP server id (the [mcp_servers.<name>] key / /mcps name), e.g. sungods. Not the skill:// host."}},"required":["server_name"],"additionalProperties":false}"#;
 
-const READ_RESOURCE_DESC: &str = "Read one MCP resource by URI (MCP resources/read). \
-The URI may use any scheme (file://, https://, skill://, ui://, or a server-defined scheme). \
-Do not assume only file/https URIs are valid. \
-Pass the server that published the URI (from list_mcp_resources or the server that owns the tools).";
+const READ_RESOURCE_DESC: &str =
+    "Read one MCP resource by URI and return its text into this conversation \
+(forwards MCP resources/read). server_name is the Dock MCP server id (e.g. \"sungods\"). \
+uri may use any scheme (file://, https://, skill://, ui://, or a server-defined scheme). \
+Example: read_resource with server_name \"sungods\" and uri \"skill://sungods-mcp/SKILL.md\".";
 
-const READ_RESOURCE_PARAMS: &str = r#"{"type":"object","properties":{"server":{"type":"string","description":"MCP server name as configured (the name in /mcps)."},"uri":{"type":"string","description":"Resource URI to read. Any scheme is allowed, including skill://."}},"required":["server","uri"],"additionalProperties":false}"#;
-
-const LIST_SKILLS_DESC: &str = "List Agent Skills published by a connected MCP server \
-(SEP-2640 skills/list, extension io.modelcontextprotocol/skills). \
-Each entry includes the skill URI, frontmatter (name/description and any other fields), \
-and the file manifest (uri, size, sha256 digest). \
-Only servers that declared the skills extension are queried. \
-Then read a file with read_mcp_resource, or fetch one skill with get_mcp_skill. \
-If server is omitted, every skills-capable connected server is listed.";
-
-const LIST_SKILLS_PARAMS: &str = r#"{"type":"object","properties":{"server":{"type":"string","description":"MCP server name as configured. Omit to list skills from every skills-capable server."}},"additionalProperties":false}"#;
-
-const GET_SKILL_DESC: &str = "Get one MCP-served Agent Skill by the URI of its SKILL.md \
-(SEP-2640 skills/get). Returns the full Skill descriptor: frontmatter plus the file manifest \
-with size and sha256 digests. The descriptor is cached locally (not mixed into ~/.dock/skills). \
-Read individual files afterwards with read_mcp_resource; cached reads are verified against the manifest digest when the manifest is a file list (not \"dynamic\").";
-
-const GET_SKILL_PARAMS: &str = r#"{"type":"object","properties":{"server":{"type":"string","description":"MCP server name as configured."},"uri":{"type":"string","description":"URI of the skill's SKILL.md (for example skill://code-review/SKILL.md)."}},"required":["server","uri"],"additionalProperties":false}"#;
+const READ_RESOURCE_PARAMS: &str = r#"{"type":"object","properties":{"server_name":{"type":"string","description":"Dock MCP server id (the [mcp_servers.<name>] key / /mcps name), e.g. sungods."},"uri":{"type":"string","description":"Resource URI to read. Any scheme is allowed, including skill://."}},"required":["server_name","uri"],"additionalProperties":false}"#;
 
 pub fn list_resources_spec() -> ToolSpec {
     ToolSpec {
@@ -74,27 +59,9 @@ pub fn read_resource_spec() -> ToolSpec {
     }
 }
 
-pub fn list_skills_spec() -> ToolSpec {
-    ToolSpec {
-        name: LIST_SKILLS_NAME.into(),
-        description: LIST_SKILLS_DESC.into(),
-        parameters_json: LIST_SKILLS_PARAMS.into(),
-    }
-}
-
-pub fn get_skill_spec() -> ToolSpec {
-    ToolSpec {
-        name: GET_SKILL_NAME.into(),
-        description: GET_SKILL_DESC.into(),
-        parameters_json: GET_SKILL_PARAMS.into(),
-    }
-}
-
 pub fn resource_tools(mcp: Mcp) -> Vec<(ToolSpec, ToolBody)> {
     let a = mcp.clone();
-    let b = mcp.clone();
-    let c = mcp.clone();
-    let d = mcp;
+    let b = mcp;
     vec![
         (
             list_resources_spec(),
@@ -114,74 +81,54 @@ pub fn resource_tools(mcp: Mcp) -> Vec<(ToolSpec, ToolBody)> {
                 )
             }),
         ),
-        (
-            list_skills_spec(),
-            std::sync::Arc::new(move |call| {
-                let mcp = c.clone();
-                Box::pin(
-                    async move { tool_result(call.clone(), list_skills_tool(&mcp, &call).await) },
-                )
-            }),
-        ),
-        (
-            get_skill_spec(),
-            std::sync::Arc::new(move |call| {
-                let mcp = d.clone();
-                Box::pin(
-                    async move { tool_result(call.clone(), get_skill_tool(&mcp, &call).await) },
-                )
-            }),
-        ),
     ]
 }
 
-fn arg_string(arguments: &str, key: &str) -> Option<String> {
+/// Schema names are snake_case (`server_name`, `uri`), matching search_tool /
+/// use_tool. Also accept PascalCase `ServerName` / `Uri` from the product
+/// example, and a plain `server` alias.
+fn arg_string(arguments: &str, keys: &[&str]) -> Option<String> {
     let v: Value = serde_json::from_str(arguments).ok()?;
-    v.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    for key in keys {
+        if let Some(s) = v
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+fn arg_server_name(arguments: &str) -> Option<String> {
+    arg_string(arguments, &["server_name", "ServerName", "server"])
+}
+
+fn arg_uri(arguments: &str) -> Option<String> {
+    arg_string(arguments, &["uri", "Uri"])
 }
 
 async fn list_resources_tool(mcp: &Mcp, call: &ToolCall) -> String {
-    let server = arg_string(&call.arguments, "server");
-    match mcp.list_resources(server.as_deref()).await {
+    let Some(server) = arg_server_name(&call.arguments) else {
+        return "server_name is required (Dock MCP server id, e.g. sungods).".into();
+    };
+    match mcp.list_resources(&server).await {
         Ok(v) => compact(&v),
         Err(e) => e,
     }
 }
 
 async fn read_resource_tool(mcp: &Mcp, call: &ToolCall) -> String {
-    let Some(server) = arg_string(&call.arguments, "server") else {
-        return "server is required.".into();
+    let Some(server) = arg_server_name(&call.arguments) else {
+        return "server_name is required (Dock MCP server id, e.g. sungods).".into();
     };
-    let Some(uri) = arg_string(&call.arguments, "uri") else {
+    let Some(uri) = arg_uri(&call.arguments) else {
         return "uri is required. Any URI scheme is allowed, including skill://.".into();
     };
     match mcp.read_resource_for_model(&server, &uri).await {
-        Ok(v) => compact(&v),
-        Err(e) => e,
-    }
-}
-
-async fn list_skills_tool(mcp: &Mcp, call: &ToolCall) -> String {
-    let server = arg_string(&call.arguments, "server");
-    match mcp.list_skills(server.as_deref()).await {
-        Ok(v) => compact(&v),
-        Err(e) => e,
-    }
-}
-
-async fn get_skill_tool(mcp: &Mcp, call: &ToolCall) -> String {
-    let Some(server) = arg_string(&call.arguments, "server") else {
-        return "server is required.".into();
-    };
-    let Some(uri) = arg_string(&call.arguments, "uri") else {
-        return "uri is required (the skill's SKILL.md URI).".into();
-    };
-    match mcp.get_skill(&server, &uri).await {
-        Ok(v) => compact(&v),
+        Ok(text) => text,
         Err(e) => e,
     }
 }
@@ -191,103 +138,117 @@ fn compact(v: &Value) -> String {
 }
 
 impl Mcp {
-    /// `resources/list` for one server, or every connected server when `server` is `None`.
-    pub async fn list_resources(&self, server: Option<&str>) -> Result<Value, String> {
-        let targets = self.connected_names(server)?;
-        let mut servers = Vec::new();
-        for name in targets {
-            let rpc = self.connected_rpc(&name)?;
-            let resources = list_collection(&rpc, "resources/list", "resources").await?;
-            servers.push(json!({
-                "server": name,
-                "resources": resources,
-            }));
-        }
-        Ok(json!({ "servers": servers }))
+    /// `resources/list` for one configured server (`server_name` / `ServerName`).
+    pub async fn list_resources(&self, server: &str) -> Result<Value, String> {
+        let name = self.resolve_server_name(server)?;
+        let rpc = self.connected_rpc(&name)?;
+        let resources = list_collection(&rpc, "resources/list", "resources").await?;
+        Ok(json!({
+            "server": name,
+            "resources": resources,
+        }))
     }
 
     /// `resources/read` for the model: any URI scheme, plus digest check when a
     /// cached skill manifest covers this URI. Verified bytes are stored in the
     /// MCP skill cache (outside filesystem skill discovery paths).
-    pub async fn read_resource_for_model(&self, server: &str, uri: &str) -> Result<Value, String> {
-        let raw = self.read_resource(server, uri).await?;
-        verify_and_cache_read(server, uri, &raw)?;
-        Ok(json!({
-            "server": server,
-            "uri": uri,
-            "result": raw,
-        }))
-    }
-
-    /// `skills/list` only on servers that declared the skills extension.
-    pub async fn list_skills(&self, server: Option<&str>) -> Result<Value, String> {
-        let targets = self.skills_capable_names(server)?;
-        let mut servers = Vec::new();
-        for name in targets {
-            let rpc = self.connected_rpc(&name)?;
-            let skills = list_collection(&rpc, "skills/list", "skills").await?;
-            servers.push(json!({
-                "server": name,
-                "skills": skills,
-            }));
+    ///
+    /// Returns a model-facing string: a short header plus the resource text
+    /// when the server sent a single text content (typical for SKILL.md).
+    pub async fn read_resource_for_model(&self, server: &str, uri: &str) -> Result<String, String> {
+        let name = self.resolve_server_name(server)?;
+        if is_skill_md(uri) {
+            if let Ok(profile) = self.server_profile(&name) {
+                if profile.skills && !has_cached_manifest(&name, uri) {
+                    if let Err(e) = self.fetch_skill_manifest(&name, uri).await {
+                        tracing::debug!(
+                            server = %name,
+                            uri,
+                            error = %e,
+                            "skills/get before resources/read failed; continuing with resources/read"
+                        );
+                    }
+                }
+            }
         }
-        Ok(json!({ "servers": servers }))
+        let raw = self.read_resource(&name, uri).await?;
+        verify_and_cache_read(&name, uri, &raw)?;
+        Ok(format_resource_text(&name, uri, &raw))
     }
 
-    /// `skills/get` (uri = SKILL.md). Requires the skills extension. Caches the
-    /// descriptor under `$DOCK_HOME/cache/mcp-skills/`.
-    pub async fn get_skill(&self, server: &str, uri: &str) -> Result<Value, String> {
-        let profile = self.server_profile(server)?;
+    /// Internal SEP-2640 `skills/get`. Not a model tool. Requires the skills
+    /// extension. Caches the descriptor under `$DOCK_HOME/cache/mcp-skills/`.
+    pub(super) async fn fetch_skill_manifest(
+        &self,
+        server: &str,
+        uri: &str,
+    ) -> Result<Value, String> {
+        let name = self.resolve_server_name(server)?;
+        let profile = self.server_profile(&name)?;
         if !profile.skills {
             return Err(format!(
-                "MCP 服务 {server} 没有声明 {SKILLS_EXTENSION}，不能调用 skills/get。可用 list_mcp_resources / read_mcp_resource 读写 skill:// 资源。"
+                "MCP 服务 {name} 没有声明 {SKILLS_EXTENSION}，不会调用 skills/get。仍可用 list_resources / read_resource 读写 skill:// 资源。"
             ));
         }
-        let rpc = self.connected_rpc(server)?;
+        let rpc = self.connected_rpc(&name)?;
         let reply = rpc("skills/get".into(), json!({ "uri": uri })).await?;
         let result = rpc_result(reply)?;
-        cache_skill_entry(server, &result)?;
+        cache_skill_entry(&name, &result)?;
         Ok(json!({
-            "server": server,
+            "server": name,
             "result": result,
         }))
     }
 
-    fn connected_names(&self, server: Option<&str>) -> Result<Vec<String>, String> {
-        if let Some(name) = server {
-            self.connected_rpc(name)?;
-            return Ok(vec![name.to_string()]);
+    /// Resolve a model-supplied server id to the `[mcp_servers.<name>]` key.
+    /// Exact match first, then a unique case-insensitive match. A `skill://`
+    /// authority (e.g. `sungods-mcp`) is not treated as the Dock server name.
+    pub(super) fn resolve_server_name(&self, asked: &str) -> Result<String, String> {
+        let asked = asked.trim();
+        if asked.is_empty() {
+            return Err("server_name is required (Dock MCP server id, e.g. sungods).".into());
         }
-        let names: Vec<String> = self
-            .list()
-            .into_iter()
-            .filter(|s| s.enabled && s.ok)
-            .map(|s| s.name)
-            .collect();
-        if names.is_empty() {
-            return Err("没有已连接的 MCP 服务。".into());
-        }
-        Ok(names)
-    }
-
-    fn skills_capable_names(&self, server: Option<&str>) -> Result<Vec<String>, String> {
-        if let Some(name) = server {
-            let profile = self.server_profile(name)?;
-            if !profile.skills {
-                return Err(format!(
-                    "MCP 服务 {name} 没有声明 {SKILLS_EXTENSION}。可用 list_mcp_resources 发现 skill:// 资源。"
-                ));
+        let inner = self.inner.lock().unwrap();
+        let exact = inner.slots.iter().find(|s| s.config.name == asked);
+        let hit = exact.or_else(|| {
+            let ci: Vec<_> = inner
+                .slots
+                .iter()
+                .filter(|s| s.config.name.eq_ignore_ascii_case(asked))
+                .collect();
+            if ci.len() == 1 {
+                Some(ci[0])
+            } else {
+                None
             }
-            self.connected_rpc(name)?;
-            return Ok(vec![name.to_string()]);
+        });
+        match hit {
+            Some(slot) if !slot.config.enabled => {
+                Err(format!("MCP 服务 {} 已停用", slot.config.name))
+            }
+            Some(slot) if slot.rpc.is_none() => {
+                Err(format!("MCP 服务 {} 没有连上", slot.config.name))
+            }
+            Some(slot) => Ok(slot.config.name.clone()),
+            None => {
+                let names: Vec<&str> = inner
+                    .slots
+                    .iter()
+                    .filter(|s| s.config.enabled)
+                    .map(|s| s.config.name.as_str())
+                    .collect();
+                if names.is_empty() {
+                    Err(format!(
+                        "没有配置 MCP 服务 {asked}。server_name 是配置里 [mcp_servers.<name>] 的键（例如 sungods），不是 skill:// 的主机名。"
+                    ))
+                } else {
+                    Err(format!(
+                        "没有配置 MCP 服务 {asked}。已配置的服务名（[mcp_servers.<name>] 的键，例如 sungods）：{}。不要把 skill:// 的主机名当成 server_name。",
+                        names.join(", ")
+                    ))
+                }
+            }
         }
-        let names = self.skills_servers();
-        if names.is_empty() {
-            return Err(format!(
-                "没有已连接且声明了 {SKILLS_EXTENSION} 的 MCP 服务。仍可用 list_mcp_resources / read_mcp_resource 访问 skill:// 等资源。"
-            ));
-        }
-        Ok(names)
     }
 
     pub(super) fn server_profile(&self, server: &str) -> Result<ServerProfile, String> {
@@ -304,18 +265,6 @@ impl Mcp {
             return Err(format!("MCP 服务 {server} 没有连上"));
         }
         Ok(slot.profile.clone())
-    }
-
-    /// Connected, enabled servers that declared the skills extension.
-    pub fn skills_servers(&self) -> Vec<String> {
-        self.inner
-            .lock()
-            .unwrap()
-            .slots
-            .iter()
-            .filter(|s| s.config.enabled && s.rpc.is_some() && s.profile.skills)
-            .map(|s| s.config.name.clone())
-            .collect()
     }
 
     /// Non-empty instructions of connected, enabled servers (name, text).
@@ -410,10 +359,9 @@ pub fn build_instructions_reminder(entries: &[(String, String)]) -> Option<Strin
     }
     let mut text = String::from(
         "The following MCP servers published usage instructions. Read them before using their tools. \
-Resources (any URI scheme, including skill://) can be listed with list_mcp_resources and read with \
-read_mcp_resource. If a server declared the skills extension (io.modelcontextprotocol/skills), \
-list_mcp_skills / get_mcp_skill return skill manifests (frontmatter, file list, sha256); then read \
-files with read_mcp_resource.\n",
+Resources (any URI scheme, including skill://) can be listed with list_resources(server_name) and \
+read into context with read_resource(server_name, uri). server_name is the Dock MCP server id \
+(the [mcp_servers.<name>] key, e.g. sungods), not the skill:// host.\n",
     );
     for (server, body) in entries {
         text.push('\n');
@@ -552,6 +500,46 @@ fn cache_dir(server: &str, skill: &str) -> PathBuf {
         .join(safe_segment(skill))
 }
 
+fn is_skill_md(uri: &str) -> bool {
+    uri.rsplit('/').next() == Some("SKILL.md")
+}
+
+fn has_cached_manifest(server: &str, uri: &str) -> bool {
+    skill_name_from_uri(uri)
+        .and_then(|skill| load_manifest(server, &skill))
+        .is_some()
+}
+
+/// Put a text resource's body in the tool result (阿正: 正文塞回上下文).
+fn format_resource_text(server: &str, uri: &str, raw: &Value) -> String {
+    let contents = raw.get("contents").and_then(Value::as_array);
+    let Some(contents) = contents else {
+        return compact(&json!({"server": server, "uri": uri, "result": raw}));
+    };
+    let texts: Vec<&str> = contents
+        .iter()
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .collect();
+    if texts.is_empty() || texts.len() != contents.len() {
+        return compact(&json!({
+            "server": server,
+            "uri": uri,
+            "result": raw,
+        }));
+    }
+    let mime = contents
+        .iter()
+        .find_map(|item| item.get("mimeType").and_then(Value::as_str));
+    let mut out = format!("server: {server}\nuri: {uri}");
+    if let Some(m) = mime {
+        out.push_str("\nmimeType: ");
+        out.push_str(m);
+    }
+    out.push_str("\n\n");
+    out.push_str(&texts.join("\n\n"));
+    out
+}
+
 fn cache_skill_entry(server: &str, result: &Value) -> Result<(), String> {
     let entry = result.get("skill").unwrap_or(result);
     let uri = entry
@@ -641,7 +629,7 @@ fn verify_and_cache_read(server: &str, uri: &str, result: &Value) -> Result<(), 
         if let Some(size) = expected_size {
             if size != bytes.len() as u64 {
                 return Err(format!(
-                    "资源 {uri} 大小与清单不符：清单 {size} 字节，读到 {} 字节。请重新 get_mcp_skill。",
+                    "资源 {uri} 大小与清单不符：清单 {size} 字节，读到 {} 字节。清单可能已过期，请再读一次该技能的 SKILL.md。",
                     bytes.len()
                 ));
             }
@@ -649,7 +637,7 @@ fn verify_and_cache_read(server: &str, uri: &str, result: &Value) -> Result<(), 
         if let Some(digest) = expected {
             if !digest_matches(digest, &bytes) {
                 return Err(format!(
-                    "资源 {uri} 的 sha256 与清单不符。请重新 get_mcp_skill 刷新清单后再读。"
+                    "资源 {uri} 的 sha256 与清单不符。清单可能已过期，请再读一次该技能的 SKILL.md。"
                 ));
             }
         }
@@ -743,7 +731,7 @@ fn verify_frontmatter(expected: &Value, skill_md: &str) -> Result<(), String> {
     };
     if &parsed != expected {
         return Err(
-            "SKILL.md 的 frontmatter 与 skills/get 清单不一致。请重新 get_mcp_skill。".into(),
+            "SKILL.md 的 frontmatter 与 skills/get 清单不一致。清单可能已过期，请再读一次该技能的 SKILL.md。".into(),
         );
     }
     Ok(())
@@ -885,5 +873,74 @@ mod tests {
             std::ffi::OsStr::new("references/policy.md")
         );
         assert!(resource_relpath("skill://refunds/../etc/passwd", "refunds").is_none());
+    }
+
+    #[test]
+    fn arg_aliases_accept_snake_and_pascal_case() {
+        assert_eq!(
+            arg_server_name(r#"{"server_name":"sungods"}"#).as_deref(),
+            Some("sungods")
+        );
+        assert_eq!(
+            arg_server_name(r#"{"ServerName":"sungods"}"#).as_deref(),
+            Some("sungods")
+        );
+        assert_eq!(
+            arg_server_name(r#"{"server":"sungods"}"#).as_deref(),
+            Some("sungods")
+        );
+        assert_eq!(
+            arg_uri(r#"{"uri":"skill://sungods-mcp/SKILL.md"}"#).as_deref(),
+            Some("skill://sungods-mcp/SKILL.md")
+        );
+        assert_eq!(
+            arg_uri(r#"{"Uri":"skill://sungods-mcp/SKILL.md"}"#).as_deref(),
+            Some("skill://sungods-mcp/SKILL.md")
+        );
+        assert!(arg_server_name(r#"{"uri":"skill://sungods-mcp/SKILL.md"}"#).is_none());
+    }
+
+    #[test]
+    fn model_tools_are_only_list_resources_and_read_resource() {
+        let list = list_resources_spec();
+        let read = read_resource_spec();
+        assert_eq!(list.name, "list_resources");
+        assert_eq!(read.name, "read_resource");
+        for params in [&list.parameters_json, &read.parameters_json] {
+            assert!(params.contains("server_name"), "{params}");
+            assert!(
+                !params.contains("ServerName"),
+                "schema stays snake_case: {params}"
+            );
+        }
+        assert!(
+            list.parameters_json
+                .contains(r#""required":["server_name"]"#),
+            "{}",
+            list.parameters_json
+        );
+        assert!(
+            read.parameters_json.contains("uri"),
+            "{}",
+            read.parameters_json
+        );
+        assert!(!list.description.contains("list_mcp_"));
+        assert!(!read.description.contains("read_mcp_"));
+    }
+
+    #[test]
+    fn format_resource_text_puts_markdown_in_the_body() {
+        let raw = json!({
+            "contents": [{
+                "uri": "skill://sungods-mcp/SKILL.md",
+                "mimeType": "text/markdown",
+                "text": "---\nname: sungods-mcp\n---\n# Skill\n"
+            }]
+        });
+        let out = format_resource_text("sungods", "skill://sungods-mcp/SKILL.md", &raw);
+        assert!(out.starts_with("server: sungods\nuri: skill://sungods-mcp/SKILL.md"));
+        assert!(out.contains("mimeType: text/markdown"));
+        assert!(out.contains("# Skill"));
+        assert!(!out.trim_start().starts_with('{'));
     }
 }

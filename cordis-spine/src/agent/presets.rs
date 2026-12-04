@@ -1891,7 +1891,8 @@ pub fn lint_preset_dir(dir: &Path, live_tools: &[String]) -> PresetLint {
 }
 
 /// 不管预设怎么写都在场的发现工具（MCP 客户端登记，离线检查的树里没有）。
-const DISCOVERY_TOOL_NAMES: &[&str] = &["search_tool", "use_tool"];
+const DISCOVERY_TOOL_NAMES: &[&str] =
+    &["search_tool", "use_tool", "list_resources", "read_resource"];
 
 /// 名册改了而分组 / 共享状态没跟着传：去掉已经不在名册里的成员、写入人，成员不到
 /// 两个的组整组去掉，免得系统提示里讲一个派不出来的角色。
@@ -2606,8 +2607,9 @@ fn tool_allowed(allow: &[String], name: &str) -> bool {
 }
 
 /// Overlay YAML snapshots an allowlist. When crate adds `search_tool` /
-/// `use_tool`, stale user/project copies would otherwise hide them from
-/// `/preset` and `allows()`. Skip `minimal` and explicit empty lists.
+/// `use_tool` / `list_resources` / `read_resource`, stale user/project copies
+/// would otherwise hide them from `/preset` and `allows()`. Skip `minimal`
+/// and explicit empty lists.
 fn ensure_mcp_discovery_tools(id: &str, preset: &mut AgentPreset) {
     if id == MINIMAL_PRESET_ID {
         return;
@@ -2631,6 +2633,8 @@ fn append_mcp_discovery(tools: &mut Option<Vec<String>>) {
     for name in [
         crate::tools::mcp::SEARCH_TOOL_NAME,
         crate::tools::mcp::USE_TOOL_NAME,
+        crate::tools::mcp::LIST_RESOURCES_NAME,
+        crate::tools::mcp::READ_RESOURCE_NAME,
     ] {
         if !list.iter().any(|t| t == name) {
             list.push(name.to_string());
@@ -3036,10 +3040,14 @@ mod tests {
         assert!(presets.allows("bash"));
         assert!(presets.allows("search_tool"));
         assert!(presets.allows("use_tool"));
+        assert!(presets.allows("list_resources"));
+        assert!(presets.allows("read_resource"));
         let explore = presets.subagent("explore").unwrap();
         let tools = explore.tools.unwrap();
         assert!(tools.iter().any(|n| n == "search_tool"), "{tools:?}");
         assert!(tools.iter().any(|n| n == "use_tool"), "{tools:?}");
+        assert!(tools.iter().any(|n| n == "list_resources"), "{tools:?}");
+        assert!(tools.iter().any(|n| n == "read_resource"), "{tools:?}");
 
         let ctx = Context::new();
         ctx.provide(AGENT_PRESETS, presets).unwrap();
@@ -3050,6 +3058,12 @@ mod tests {
             .register(spec("search_tool"), body.clone())
             .unwrap();
         tools_svc.register(spec("use_tool"), body.clone()).unwrap();
+        tools_svc
+            .register(spec("list_resources"), body.clone())
+            .unwrap();
+        tools_svc
+            .register(spec("read_resource"), body.clone())
+            .unwrap();
         tools_svc.register(spec("bash"), body).unwrap();
         let model: Vec<String> = tools_svc
             .specs_for_model_on(&ctx)
@@ -3058,6 +3072,8 @@ mod tests {
             .collect();
         assert!(model.iter().any(|n| n == "search_tool"), "{model:?}");
         assert!(model.iter().any(|n| n == "use_tool"), "{model:?}");
+        assert!(model.iter().any(|n| n == "list_resources"), "{model:?}");
+        assert!(model.iter().any(|n| n == "read_resource"), "{model:?}");
     }
 
     #[test]

@@ -55,7 +55,7 @@
 | `tool-goal` | `"goal"` + `"tools"` | `update_goal`（按需） | Grok oneshot ack + drain，带续跑 waterfall | [goal](docs/tools/goal.md) |
 | `tool-lsp` | `"lsp"` + `"tools"` | `lsp`（按需） | Grok `LspManager`/`dispatch`，没服务器时 fail-open | [lsp](docs/tools/lsp.md) |
 | `tool-workflow` | `"workflows"` + `"tools"` | `workflow`（按需） | Grok Rhai 引擎 + 目录 reminder | [workflow](docs/tools/workflow.md) |
-| `mcp-client` | `"mcp"` + `"tools"` | `search_tool` `use_tool` `list_mcp_resources` `read_mcp_resource` `list_mcp_skills` `get_mcp_skill` | stdio + Streamable HTTP；BM25 检索、schema 去重、15KB 预算；Resources（任意 URI scheme，含 `skill://`）；SEP-2640 skills；MCP Server instructions 去重注入；MCP Apps 界面 | [mcp](docs/tools/mcp.md) |
+| `mcp-client` | `"mcp"` + `"tools"` | `search_tool` `use_tool` `list_resources` `read_resource` | stdio + Streamable HTTP；BM25 检索、schema 去重、15KB 预算；Resources（任意 URI scheme，含 `skill://`）；SEP-2640 skills；MCP Server instructions 去重注入；MCP Apps 界面 | [mcp](docs/tools/mcp.md) |
 | `dynamic-runner` | `"dynamicCordisRunner"` | — | 插件目录 `.dock/plugins/<id>/` 的装载、快照、热换与失败回滚 | [cordis](docs/tools/cordis.md) |
 | `tool-cordis` | → `"tools"` | `cordis_inspect` `cordis_plugin`（创造预设常驻） | 只读查看 + reload / disable 插件目录（对齐 DSH Plugin Manager） | [cordis](docs/tools/cordis.md) |
 | `turn-cards` | `"turnCards"` | — | 插件挂在一轮回答下面的卡片（Rhai `host.card`，GUI `turn/cards/*`） | [PLUGIN-VIEWS](docs/PLUGIN-VIEWS.md#回答下面的卡片) |

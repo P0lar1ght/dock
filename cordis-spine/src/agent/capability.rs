@@ -159,7 +159,8 @@ fn class_of(tool: &str) -> Class {
         // 请用户在浏览器面板里接手：就是一道提问，和 ask_user_question 同类。
         "handoff_to_user" => Class::Meta,
 
-        "read_file" | "memory_get" | "memory_search" | "canvas_read" => Class::Read,
+        "read_file" | "memory_get" | "memory_search" | "canvas_read" | "list_resources"
+        | "read_resource" => Class::Read,
 
         "grep" | "web_search" | "web_fetch" => Class::Search,
 
@@ -243,6 +244,8 @@ mod tests {
             "memory_get",
             "skill",
             "search_tool",
+            "list_resources",
+            "read_resource",
             "cordis_inspect",
         ] {
             assert!(parallel_safe(yes, "{}"), "{yes} 该能并行");
@@ -304,6 +307,8 @@ mod tests {
             "ask_user_question",
             "send_message",
             "skill",
+            "list_resources",
+            "read_resource",
             // bash 放进工具表，执行时再按只读命令把关（`tools::read_only` 的测试管那一半）。
             "bash",
         ] {

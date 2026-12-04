@@ -41,6 +41,8 @@ tools:
   - handoff_to_user
   - search_tool
   - use_tool
+  - list_resources
+  - read_resource
   - cordis_inspect
   - cordis_plugin
 # 按需工具：不进模型工具表，模型只在 search_tool 的描述里看到名字，用时经

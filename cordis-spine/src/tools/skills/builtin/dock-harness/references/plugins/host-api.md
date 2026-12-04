@@ -48,14 +48,14 @@ host.register_tool(#{
 
 要读文件、跑命令、抓网页、操作浏览器、调某个 MCP 服务器，**调它的工具**：工具表里的每一颗
 都能调，MCP 工具按 `mcp_<server>__<tool>` 的名字（`cordis_inspect what: "tools"` 列着）。
-权限门照走，确认弹在发起调用的那一页。连着的 MCP 服务器若暴露了资源或 SEP-2640 技能，也可以用宿主工具
-`list_mcp_resources` / `read_mcp_resource`（URI 不限 scheme，含 `skill://`）和
-`list_mcp_skills` / `get_mcp_skill`（只对声明了 `io.modelcontextprotocol/skills` 的服务器）。
+权限门照走，确认弹在发起调用的那一页。连着的 MCP 服务器若暴露了资源，可以用宿主工具
+`list_resources` / `read_resource`（URI 不限 scheme，含 `skill://`）。
+`server_name` 是配置里的服务名（例如 `sungods`），不是 `skill://` 的主机名。
 
 ```rhai
-let listed = host.call_tool_result("list_mcp_resources", #{ server: "sungods" });
-let skill = host.call_tool_result("read_mcp_resource", #{
-    server: "sungods",
+let listed = host.call_tool_result("list_resources", #{ server_name: "sungods" });
+let skill = host.call_tool_result("read_resource", #{
+    server_name: "sungods",
     uri: "skill://sungods-mcp/SKILL.md"
 });
 if skill.is_error { return skill.text; }

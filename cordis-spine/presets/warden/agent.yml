@@ -29,6 +29,8 @@ tools:
   - memory_get
   - search_tool
   - use_tool
+  - list_resources
+  - read_resource
 teams:
   - name: 守望
     hub: 观

@@ -16,4 +16,6 @@ tools:
   - memory_get
   - search_tool
   - use_tool
+  - list_resources
+  - read_resource
   - send_message

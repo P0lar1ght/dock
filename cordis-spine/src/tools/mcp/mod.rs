@@ -265,6 +265,7 @@ pub(crate) use discover::on_demand_line;
 pub use discover::{SEARCH_TOOL_NAME, USE_TOOL_NAME};
 pub use elicitation::{ElicitPrompt, Elicitation};
 pub use protocol::{is_mcp_public_name, public_tool_name, raw_tool_name, split_mcp_public_name};
+pub use resources::{LIST_RESOURCES_NAME, READ_RESOURCE_NAME};
 
 #[derive(Clone, Debug)]
 pub struct McpToolStatus {
@@ -2723,25 +2724,32 @@ startup_timeout_sec = 2
             slot.rpc = Some(skill_rpc());
             slot.profile.resources = true;
         }
-        let listed = mcp.list_resources(Some("sungods")).await.unwrap();
-        let uris: Vec<&str> = listed["servers"][0]["resources"]
+        let listed = mcp.list_resources("sungods").await.unwrap();
+        let uris: Vec<&str> = listed["resources"]
             .as_array()
             .unwrap()
             .iter()
             .filter_map(|r| r["uri"].as_str())
             .collect();
         assert!(uris.contains(&"skill://sungods-mcp/SKILL.md"), "{listed}");
+        assert_eq!(listed["server"], "sungods");
+        // Case-insensitive unique match on the config id; skill:// authority is not a server id.
+        assert_eq!(mcp.resolve_server_name("SUNGods").unwrap(), "sungods");
+        let err = mcp.resolve_server_name("sungods-mcp").unwrap_err();
+        assert!(err.contains("sungods"), "{err}");
+        assert!(err.contains("skill://") || err.contains("主机名"), "{err}");
         let read = mcp
             .read_resource_for_model("sungods", "skill://sungods-mcp/SKILL.md")
             .await
             .unwrap();
-        let text = read["result"]["contents"][0]["text"].as_str().unwrap();
-        assert!(text.contains("SunGods"), "{read}");
+        assert!(read.contains("SunGods"), "{read}");
+        assert!(read.contains("skill://sungods-mcp/SKILL.md"), "{read}");
     }
 
-    /// 没声明 skills 扩展的服务器不能调 skills/list / skills/get；资源路径仍可用。
+    /// 没声明 skills 扩展时，内部 skills/get 不会发；模型仍可用 list_resources / read_resource 读 skill://。
     #[tokio::test]
     async fn skills_rpc_requires_extension_declaration() {
+        let _env = cordis_base::test_env::scoped().home();
         let (_ctx, mcp, _tools) = boot().await;
         attach_fake(&mcp, "plain", &[("ping", "ping")]);
         {
@@ -2753,14 +2761,26 @@ startup_timeout_sec = 2
                 .unwrap();
             slot.rpc = Some(skill_rpc());
             slot.profile.skills = false;
+            slot.profile.resources = true;
         }
-        let err = mcp.list_skills(Some("plain")).await.unwrap_err();
-        assert!(err.contains("io.modelcontextprotocol/skills"), "{err}");
         let err = mcp
-            .get_skill("plain", "skill://sungods-mcp/SKILL.md")
+            .fetch_skill_manifest("plain", "skill://sungods-mcp/SKILL.md")
             .await
             .unwrap_err();
         assert!(err.contains("io.modelcontextprotocol/skills"), "{err}");
+        let read = mcp
+            .read_resource_for_model("plain", "skill://sungods-mcp/SKILL.md")
+            .await
+            .unwrap();
+        assert!(read.contains("SunGods"), "{read}");
+        let manifest = resources::cache_root()
+            .join("plain")
+            .join("sungods-mcp")
+            .join("MANIFEST.json");
+        assert!(
+            !manifest.exists(),
+            "skills/get must not run without the extension"
+        );
     }
 
     #[tokio::test]
@@ -2779,11 +2799,12 @@ startup_timeout_sec = 2
             slot.rpc = Some(skill_rpc());
             slot.profile.skills = true;
         }
-        let got = mcp
-            .get_skill("sungods", "skill://sungods-mcp/SKILL.md")
+        // First SKILL.md read triggers internal skills/get (fail-open cache).
+        let read = mcp
+            .read_resource_for_model("sungods", "skill://sungods-mcp/SKILL.md")
             .await
             .unwrap();
-        assert_eq!(got["result"]["frontmatter"]["name"], "sungods-mcp");
+        assert!(read.contains("SunGods"), "{read}");
         let manifest = resources::cache_root()
             .join("sungods")
             .join("sungods-mcp")
