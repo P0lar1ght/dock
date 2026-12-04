@@ -1,22 +1,19 @@
 // 新对话页：打开就能输入。中间一句欢迎语，底部是输入框；输入框上面一行选在哪跑
 // （「此计算机」/ 远程 Dock 的名字）和项目（可选）。不选项目 = 日常聊天，目录由 Dock 建。
-// 预设在输入框里的下拉选，发第一条时才 `thread/start`，开出会话再把这一条发进去。
+// 预设在输入框上面选。发第一条之前就 `thread/start`（不进侧栏），输入框复用现有会话的
+// Composer：模型 / 推理 / 审批走 `thread/environment/get` 同一套。发出去再进侧栏。
 
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
-import { ArrowUp, Check, ChevronDown, Folder, FolderOpen, Laptop, MessageCircle, Mic, Plus, Server, X } from "lucide-react";
-import type { ImageInput, PresetOption } from "../model";
-import { CHAT_LABEL, basename, store, type DirProject } from "../dock/store";
-import { imeComposing } from "../dock/ime";
-import { COMING_SOON } from "./chrome";
-import { ImageViewer } from "./ImageViewer";
-import { MAX_IMAGES, describeImage, prepareImage } from "./imageInput";
+import { useEffect, useRef, useState } from "react";
+import { Check, ChevronDown, Folder, FolderOpen, Laptop, MessageCircle, Server, X } from "lucide-react";
+import { isRunning } from "dock-core";
+import type { PresetOption } from "../model";
+import { CHAT_LABEL, basename, store, useApp, useEnv, useThreadSelector, type DirProject } from "../dock/store";
+import { Composer } from "./Composer";
 import { MenuButton, Popover } from "./Popover";
 import { pickDirectory } from "./pickDirectory";
 import { presetIcon } from "./presetIcon";
 import { MARK_PATH, MARK_VIEWBOX } from "../assets/markPath";
 import { COMPOSER_WIDTH } from "./Transcript";
-
-const MAX_HEIGHT = 200;
 
 /** 切走再回来时留着的草稿（这一页没有会话 id，只有一份）。图不带走。 */
 let draft = "";
@@ -30,7 +27,7 @@ export function NewChat({
   initialPreset,
   remoteName,
   canChat,
-  onStart,
+  onStarted,
   onManagePresets,
 }: {
   presets: PresetOption[];
@@ -48,32 +45,18 @@ export function NewChat({
   remoteName: string | null;
   /** 网关认不认日常聊天；不认就必须选项目。 */
   canChat: boolean;
-  /** 开会话并发出这一条；成功回 true（页面随后切到新会话）。 */
-  onStart: (cwd: string | null, presetId: string, text: string, images: ImageInput[]) => Promise<boolean>;
+  /** 发出去之后切到这一页。 */
+  onStarted: (id: string) => void;
   /** 去「Agent 预设」整页。 */
   onManagePresets: () => void;
 }) {
   const [cwd, setCwd] = useState<string | null>(initialCwd);
   const [picked, setPicked] = useState<string | null>(initialPreset);
-  const [text, setText] = useState(draft);
-  const [images, setImages] = useState<ImageInput[]>([]);
-  const [preview, setPreview] = useState<ImageInput | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const ref = useRef<HTMLTextAreaElement>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    draft = text;
-  }, [text]);
-  useEffect(() => ref.current?.focus(), []);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT)}px`;
-  }, [text]);
+  const [threadId, setThreadId] = useState<string | null>(null);
+  const keep = useRef(false);
+  const env = useEnv(threadId);
+  const running = useThreadSelector(threadId, isRunning);
+  const stopping = useApp().stopping.has(threadId ?? "");
 
   // 项目层预设（`<项目>/.dock/presets`）只在那个项目里能选：选了项目就按它重列一次。
   const [scoped, setScoped] = useState<{ cwd: string; presets: PresetOption[] } | null>(null);
@@ -94,59 +77,37 @@ export function NewChat({
     [picked, fallback, defaultPreset].find((id) => id && shown.some((p) => p.id === id)) ?? shown[0]?.id ?? null;
   const preset = shown.find((p) => p.id === presetId) ?? null;
   const PresetIcon = presetIcon(presetId);
-  // 预设的开场示例：点了填进输入框（不直接发），可以先改。
   const starters = (preset?.starters ?? []).filter((t) => t.trim());
 
   const project = cwd ? (projects.find((p) => p.path === cwd)?.name ?? basename(cwd)) : null;
   const needsProject = !cwd && !canChat;
-  const canSend = (!!text.trim() || images.length > 0) && !!presetId && !needsProject && !busy;
 
-  const submit = async () => {
-    if (!canSend || !presetId) return;
-    setBusy(true);
-    setError(null);
-    const ok = await onStart(cwd, presetId, text.trim(), images).catch(() => false);
-    setBusy(false);
-    if (ok) {
-      draft = "";
-      setText("");
-      setImages([]);
-    } else setError("没能开出会话，文字还留着，可以再发一次。");
-  };
-
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (imeComposing(e)) return;
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      void submit();
+  // 预设和目录定了就开会话：输入框才能走现有会话的模型 / 推理 / 审批。
+  useEffect(() => {
+    if (!presetId || needsProject) {
+      setThreadId(null);
+      return;
     }
-  };
-
-  const addFiles = async (files: Iterable<File>) => {
-    const list = [...files].filter((f) => f.type.startsWith("image/"));
-    const room = MAX_IMAGES - images.length;
-    if (list.length === 0 || room <= 0) return;
-    const added: ImageInput[] = [];
-    for (const f of list.slice(0, room)) {
-      try {
-        added.push(await prepareImage(f));
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+    let live = true;
+    let created: string | null = null;
+    keep.current = false;
+    store.startThread(cwd, presetId, true).then((id) => {
+      if (!live) {
+        if (id) void store.remove(id);
+        return;
       }
-    }
-    setImages((prev) => [...prev, ...added].slice(0, MAX_IMAGES));
-  };
-  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
-    if (files.length === 0) return;
-    e.preventDefault();
-    void addFiles(files);
-  };
-  const onDrop = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setDragging(false);
-    void addFiles(e.dataTransfer.files);
-  };
+      created = id;
+      setThreadId(id);
+    });
+    return () => {
+      live = false;
+      setThreadId(null);
+      if (created && !keep.current) void store.remove(created);
+    };
+  }, [cwd, presetId, needsProject]);
+  useEffect(() => {
+    if (threadId && draft) store.fillComposer(threadId, draft, "replace");
+  }, [threadId]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -170,8 +131,8 @@ export function NewChat({
                 type="button"
                 title="填进输入框，可以先改再发"
                 onClick={() => {
-                  setText(t.trim());
-                  ref.current?.focus();
+                  draft = t.trim();
+                  if (threadId) store.fillComposer(threadId, t.trim(), "replace");
                 }}
                 className="motion-colors max-w-[360px] truncate rounded-full border border-line-strong bg-white px-3 py-1.5 text-xs text-ink-2 shadow-sm hover:border-accent hover:text-accent"
               >
@@ -183,7 +144,7 @@ export function NewChat({
       </div>
 
       <div className={`mx-auto flex w-full shrink-0 flex-col ${COMPOSER_WIDTH}`}>
-        {/* 输入框上面那一行：在哪跑 + 项目。底下垫一块灰，输入框压在它下沿上。 */}
+        {/* 输入框上面那一行：在哪跑 + 项目 + 预设。底下垫一块灰，输入框压在它下沿上。 */}
         <div className="glass-tile mx-7 -mb-4 flex items-center gap-1 rounded-t-[18px] bg-[#f5f5f7] px-2.5 pb-5 pt-1.5">
           <span
             title={remoteName ? `会话跑在远程 Dock「${remoteName}」上` : "会话跑在这台电脑上的 Dock 里"}
@@ -197,153 +158,75 @@ export function NewChat({
             name={project}
             projects={projects}
             canChat={canChat}
-            onPick={(dir) => {
-              setCwd(dir);
-              setError(null);
-              ref.current?.focus();
+            onPick={(dir) => setCwd(dir)}
+          />
+          <MenuButton
+            title="Agent 预设（创建时定下，之后不换）"
+            align="left"
+            header="Agent 预设"
+            options={shown.map((p) => ({ id: p.id, label: p.label, icon: presetIcon(p.id) }))}
+            value={presetId ?? ""}
+            onPick={setPicked}
+            className="motion-colors ml-0.5 flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2 text-[13px] font-medium text-ink-3 hover:bg-[#ececf0]"
+            footer={
+              <button type="button" onClick={onManagePresets} className="text-left text-xs font-medium text-accent hover:underline">
+                管理 Agent 预设…
+              </button>
+            }
+            trigger={
+              <>
+                <PresetIcon size={13} strokeWidth={1.75} />
+                <span className="max-w-[140px] truncate">{preset?.label ?? "预设"}</span>
+                <ChevronDown size={11} className="text-ink-4" />
+              </>
+            }
+          />
+        </div>
+
+        {threadId ? (
+          <Composer
+            threadId={threadId}
+            settings={env}
+            running={running}
+            stopping={stopping}
+            onSend={async (text, images, mode) => {
+              keep.current = true;
+              const ok = await store.send(threadId, text, images, mode);
+              if (!ok) {
+                keep.current = false;
+                return false;
+              }
+              draft = "";
+              store.revealPending(threadId);
+              onStarted(threadId);
+              return true;
             }}
+            onStop={() => store.cancel(threadId)}
+            onSetModel={(m) => store.setModel(threadId, m)}
+            onSetApproval={(mode) => store.setApproval(threadId, mode)}
+            onSetReasoning={(effort) => store.setReasoning(threadId, effort)}
+            loadSlash={store.slashCommands}
+            onSlash={(text) => store.runSlash(threadId, text)}
+            onStartGoal={async (text, images) => {
+              keep.current = true;
+              const ok = await store.startGoal(threadId, text, images);
+              if (!ok) {
+                keep.current = false;
+                return false;
+              }
+              draft = "";
+              store.revealPending(threadId);
+              onStarted(threadId);
+              return true;
+            }}
+            loadContext={() => store.contextBreakdown(threadId)}
+            onCompact={() => void store.compact(threadId)}
           />
-        </div>
-
-        <div
-          onDragOver={(e) => {
-            if (![...e.dataTransfer.types].includes("Files")) return;
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setDragging(false)}
-          onDrop={onDrop}
-          className={`glass-card relative mx-4 mb-3 flex shrink-0 flex-col gap-3 rounded-[22px] border bg-white px-4 pb-3 pt-3.5 transition-[box-shadow,border-color,transform] duration-[var(--dur-base)] ease-[var(--ease-out)] ${
-            dragging
-              ? "border-accent shadow-[0_0_0_3px_rgba(10,132,255,0.15)]"
-              : focused
-                ? "-translate-y-0.5 border-[#d1d1d6] shadow-[0px_10px_32px_rgba(0,0,0,0.13)]"
-                : "border-line-strong shadow-[0px_8px_28px_rgba(0,0,0,0.1)]"
-          }`}
-        >
-          {error && (
-            <div
-              role="status"
-              className="glass-popover pop-in absolute inset-x-0 bottom-[calc(100%+8px)] z-20 flex items-start gap-2 rounded-[14px] border border-line-strong bg-white/95 px-3.5 py-2.5 text-[13px] text-ink-2 shadow-[0px_8px_28px_rgba(0,0,0,0.12)] backdrop-blur-xl"
-            >
-              <span className="min-w-0 flex-1">{error}</span>
-              <button type="button" title="收起" onClick={() => setError(null)} className="text-ink-4 hover:text-ink">
-                <X size={12} />
-              </button>
-            </div>
-          )}
-
-          {images.length > 0 && (
-            <div className="flex items-center gap-3 pt-0.5">
-              {images.map((img) => (
-                <div key={img.url} className="pop-in relative size-14 shrink-0">
-                  <button
-                    type="button"
-                    title={describeImage(img)}
-                    onClick={() => setPreview(img)}
-                    className="size-full overflow-hidden rounded-md border border-line-strong bg-fill"
-                  >
-                    <img src={img.url} alt="" className="size-full object-cover" />
-                  </button>
-                  <button
-                    type="button"
-                    title="移除"
-                    onClick={() => setImages((prev) => prev.filter((x) => x !== img))}
-                    className="absolute -right-1.5 -top-1.5 flex size-4 items-center justify-center rounded-full bg-ink text-white shadow"
-                  >
-                    <X size={10} strokeWidth={2.5} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <textarea
-            ref={ref}
-            rows={2}
-            value={text}
-            aria-label="新对话的第一条消息"
-            placeholder={needsProject ? "先在上面选一个项目" : "随心输入，可粘贴图片"}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={onKeyDown}
-            onPaste={onPaste}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            className="thin-scroll min-w-0 resize-none bg-transparent text-[15px] leading-snug text-ink outline-none placeholder:text-ink-5 select-text"
-          />
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <button
-                type="button"
-                title={`添加图片（最多 ${MAX_IMAGES} 张，也可以粘贴或拖进来）`}
-                onClick={() => fileRef.current?.click()}
-                disabled={images.length >= MAX_IMAGES}
-                className="motion-colors flex size-7 shrink-0 items-center justify-center rounded-full bg-[#f5f5f7] text-ink-3 hover:bg-[#ececf0] disabled:opacity-40"
-              >
-                <Plus size={14} />
-              </button>
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/*"
-                multiple
-                hidden
-                onChange={(e) => {
-                  if (e.target.files) void addFiles(e.target.files);
-                  e.target.value = "";
-                }}
-              />
-              <MenuButton
-                title="Agent 预设（创建时定下，之后不换）"
-                align="left"
-                header="Agent 预设"
-                options={shown.map((p) => ({ id: p.id, label: p.label, icon: presetIcon(p.id) }))}
-                value={presetId ?? ""}
-                onPick={(id) => {
-                  setPicked(id);
-                  ref.current?.focus();
-                }}
-                className="motion-colors flex h-7 min-w-0 items-center gap-1.5 rounded-full bg-[#f5f5f7] px-2.5 text-xs font-medium text-ink-3 hover:bg-[#ececf0]"
-                footer={
-                  <button type="button" onClick={onManagePresets} className="text-left text-xs font-medium text-accent hover:underline">
-                    管理 Agent 预设…
-                  </button>
-                }
-                trigger={
-                  <>
-                    <PresetIcon size={13} strokeWidth={1.75} />
-                    <span className="max-w-[140px] truncate">{preset?.label ?? "预设"}</span>
-                    <ChevronDown size={11} className="text-ink-4" />
-                  </>
-                }
-              />
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                title={`语音输入 · ${COMING_SOON}`}
-                className="motion-colors flex size-7 shrink-0 items-center justify-center rounded-full bg-[#f5f5f7] text-ink-3 hover:bg-[#ececf0]"
-              >
-                <Mic size={14} />
-              </button>
-              <button
-                type="button"
-                title={busy ? "正在开会话…" : "发送 Enter"}
-                aria-label="发送"
-                onClick={() => void submit()}
-                disabled={!canSend}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-ink text-white transition-[background-color,transform] duration-[var(--dur-fast)] active:scale-90 disabled:bg-ink-5"
-              >
-                {busy ? (
-                  <span className="size-3.5 animate-spin rounded-full border-2 border-white/40 border-t-white" />
-                ) : (
-                  <ArrowUp size={16} strokeWidth={2.25} />
-                )}
-              </button>
-            </div>
+        ) : (
+          <div className="glass-card relative mx-4 mb-3 flex h-[108px] items-center justify-center rounded-[22px] border border-line-strong bg-white text-xs text-ink-4 shadow-[0px_8px_28px_rgba(0,0,0,0.1)]">
+            {needsProject ? "先在上面选一个项目" : "正在开会话…"}
           </div>
-          {preview && <ImageViewer url={preview.url} caption={describeImage(preview)} onClose={() => setPreview(null)} />}
-        </div>
+        )}
       </div>
     </div>
   );

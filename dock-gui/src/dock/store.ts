@@ -377,6 +377,8 @@ export class DockStore {
   private asideParent = new Map<string, string>();
   /** 正在看的会话（`focus`，分屏时两个）；它们跑完不算通知。 */
   private viewing = new Set<string>();
+  /** 新对话页先开着、还没发的那一页：不进侧栏。 */
+  private pendingNew: string | null = null;
   /** 每个会话最后一次在看的时间：闲着的后台页太多时先关最久没看的（`trimIdlePages`）。 */
   private seenAt = new Map<string, number>();
   /** 每个会话开始等用户的时间（通知菜单写「N 分钟前」）。 */
@@ -817,7 +819,8 @@ export class DockStore {
       this.app.presets.find((p) => p.id === id)?.label ?? id ?? "未记录预设";
     const sessions: SessionSummary[] = this.wire
       // 第 1 页是 `dock serve` 起步时的那一页，GUI 不用它开会话。
-      .filter((t) => t.cwd && t.alias !== "live")
+      // 新对话页先开着、还没发过的那一页不进侧栏（发了再露）。
+      .filter((t) => t.cwd && t.alias !== "live" && t.id !== this.pendingNew)
       .map((t) => ({
         id: t.id,
         // 按项目分组：换进工作树（`/sandbox worktree`）的页 `cwd` 是工作树，项目还是原来那个。
@@ -971,8 +974,11 @@ export class DockStore {
   /** 网关认不认日常聊天（`thread/start { chat: true }`）；旧版 Dock 只能选了项目再开。 */
   canChat = () => !!this.client.capabilities.chatThreads;
 
-  /** 开新会话：`cwd` 是项目目录；`null` = 日常聊天（目录由网关建）。 */
-  startThread = async (cwd: string | null, presetId: string): Promise<string | null> => {
+  /**
+   * 开新会话：`cwd` 是项目目录；`null` = 日常聊天（目录由网关建）。
+   * `pending`：新对话页先开着、还没发——不进侧栏，输入框走现有会话的环境接口。
+   */
+  startThread = async (cwd: string | null, presetId: string, pending = false): Promise<string | null> => {
     try {
       const r = await this.client.call<{ thread: WireThread }>(
         "thread/start",
@@ -980,18 +986,27 @@ export class DockStore {
       );
       // 新对话默认值（常规 › 新对话）：和 Dock 默认一样的就不发。
       const p = prefs.get();
-      if (p.approval !== "ask") await this.client.call("thread/approval/set", { threadId: r.thread.id, mode: p.approval }).catch(() => {});
-      if (!p.thinking) await this.client.call("thread/reasoning/set", { threadId: r.thread.id, effort: "none" }).catch(() => {});
+      const id = r.thread.id;
+      if (p.approval !== "ask") await this.client.call("thread/approval/set", { threadId: id, mode: p.approval }).catch(() => {});
+      if (!p.thinking) await this.client.call("thread/reasoning/set", { threadId: id, effort: "none" }).catch(() => {});
       // 在移除过的项目里开了新对话：项目回到侧栏，不然新会话看不见。
       if (cwd !== null && this.removed.delete(projectId(presetId, cwd))) localStorage.setItem(this.scoped(REMOVED_KEY), JSON.stringify([...this.removed]));
+      if (pending) this.pendingNew = id;
       await this.refreshThreads();
-      await this.load(r.thread.id);
+      await this.load(id);
       void this.trimIdlePages();
       return r.thread.id;
     } catch (e) {
       this.fail(e);
       return null;
     }
+  };
+
+  /** 新对话发出去了：这一页进侧栏。 */
+  revealPending = (id: string) => {
+    if (this.pendingNew !== id) return;
+    this.pendingNew = null;
+    this.rebuildSessions();
   };
 
   /**
@@ -1096,6 +1111,7 @@ export class DockStore {
     await this.client.call("thread/close", { threadId: id });
     this.forgetAside(id, true);
     this.subscribed.delete(id);
+    if (this.pendingNew === id) this.pendingNew = null;
     await this.refreshThreads();
   }
 
@@ -1543,6 +1559,7 @@ export class DockStore {
     this.workflows.delete(id);
     this.jobs.delete(id);
     this.subscribed.delete(id);
+    if (this.pendingNew === id) this.pendingNew = null;
     this.forgetAside(id, true);
     const finished = new Map(this.app.finished);
     finished.delete(id);

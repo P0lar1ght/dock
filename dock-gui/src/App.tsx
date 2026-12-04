@@ -22,7 +22,7 @@ import {
 import { prefs, usePrefs } from "./dock/prefs";
 import { matches } from "./dock/shortcuts";
 import { pairingAccept } from "./dock/settingsApi";
-import type { ImageInput, SessionSummary } from "./model";
+import type { SessionSummary } from "./model";
 import { LaunchSplash } from "./components/LaunchSplash";
 import { PresetsPage, type PresetPageIntent } from "./components/preset/PresetsPage";
 import { Settings, type SettingsSection } from "./components/settings/index";
@@ -437,15 +437,6 @@ export default function App() {
     if (!id) return;
     navigate(id);
     await store.send(id, prompt);
-  };
-
-  /** 新对话页发第一条：开会话（`cwd` 为 `null` 是日常聊天），切过去，再把这一条发进去。 */
-  const startWith = async (cwd: string | null, presetId: string, text: string, images: ImageInput[]) => {
-    const id = await store.startThread(cwd, presetId);
-    if (!id) return false;
-    navigate(id);
-    await store.send(id, text, images);
-    return true;
   };
 
   const toggleSidebar = useCallback(() => setSidebarCollapsed((v) => !v), []);
@@ -892,7 +883,7 @@ export default function App() {
                       initialPreset={newChatSeed?.presetId ?? null}
                       remoteName={dock.remote?.name ?? null}
                       canChat={dock.connection !== "open" || store.canChat()}
-                      onStart={startWith}
+                      onStarted={navigate}
                       onManagePresets={() => window.dispatchEvent(new CustomEvent("dock:open-presets", { detail: {} }))}
                     />
                   }
