@@ -13,8 +13,8 @@ use crate::error::{Error, Result};
 use crate::llm::compact::Compact;
 use crate::llm::sampler::Llm;
 use crate::names::{
-    AGENTS, AGENT_PRESETS, COMPACT, LLM, PRE_STEP, SESSIONS, STEP_START, SUBAGENTS, SYSTEM_PROMPT,
-    TOOLS, TURN, TURN_END,
+    AGENTS, AGENT_PRESETS, COMPACT, LLM, MCP, PRE_STEP, SESSIONS, STEP_START, SUBAGENTS,
+    SYSTEM_PROMPT, TOOLS, TURN, TURN_END,
 };
 use crate::prompt::assemble::SystemPrompt;
 use crate::session::log::{Sessions, TurnEndStatus};
@@ -269,14 +269,7 @@ async fn grok_sample_loop(
                             result
                         }
                     };
-                    sessions.append(LogEvent::ToolExecute {
-                        id: result.call_id,
-                        name: result.name,
-                        arguments,
-                        content: result.content,
-                        images: result.images,
-                        is_error: result.is_error,
-                    });
+                    append_tool_result(ctx, sessions, arguments, result);
                 }
                 if stopped {
                     // 这一批里还没轮到的调用补上中断结果，否则下一次采样会因为
@@ -386,6 +379,34 @@ fn bookkeeping_specs(
         .collect()
 }
 
+/// Record a tool result, then inject any pending MCP server instructions as a
+/// following system reminder (not as part of the tool output — the GUI parses
+/// tool results as JSON). The reminder is a tail `LogEvent::SystemReminder`,
+/// so it sits after the tool result and is in context for the next sample.
+fn append_tool_result(
+    ctx: &Context,
+    sessions: &Sessions,
+    arguments: String,
+    result: cordis_base::types::ToolResult,
+) {
+    let name = result.name.clone();
+    let content = result.content.clone();
+    sessions.append(LogEvent::ToolExecute {
+        id: result.call_id,
+        name: result.name,
+        arguments,
+        content: result.content,
+        images: result.images,
+        is_error: result.is_error,
+    });
+    crate::tools::mcp::announce_instructions_after_search(
+        sessions,
+        ctx.get::<crate::tools::mcp::Mcp>(MCP).as_deref(),
+        &name,
+        &content,
+    );
+}
+
 /// One bookkeeping step ([`TurnEnd::bookkeep_with`]): sample once with only
 /// `specs` offered, run the calls that are on `only`, refuse the rest with
 /// an error result (the model can still emit a name it was not offered), and
@@ -430,14 +451,7 @@ async fn bookkeeping_step(
             match execute_cancellable(ctx, tools, call).await {
                 Executed::Done(result) => result,
                 Executed::Stopped(result) => {
-                    sessions.append(LogEvent::ToolExecute {
-                        id: result.call_id,
-                        name: result.name,
-                        arguments,
-                        content: result.content,
-                        images: result.images,
-                        is_error: result.is_error,
-                    });
+                    append_tool_result(ctx, sessions, arguments, result);
                     sessions.seal_incomplete_tool_calls();
                     return Err(Error::Cancelled);
                 }
@@ -454,14 +468,7 @@ async fn bookkeeping_step(
                 is_error: true,
             }
         };
-        sessions.append(LogEvent::ToolExecute {
-            id: result.call_id,
-            name: result.name,
-            arguments,
-            content: result.content,
-            images: result.images,
-            is_error: result.is_error,
-        });
+        append_tool_result(ctx, sessions, arguments, result);
     }
     Ok(())
 }

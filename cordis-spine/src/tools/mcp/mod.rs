@@ -262,7 +262,7 @@ pub(super) struct Connection {
 
 pub use apps::{read_record as read_app_record, McpAppTool, RECORD_DIR as APP_RECORD_DIR};
 pub(crate) use discover::on_demand_line;
-pub use discover::{SEARCH_TOOL_NAME, USE_TOOL_NAME};
+pub use discover::{announce_instructions_after_search, SEARCH_TOOL_NAME, USE_TOOL_NAME};
 pub use elicitation::{ElicitPrompt, Elicitation};
 pub use protocol::{is_mcp_public_name, public_tool_name, raw_tool_name, split_mcp_public_name};
 pub use resources::{LIST_RESOURCES_NAME, READ_RESOURCE_NAME};
@@ -542,7 +542,7 @@ impl Mcp {
     /// 换页重开、Dock 重启都不会重发；撤回到清单之前、压缩掉了，就照着补。
     ///
     /// 只列 `page` 的预设准用的服务（预设的 `mcp_servers`）：名单外的连着也不提。
-    /// 完整 Instructions 不在这里注入，等 `search_tool` 命中该服务器再附。
+    /// 完整 Instructions 不在这里注入，等 `search_tool` 命中该服务器后以独立的系统提示注入。
     fn announce_to(&self, page: &cordis::Context, sessions: &Sessions) {
         let presets = page.get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS);
         let servers: Vec<_> = discover::visible_servers(&self.list())
@@ -1210,7 +1210,6 @@ pub fn mcp_client() -> Plugin {
                         mcp.as_deref(),
                         &seen,
                         &call.arguments,
-                        &history,
                     );
                     tool_result(call, body)
                 })
@@ -2889,6 +2888,31 @@ startup_timeout_sec = 2
         assert_eq!(empty, 0, "no connected servers → no catalog");
     }
 
+    fn assert_clean_search_json(out: &str) {
+        assert!(
+            !out.contains("<mcp-server-instructions"),
+            "tool result must stay clean JSON: {out}"
+        );
+        assert!(
+            !out.contains("mcp-server-instructions"),
+            "tool result must not mention the instructions tag: {out}"
+        );
+        serde_json::from_str::<serde_json::Value>(out)
+            .unwrap_or_else(|e| panic!("search_tool result must be parseable JSON ({e}): {out}"));
+    }
+
+    fn record_search_and_announce(sessions: &Sessions, mcp: &Mcp, out: &str, id: &str) {
+        sessions.append(LogEvent::ToolExecute {
+            id: id.into(),
+            name: "search_tool".into(),
+            arguments: r#"{"query":"ping"}"#.into(),
+            content: out.to_string(),
+            images: vec![],
+            is_error: false,
+        });
+        discover::announce_instructions_after_search(sessions, Some(mcp), "search_tool", out);
+    }
+
     #[tokio::test]
     async fn search_attaches_full_instructions_after_catalog_and_dedups() {
         let (ctx, mcp, tools) = boot().await;
@@ -2906,65 +2930,113 @@ startup_timeout_sec = 2
         }
         let sessions = ctx.get::<Sessions>(SESSIONS).unwrap();
         mcp.announce_to(&ctx, &sessions);
-        let history = sessions.model_history();
         let out = discover::run_search(
             &tools,
             &ctx,
             Some(&mcp),
             &Default::default(),
             r#"{"query":"ping"}"#,
-            &history,
         );
-        assert!(
-            out.contains("<mcp-server-instructions server=\"sungods\">"),
-            "search should attach full instructions after the catalog: {out}"
-        );
-        assert!(
-            out.contains("Please read skill://sungods-mcp/SKILL.md first."),
-            "{out}"
-        );
-        assert_eq!(out.matches("<mcp-server-instructions").count(), 1, "{out}");
+        assert_clean_search_json(&out);
 
-        let mut after_search = history;
-        after_search.push(LogEvent::ToolExecute {
-            id: "s1".into(),
-            name: "search_tool".into(),
-            arguments: r#"{"query":"ping"}"#.into(),
-            content: out.clone(),
-            images: vec![],
-            is_error: false,
-        });
+        record_search_and_announce(&sessions, &mcp, &out, "s1");
+        let events = sessions.events();
+        let tool_pos = events
+            .iter()
+            .rposition(|e| matches!(e, LogEvent::ToolExecute { .. }))
+            .unwrap();
+        let remind_pos = events
+            .iter()
+            .rposition(|e| {
+                matches!(e, LogEvent::SystemReminder(t) if t.contains("<mcp-server-instructions"))
+            })
+            .unwrap();
+        assert!(
+            remind_pos > tool_pos,
+            "instructions reminder must come after the tool result: {events:?}"
+        );
+        let LogEvent::ToolExecute { content, .. } = &events[tool_pos] else {
+            unreachable!()
+        };
+        assert_clean_search_json(content);
+        let LogEvent::SystemReminder(reminder) = &events[remind_pos] else {
+            unreachable!()
+        };
+        assert!(
+            reminder.contains("<mcp-server-instructions server=\"sungods\">"),
+            "{reminder}"
+        );
+        assert!(
+            reminder.contains("Please read skill://sungods-mcp/SKILL.md first."),
+            "{reminder}"
+        );
+        assert!(reminder.contains("<system-reminder>"), "{reminder}");
+        assert_eq!(
+            reminder.matches("<mcp-server-instructions").count(),
+            1,
+            "{reminder}"
+        );
+
         let again = discover::run_search(
             &tools,
             &ctx,
             Some(&mcp),
             &Default::default(),
             r#"{"query":"ping"}"#,
-            &after_search,
         );
-        assert!(
-            !again.contains("<mcp-server-instructions"),
-            "search must not re-attach once full instructions are in context: {again}"
+        assert_clean_search_json(&again);
+        record_search_and_announce(&sessions, &mcp, &again, "s2");
+        let instruction_reminders = sessions
+            .events()
+            .iter()
+            .filter(|e| {
+                matches!(e, LogEvent::SystemReminder(t) if t.contains("<mcp-server-instructions"))
+            })
+            .count();
+        assert_eq!(
+            instruction_reminders, 1,
+            "must not re-inject once full instructions are in context"
         );
 
-        // Compaction drops history: search attaches again.
+        // Compaction drops model-visible history: the next search injects again.
+        sessions.replace_compacted(vec![LogEvent::SystemReminder("summary".into())]);
+        assert!(
+            !sessions
+                .model_history()
+                .iter()
+                .any(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("<mcp-server-instructions"))),
+            "compaction must drop the previous instructions reminder from model history"
+        );
         let fresh = discover::run_search(
             &tools,
             &ctx,
             Some(&mcp),
             &Default::default(),
             r#"{"query":"ping"}"#,
-            &[],
         );
+        assert_clean_search_json(&fresh);
+        record_search_and_announce(&sessions, &mcp, &fresh, "s3");
+        let after_compact = sessions
+            .model_history()
+            .iter()
+            .filter_map(|e| match e {
+                LogEvent::SystemReminder(t) if t.contains("<mcp-server-instructions") => {
+                    Some(t.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(after_compact.len(), 1, "{after_compact:?}");
         assert!(
-            fresh.contains("<mcp-server-instructions server=\"sungods\">"),
-            "{fresh}"
+            after_compact[0].contains("<mcp-server-instructions server=\"sungods\">"),
+            "{after_compact:?}"
         );
     }
 
     #[tokio::test]
     async fn search_attaches_one_copy_for_several_tools_from_the_same_server() {
-        let (_ctx, mcp, tools) = boot().await;
+        let (ctx, mcp, tools) = boot().await;
+        let _ = ctx.provide(SESSIONS, crate::session::log::Sessions::tab(ctx.clone(), 1));
         attach_fake(
             &mcp,
             "sungods",
@@ -2981,17 +3053,39 @@ startup_timeout_sec = 2
         }
         let out = discover::run_search(
             &tools,
-            &_ctx,
+            &ctx,
             Some(&mcp),
             &Default::default(),
             r#"{"query":"sungods","limit":10}"#,
-            &[],
         );
-        assert_eq!(out.matches("<mcp-server-instructions").count(), 1, "{out}");
-        assert!(out.contains("one copy of instructions"), "{out}");
+        assert_clean_search_json(&out);
+        let sessions = ctx.get::<Sessions>(SESSIONS).unwrap();
+        record_search_and_announce(&sessions, &mcp, &out, "s1");
+        let reminders: Vec<_> = sessions
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                LogEvent::SystemReminder(t) if t.contains("<mcp-server-instructions") => {
+                    Some(t.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reminders.len(), 1, "{reminders:?}");
+        assert_eq!(
+            reminders[0].matches("<mcp-server-instructions").count(),
+            1,
+            "{}",
+            reminders[0]
+        );
+        assert!(
+            reminders[0].contains("one copy of instructions"),
+            "{}",
+            reminders[0]
+        );
     }
 
-    /// 真正调用工具时不会首次注入 Instructions；全文只在 search_tool 命中时附上。
+    /// 真正调用工具时不会首次注入 Instructions；全文只在 search_tool 命中后以独立系统提示注入。
     #[tokio::test]
     async fn tool_calls_do_not_first_inject_instructions() {
         let (ctx, mcp, tools) = boot().await;

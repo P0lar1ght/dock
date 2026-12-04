@@ -47,7 +47,7 @@ HTTP 握手与工具清单（`2026-07-28`）：
 握手拿到的 `instructions`（2026-07-28 在 `server/discover` 结果里；initialize 时代在 `initialize` 结果里）采用**分阶段注入（Progressive Context Injection）**，同一台服务器的全文只注一次：
 
 - **首轮**：只发上面那份 `<mcp_servers>` 工具清单，作为会话开始的索引。不再另发 `<mcp-server-index>` 或把 `initialize.instructions` 全文塞进首轮。没有已连接的 MCP 时不发空清单。
-- **`search_tool`**：命中某台 MCP 服务器的工具时，若该服务器的完整 instructions 还没在上下文里，就附在这次搜索输出后面（`<mcp-server-instructions server="…">`）。同一服务器的多个工具只附一份。首轮的 `<mcp_servers>` 清单不算「已经注过全文」。
+- **`search_tool`**：命中某台 MCP 服务器的工具时，若该服务器的完整 instructions 还没在上下文里，就在这条工具结果记入会话**之后**追加一条独立的系统提示（`LogEvent::SystemReminder`，网关 `item/system_reminder`，`placement: "tail"`），正文是 `<mcp-server-instructions server="…">`。工具结果本身保持干净的 JSON，不拼接这段提示。同一服务器的多个工具只附一份。首轮的 `<mcp_servers>` 清单不算「已经注过全文」。
 - **不会**等到真正调用 `use_tool` / `list_resources` / `read_resource` 时才首次注入 instructions。资源正文仍由 `list_resources` / `read_resource` 按需读入。
 - 全文去重扫描本会话模型可见历史（含压缩前的 `model_history`）：已经在上下文里的不再注。压缩掉标记后，下一次 `search_tool` 会再补全文。
 - 预设的 `mcp_servers` 名单外的服务器不进清单，也不会在 `search_tool` 里注入。

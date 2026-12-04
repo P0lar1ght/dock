@@ -10,6 +10,7 @@ use std::collections::HashSet;
 
 use serde_json::{json, Value};
 
+use crate::session::log::Sessions;
 use crate::tools::registry::{tool_result, Tools};
 use crate::tools::workspace;
 use cordis_base::types::{LogEvent, ToolCall, ToolResult, ToolSpec};
@@ -95,7 +96,6 @@ pub fn run_search(
     mcp: Option<&Mcp>,
     seen: &HashSet<String>,
     arguments: &str,
-    history: &[cordis_base::types::LogEvent],
 ) -> String {
     let query = parse_query(arguments);
     let limit = parse_limit(arguments);
@@ -206,37 +206,41 @@ pub fn run_search(
     if let Some(note) = note {
         out["note"] = json!(note);
     }
-    let body = compact(out);
-    attach_server_instructions(body, &result_groups, mcp, history)
+    compact(out)
 }
 
-/// When search_tool hits MCP tools, attach that server's full instructions
-/// unless they are already in the conversation (a previous search_tool
-/// result). The first-round `<mcp_servers>` catalog does not count as a
-/// full instructions injection. Several hits from the same server share
-/// one copy. Instructions are not first injected at `use_tool` /
-/// `list_resources` / `read_resource` time.
-fn attach_server_instructions(
-    body: String,
-    result_groups: &[Value],
+/// After a `search_tool` result has been recorded as [`LogEvent::ToolExecute`],
+/// append a separate [`LogEvent::SystemReminder`] with any not-yet-injected
+/// MCP server instructions. The tool result itself stays clean JSON so the
+/// GUI can parse it. Several hits from the same server share one copy.
+/// The first-round `<mcp_servers>` catalog does not count as a full
+/// instructions injection. Instructions are not first injected at
+/// `use_tool` / `list_resources` / `read_resource` time.
+pub fn announce_instructions_after_search(
+    sessions: &Sessions,
     mcp: Option<&Mcp>,
-    history: &[cordis_base::types::LogEvent],
-) -> String {
+    tool_name: &str,
+    content: &str,
+) {
+    if tool_name != SEARCH_TOOL_NAME {
+        return;
+    }
     let Some(mcp) = mcp else {
-        return body;
+        return;
     };
-    let wanted: Vec<String> = result_groups
-        .iter()
-        .filter_map(|g| g.get("server").and_then(Value::as_str))
-        .map(str::to_string)
-        .collect();
+    let wanted = super::resources::servers_from_search_body(content);
+    if wanted.is_empty() {
+        return;
+    }
     // result groups include non-MCP buckets ("dynamic", "cordis", …). Only
     // names that actually published instructions will be attached.
-    let already = super::resources::instructions_in_context(history);
+    let already = super::resources::instructions_in_context(&sessions.model_history());
     let published: std::collections::HashMap<String, String> =
         mcp.published_instructions().into_iter().collect();
     let pending = super::resources::pending_instructions(&wanted, &published, &already);
-    super::resources::append_instructions(body, &pending)
+    if let Some(text) = super::resources::format_instructions_reminder(&pending) {
+        sessions.append(LogEvent::SystemReminder(text));
+    }
 }
 
 /// 模型工具表里**已经有**的工具名（`search_tool` / `use_tool` 自己除外）：
@@ -801,7 +805,7 @@ mod tests {
         seen: &HashSet<String>,
         arguments: &str,
     ) -> String {
-        run_search(tools, exec, mcp, seen, arguments, &[])
+        run_search(tools, exec, mcp, seen, arguments)
     }
 
     use super::*;
