@@ -95,6 +95,7 @@ pub fn run_search(
     mcp: Option<&Mcp>,
     seen: &HashSet<String>,
     arguments: &str,
+    history: &[cordis_base::types::LogEvent],
 ) -> String {
     let query = parse_query(arguments);
     let limit = parse_limit(arguments);
@@ -198,14 +199,42 @@ pub fn run_search(
         dropped,
     );
     let mut out = json!({
-        "results": result_groups,
+        "results": result_groups.clone(),
         "total_hidden_tools": total_hidden,
         "status": if ready { "ready" } else { "partial" },
     });
     if let Some(note) = note {
         out["note"] = json!(note);
     }
-    compact(out)
+    let body = compact(out);
+    attach_server_instructions(body, &result_groups, mcp, history)
+}
+
+/// When search_tool hits MCP tools, attach that server's full instructions
+/// unless they are already in the conversation (first-round reminder or a
+/// previous search_tool result). Several hits from the same server share
+/// one copy.
+fn attach_server_instructions(
+    body: String,
+    result_groups: &[Value],
+    mcp: Option<&Mcp>,
+    history: &[cordis_base::types::LogEvent],
+) -> String {
+    let Some(mcp) = mcp else {
+        return body;
+    };
+    let wanted: Vec<String> = result_groups
+        .iter()
+        .filter_map(|g| g.get("server").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    // result groups include non-MCP buckets ("dynamic", "cordis", …). Only
+    // names that actually published instructions will be attached.
+    let already = super::resources::instructions_in_context(history);
+    let published: std::collections::HashMap<String, String> =
+        mcp.published_instructions().into_iter().collect();
+    let pending = super::resources::pending_instructions(&wanted, &published, &already);
+    super::resources::append_instructions(body, &pending)
 }
 
 /// 模型工具表里**已经有**的工具名（`search_tool` / `use_tool` 自己除外）：
@@ -895,6 +924,16 @@ fn truncate_chars(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn run_search_for_test(
+        tools: &Tools,
+        exec: &cordis::Context,
+        mcp: Option<&Mcp>,
+        seen: &HashSet<String>,
+        arguments: &str,
+    ) -> String {
+        run_search(tools, exec, mcp, seen, arguments, &[])
+    }
+
     use super::*;
     use crate::tools::registry::tool_result;
     use std::sync::Arc;
@@ -938,7 +977,7 @@ mod tests {
             .register_mcp(spec("mcp_linear__save_issue", "save an issue"), stub_body())
             .unwrap();
 
-        let out = run_search(
+        let out = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -949,7 +988,7 @@ mod tests {
         assert!(out.contains("cua-driver"), "{out}");
 
         // 非桌面类查询不该被这句噪音污染。
-        let other = run_search(
+        let other = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -975,7 +1014,7 @@ mod tests {
                 stub_body(),
             )
             .unwrap();
-        let exact = run_search(
+        let exact = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -984,7 +1023,7 @@ mod tests {
         );
         assert!(exact.contains("mcp_linear__save_issue"), "{exact}");
         assert!(!exact.contains("mcp_github__create_issue"), "{exact}");
-        let ranked = run_search(
+        let ranked = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -1034,13 +1073,13 @@ mod tests {
         let _fat = fat_tools(&tools);
         let args = r#"{"query":"issue"}"#;
 
-        let first = run_search(&tools, &cordis::Context::new(), None, &seen(), args);
+        let first = run_search_for_test(&tools, &cordis::Context::new(), None, &seen(), args);
         assert!(first.contains("input_schema"), "{first}");
 
         let seen_after = schemas_in_context(&[search_row(&first)]);
         assert!(seen_after.contains("mcp_linear__save_issue"), "{first}");
 
-        let second = run_search(&tools, &cordis::Context::new(), None, &seen_after, args);
+        let second = run_search_for_test(&tools, &cordis::Context::new(), None, &seen_after, args);
         let rows = |out: &str| serde_json::from_str::<Value>(out).unwrap()["results"].to_string();
         assert!(!rows(&second).contains("input_schema"), "{second}");
         assert!(second.contains("\"schema_in_context\":true"), "{second}");
@@ -1067,7 +1106,7 @@ mod tests {
         let _fat = fat_tools(&tools);
         let mut already = HashSet::new();
         already.insert("mcp_linear__save_issue".to_string());
-        let exact = run_search(
+        let exact = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -1077,7 +1116,7 @@ mod tests {
         assert!(exact.contains("input_schema"), "{exact}");
         assert!(!exact.contains("schema_in_context"), "{exact}");
         // 去掉 server 前缀的本名同样是逃生舱。
-        let raw = run_search(
+        let raw = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -1093,14 +1132,14 @@ mod tests {
         let tools = Tools::echo(ctx);
         let _fat = fat_tools(&tools);
         let args = r#"{"query":"issue"}"#;
-        let first = run_search(&tools, &cordis::Context::new(), None, &seen(), args);
+        let first = run_search_for_test(&tools, &cordis::Context::new(), None, &seen(), args);
 
         // 压缩把工具结果换成桩文本：解析不出工具名，schema 重新算"没见过"。
         let stub = search_row("Tool call omitted for brevity");
         assert!(schemas_in_context(&[stub]).is_empty());
 
         // 降级行本身不算"发过 schema"。
-        let second = run_search(
+        let second = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -1135,7 +1174,7 @@ mod tests {
                     .unwrap()
             })
             .collect();
-        let out = run_search(
+        let out = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -1175,7 +1214,7 @@ mod tests {
                     .unwrap()
             })
             .collect();
-        let out = run_search(
+        let out = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -1200,7 +1239,7 @@ mod tests {
         let tools = Tools::echo(ctx);
         let _fat = fat_tools(&tools);
         // 中文查询：英文描述的目录打不中，note 要给出下一步。
-        let miss = run_search(
+        let miss = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -1517,7 +1556,7 @@ mod tests {
         let exec = cordis::Context::new();
 
         for query in ["job", "jobs__job"] {
-            let out = run_search(
+            let out = run_search_for_test(
                 &tools,
                 &exec,
                 None,
@@ -1533,13 +1572,14 @@ mod tests {
         }
 
         // 含额外能力词的查询仍搜索隐藏目录，避免短路掉真正想找的配套工具。
-        let mixed = run_search(&tools, &exec, None, &seen(), r#"{"query":"job terminate"}"#);
+        let mixed =
+            run_search_for_test(&tools, &exec, None, &seen(), r#"{"query":"job terminate"}"#);
         assert!(
             hit_names(&mixed).contains(&"kill_task".to_string()),
             "{mixed}"
         );
 
-        let long = run_search(
+        let long = run_search_for_test(
             &tools,
             &exec,
             None,
@@ -1555,7 +1595,7 @@ mod tests {
             "只沾上一个 job 的桌面工具不该跟着发（{long}）"
         );
 
-        let both = run_search(
+        let both = run_search_for_test(
             &tools,
             &exec,
             None,
@@ -1568,10 +1608,10 @@ mod tests {
         );
 
         // 没点名常驻工具：不多这一句。
-        let plain = run_search(&tools, &exec, None, &seen(), r#"{"query":"terminate"}"#);
+        let plain = run_search_for_test(&tools, &exec, None, &seen(), r#"{"query":"terminate"}"#);
         assert!(!plain.contains("Already in your tool list"), "{plain}");
         // 照抄常驻工具描述里的词（"shell"）不算点名。
-        let word = run_search(&tools, &exec, None, &seen(), r#"{"query":"shell"}"#);
+        let word = run_search_for_test(&tools, &exec, None, &seen(), r#"{"query":"shell"}"#);
         assert!(!word.contains("Already in your tool list"), "{word}");
     }
 
@@ -1591,7 +1631,7 @@ mod tests {
                 stub_body(),
             )
             .unwrap();
-        let out = run_search(
+        let out = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -1618,7 +1658,7 @@ mod tests {
             .unwrap();
         let tools = Tools::echo(ctx.clone());
         let _keep = job_catalog(&tools);
-        let out = run_search(&tools, &ctx, None, &seen(), r#"{"query":"bash job"}"#);
+        let out = run_search_for_test(&tools, &ctx, None, &seen(), r#"{"query":"bash job"}"#);
         let note = serde_json::from_str::<Value>(&out).unwrap()["note"]
             .as_str()
             .unwrap_or_default()
@@ -1638,11 +1678,11 @@ mod tests {
         let tools = Tools::echo(ctx);
         let _fat = fat_tools(&tools);
         let args = r#"{"query":"issue"}"#;
-        let first = run_search(&tools, &cordis::Context::new(), None, &seen(), args);
+        let first = run_search_for_test(&tools, &cordis::Context::new(), None, &seen(), args);
         assert!(!first.contains('\n'), "该是紧凑 JSON：{first}");
         assert!(!first.contains("score"), "分数只用来排序：{first}");
 
-        let again = run_search(
+        let again = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -1675,7 +1715,7 @@ mod tests {
         let _m = tools
             .register_mcp(spec("mcp_linear__save_issue", "save an issue"), stub_body())
             .unwrap();
-        let found = run_search(
+        let found = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,
@@ -1727,7 +1767,7 @@ mod tests {
                 )
                 .unwrap(),
         );
-        let found = run_search(
+        let found = run_search_for_test(
             &tools,
             &ctx,
             None,
@@ -1754,7 +1794,7 @@ mod tests {
                     .unwrap()
             })
             .collect();
-        let limited = run_search(
+        let limited = run_search_for_test(
             &tools,
             &cordis::Context::new(),
             None,

@@ -241,7 +241,7 @@ impl Mcp {
         Ok(call_tool_result(&reply))
     }
 
-    fn connected_rpc(&self, server: &str) -> Result<super::RpcFn, String> {
+    pub(super) fn connected_rpc(&self, server: &str) -> Result<super::RpcFn, String> {
         let inner = self.inner.lock().unwrap();
         let slot = inner
             .slots

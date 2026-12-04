@@ -15,6 +15,7 @@ mod http;
 mod incoming;
 mod oauth;
 mod protocol;
+mod resources;
 mod sse;
 mod stdio;
 mod tool_index;
@@ -251,6 +252,14 @@ pub(super) type RelistFn = std::sync::Arc<
         + Sync,
 >;
 
+/// One connected transport: tools, RPC, and the handshake snapshot.
+pub(super) struct Connection {
+    pub listed: Vec<protocol::ListedTool>,
+    pub rpc: RpcFn,
+    pub relist: RelistFn,
+    pub profile: protocol::ServerProfile,
+}
+
 pub use apps::{read_record as read_app_record, McpAppTool, RECORD_DIR as APP_RECORD_DIR};
 pub(crate) use discover::on_demand_line;
 pub use discover::{SEARCH_TOOL_NAME, USE_TOOL_NAME};
@@ -394,6 +403,8 @@ struct Slot {
     disabled_tools: HashSet<String>,
     registered: HashMap<String, Disposable>,
     last_error: Option<String>,
+    /// `server/discover` / `initialize` 记下的 instructions 与能力（含 skills 扩展）。
+    profile: protocol::ServerProfile,
     /// 第几次连接。每次 `connect_slot` 开始、每次停用都加一；握手回来时对不上（期间被
     /// 停用、重连、重载换了配置）就是过期结果，不写回。
     attempt: u64,
@@ -541,7 +552,31 @@ impl Mcp {
         let _announcing = self.announcing.lock().unwrap();
         let known =
             discover::announced_from_history(&sessions.model_reminders(discover::is_mcp_reminder));
-        let Some(text) = discover::build_delta_reminder(&known, &servers) else {
+        if let Some(text) = discover::build_delta_reminder(&known, &servers) {
+            sessions.append(LogEvent::SystemReminder(format!(
+                "<system-reminder>\n{text}\n</system-reminder>"
+            )));
+        }
+        self.announce_instructions_to(sessions, |name| {
+            presets.as_ref().is_none_or(|p| p.allows_mcp_server(name))
+        });
+    }
+
+    /// First-round (and post-compaction) injection of each server's
+    /// `initialize` / `server/discover` instructions. Deduped against
+    /// history, including instructions already attached to a `search_tool`
+    /// result.
+    fn announce_instructions_to(&self, sessions: &Sessions, allowed: impl Fn(&str) -> bool) {
+        let already = resources::instructions_in_context(&sessions.model_history());
+        let published = self.published_instructions();
+        let wanted: Vec<String> = published
+            .iter()
+            .map(|(name, _)| name.clone())
+            .filter(|name| allowed(name))
+            .collect();
+        let map: std::collections::HashMap<String, String> = published.into_iter().collect();
+        let pending = resources::pending_instructions(&wanted, &map, &already);
+        let Some(text) = resources::build_instructions_reminder(&pending) else {
             return;
         };
         sessions.append(LogEvent::SystemReminder(format!(
@@ -737,6 +772,7 @@ impl Mcp {
                     disabled_tools,
                     registered: HashMap::new(),
                     last_error: None,
+                    profile: protocol::ServerProfile::default(),
                     attempt: 0,
                 });
                 report.added.push(server.name.clone());
@@ -918,10 +954,16 @@ impl Mcp {
             return Ok(());
         }
         match result {
-            Ok((listed, rpc, relist)) => {
+            Ok(Connection {
+                listed,
+                rpc,
+                relist,
+                profile,
+            }) => {
                 slot.listed = listed;
                 slot.rpc = Some(rpc);
                 slot.relist = Some(relist);
+                slot.profile = profile;
                 slot.stop = Some(stop_tx);
                 slot.last_error = None;
                 if let Some(tools) = tools {
@@ -936,6 +978,7 @@ impl Mcp {
                 stop_slot(slot);
                 slot.rpc = None;
                 slot.relist = None;
+                slot.profile = protocol::ServerProfile::default();
                 slot.last_error = Some(e.clone());
                 let _ = stop_tx.send(true);
                 drop(inner);
@@ -1177,16 +1220,18 @@ pub fn mcp_client() -> Plugin {
                     let mcp = exec.get::<Mcp>(MCP);
                     // schema 是否已在上下文里，以本 agent 自己的模型历史为准：
                     // 子代理 isolate 看到的是它那份 `"sessions"`。
-                    let seen = exec
+                    let history = exec
                         .get::<Sessions>(SESSIONS)
-                        .map(|s| discover::schemas_in_context(&s.model_history()))
+                        .map(|s| s.model_history())
                         .unwrap_or_default();
+                    let seen = discover::schemas_in_context(&history);
                     let body = discover::run_search(
                         tools.as_ref(),
                         &exec,
                         mcp.as_deref(),
                         &seen,
                         &call.arguments,
+                        &history,
                     );
                     tool_result(call, body)
                 })
@@ -1202,13 +1247,14 @@ pub fn mcp_client() -> Plugin {
                     discover::run_use_tool(tools.as_ref(), &exec, call).await
                 })
             });
-            own_registered(
-                &ctx,
-                vec![
-                    tools.register(discover::search_spec(), search_body)?,
-                    tools.register(discover::use_spec(), use_body)?,
-                ],
-            )?;
+            let mut registered = vec![
+                tools.register(discover::search_spec(), search_body)?,
+                tools.register(discover::use_spec(), use_body)?,
+            ];
+            for (spec, body) in resources::resource_tools(mcp.clone()) {
+                registered.push(tools.register(spec, body)?);
+            }
+            own_registered(&ctx, registered)?;
             {
                 let mut inner = mcp.inner.lock().unwrap();
                 for server in configured {
@@ -1228,6 +1274,7 @@ pub fn mcp_client() -> Plugin {
                         disabled_tools,
                         registered: HashMap::new(),
                         last_error: None,
+                        profile: protocol::ServerProfile::default(),
                         attempt: 0,
                     });
                 }
@@ -1277,7 +1324,7 @@ async fn connect_and_list(
     server: &McpServer,
     hooks: LiveHooks,
     stop: tokio::sync::watch::Receiver<bool>,
-) -> Result<(Vec<protocol::ListedTool>, RpcFn, RelistFn), String> {
+) -> Result<Connection, String> {
     match &server.transport {
         McpTransport::Stdio { .. } => stdio::connect(server, hooks, stop).await,
         McpTransport::Http { .. } => http::connect(server, hooks, stop).await,
@@ -1608,6 +1655,7 @@ mod tests {
                 disabled_tools: HashSet::new(),
                 registered: HashMap::new(),
                 last_error: None,
+                profile: protocol::ServerProfile::default(),
                 attempt: 0,
             });
         }
@@ -2064,6 +2112,7 @@ startup_timeout_sec = 1
             disabled_tools: HashSet::new(),
             registered: HashMap::new(),
             last_error: None,
+            profile: protocol::ServerProfile::default(),
             attempt: 0,
         });
 
@@ -2580,5 +2629,286 @@ startup_timeout_sec = 2
 
         // 闸要放开，下一次还能重载。
         assert!(mcp.reload().await.is_ok());
+    }
+
+    fn skill_rpc() -> RpcFn {
+        Arc::new(|method, params| {
+            Box::pin(async move {
+                match method.as_str() {
+                    "resources/list" => Ok(serde_json::json!({
+                        "result": {
+                            "resources": [
+                                {
+                                    "uri": "skill://sungods-mcp/SKILL.md",
+                                    "name": "SKILL.md",
+                                    "description": "SunGods skill",
+                                    "mimeType": "text/markdown"
+                                },
+                                {
+                                    "uri": "skill://sungods-mcp/references/api.md",
+                                    "name": "api.md"
+                                }
+                            ]
+                        }
+                    })),
+                    "resources/read" => {
+                        let uri = params.get("uri").and_then(|u| u.as_str()).unwrap_or("");
+                        let text = if uri.ends_with("SKILL.md") {
+                            "---\nname: sungods-mcp\ndescription: Use the SunGods tools.\n---\n# Skill\n"
+                        } else {
+                            "# api\n"
+                        };
+                        Ok(serde_json::json!({
+                            "result": {
+                                "contents": [{
+                                    "uri": uri,
+                                    "mimeType": "text/markdown",
+                                    "text": text
+                                }]
+                            }
+                        }))
+                    }
+                    "skills/list" => Ok(serde_json::json!({
+                        "result": {
+                            "skills": [{
+                                "uri": "skill://sungods-mcp/SKILL.md",
+                                "frontmatter": {
+                                    "name": "sungods-mcp",
+                                    "description": "Use the SunGods tools."
+                                },
+                                "resources": [{
+                                    "uri": "skill://sungods-mcp/SKILL.md",
+                                    "digest": crate::tools::mcp::resources::sha256_digest(
+                                        b"---\nname: sungods-mcp\ndescription: Use the SunGods tools.\n---\n# Skill\n"
+                                    ),
+                                    "size": 70
+                                }]
+                            }]
+                        }
+                    })),
+                    "skills/get" => Ok(serde_json::json!({
+                        "result": {
+                            "uri": "skill://sungods-mcp/SKILL.md",
+                            "frontmatter": {
+                                "name": "sungods-mcp",
+                                "description": "Use the SunGods tools."
+                            },
+                            "resources": [{
+                                "uri": "skill://sungods-mcp/SKILL.md",
+                                "digest": crate::tools::mcp::resources::sha256_digest(
+                                    b"---\nname: sungods-mcp\ndescription: Use the SunGods tools.\n---\n# Skill\n"
+                                ),
+                                "size": 70
+                            }]
+                        }
+                    })),
+                    _ => Ok(serde_json::json!({"error": {"code": -32601, "message": method}})),
+                }
+            })
+        })
+    }
+
+    /// `resources/list` 必须把 `skill://` 等自定义 scheme 原样交给模型，不能只认 file/https。
+    #[tokio::test]
+    async fn list_and_read_resources_accept_skill_uris() {
+        let (_ctx, mcp, _tools) = boot().await;
+        attach_fake(&mcp, "sungods", &[("ping", "ping")]);
+        {
+            let mut inner = mcp.inner.lock().unwrap();
+            let slot = inner
+                .slots
+                .iter_mut()
+                .find(|s| s.config.name == "sungods")
+                .unwrap();
+            slot.rpc = Some(skill_rpc());
+            slot.profile.resources = true;
+        }
+        let listed = mcp.list_resources(Some("sungods")).await.unwrap();
+        let uris: Vec<&str> = listed["servers"][0]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["uri"].as_str())
+            .collect();
+        assert!(uris.contains(&"skill://sungods-mcp/SKILL.md"), "{listed}");
+        let read = mcp
+            .read_resource_for_model("sungods", "skill://sungods-mcp/SKILL.md")
+            .await
+            .unwrap();
+        let text = read["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(text.contains("SunGods"), "{read}");
+    }
+
+    /// 没声明 skills 扩展的服务器不能调 skills/list / skills/get；资源路径仍可用。
+    #[tokio::test]
+    async fn skills_rpc_requires_extension_declaration() {
+        let (_ctx, mcp, _tools) = boot().await;
+        attach_fake(&mcp, "plain", &[("ping", "ping")]);
+        {
+            let mut inner = mcp.inner.lock().unwrap();
+            let slot = inner
+                .slots
+                .iter_mut()
+                .find(|s| s.config.name == "plain")
+                .unwrap();
+            slot.rpc = Some(skill_rpc());
+            slot.profile.skills = false;
+        }
+        let err = mcp.list_skills(Some("plain")).await.unwrap_err();
+        assert!(err.contains("io.modelcontextprotocol/skills"), "{err}");
+        let err = mcp
+            .get_skill("plain", "skill://sungods-mcp/SKILL.md")
+            .await
+            .unwrap_err();
+        assert!(err.contains("io.modelcontextprotocol/skills"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn skills_get_caches_manifest_and_verifies_digest() {
+        let _env = cordis_base::test_env::scoped().home();
+        let (_ctx, mcp, _tools) = boot().await;
+        attach_fake(&mcp, "sungods", &[("ping", "ping")]);
+        let body = "---\nname: sungods-mcp\ndescription: Use the SunGods tools.\n---\n# Skill\n";
+        {
+            let mut inner = mcp.inner.lock().unwrap();
+            let slot = inner
+                .slots
+                .iter_mut()
+                .find(|s| s.config.name == "sungods")
+                .unwrap();
+            slot.rpc = Some(skill_rpc());
+            slot.profile.skills = true;
+        }
+        let got = mcp
+            .get_skill("sungods", "skill://sungods-mcp/SKILL.md")
+            .await
+            .unwrap();
+        assert_eq!(got["result"]["frontmatter"]["name"], "sungods-mcp");
+        let manifest = resources::cache_root()
+            .join("sungods")
+            .join("sungods-mcp")
+            .join("MANIFEST.json");
+        assert!(manifest.is_file(), "{}", manifest.display());
+
+        // Tamper the digest so a later read is rejected.
+        let mut entry: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        entry["resources"][0]["digest"] = serde_json::json!(
+            "sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+        );
+        std::fs::write(&manifest, serde_json::to_vec_pretty(&entry).unwrap()).unwrap();
+        let err = mcp
+            .read_resource_for_model("sungods", "skill://sungods-mcp/SKILL.md")
+            .await
+            .unwrap_err();
+        assert!(err.contains("sha256"), "{err}");
+        let _ = body;
+    }
+
+    /// 首轮 reminder 与 search_tool 共用同一套去重标记，同一 server 只注一次。
+    #[tokio::test]
+    async fn instructions_are_injected_once_across_announce_and_search() {
+        let (ctx, mcp, tools) = boot().await;
+        let _ = ctx.provide(SESSIONS, crate::session::log::Sessions::tab(ctx.clone(), 1));
+        attach_fake(&mcp, "sungods", &[("ping", "ping the server")]);
+        {
+            let mut inner = mcp.inner.lock().unwrap();
+            let slot = inner
+                .slots
+                .iter_mut()
+                .find(|s| s.config.name == "sungods")
+                .unwrap();
+            slot.profile.instructions =
+                Some("Please read skill://sungods-mcp/SKILL.md first.".into());
+        }
+        let sessions = ctx.get::<Sessions>(SESSIONS).unwrap();
+        mcp.announce_instructions_to(&sessions, |_| true);
+        let first = sessions
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                LogEvent::SystemReminder(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert!(first[0].contains("skill://sungods-mcp/SKILL.md"));
+        assert!(first[0].contains("<mcp-server-instructions server=\"sungods\">"));
+
+        // Second announce must not repeat.
+        mcp.announce_instructions_to(&sessions, |_| true);
+        let reminders = sessions
+            .events()
+            .iter()
+            .filter(|e| matches!(e, LogEvent::SystemReminder(_)))
+            .count();
+        assert_eq!(reminders, 1, "first-round path should dedup");
+
+        let history = sessions.model_history();
+        let out = discover::run_search(
+            &tools,
+            &ctx,
+            Some(&mcp),
+            &Default::default(),
+            r#"{"query":"ping"}"#,
+            &history,
+        );
+        assert!(
+            !out.contains("<mcp-server-instructions"),
+            "search must not re-attach after first-round: {out}"
+        );
+        assert!(
+            out.contains("mcp_sungods__ping") || out.contains("ping"),
+            "{out}"
+        );
+
+        // Fresh history (compaction): search_tool attaches them again.
+        let out = discover::run_search(
+            &tools,
+            &ctx,
+            Some(&mcp),
+            &Default::default(),
+            r#"{"query":"ping"}"#,
+            &[],
+        );
+        assert!(
+            out.contains("<mcp-server-instructions server=\"sungods\">"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Please read skill://sungods-mcp/SKILL.md first."),
+            "{out}"
+        );
+        // Two tools from the same server still produce one block.
+        assert_eq!(out.matches("<mcp-server-instructions").count(), 1, "{out}");
+    }
+
+    #[tokio::test]
+    async fn search_attaches_one_copy_for_several_tools_from_the_same_server() {
+        let (_ctx, mcp, tools) = boot().await;
+        attach_fake(
+            &mcp,
+            "sungods",
+            &[("ping", "ping"), ("status", "status of sungods")],
+        );
+        {
+            let mut inner = mcp.inner.lock().unwrap();
+            let slot = inner
+                .slots
+                .iter_mut()
+                .find(|s| s.config.name == "sungods")
+                .unwrap();
+            slot.profile.instructions = Some("one copy of instructions".into());
+        }
+        let out = discover::run_search(
+            &tools,
+            &_ctx,
+            Some(&mcp),
+            &Default::default(),
+            r#"{"query":"sungods","limit":10}"#,
+            &[],
+        );
+        assert_eq!(out.matches("<mcp-server-instructions").count(), 1, "{out}");
+        assert!(out.contains("one copy of instructions"), "{out}");
     }
 }

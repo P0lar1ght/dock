@@ -74,6 +74,66 @@ impl ToolUi {
 /// MCP Apps 扩展的能力键与界面资源的 MIME。
 pub const UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
 pub const UI_MIME: &str = "text/html;profile=mcp-app";
+/// SEP-2640 Skills 扩展（对照 2026-07-28）。
+pub const SKILLS_EXTENSION: &str = "io.modelcontextprotocol/skills";
+
+/// Handshake snapshot from `server/discover` or legacy `initialize`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerProfile {
+    pub instructions: Option<String>,
+    /// Server declared `capabilities.resources`.
+    pub resources: bool,
+    /// Server declared `capabilities.extensions["io.modelcontextprotocol/skills"]`.
+    pub skills: bool,
+    /// Server declared `directoryRead: true` on the skills extension.
+    pub directory_read: bool,
+    /// The handshake result included a `capabilities` object.
+    pub saw_capabilities: bool,
+}
+
+impl ServerProfile {
+    pub fn from_handshake(v: &Value) -> Self {
+        let result = v.get("result").unwrap_or(v);
+        let instructions = result
+            .get("instructions")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let caps = result.get("capabilities");
+        let saw_capabilities = caps.is_some_and(Value::is_object);
+        let resources = caps
+            .and_then(|c| c.get("resources"))
+            .is_some_and(|r| !r.is_null());
+        let skills_cap = caps
+            .and_then(|c| c.get("extensions"))
+            .and_then(|e| e.get(SKILLS_EXTENSION));
+        let skills = skills_cap.is_some_and(|s| !s.is_null());
+        let directory_read = skills_cap
+            .and_then(|s| s.get("directoryRead"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Self {
+            instructions,
+            resources,
+            skills,
+            directory_read,
+            saw_capabilities,
+        }
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        if other.instructions.is_some() {
+            self.instructions = other.instructions;
+        }
+        if other.saw_capabilities {
+            self.resources = other.resources;
+            self.skills = other.skills;
+            self.directory_read = other.directory_read;
+            self.saw_capabilities = true;
+        }
+    }
+}
 /// 旧写法：`_meta["ui/resourceUri"]`（规范已弃用，宿主仍要认）。
 const LEGACY_UI_RESOURCE_KEY: &str = "ui/resourceUri";
 
@@ -136,7 +196,8 @@ pub fn client_capabilities() -> Value {
             "url": {}
         },
         "extensions": {
-            UI_EXTENSION: { "mimeTypes": [UI_MIME] }
+            UI_EXTENSION: { "mimeTypes": [UI_MIME] },
+            SKILLS_EXTENSION: {}
         }
     })
 }
@@ -1041,7 +1102,45 @@ mod tests {
             caps["extensions"][UI_EXTENSION]["mimeTypes"],
             json!([UI_MIME])
         );
+        assert_eq!(caps["extensions"][SKILLS_EXTENSION], json!({}));
         assert_eq!(request_meta(PROTOCOL_LATEST)[META_CLIENT_CAPS], caps);
+    }
+
+    #[test]
+    fn server_profile_reads_instructions_resources_and_skills() {
+        let discover = json!({
+            "result": {
+                "instructions": "  Read skill://sungods-mcp/SKILL.md first.  ",
+                "capabilities": {
+                    "resources": {},
+                    "extensions": {
+                        "io.modelcontextprotocol/skills": { "directoryRead": true }
+                    }
+                }
+            }
+        });
+        let p = ServerProfile::from_handshake(&discover);
+        assert_eq!(
+            p.instructions.as_deref(),
+            Some("Read skill://sungods-mcp/SKILL.md first.")
+        );
+        assert!(p.resources && p.skills && p.directory_read && p.saw_capabilities);
+
+        let legacy = json!({
+            "result": {
+                "instructions": "legacy help",
+                "capabilities": { "tools": { "listChanged": true } }
+            }
+        });
+        let q = ServerProfile::from_handshake(&legacy);
+        assert_eq!(q.instructions.as_deref(), Some("legacy help"));
+        assert!(!q.resources && !q.skills && q.saw_capabilities);
+
+        let mut merged = p.clone();
+        merged.merge(q);
+        assert_eq!(merged.instructions.as_deref(), Some("legacy help"));
+        // Later handshake had capabilities but no resources/skills — replace flags.
+        assert!(!merged.resources && !merged.skills);
     }
 
     #[test]

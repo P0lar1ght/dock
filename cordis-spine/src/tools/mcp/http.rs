@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::tools::mcp::protocol::{
     self, client_capabilities, client_info, id_matches, named_request_header, pick_version,
-    unsupported_versions, with_meta, Incoming, PROTOCOL_LATEST, PROTOCOL_LEGACY,
+    unsupported_versions, with_meta, Incoming, ServerProfile, PROTOCOL_LATEST, PROTOCOL_LEGACY,
 };
 use cordis_base::config::{McpServer, McpTransport};
 
@@ -35,7 +35,7 @@ use super::elicitation::Elicitation;
 use super::incoming::{self, LiveHooks};
 use super::sse::{self, SseParser};
 use super::tools_list;
-use super::{RelistFn, RpcFn};
+use super::{Connection, RelistFn, RpcFn};
 
 const JSON_MIME: &str = "application/json";
 const EVENT_STREAM_MIME: &str = "text/event-stream";
@@ -50,7 +50,7 @@ pub(super) async fn connect(
     server: &McpServer,
     hooks: LiveHooks,
     stop: watch::Receiver<bool>,
-) -> Result<(Vec<protocol::ListedTool>, RpcFn, RelistFn), String> {
+) -> Result<Connection, String> {
     let McpTransport::Http { url, headers } = &server.transport else {
         return Err("not an HTTP MCP server".into());
     };
@@ -76,6 +76,7 @@ pub(super) async fn connect(
         listen_tools: AtomicBool::new(false),
         listen_prompts: AtomicBool::new(false),
         listen_resources: AtomicBool::new(false),
+        profile: Mutex::new(ServerProfile::default()),
     });
     // 回复写侧：所有 sender 随 Arc<HttpShared> 一起 drop 时自然收尾。
     let reply_shared = shared.clone();
@@ -124,7 +125,13 @@ pub(super) async fn connect(
         let session = session_list.clone();
         Box::pin(async move { list_pages(&session).await })
     });
-    Ok((listed, call, relist))
+    let profile = shared.profile.lock().unwrap().clone();
+    Ok(Connection {
+        listed,
+        rpc: call,
+        relist,
+        profile,
+    })
 }
 
 struct HttpShared {
@@ -149,6 +156,7 @@ struct HttpShared {
     listen_tools: AtomicBool,
     listen_prompts: AtomicBool,
     listen_resources: AtomicBool,
+    profile: Mutex<ServerProfile>,
 }
 
 /// `ttlMs` 的上限：远端给多大都最多缓存这么久。
@@ -273,6 +281,10 @@ async fn handshake_without_discover(s: &HttpShared) -> Result<Vec<protocol::List
 }
 
 fn apply_discover(s: &HttpShared, v: &Value) {
+    s.profile
+        .lock()
+        .unwrap()
+        .merge(ServerProfile::from_handshake(v));
     let versions = protocol::discover_versions(v);
     if let Some(picked) = pick_version(&versions) {
         s.set_protocol(picked.to_string());
@@ -368,6 +380,10 @@ async fn initialize_legacy(s: &HttpShared) -> Result<(), String> {
     {
         s.set_protocol(pv.to_string());
     }
+    s.profile
+        .lock()
+        .unwrap()
+        .merge(ServerProfile::from_handshake(&init));
     notify(s, "notifications/initialized", json!({})).await.ok();
     Ok(())
 }
@@ -955,11 +971,11 @@ mod tests {
         hooks: LiveHooks,
     ) -> Result<(Vec<protocol::ListedTool>, super::super::CallFn), String> {
         let (stop_tx, stop_rx) = watch::channel(false);
-        let (listed, rpc, _) = connect(server, hooks.clone(), stop_rx).await?;
+        let conn = connect(server, hooks.clone(), stop_rx).await?;
         std::mem::forget(stop_tx);
         Ok((
-            listed,
-            super::super::call_via(rpc, false, hooks.elicit.clone(), server.name.clone()),
+            conn.listed,
+            super::super::call_via(conn.rpc, false, hooks.elicit.clone(), server.name.clone()),
         ))
     }
 
@@ -1618,10 +1634,10 @@ mod tests {
     async fn modern_read_and_prompt_send_mcp_name() {
         let (url, handle) = spawn_server(Mode::Modern).await;
         let (stop_tx, stop_rx) = watch::channel(false);
-        let (_listed, rpc, _) = connect(&http_server(url), incoming::dummy_hooks("local"), stop_rx)
+        let conn = connect(&http_server(url), incoming::dummy_hooks("local"), stop_rx)
             .await
             .expect("connect");
-        let read = rpc(
+        let read = (conn.rpc)(
             "resources/read".into(),
             json!({ "uri": "ui://sungods/app" }),
         )
@@ -1632,7 +1648,7 @@ mod tests {
                 .and_then(|u| u.as_str()),
             Some("ui://sungods/app")
         );
-        let prompt = rpc("prompts/get".into(), json!({ "name": "intro" }))
+        let prompt = (conn.rpc)("prompts/get".into(), json!({ "name": "intro" }))
             .await
             .expect("prompt");
         assert_eq!(
@@ -1734,13 +1750,12 @@ mod tests {
     async fn modern_relist_skips_while_ttl_valid() {
         let (url, handle, hits) = spawn_counted(Mode::Modern).await;
         let (stop_tx, stop_rx) = watch::channel(false);
-        let (listed, _rpc, relist) =
-            connect(&http_server(url), incoming::dummy_hooks("local"), stop_rx)
-                .await
-                .expect("connect");
-        assert_eq!(listed[0].public, "mcp_local__echo");
+        let conn = connect(&http_server(url), incoming::dummy_hooks("local"), stop_rx)
+            .await
+            .expect("connect");
+        assert_eq!(conn.listed[0].public, "mcp_local__echo");
         assert_eq!(hits.load(Ordering::SeqCst), 1, "handshake tools/list");
-        let again = relist().await.expect("relist");
+        let again = (conn.relist)().await.expect("relist");
         assert_eq!(again[0].public, "mcp_local__echo");
         assert_eq!(
             hits.load(Ordering::SeqCst),
@@ -1761,15 +1776,15 @@ mod tests {
             tools_changed: tx,
         };
         let (stop_tx, stop_rx) = watch::channel(false);
-        let (listed, _rpc, relist) = connect(&http_server(url), hooks, stop_rx)
+        let conn = connect(&http_server(url), hooks, stop_rx)
             .await
             .expect("connect");
-        assert_eq!(listed[0].public, "mcp_local__echo");
+        assert_eq!(conn.listed[0].public, "mcp_local__echo");
         tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("list_changed")
             .expect("channel");
-        let again = relist().await.expect("relist");
+        let again = (conn.relist)().await.expect("relist");
         assert_eq!(again[0].public, "mcp_local__echo2");
         assert_eq!(hits.load(Ordering::SeqCst) & 0xFFFF, 2);
         drop(stop_tx);

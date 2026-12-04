@@ -22,13 +22,13 @@ use tokio::sync::{oneshot, watch};
 
 use crate::tools::mcp::protocol::{
     self, client_capabilities, client_info, discover_versions, pick_version, with_meta, Incoming,
-    PROTOCOL_LATEST, PROTOCOL_LEGACY,
+    ServerProfile, PROTOCOL_LATEST, PROTOCOL_LEGACY,
 };
 use cordis_base::config::{McpServer, McpStdioFraming, McpTransport};
 
 use super::incoming::{self, LiveHooks};
 use super::tools_list;
-use super::{RelistFn, RpcFn};
+use super::{Connection, RelistFn, RpcFn};
 
 /// Fixed on-the-wire framing for one child process (never flipped mid-connection).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +41,7 @@ pub(super) async fn connect(
     server: &McpServer,
     hooks: LiveHooks,
     stop: watch::Receiver<bool>,
-) -> Result<(Vec<protocol::ListedTool>, RpcFn, RelistFn), String> {
+) -> Result<Connection, String> {
     let McpTransport::Stdio { framing, .. } = &server.transport else {
         return Err("not a stdio MCP server".into());
     };
@@ -82,7 +82,7 @@ async fn connect_once(
     stop: watch::Receiver<bool>,
     wire: WireFraming,
     timeout: Duration,
-) -> Result<(Vec<protocol::ListedTool>, RpcFn, RelistFn), String> {
+) -> Result<Connection, String> {
     let McpTransport::Stdio {
         command, args, env, ..
     } = &server.transport
@@ -108,6 +108,7 @@ async fn connect_once(
         next_id: AtomicU64::new(1),
         protocol: Mutex::new(PROTOCOL_LATEST.to_string()),
         modern: AtomicBool::new(true),
+        profile: Mutex::new(ServerProfile::default()),
         wire,
         hooks,
         _child: Mutex::new(Some(child)),
@@ -151,7 +152,13 @@ async fn connect_once(
         let name = name.clone();
         Box::pin(async move { list_all(&session, &name).await })
     });
-    Ok((listed, call, relist))
+    let profile = shared.profile.lock().unwrap().clone();
+    Ok(Connection {
+        listed,
+        rpc: call,
+        relist,
+        profile,
+    })
 }
 
 struct Shared {
@@ -160,6 +167,7 @@ struct Shared {
     next_id: AtomicU64,
     protocol: Mutex<String>,
     modern: AtomicBool,
+    profile: Mutex<ServerProfile>,
     wire: WireFraming,
     hooks: LiveHooks,
     _child: Mutex<Option<tokio::process::Child>>,
@@ -200,6 +208,10 @@ async fn handshake(s: &Shared, timeout: Duration) -> Result<(), String> {
     .await;
     match discover {
         Ok(Ok(v)) if v.get("error").is_none() => {
+            s.profile
+                .lock()
+                .unwrap()
+                .merge(ServerProfile::from_handshake(&v));
             let versions = discover_versions(&v);
             if let Some(picked) = pick_version(&versions) {
                 *s.protocol.lock().unwrap() = picked.to_string();
@@ -268,6 +280,10 @@ async fn initialize_legacy(s: &Shared, timeout: Duration) -> Result<(), String> 
         *s.protocol.lock().unwrap() = pv.to_string();
         s.modern.store(protocol::is_modern(pv), Ordering::Relaxed);
     }
+    s.profile
+        .lock()
+        .unwrap()
+        .merge(ServerProfile::from_handshake(&init));
     notify(s, "notifications/initialized", json!({})).await.ok();
     Ok(())
 }

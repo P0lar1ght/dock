@@ -10,6 +10,12 @@
 
 ### 新增
 
+- **MCP 客户端支持标准 Resources 与 SEP-2640 Skills，并把服务器 instructions 去重注入上下文**：
+  - 新工具 `list_mcp_resources` / `read_mcp_resource` 对应 `resources/list` + `resources/read`。资源 URI 不限 `file://` / `https://`，`skill://` 等自定义 scheme 都可以读。不认识 Skills 扩展时，模型仍能列出并按需读取 `skill://…` 资源。
+  - 握手识别 `capabilities.extensions["io.modelcontextprotocol/skills"]` 后，可用 `list_mcp_skills`（`skills/list`）和 `get_mcp_skill`（`skills/get`，参数 `uri`）拿到技能 frontmatter 与带 size / sha256 的文件清单；再配合 `read_mcp_resource` 校验并缓存到 `$DOCK_HOME/cache/mcp-skills/`（不混进本地技能目录）。
+  - 服务器在 `server/discover` / `initialize` 里给的 `instructions`：首轮以 `<system-reminder>` 注入；`search_tool` 命中该服务器的工具时也会附上。同一服务器只注一份，两条路径共用历史去重；压缩后会再补。
+  - 协议依据：MCP [2026-07-28 Resources](https://modelcontextprotocol.io/specification/2026-07-28/server/resources)、[Discover](https://modelcontextprotocol.io/specification/2026-07-28/server/discover)；[SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension) / [Skills 扩展](https://modelcontextprotocol.io/extensions/skills/overview)。
+
 - **桌面端「Agent 预设」成了侧栏里的独立整页**：配置区占满右边；左栏顶上是「当前预设」切换器（带搜索、分我的 / 内置）和「新建预设」，下面是各步导航。
   - 以前侧栏这一项只弹一个新建框，列表在「设置 → 预设管理」，编辑器盖在整个窗口上；这三处合成了这一页。
   - **新建只在点「创建预设」时写一次盘**：一步步配（基本信息 → 提示词 → 工具 → 技能 → MCP 服务 → 行为插件 → 子代理 → 开场示例 → 检查并创建），哪一步都能回去改。
