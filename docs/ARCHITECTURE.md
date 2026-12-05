@@ -29,6 +29,7 @@ dock-harness/                单 agent 执行框架
     presets/                 内置 Agent 预设 YAML（code / minimal / cordis / warden）
     tests/                   round.rs（install_app_registers）、dynamic.rs、subagents.rs
   dock-memory/               跨会话 topics/observations + FTS（默认关）
+  dock-scripting/            Rhai 脚本分析（语法树 → 工作流流程图、插件工具登记），不执行脚本；网关的 rhai/outline、workflow/outline 用
 dock-orchestration/          编排
   dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
 dock-integrations/           外部集成：只提供能力，不含插件
@@ -68,7 +69,7 @@ crate 按 agent 平台的常见分法分组，目录名就是组名：
 | 组 | 对应 | 放什么 |
 |---|---|---|
 | `dock-kernel/` | 插件树内核 | `cordis` |
-| `dock-harness/` | Harness（单 agent）：Model + Tools + 提示词工程 + 上下文工程 | `dock-base`、`dock-spine`、`dock-memory` |
+| `dock-harness/` | Harness（单 agent）：Model + Tools + 提示词工程 + 上下文工程 | `dock-base`、`dock-spine`、`dock-memory`、`dock-scripting` |
 | `dock-orchestration/` | Orchestrator：多 agent 协作（Controller）、调度与触发（Scheduler / Queue / Listener） | `dock-workflow` |
 | `dock-integrations/` | 外部集成：沙箱、浏览器、MCP Apps | `dock-sandbox`、`dock-browser`、`dock-mcp-apps` |
 | `dock-surfaces/` | 接入：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |
@@ -76,7 +77,8 @@ crate 按 agent 平台的常见分法分组，目录名就是组名：
 编排的接线（子代理与团队 `tools/task`、工作流宿主 `tools/workflow`、目标 `tools/goal`、定时任务
 `tools/cron` / `tools/sched`）现在还在 `dock-spine` 里，`dock-orchestration` 只有引擎；后续拆成
 `dock-orchestrator`、`dock-triggers`。同样待拆：`tools/mcp` → `dock-mcp`、`tools/lsp` → `dock-lsp`
-（integrations），`auth/` → `dock-auth`、`tools/dynamic_runner` + `rhai_outline` → `dock-scripting`（harness）。
+（integrations），`auth/` → `dock-auth`（harness）。Rhai 语法树分析已拆成 `dock-scripting`；插件运行时
+`tools/dynamic_runner` 和 spine 耦合深（用到 12 个模块），留在 spine。
 
 **依赖方向**（`scripts/check-layers.py`，CI lint 任务里跑）：
 

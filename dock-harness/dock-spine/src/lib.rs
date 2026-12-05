@@ -217,7 +217,6 @@ pub use tools::registry::{
     own_registered, simulate_pre_execute, tools, workspace_tools, PreExecuteVerdict, ToolBody,
     Tools,
 };
-pub use tools::rhai_outline::outline_script;
 pub use tools::sched::{
     expired_task_notice, format_fire_note, format_scheduled_fire_reminder,
     format_scheduled_task_prompt, format_scheduled_task_reminder, interval_to_human, loop_command,

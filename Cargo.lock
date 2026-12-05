@@ -1280,6 +1280,7 @@ dependencies = [
  "dock-base",
  "dock-browser",
  "dock-memory",
+ "dock-scripting",
  "dock-spine",
  "futures-util",
  "getrandom 0.2.17",
@@ -1375,6 +1376,14 @@ dependencies = [
  "tokio",
  "tokio-native-tls",
  "tokio-rustls",
+]
+
+[[package]]
+name = "dock-scripting"
+version = "0.3.1"
+dependencies = [
+ "rhai",
+ "serde_json",
 ]
 
 [[package]]

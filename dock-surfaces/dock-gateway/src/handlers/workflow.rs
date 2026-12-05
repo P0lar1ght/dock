@@ -45,7 +45,7 @@ pub fn outline(params: Value) -> Result<Value, RpcError> {
         .get("script")
         .and_then(Value::as_str)
         .ok_or_else(|| RpcError::invalid_params("script 不能为空"))?;
-    dock_spine::outline_script(script).map_err(RpcError::invalid_params)
+    dock_scripting::outline_script(script).map_err(RpcError::invalid_params)
 }
 
 /// `workflow/outline { threadId, runId }` → `{ meta, nodes, tools }`：这条 run 启动时那份脚本的
@@ -60,7 +60,7 @@ pub fn run_outline(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcE
     let run = workflows::run(gateway.ctx(), run_id)
         .filter(|r| r.page == page.identity)
         .ok_or_else(|| RpcError::app("not_found", format!("这个线程没有工作流 {run_id}")))?;
-    dock_spine::outline_script(&run.script).map_err(|e| RpcError::app("invalid_script", e))
+    dock_scripting::outline_script(&run.script).map_err(|e| RpcError::app("invalid_script", e))
 }
 
 /// `workflow/list { threadId }` → `{ runs }`，先起的在前。
