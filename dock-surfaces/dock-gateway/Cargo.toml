@@ -14,6 +14,7 @@ cordis = { path = "../../dock-kernel/cordis" }
 dock-base = { path = "../../dock-harness/dock-base" }
 dock-browser = { path = "../../dock-integrations/dock-browser" }
 dock-spine = { path = "../../dock-harness/dock-spine" }
+dock-scripting = { path = "../../dock-harness/dock-scripting" }
 dock-memory = { path = "../../dock-harness/dock-memory" }
 futures-util = "0.3"
 getrandom = "0.2"

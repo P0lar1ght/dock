@@ -48,7 +48,7 @@
 - 回复里路径可点要有 PathLinkContext（Transcript / 子代理面板给）；没给就是普通行内代码。
 - 工具卡画法在 components/tools/specs.tsx：按 Dock 实际输出写，认不出就退回原文，别丢信息。
 - 工作流流程图在 components/workflow/（插件页、运行卡共用）：节点来自 Dock 的 rhai/outline，GUI 只排版。
-- 流程图缺语义（新的步骤、变量跟不回来）先改 dock-spine 的 rhai_outline/flow.rs，别在 GUI 里扫脚本文本。
+- 流程图缺语义（新的步骤、变量跟不回来）先改 dock-harness/dock-scripting 的 src/flow.rs，别在 GUI 里扫脚本文本。
 - 新工具卡先录真实输出（docs/TOOL-CARDS.md「重跑实测」），样本放 src/preview/fixtures/。
 - MCP App 界面只经 AppFrame（官方 AppBridge）：server 由宿主按实例定死，不信 iframe 传来的。
 - MCP App iframe 只给 allow-scripts；CSP 用 dock-core appCsp，权限只照给写剪贴板。

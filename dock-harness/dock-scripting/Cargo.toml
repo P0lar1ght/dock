@@ -1,0 +1,12 @@
+[package]
+name = "dock-scripting"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "Dock Rhai tooling: read a script's AST (workflow agent flow, plugin tool registrations) without running it"
+license = "Apache-2.0"
+
+[dependencies]
+# internals：遍历语法树（Expr / Stmt）要用。版本与 dock-spine 的插件运行时一致。
+rhai = { version = "1.25", features = ["serde", "sync", "internals"] }
+serde_json = "1"

@@ -1627,10 +1627,13 @@ mod tests {
     }
 
     /// 调试构建的默认深度盖不住内置脚本，这里直接编那两份。图要小、agent 流程要全。
+    /// 样本就是 dock-spine 随产品发的内置工作流（跨 crate 读源文件，只在测试里）。
     /// `OUTLINE_DIR` 有值时把两份大纲写到那个目录，给界面的无头检查用。
     #[test]
     fn builtin_workflows_outline() {
-        let deep = outline(include_str!("../workflow/workflows/deep_research.rhai"));
+        let deep = outline(include_str!(
+            "../../dock-spine/src/tools/workflow/workflows/deep_research.rhai"
+        ));
         let phases: Vec<&Value> = all(&deep, "phase");
         let titles: Vec<&str> = phases
             .iter()
@@ -1686,7 +1689,9 @@ mod tests {
         assert!(!deep["nodes"].to_string().contains("type_of(s)"));
         assert_eq!(deep["meta"]["phases"][0]["title"], "Plan");
 
-        let review = outline(include_str!("../workflow/workflows/code_review.rhai"));
+        let review = outline(include_str!(
+            "../../dock-spine/src/tools/workflow/workflows/code_review.rhai"
+        ));
         let review_agents: Vec<&str> = all(&review, "agent")
             .iter()
             .map(|a| a["agent"]["label"].as_str().unwrap())

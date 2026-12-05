@@ -43,8 +43,8 @@ cargo build -p dock-cli
 cargo run -p dock-cli
 
 # 测试：默认回归集合（推荐 nextest，见下「构建速度」第 4 条）
-cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-workflow
-cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-workflow   # 没装 nextest 时
+cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-scripting -p dock-workflow
+cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-scripting -p dock-workflow   # 没装 nextest 时
 cargo test -p cordis                      # 内核（目录 dock-kernel/cordis/，包名 cordis）
 cargo test -p dock-markdown             # markdown 渲染
 
@@ -147,9 +147,9 @@ cargo test -p dock-spine --test instructions          # 只链这一个集成二
 有 Rust 改动时本地等价于：
 
 ```bash
-cargo fmt --check -p cordis -p dock-base -p dock-spine -p dock-workflow -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox
-cargo clippy --locked -p cordis -p dock-base -p dock-spine -p dock-workflow -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox --all-targets --no-deps -- -D warnings
-DOCK_SANDBOX_REQUIRE=1 cargo nextest run --locked --profile ci -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-workflow
+cargo fmt --check -p cordis -p dock-base -p dock-spine -p dock-scripting -p dock-workflow -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox
+cargo clippy --locked -p cordis -p dock-base -p dock-spine -p dock-scripting -p dock-workflow -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox --all-targets --no-deps -- -D warnings
+DOCK_SANDBOX_REQUIRE=1 cargo nextest run --locked --profile ci -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-scripting -p dock-workflow
 cargo nextest run --locked --profile ci -p cordis -p dock-markdown -p xai-grok-mermaid   # 完整档另加
 ```
 
