@@ -9,7 +9,7 @@
 
 审计是[沙箱](SANDBOX.md)的观测与审计部分：开着沙箱的页才记。
 引擎在 crate `dock-sandbox` 的 `audit` 模块（不含插件），
-接进 Dock 的是 spine 的 `audit` 插件（`cordis-spine/src/host/audit.rs`）。
+接进 Dock 的是 spine 的 `audit` 插件（`dock-harness/dock-spine/src/host/audit.rs`）。
 
 ## 开关
 
@@ -115,7 +115,7 @@
 - **轨迹**：链路图（会话 → 工具 → 程序 → 主机，线越粗次数越多，出错标红；悬停高亮整条链路，点节点只看和它有关的时间线）和时间线。
 - **HTTP 历史**：每次出网一行（方法、主机 / 路径、状态、大小、耗时、解没解密），点一行并排看原样的请求包和响应包：请求行 / 状态行、头、正文（JSON 可美化，gzip / deflate / br 已解开，二进制看十六进制）。没解密的连接只有目的地、字节数和原因。
   WebSocket 是握手那一行（`WS`，带发出 / 收到条数，开着的标「开着」）：点开是「消息」页（方向、时间、类型、大小、内容开头，点一条展开全文，可按方向和内容过滤；连接开着时跟着刷新）和「握手」页（原样的请求包 / 响应包）。
-- 数据走 dock.1 `sandbox/status` / `sandbox/trace` / `sandbox/http` / `sandbox/flow`（见 cordis-gateway/README.md）。
+- 数据走 dock.1 `sandbox/status` / `sandbox/trace` / `sandbox/http` / `sandbox/flow`（见 dock-surfaces/dock-gateway/README.md）。
 
 ## 已知缺口
 

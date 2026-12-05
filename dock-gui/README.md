@@ -31,7 +31,7 @@ npm run tauri dev      # 起窗口
 npm run build          # tsc + vite
 ```
 
-先在仓库根 `cargo build -p cordis-app`。
+先在仓库根 `cargo build -p dock-cli`。
 开发构建默认用 `../target/debug/dock`。
 
 可执行文件叫 `Dock`（`target/debug/Dock`）。

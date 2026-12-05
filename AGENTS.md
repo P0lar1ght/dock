@@ -14,26 +14,35 @@ Dock 是 Grok 外形的本地 Agent TUI，跑在 Cordis 插件树（crate `cordi
 
 ## Layout + Stack
 
-Rust workspace（`resolver = "2"`，edition 2021，`Cargo.toml` 定成员与版本）。二进制入口是 `cordis-app`。
+Rust workspace（`resolver = "2"`，edition 2021，`Cargo.toml` 定成员与版本）。二进制 `dock` 的入口 crate 是 `dock-cli`。
+crate 按架构分五组放在根目录（对应 Harness / Orchestration / Integrations / Surfaces，见 `docs/ARCHITECTURE.md`「分层」）：
 
 ```
-cordis-rust/     内核 crate `cordis`：Context、inject、named services、fiber 生命周期
-cordis-base/     spine 的底座：wire 类型、config.toml、纯引擎。**不含插件**，也不依赖内核 `cordis`
-cordis-spine/    Agent 循环、工具、MCP、会话、预设；install_app 挂整棵产品树
-                 src 按 agent / session / llm / prompt / tools / host 分层
-cordis-tui/      全屏终端 UI 插件（theme / scrollback / prompt / overlay / 快捷键）
-cordis-gateway/  回环 HTTP/WS 插件：Origin 配对、dock.1 投影、slash list|execute
-cordis-app/      二进制入口：install_app + agent-loop + gateway + tui；`dock mcp browser`
-cordis-browser/  浏览器 MCP 服务（chromiumoxide CDP，按会话分标签页）；不含插件
-cordis-apps/     内置 MCP Apps 服务（白板：`dock mcp whiteboard`，Excalidraw 界面在 web/ 构建进 assets/）；不含插件
-dock-sandbox/    沙箱引擎：系统沙箱（Seatbelt / Landlock + seccomp）、策略规则、审计（出口代理含 HTTPS 解密、哈希链日志、链路图）；不含插件，接进 Dock 的是 spine 的 `sandbox` / `audit` 插件，见 docs/SANDBOX.md
-dock-render/     markdown（`cordis-markdown`）、mermaid（`xai-grok-mermaid`）；third_party/ 为 Mermaid 布局栈
-embed-sdk/       宿主页 SDK（npm，`dist/dock-embed.js`，协议 dock.1）；见 embed-sdk/AGENTS.md
-dock-core/       dock.1 协议核心（TS）：类型化线程事件 + 线程状态 reducer，无 DOM；见 dock-core/README.md
-vendor/          冻结副本：xai 拷贝；见 vendor/AGENTS.md（mermaid 栈在 dock-render/third_party/）
-skills/          Agent skills（Bundled scope，产品运行时读取）
-.agents/skills/  仓库流程 skills（Agents scope，运行时同样读取）
-assets/          品牌图
+dock-kernel/
+  cordis/          内核 crate `cordis`：Context、inject、named services、fiber 生命周期
+dock-harness/      单 agent 执行框架：模型、工具、提示词、上下文
+  dock-base/       wire 类型、config.toml、纯引擎。**不含插件**，也不依赖内核 `cordis`
+  dock-spine/      Agent 循环、工具、MCP、会话、预设；install_app 挂整棵产品树
+                   src 按 agent / session / llm / prompt / tools / host 分层
+  dock-memory/     记忆（上下文工程）；不含插件
+dock-orchestration/  编排：多 agent 协作、触发
+  dock-workflow/   Rhai 工作流引擎（派生自 grok-build xai-workflow，Apache-2.0，见其 README）；不含插件，宿主在 spine 的 tools/workflow
+dock-integrations/ 外部集成：只提供能力、不含插件，由 spine 接成插件
+  dock-sandbox/    沙箱引擎：系统沙箱（Seatbelt / Landlock + seccomp）、策略规则、审计（出口代理含 HTTPS 解密、哈希链日志、链路图）；接进 Dock 的是 spine 的 `sandbox` / `audit` 插件，见 docs/SANDBOX.md
+  dock-browser/    浏览器 MCP 服务（chromiumoxide CDP，按会话分标签页）
+  dock-mcp-apps/   内置 MCP Apps 服务（白板：`dock mcp whiteboard`，Excalidraw 界面在 web/ 构建进 assets/）
+dock-surfaces/     接入：人和外部系统从这里进来
+  dock-gateway/    回环 HTTP/WS 插件：Origin 配对、dock.1 投影、slash list|execute
+  dock-tui/        全屏终端 UI 插件（theme / scrollback / prompt / overlay / 快捷键）
+  dock-render/     markdown（`dock-markdown`）、mermaid（`xai-grok-mermaid`）；third_party/ 为 Mermaid 布局栈
+  dock-cli/        二进制 `dock`：install_app + agent-loop + gateway + tui；`dock mcp browser`
+dock-gui/          桌面 GUI（Tauri 2 + React，独立工程）；见 dock-gui/README.md
+embed-sdk/         宿主页 SDK（npm，`dist/dock-embed.js`，协议 dock.1）；见 embed-sdk/AGENTS.md
+dock-core/         dock.1 协议核心（TS）：类型化线程事件 + 线程状态 reducer，无 DOM；见 dock-core/README.md
+vendor/            冻结副本：只剩 `xai/grok-tools`（对照源，不编译）；见 vendor/AGENTS.md
+skills/            Agent skills（Bundled scope，产品运行时读取）
+.agents/skills/    仓库流程 skills（Agents scope，运行时同样读取）
+assets/            品牌图
 config.toml.example  用户 / 项目模型目录样例
 ```
 
@@ -44,20 +53,20 @@ config.toml.example  用户 / 项目模型目录样例
 ## Commands
 
 ```bash
-cargo run -p cordis-app                      # 起 TUI
-cargo run -p cordis-app -- --resume          # 恢复本 cwd 最近一次会话（--resume <id> 指定）
+cargo run -p dock-cli                      # 起 TUI
+cargo run -p dock-cli -- --resume          # 恢复本 cwd 最近一次会话（--resume <id> 指定）
 
 # 默认回归集合（改行为的常规验证）。推荐 nextest：快得多、挂住的用例 2 分钟就杀掉报名（docs/DEVELOPMENT.md「构建速度」）
-cargo nextest run -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
-cargo test -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox   # 没装 nextest 时
-cargo test -p cordis                         # 内核单独跑（包名是 cordis，目录是 cordis-rust）
+cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-workflow
+cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-workflow   # 没装 nextest 时
+cargo test -p cordis                         # 内核单独跑（包名是 cordis，目录是 dock-kernel/cordis）
 # 单文件 / 单测
-cargo test -p cordis-tui --test dispatch
-cargo test -p cordis-spine --test round -- install_app_registers
-cargo test -p cordis-spine --test dynamic -- <test_name>   # 动态插件相关
+cargo test -p dock-tui --test dispatch
+cargo test -p dock-spine --test round -- install_app_registers
+cargo test -p dock-spine --test dynamic -- <test_name>   # 动态插件相关
 
-cargo fmt --check -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox   # 格式门禁（CI 同款，第一方 crate）
-cargo clippy -p cordis-spine --all-targets --no-deps -- -D warnings   # lint（按改动的 crate 跑，CI 同款）
+cargo fmt --check -p cordis -p dock-base -p dock-spine -p dock-workflow -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox   # 格式门禁（CI 同款，第一方 crate）
+cargo clippy -p dock-spine --all-targets --no-deps -- -D warnings   # lint（按改动的 crate 跑，CI 同款）
 ```
 
 ```bash
@@ -76,7 +85,7 @@ cd dock-core && npm ci && npm test && npm run typecheck   # 协议核心（Node 
 - 能复现先复现：写下触发命令与观察到的输出，再改代码。
 - 禁止用重试、加长超时、弱断言、扩 mock 来把失败藏起来。失败要解释清楚，不许静音。
 - 回归测试必须能打到原缺陷：先让它失败，再让它通过。不能命中原路径的测试不算回归。
-- `install_fakes` 保持 **echo**（`cordis-spine/tests/round.rs` 期望 `TurnOutcome::Text("echoed: hello")`）。不要为了绿灯往 fake 里加能力。
+- `install_fakes` 保持 **echo**（`dock-harness/dock-spine/tests/round.rs` 期望 `TurnOutcome::Text("echoed: hello")`）。不要为了绿灯往 fake 里加能力。
 - MCP / 按需工具是 fail-open：没有任何 `[mcp_servers.*]` 时 `install_app` 仍挂 `mcp-client`，连不上保持 `Active`（`install_app_registers_capability_tools_and_mcp_fail_open` 覆盖）。不要改成默认连接、不要把它变成启动前置条件。
 
 ## Code style
@@ -84,7 +93,8 @@ cd dock-core && npm ci && npm test && npm run typecheck   # 协议核心（Node 
 - 格式交给 rustfmt，lint 交给 clippy。本文件不写格式规则。
 - 用户可见文案用中文；Grok 底栏那种短 hint 保持英文与 `Enter:send` 无空格格式。
 - 返回给用户的错误信息用中文（如 `"工具名不能为空"`）。
-- 新 crate 命名 `cordis-*`；新增行为优先新插件，不改 `event_loop` / `agent-loop` 私有状态。
+- 新 crate 命名 `dock-*`，按架构放进对应分组目录；内核 `cordis` 与外部来源的副本保留原名。新增行为优先新插件，不改 `event_loop` / `agent-loop` 私有状态。
+- 依赖方向：库 crate 不含插件（不依赖 `cordis`、不依赖插件 crate），插件只挂在 `dock-spine` 与接入层；`scripts/check-layers.py` 在 CI 里挡。
 - named service 在调用点 `ctx.get` / `ctx.require` live-lookup，不把 `Arc<T>` 关进长生命周期闭包。
 - 扩展走 waterfall（`agent/pre-step`、`agent/step-start`、`agent/turn-end`、`llm/stream`、`tools/pre-execute`、`tools/execute`、`system-prompt/assemble`），监听必须把控制权交给下一环。要在工具**跑之前**改写 / 改道 / 拒绝一次调用、或要求用户确认（`ask`，自动批准不算数）走 `tools/pre-execute`（拿得到 `arguments`）；`tools/execute` 是 post-hoc 的，载荷是 `ToolResult`（这次调用的参数经 `call_arguments()` 旁路给同步监听器），只能改已经发生的事。
 - 改了工具面就同步 `docs/tools/<name>.md`（细节）与 `TOOLS.md`（只有一句话 + 链接要改才动）；改了斜杠 / overlay / 快捷键就同步 `CLI.md`。
@@ -146,7 +156,7 @@ cd dock-core && npm ci && npm test && npm run typecheck   # 协议核心（Node 
 | 斜杠 / 快捷键 / overlay | `CLI.md` |
 | 产品介绍 | `README.md` |
 | 提交与 PR 流程 skill | `.agents/skills/git-commit/SKILL.md`、`.agents/skills/create-pr/SKILL.md` |
-| Dock 自述与扩展手册 skill（插件 / 工作流 / 预设 / 技能） | `cordis-spine/src/tools/skills/builtin/dock-harness/SKILL.md`（内置） |
+| Dock 自述与扩展手册 skill（插件 / 工作流 / 预设 / 技能） | `dock-harness/dock-spine/src/tools/skills/builtin/dock-harness/SKILL.md`（内置） |
 | 浏览器 SDK | `embed-sdk/README.md` |
 | 冻结副本规则 | `vendor/README.md`、`vendor/AGENTS.md` |
 

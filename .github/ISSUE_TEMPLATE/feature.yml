@@ -34,10 +34,10 @@ body:
       label: 影响面（可多选，用文字补充）
       multiple: true
       options:
-        - cordis-rust（内核）
-        - cordis-spine（循环 / 工具 / MCP）
-        - cordis-tui（终端 UI）
-        - cordis-gateway（回环网关）
+        - dock-kernel/cordis（内核）
+        - dock-spine（循环 / 工具 / MCP）
+        - dock-tui（终端 UI）
+        - dock-gateway（回环网关）
         - cordis-render（Markdown / Mermaid）
         - embed-sdk（宿主页）
         - 文档 / 流程

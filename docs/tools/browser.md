@@ -4,7 +4,7 @@
 
 浏览器工具不在 Dock 进程里。
 它们是内置 MCP 服务 `browser` 暴露的工具。
-服务就是 `dock` 自己：`dock mcp browser`（crate `cordis-browser`）。
+服务就是 `dock` 自己：`dock mcp browser`（crate `dock-browser`）。
 
 ## 内置 MCP `browser`
 
@@ -91,7 +91,7 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
 - 指南参考 Codex 浏览器插件文档的主题（API 用法、截图、确认、安全），内容按实测问题自己写：
   先看（`snapshot()`）再动、语义定位、等条件不等时长、读要读的元素而不是 `body.innerText` + `indexOf`、
   一个脚本做完一段流程、付款 / 发送 / 删除先问、登录和验证码请用户在浏览器面板里接手。
-- 实现（`cordis-browser/src/js.rs` + `src/js/runner.mjs`）：
+- 实现（`dock-integrations/dock-browser/src/js.rs` + `src/js/runner.mjs`）：
   - 每个 `dock mcp browser` 进程一个常驻 Node 执行器，stdin / stdout 一行一个 JSON；死了下一次调用重起。
   - 执行器用 `chromium.connectOverCDP` 连同一个 Chromium（和 chromiumoxide 并存），按 target id 找本会话的活动页。
   - 本会话还没有页就先开一个空白页。跑完旧快照的 refs 作废。
@@ -107,7 +107,7 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
 - 超时：脚本取消不了，执行器回完话整个退出，下一次调用重起；所有会话的 `state` 随之清空（报错里写明）。执行器连话都没回时，Rust 侧同样杀掉它。
 - 执行器起不来时，报错里带它 stderr 的最后几行；`npm install` 带 `--ignore-scripts`。
 - 权限：和 `browser_evaluate`、bash 同级（询问）。
-- 测试：`cargo test -p cordis-browser --test real_chrome -- --ignored browser_js`（要 Chrome、Node、npm）。
+- 测试：`cargo test -p dock-browser --test real_chrome -- --ignored browser_js`（要 Chrome、Node、npm）。
 - 本机实测能用的（2026-11，Chrome + playwright-core 1.64，`connectOverCDP`）：下载（`waitForEvent('download')` + `saveAs`）、
   `setInputFiles` 与 `filechooser`、`ControlOrMeta+A` 这类快捷键、跨域 iframe（`frameLocator`）、剪贴板（先 `grantPermissions`）、
   `page.pdf()`（无头）、`page.route` 拦截、`waitForResponse`。
@@ -116,7 +116,7 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
 
 参考 Codex 的 `requestManualHandoff`。登录、验证码、二次验证、只该本人做的确认，模型不硬闯，请用户来。
 
-- spine 侧工具（`cordis-spine/src/tools/ask_user/handoff.rs`，挂在 `tool-ask-user` 上），不是浏览器 MCP 的工具：
+- spine 侧工具（`dock-harness/dock-spine/src/tools/ask_user/handoff.rs`，挂在 `tool-ask-user` 上），不是浏览器 MCP 的工具：
   它就是一道两选项的提问（「已完成」/「做不到」），走 `"ask"` 队列，TUI / GUI 都能答。
   - 名字不带 `browser_` 前缀：进程内不许有 `browser_*` 工具（那是退役的旧浏览器工具名）。
 - 问题 id 是 `browser_handoff`：网关在 `interaction/requested` 上带 `browserHandoff: true`（`kind` 不变，嵌入 SDK 只认 `user_input`）。
@@ -201,8 +201,8 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
   - 一个 hub 一份（产品里一个进程一个 hub；测试里同进程的第二个 hub 写 `<pid>-<n>.json`），多个 Dock 共用 Chromium 时互不覆盖。
   - 离开 Chromium 时也读它，看别的 Dock 进程还在不在用（见上「会话与进程」）。
   - 运行时状态，不是会话数据。
-- 网关 `browser/view/*` 按它找到会话的活动标签页，另开一条 CDP 连接推画面（`cordis_browser::view`）。
-  - 协议见 `cordis-gateway/README.md`「浏览器画面」。
+- 网关 `browser/view/*` 按它找到会话的活动标签页，另开一条 CDP 连接推画面（`dock_browser::view`）。
+  - 协议见 `dock-surfaces/dock-gateway/README.md`「浏览器画面」。
   - 关视图只断自己的连接，不关页、不改 agent 那页的视口。
 - 为什么不让 GUI 直连 CDP：Dock 可能在远程机器上，调试端口只在那台机器的回环上，也不该暴露。
 
@@ -212,7 +212,7 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
 - 服务拉起 Chromium 时读；已开的 Chromium 不重启。
 - 连上已有的 Chromium 时沿用它原来的模式。
 - GUI 浏览器面板跟着这个配置走：
-  - 无头：面板就是浏览器（网关推画面、转发输入），见 `cordis-gateway/README.md`「浏览器画面」。
+  - 无头：面板就是浏览器（网关推画面、转发输入），见 `dock-surfaces/dock-gateway/README.md`「浏览器画面」。
   - 有头：页面跟着真窗口走，面板仍有画面，另有「在窗口中打开」把真窗口切到最前直接操作。
 
 ## `/browser` 驾驶舱（`tool-browser`）
@@ -237,8 +237,8 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
 
 ## 测试
 
-- `cargo test -p cordis-browser`：工具清单、协议（两代握手、isError、未知方法、坏行）。
-- `cargo test -p cordis-app --test browser_mcp`：真起 `dock mcp browser`，经 `search_tool` / `use_tool`。
-- 真 Chrome 冒烟（`#[ignore]`）：`cargo test -p cordis-browser --test real_chrome -- --ignored --test-threads=1`。
+- `cargo test -p dock-browser`：工具清单、协议（两代握手、isError、未知方法、坏行）。
+- `cargo test -p dock-cli --test browser_mcp`：真起 `dock mcp browser`，经 `search_tool` / `use_tool`。
+- 真 Chrome 冒烟（`#[ignore]`）：`cargo test -p dock-browser --test real_chrome -- --ignored --test-threads=1`。
   - 覆盖按会话分页、第二个进程连上已有 Chromium、拉起方先走不带走别人的页、hub 被丢掉不留孤儿 Chromium、P0–P2、画面与用户输入。
-- 网关画面端到端（`#[ignore]`）：`cargo test -p cordis-gateway --test gateway -- --ignored browser_view_streams`。
+- 网关画面端到端（`#[ignore]`）：`cargo test -p dock-gateway --test gateway -- --ignored browser_view_streams`。

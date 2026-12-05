@@ -37,4 +37,4 @@ cp -R examples/plugins/activity ~/.dock/plugins/activity
 
 `source.rhai` 里每个回调都有注释。Rhai 的闭包捕获变量是共享的：
 `state` 被所有回调改的是同一份。Host API 见内置技能 `dock-harness` 的 `references/plugins/host-api.md`。
-回归：`cargo test -p cordis-spine --test dynamic -- example_activity_plugin`。
+回归：`cargo test -p dock-spine --test dynamic -- example_activity_plugin`。

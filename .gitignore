@@ -17,7 +17,7 @@ embed-sdk/dist/
 *.swo
 
 # logo 设计历史稿
-cordis-tui/assets/logo/candidates/
+dock-surfaces/dock-tui/assets/logo/candidates/
 
 # 本地编码助手
 .codex/

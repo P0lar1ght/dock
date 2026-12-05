@@ -6,7 +6,7 @@
 
 | 需要 | 版本 | 说明 |
 |---|---|---|
-| rustc / cargo | **1.94+** | 由根 `Cargo.toml` 的 `[workspace.package].rust-version = "1.94"` 声明，第一方 crate 用 `rust-version.workspace = true` 继承（`vendor/` 与 `dock-render/third_party/` 冻结副本不继承）。`README.md` 的 badge 与「快速开始」同步声明（原文：`cordis-gateway` 在 1.85 编不过）。用旧工具链编不过就升到 1.94+，不要改写法去迁就旧编译器。`Context::new()` 需要 tokio runtime |
+| rustc / cargo | **1.94+** | 由根 `Cargo.toml` 的 `[workspace.package].rust-version = "1.94"` 声明，第一方 crate 用 `rust-version.workspace = true` 继承（`vendor/` 与 `dock-surfaces/dock-render/third_party/` 冻结副本不继承）。`README.md` 的 badge 与「快速开始」同步声明（原文：`dock-gateway` 在 1.85 编不过）。用旧工具链编不过就升到 1.94+，不要改写法去迁就旧编译器。`Context::new()` 需要 tokio runtime |
 | Node / npm | **>= 18** | 只给 `embed-sdk/`（`package.json` 的 `engines.node`） |
 | 模型端点 | — | `~/.dock/config.toml` 或项目 `.dock/config.toml`，样例 `config.toml.example` |
 
@@ -16,11 +16,11 @@
 
 ```bash
 git status -sb                 # 当前分支与未提交改动
-cargo run -p cordis-app        # 全屏接管终端
-cargo run -p cordis-app -- --resume        # 恢复本 cwd 最近一次会话
-cargo run -p cordis-app -- --resume <id>   # 指定会话
-cargo run -p cordis-app -- serve --origin tauri://localhost   # 无头：给桌面 GUI 当子进程（stdout 出 JSON 行）
-cargo run -p cordis-app -- --help
+cargo run -p dock-cli        # 全屏接管终端
+cargo run -p dock-cli -- --resume        # 恢复本 cwd 最近一次会话
+cargo run -p dock-cli -- --resume <id>   # 指定会话
+cargo run -p dock-cli -- serve --origin tauri://localhost   # 无头：给桌面 GUI 当子进程（stdout 出 JSON 行）
+cargo run -p dock-cli -- --help
 ```
 
 配置读取顺序：`~/.dock/config.toml` → 项目 `.dock/config.toml`（后者覆盖）。对话落盘在 `$DOCK_HOME/sessions/<cwd-key>/<id>/`（`meta.json` + `chat_history.jsonl`）。
@@ -39,36 +39,36 @@ cargo run -p cordis-app -- --help
 
 ```bash
 # 构建与运行
-cargo build -p cordis-app
-cargo run -p cordis-app
+cargo build -p dock-cli
+cargo run -p dock-cli
 
 # 测试：默认回归集合（推荐 nextest，见下「构建速度」第 4 条）
-cargo nextest run -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
-cargo test -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox   # 没装 nextest 时
-cargo test -p cordis                      # 内核（目录 cordis-rust/，包名 cordis）
-cargo test -p cordis-markdown             # markdown 渲染
+cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-workflow
+cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-workflow   # 没装 nextest 时
+cargo test -p cordis                      # 内核（目录 dock-kernel/cordis/，包名 cordis）
+cargo test -p dock-markdown             # markdown 渲染
 
 # 单文件 / 单测
-cargo test -p cordis-tui --test dispatch
-cargo test -p cordis-spine --test round -- install_app_registers
-cargo test -p cordis-spine --test dynamic -- <test_name>
-cargo test -p cordis-spine --test subagents
-cargo test -p cordis-gateway --test gateway
+cargo test -p dock-tui --test dispatch
+cargo test -p dock-spine --test round -- install_app_registers
+cargo test -p dock-spine --test dynamic -- <test_name>
+cargo test -p dock-spine --test subagents
+cargo test -p dock-gateway --test gateway
 
 # lint / 格式
-cargo fmt --check -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory
-cargo clippy -p cordis-spine -p dock-memory --all-targets --no-deps -- -D warnings
+cargo fmt --check -p cordis -p dock-spine -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory
+cargo clippy -p dock-spine -p dock-memory --all-targets --no-deps -- -D warnings
 ```
 
 注意事项，都是当前仓库的真实状态：
 
-- 第一方 crate 已 rustfmt-clean，CI 会跑上面的格式门禁。**不要对 `vendor/` 或 `dock-render/third_party/` 跑 rustfmt**（冻结副本；`vendor/` 见 [vendor/AGENTS.md](../vendor/AGENTS.md)）。
-- 第一方 crate 的 clippy 已清零，`-D warnings` 是 CI 门禁。命令要带 **`--no-deps`**：workspace 成员里有 `vendor/` / `dock-render/third_party/` 冻结副本，不带就会被一起 lint，然后被上游既有 warning 打红。新增代码要么真消掉 warning，要么在那一处 `#[allow(clippy::…)]` 并写清理由 —— 不要往 workspace 级 lint 配置里塞 allow。
+- 第一方 crate 已 rustfmt-clean，CI 会跑上面的格式门禁。**不要对 `vendor/` 或 `dock-surfaces/dock-render/third_party/` 跑 rustfmt**（冻结副本；`vendor/` 见 [vendor/AGENTS.md](../vendor/AGENTS.md)）。
+- 第一方 crate 的 clippy 已清零，`-D warnings` 是 CI 门禁。命令要带 **`--no-deps`**：workspace 成员里有 `vendor/` / `dock-surfaces/dock-render/third_party/` 冻结副本，不带就会被一起 lint，然后被上游既有 warning 打红。新增代码要么真消掉 warning，要么在那一处 `#[allow(clippy::…)]` 并写清理由 —— 不要往 workspace 级 lint 配置里塞 allow。
 - `too_many_arguments` / `large_enum_variant` / `result_large_err` 这类是设计取舍，仓库当前一律**逐处 allow + 理由注释**，不动签名；要抽结构体或 boxing 就单独提 PR。
 - 改行为只跑对应 crate，不要动辄全量。不要为了跑测试切 `--release`。
-- `install_fakes` 保持 echo（`cordis-spine/tests/round.rs` 期望 `echoed: hello`）；测试默认不配 `mcp_servers`，`mcp_client` 仍挂载并 fail-open，不要改成默认连接。
-- `vendor/` 与 `dock-render/third_party/` 里的 crate 是冻结副本，测试不过就当已知边界上报，不要就地改（`vendor/` 见 [vendor/AGENTS.md](../vendor/AGENTS.md)）。
-- `cordis-spine` 的测试改进程级 env / cwd 必须走 `crate::test_env::scoped()`（单一进程锁 + drop 还原）。不要各模块自建 `static Mutex`，私锁之间不互斥，正是并行随机红的成因。
+- `install_fakes` 保持 echo（`dock-harness/dock-spine/tests/round.rs` 期望 `echoed: hello`）；测试默认不配 `mcp_servers`，`mcp_client` 仍挂载并 fail-open，不要改成默认连接。
+- `vendor/` 与 `dock-surfaces/dock-render/third_party/` 里的 crate 是冻结副本，测试不过就当已知边界上报，不要就地改（`vendor/` 见 [vendor/AGENTS.md](../vendor/AGENTS.md)）。
+- `dock-spine` 的测试改进程级 env / cwd 必须走 `crate::test_env::scoped()`（单一进程锁 + drop 还原）。不要各模块自建 `static Mutex`，私锁之间不互斥，正是并行随机红的成因。
 
 ## 构建速度
 
@@ -77,17 +77,17 @@ cargo clippy -p cordis-spine -p dock-memory --all-targets --no-deps -- -D warnin
 **1. 给 clippy 单独的 target 目录。** clippy 走 `RUSTC_WORKSPACE_WRAPPER`，指纹里的 `rustc` 哈希和 `cargo test` 不是一个值——**在同一个 target 里 `clippy` 与 `test` 来回切，每切一次都把 200MB 的 rlib 重编一遍**。分开就是两份常热缓存：
 
 ```bash
-CARGO_TARGET_DIR=target/clippy cargo clippy -p cordis-spine --all-targets --no-deps -- -D warnings
+CARGO_TARGET_DIR=target/clippy cargo clippy -p dock-spine --all-targets --no-deps -- -D warnings
 ```
 
 **2. 迭代时别跑全量。** 改哪块跑哪块，全量留到提交前一次：
 
 ```bash
-cargo test -p cordis-spine --lib project_instructions   # 只跑这一个模块的单测
-cargo test -p cordis-spine --test instructions          # 只链这一个集成二进制
+cargo test -p dock-spine --lib project_instructions   # 只跑这一个模块的单测
+cargo test -p dock-spine --test instructions          # 只链这一个集成二进制
 ```
 
-`cordis-spine` 有 5 个集成测试文件 = 5 个上百 MB 的可执行文件，全量测要挨个链一遍。
+`dock-spine` 有 5 个集成测试文件 = 5 个上百 MB 的可执行文件，全量测要挨个链一遍。
 
 **3. `[profile.dev] debug = "line-tables-only"`**（已在根 `Cargo.toml`）。调试信息原本占产物的绝大头。backtrace 的「文件:行」还在，测试和 panic 定位不受影响；要用 lldb 看局部变量就跑 `--profile dev-debug`。
 
@@ -97,11 +97,11 @@ cargo test -p cordis-spine --test instructions          # 只链这一个集成�
 - 各测试二进制一起并行，不是一个跑完再下一个。
 - 一条测试超过 2 分钟没完就被杀掉、按失败报出名字，不会把整轮回归挂住。
 - setup 脚本给测试进程设 `DOCK_TEST_NO_PROXY=1`：建 HTTP 客户端不去问 macOS 的 configd
-  要系统代理（见 `cordis_base::http`）。不设的话十几个进程一起排队，一条用例白等 5 秒以上。
+  要系统代理（见 `dock_base::http`）。不设的话十几个进程一起排队，一条用例白等 5 秒以上。
 - 不重试：偶发失败要查清楚，不靠重跑掩盖。
 - 这几个 crate 都没有文档测试（`cargo test --doc` 全是 0 条），nextest 不跑文档测试不会漏。
 
-**测试里建 HTTP 客户端**用 `cordis_base::http::client_builder()`（spine 内是 `crate::net::client_builder()`），
+**测试里建 HTTP 客户端**用 `dock_base::http::client_builder()`（spine 内是 `crate::net::client_builder()`），
 不要直接 `reqwest::Client::new()`：前者在测试进程里不读系统代理，后者每次都要找 configd。
 
 **定期清。** `target/debug/incremental` 与 `deps` 会堆到几十上百 GB（本仓库见过 254 GiB），磁盘压力本身在拖慢构建。改 `[profile.*]` 会让**所有** crate 的指纹失效（依赖也算），那时正是 `cargo clean` 的时机；平时用 `cargo clean -p <crate>` 或 `cargo-sweep`。
@@ -119,7 +119,7 @@ cargo test -p cordis-spine --test instructions          # 只链这一个集成�
 - `gui`：`dock-gui` 的 `npm run build`（`tsc && vite build`）。
 - `sdk`：`embed-sdk` 的 `npm test` + `npm run build`。
 - `dock-core`：`npm test` + `npm run typecheck`。
-- `rust-full`（只完整档）：内核 `cordis`、`cordis-markdown`、`xai-grok-mermaid` 的测试。
+- `rust-full`（只完整档）：内核 `cordis`、`dock-markdown`、`xai-grok-mermaid` 的测试。
 - `macos`（只完整档）：macOS 上整组回归，`DOCK_SANDBOX_REQUIRE=1`（Seatbelt）。
 - `required`：汇总门禁。任何 job 失败就失败；没碰的区域按跳过算过。
   分支保护只需要要求这一个检查：「CI / required」。
@@ -134,8 +134,8 @@ cargo test -p cordis-spine --test instructions          # 只链这一个集成�
 为什么这样排（2026-12 实测，一次 12 分钟的 PR 运行）：
 - 时间几乎全在编译，真正跑测试不到 2 分钟。
 - 以前按 crate 分四步各跑 `cargo test -p …`：每步 -p 组合不同、依赖 feature 合并结果不同，
-  ring / rustls / reqwest / cordis-spine 每步重编一遍。所以现在全部 -p 一次传给 nextest。
-- 也因此 Rust 内部**不按 crate 再切**：几乎都依赖 cordis-spine；只编一部分会换一套 feature、
+  ring / rustls / reqwest / dock-spine 每步重编一遍。所以现在全部 -p 一次传给 nextest。
+- 也因此 Rust 内部**不按 crate 再切**：几乎都依赖 dock-spine；只编一部分会换一套 feature、
   对不上 main 的缓存，反而更慢。
 - `DOCK_SANDBOX_REQUIRE=1` 只有 spine 和 dock-sandbox 的用例读，对整组设上不改语义。
 - rust-cache 只在 `main` 上存（`save-if`）：PR 各存一份 1.5GB 会把仓库 10GB 的缓存挤满、
@@ -147,10 +147,10 @@ cargo test -p cordis-spine --test instructions          # 只链这一个集成�
 有 Rust 改动时本地等价于：
 
 ```bash
-cargo fmt --check -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
-cargo clippy --locked -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox --all-targets --no-deps -- -D warnings
-DOCK_SANDBOX_REQUIRE=1 cargo nextest run --locked --profile ci -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
-cargo nextest run --locked --profile ci -p cordis -p cordis-markdown -p xai-grok-mermaid   # 完整档另加
+cargo fmt --check -p cordis -p dock-base -p dock-spine -p dock-workflow -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox
+cargo clippy --locked -p cordis -p dock-base -p dock-spine -p dock-workflow -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox --all-targets --no-deps -- -D warnings
+DOCK_SANDBOX_REQUIRE=1 cargo nextest run --locked --profile ci -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-workflow
+cargo nextest run --locked --profile ci -p cordis -p dock-markdown -p xai-grok-mermaid   # 完整档另加
 ```
 
 前端：
@@ -173,18 +173,18 @@ actionlint .github/workflows/ci.yml .github/workflows/verify.yml .github/workflo
 
 CI 不跑的：
 
-- 标了 `#[ignore]` 的用例：`cordis-browser/tests/real_chrome.rs` 里 5 个要真实 Chrome 的冒烟。
+- 标了 `#[ignore]` 的用例：`dock-integrations/dock-browser/tests/real_chrome.rs` 里 5 个要真实 Chrome 的冒烟。
   - 页面文本与快照随 Chrome 版本、界面语言变化，所以 CI 不跑。
   - 要跑就本地跑：
 
   ```bash
-  cargo test -p cordis-browser --test real_chrome -- --ignored --test-threads=1   # 全跑，需要装 Chrome
-  cargo test -p cordis-browser --test real_chrome -- p1_ --ignored                # 单个
+  cargo test -p dock-browser --test real_chrome -- --ignored --test-threads=1   # 全跑，需要装 Chrome
+  cargo test -p dock-browser --test real_chrome -- p1_ --ignored                # 单个
   ```
 
 - `embed-sdk` 的 js 检查：类型检查 `npm run build:types`，单测 `npm test`（`node:test`）；没有 lint。
 
-spine 测试怎么隔离进程级 env：多个模块会临时改 `DOCK_HOME` 与当前目录做隔离，而这两个都是进程级全局。模块各持一把私有锁时锁与锁之间不互斥，表现为 `session_persist::tests` 与 `skills::tests` 随机红。仓库统一用 `cordis-spine/src/test_env.rs` 的 `scoped()`：
+spine 测试怎么隔离进程级 env：多个模块会临时改 `DOCK_HOME` 与当前目录做隔离，而这两个都是进程级全局。模块各持一把私有锁时锁与锁之间不互斥，表现为 `session_persist::tests` 与 `skills::tests` 随机红。仓库统一用 `dock-harness/dock-spine/src/test_env.rs` 的 `scoped()`：
 
 ```rust
 let _home = crate::test_env::scoped().home();                  // 临时 DOCK_HOME
@@ -211,7 +211,7 @@ Windows 未做适配验证，不发。Intel Mac（`x86_64-apple-darwin`）自 `0
 
 两个 Linux 目标必须钉在同一档 Ubuntu：产物动态链 glibc，构建机的 glibc 就是运行下限
 （24.04 是 2.39），一高一低会出现「同一台发行版 x86_64 能跑、arm64 报 `GLIBC_2.38 not
-found`」。同理，`cordis-spine` 的 reqwest 走 `default-tls`（Linux 上即 OpenSSL），产物动态链
+found`」。同理，`dock-spine` 的 reqwest 走 `default-tls`（Linux 上即 OpenSSL），产物动态链
 `libssl.so.3` / `libcrypto.so.3`，OpenSSL 1.1 的发行版跑不起来。要放宽这两条下限得换静态方案
 （musl 目标，或 spine 改 `rustls-tls`），0.1.0 先按已知限制记在 `CHANGELOG.md`。
 
@@ -260,13 +260,13 @@ DOCK_BASE_URL=file:///tmp/rel DOCK_INSTALL_DIR=/tmp/dockbin DOCK_HOME=/tmp/dockh
 # 跳过 init：DOCK_SKIP_INIT=1 …
 
 # 子命令自测（临时 DOCK_HOME，勿碰真实 ~/.dock）
-DOCK_HOME=/tmp/dockhome cargo run -p cordis-app -- init
-DOCK_HOME=/tmp/dockhome cargo run -p cordis-app -- doctor
-DOCK_UPGRADE_REMOTE_VERSION=v9.9.9 cargo run -p cordis-app -- upgrade --check
+DOCK_HOME=/tmp/dockhome cargo run -p dock-cli -- init
+DOCK_HOME=/tmp/dockhome cargo run -p dock-cli -- doctor
+DOCK_UPGRADE_REMOTE_VERSION=v9.9.9 cargo run -p dock-cli -- upgrade --check
 
 # pre 无 prerelease → 必须非 0（用假 releases JSON，不触网）
 DOCK_CHANNEL=pre DOCK_UPGRADE_RELEASES_JSON='[{"tag_name":"v0.2.1","prerelease":false}]' \
-  cargo run -p cordis-app -- upgrade --check
+  cargo run -p dock-cli -- upgrade --check
 ```
 
 `dock upgrade` 与 `install.sh` 共用原子替换语义；有其它 dock 进程或 `$DOCK_HOME` 下有被持有的锁时需 `--force`。
@@ -293,14 +293,14 @@ npm run pack:skin      # 打包 pet skin
 
 | 要做的事 | 落点 |
 |---|---|
-| 加 / 改模型工具 | `cordis-spine/src/` 的工具粒 + 同步 `docs/tools/<name>.md`（及 `TOOLS.md` 索引行）|
-| 加 / 改斜杠、快捷键、overlay | 宿主无关的命令：功能插件里 `register_commands`（带 handler）；终端专属：`cordis-tui/` `CATALOG`；同步 `CLI.md` |
-| 加 named service / waterfall 拦截 | `cordis-spine/`，`inject` 后在调用点 live-lookup |
-| 动挂载顺序 | `install_app`（`cordis-spine`）或 `cordis-app` 的 `main` |
-| 回环网关 / `dock.1` | `cordis-gateway/` |
+| 加 / 改模型工具 | `dock-harness/dock-spine/src/` 的工具粒 + 同步 `docs/tools/<name>.md`（及 `TOOLS.md` 索引行）|
+| 加 / 改斜杠、快捷键、overlay | 宿主无关的命令：功能插件里 `register_commands`（带 handler）；终端专属：`dock-surfaces/dock-tui/` `CATALOG`；同步 `CLI.md` |
+| 加 named service / waterfall 拦截 | `dock-harness/dock-spine/`，`inject` 后在调用点 live-lookup |
+| 动挂载顺序 | `install_app`（`dock-spine`）或 `dock-cli` 的 `main` |
+| 回环网关 / `dock.1` | `dock-surfaces/dock-gateway/` |
 | 宿主页注入 | `embed-sdk/` |
-| 插件（`.dock/plugins/<id>/`，`cordis_plugin` 热装） | 内置 skill `dock-harness` 的 `references/plugins.md`（`cordis-spine/src/tools/skills/builtin/dock-harness/`） |
-| Agent 预设 YAML | 内置在 `cordis-spine/presets/`；用户 / 项目覆盖在 `~/.dock/presets/`、`.dock/presets/` |
+| 插件（`.dock/plugins/<id>/`，`cordis_plugin` 热装） | 内置 skill `dock-harness` 的 `references/plugins.md`（`dock-harness/dock-spine/src/tools/skills/builtin/dock-harness/`） |
+| Agent 预设 YAML | 内置在 `dock-harness/dock-spine/presets/`；用户 / 项目覆盖在 `~/.dock/presets/`、`.dock/presets/` |
 
 `.agents/skills/` 与 `skills/` 都会被运行时扫描（前者 Agents scope，后者 Bundled）。同名时项目 `.dock/skills` > `.agents/skills` > `~/.dock/skills` > `skills/` > 内置 `$DOCK_HOME/bundled/skills/`（编译期嵌入，启动物化到缓存）。
 
@@ -312,13 +312,13 @@ npm run pack:skin      # 打包 pet skin
 - 会话问题先看 `$DOCK_HOME/sessions/<cwd-key>/<id>/`（`meta.json` / `chat_history.jsonl`）。
 - 子代理在那个会话目录的 `subagents/<agent-id>/` 下（`subagent.json` 是抬头）。
 - 命中率掉下去时开 `DOCK_CACHE_DEBUG=1`（见上面的环境变量表），看 `$DOCK_HOME/scratch/cache-debug.log`：它把每次请求与同一会话上一次逐条比对，第一处不同报下标与字节偏移，并把上游的 read / write / miss 贴在同一条记录下，用来分辨「前缀真被改写了」还是「上游计数问题」。前缀一字节没变（同前 N/N）却是 `read 0`，先看「路由」那行：订阅通道不带会话头、不回传 turn-state，请求会随机落到别的机器（见 `docs/CHATGPT-SIWC.md`「前缀缓存」）。
-- 改工具表后用 `cargo test -p cordis-spine --test round -- install_app_registers` 核对。
-- `cordis-gateway` 的测试全程打 loopback HTTP（`127.0.0.1` 与 `[::1]`）。环境里设了 HTTP 代理时，必须把回环地址放进 `no_proxy` / `NO_PROXY`，否则请求会被代理接管，症状是成片 502 与无响应体。
+- 改工具表后用 `cargo test -p dock-spine --test round -- install_app_registers` 核对。
+- `dock-gateway` 的测试全程打 loopback HTTP（`127.0.0.1` 与 `[::1]`）。环境里设了 HTTP 代理时，必须把回环地址放进 `no_proxy` / `NO_PROXY`，否则请求会被代理接管，症状是成片 502 与无响应体。
 
 ## 仓库流程 skills
 
 - `.agents/skills/git-commit/SKILL.md` — 提交（Conventional Commits、只 stage 任务相关文件）
 - `.agents/skills/create-pr/SKILL.md` — 开 PR
-- `cordis-spine/src/tools/skills/builtin/dock-harness/` — Dock 自述与扩展手册（内置技能，含插件 / 工作流 / 预设的参考、例子和脚本）
+- `dock-harness/dock-spine/src/tools/skills/builtin/dock-harness/` — Dock 自述与扩展手册（内置技能，含插件 / 工作流 / 预设的参考、例子和脚本）
 
 贡献流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)；安全上报见 [SECURITY.md](../SECURITY.md)。

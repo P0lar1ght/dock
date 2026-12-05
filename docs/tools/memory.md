@@ -41,7 +41,7 @@ $DOCK_HOME/memory/
 |---|---|
 | `/flush` | LLM 摘要当前会话 → workspace `observations/_inbox/` |
 | `/dream` | 手动 consolidate observations → `topics/` |
-| `/memory` | 双栏浏览器：左文件列表（global/workspace），右 markdown 预览（`cordis_markdown`）。窄屏单栏；`↑↓`/`Enter` 选择；`/` 过滤文件名；`Esc` 关闭；可选 `t` 会话开关记忆 |
+| `/memory` | 双栏浏览器：左文件列表（global/workspace），右 markdown 预览（`dock_markdown`）。窄屏单栏；`↑↓`/`Enter` 选择；`/` 过滤文件名；`Esc` 关闭；可选 `t` 会话开关记忆 |
 | `/remember` | 无参数：输入框留下用法；有参数：写一条 global observation |
 
 压缩前若达到 flush 门槛会自动 `/flush`（失败不影响 compact）。compact 段仍写 `sessions/.../compaction/`。
@@ -82,12 +82,12 @@ Memory **启用**时两颗工具 `register` 进 sampler 工具表（模型可直
 或索引里那种相对路径（`topics/prefs.md`）；相对路径一律按笔记引用找，不看进程的当前目录。
 在全局和当前工作区里找；回包的 `**File:**` 是解析出来的真实路径。
 
-实现：`dock-memory/src/links.rs`（解析与改写）、`vault.rs`（对到具体文件）。
+实现：`dock-harness/dock-memory/src/links.rs`（解析与改写）、`vault.rs`（对到具体文件）。
 
 ## 记忆图谱与管理（GUI）
 
 桌面 GUI 侧栏的「记忆」页。走 dock.1 的 `memory/*`，只认受信连接。
-方法与回包见 `cordis-gateway/README.md`「记忆图谱」。
+方法与回包见 `dock-surfaces/dock-gateway/README.md`「记忆图谱」。
 
 图上有什么：
 
@@ -130,7 +130,7 @@ Memory **启用**时两颗工具 `register` 进 sampler 工具表（模型可直
 - 已经有链接的两篇不再建议。
 - 笔记超过 1500 篇不算（回包 `similarSkipped: true`）。
 
-实现：`dock-memory/src/similarity.rs`、`graph.rs`。
+实现：`dock-harness/dock-memory/src/similarity.rs`、`graph.rs`。
 
 ## Safety gates
 

@@ -13,12 +13,12 @@
 <!-- 贴真实命令与结果摘要；没跑的部分写「未验证」。 -->
 
 ```bash
-cargo test -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser
+cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser
 ```
 
 ## 影响面
 
-- [ ] 模型工具面变了 → 已同步 `TOOLS.md`（改工具表必须附 `cargo test -p cordis-spine --test round -- install_app_registers`）
+- [ ] 模型工具面变了 → 已同步 `TOOLS.md`（改工具表必须附 `cargo test -p dock-spine --test round -- install_app_registers`）
 - [ ] 斜杠 / 快捷键 / overlay 变了 → 已同步 `CLI.md`
 - [ ] public API、`dock.1` 协议或 `config.toml` 键变了 → 已写迁移方式
 - [ ] 落盘格式变了（`meta.json` / `chat_history.jsonl`）→ 已写兼容处理

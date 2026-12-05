@@ -1,0 +1,34 @@
+[package]
+name = "dock-tui"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "Grok pager TUI as Cordis plugins (theme, scrollback, prompt, status, welcome, event loop)"
+license = "Apache-2.0"
+readme = "README.md"
+
+[dependencies]
+anstyle = "1.0"
+cordis = { path = "../../dock-kernel/cordis" }
+dock-markdown = { path = "../dock-render/markdown" }
+dock-spine = { path = "../../dock-harness/dock-spine" }
+dock-base = { path = "../../dock-harness/dock-base" }
+dock-memory = { path = "../../dock-harness/dock-memory" }
+blake3 = "1"
+crossterm = { version = "0.28", features = ["event-stream"] }
+nucleo = { git = "https://github.com/helix-editor/nucleo.git", rev = "5b74652" }
+ratatui = { version = "0.29", features = ["crossterm"] }
+serde_json = "1"
+textwrap = "0.16"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
+syntect = "5.3"
+xai-fuzzy-file-search = { path = "fuzzy-file-search" }
+xai-grok-mermaid = { path = "../dock-render/mermaid" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+pretty_assertions = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }

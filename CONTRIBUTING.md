@@ -12,10 +12,10 @@ Dock 是 Rust workspace + 一个 JS SDK。这份文件讲人类怎么提改动�
 ## 开发
 
 ```bash
-cargo run -p cordis-app
-cargo nextest run -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway   # 推荐，见 docs/DEVELOPMENT.md「构建速度」
-cargo test -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway          # 没装 nextest 时
-cargo test -p cordis-spine --test round -- install_app_registers
+cargo run -p dock-cli
+cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway   # 推荐，见 docs/DEVELOPMENT.md「构建速度」
+cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway          # 没装 nextest 时
+cargo test -p dock-spine --test round -- install_app_registers
 cargo fmt -p <改过的 crate>              # CI 会跑 cargo fmt --check，别对 vendor/ 跑
 cargo clippy -p <你改的 crate> --all-targets
 ```
@@ -48,4 +48,4 @@ cd embed-sdk && npm ci && npm run build
 
 ## 许可证
 
-仓库根 `Cargo.toml` 与第一方 crate 声明 `license = "Apache-2.0"`，全文见 [LICENSE](LICENSE)，版权归属与第三方清单见 [NOTICE](NOTICE)。`dock-render/` 的两个第一方 crate 与 `dock-render/third_party/`、`vendor/` 下的上游拷贝沿用各自上游许可证（多为 Apache-2.0，`dock-render/third_party/mermaid-to-svg` 为 MIT；副本见同目录 `LICENSE`，以各 crate 的 `Cargo.toml` 为准）。提交贡献即表示你同意以对应许可证发布你的改动。
+仓库根 `Cargo.toml` 与第一方 crate 声明 `license = "Apache-2.0"`，全文见 [LICENSE](LICENSE)，版权归属与第三方清单见 [NOTICE](NOTICE)。`dock-surfaces/dock-render/` 的两个第一方 crate 与 `dock-surfaces/dock-render/third_party/`、`vendor/` 下的上游拷贝沿用各自上游许可证（多为 Apache-2.0，`dock-surfaces/dock-render/third_party/mermaid-to-svg` 为 MIT；副本见同目录 `LICENSE`，以各 crate 的 `Cargo.toml` 为准）。提交贡献即表示你同意以对应许可证发布你的改动。

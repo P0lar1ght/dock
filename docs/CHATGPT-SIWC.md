@@ -110,8 +110,8 @@ SIWC 那条通道比普通 OpenAI 兼容端点严，多一个字段就是 400：
   `top_p` `truncation` `user`；也不能用 `previous_response_id`。
 - 托管工具只剩 `web_search`。
 
-这些写成 `WirePolicy` 数据（`cordis-spine/src/auth/mod.rs`），由
-`cordis-spine/src/llm/http/responses.rs::apply_policy` 统一改写。
+这些写成 `WirePolicy` 数据（`dock-harness/dock-spine/src/auth/mod.rs`），由
+`dock-harness/dock-spine/src/llm/http/responses.rs::apply_policy` 统一改写。
 **没写 `auth` 的模型请求体与以前逐字节相同。**
 
 另外带 `prompt_cache_key`，取会话 id（同一会话同一个键，还没落盘的会话不带）。
@@ -255,10 +255,10 @@ PKCE 只支持 S256 / ID token 只用 RS256 / 支持 refresh_token / 公开客�
 > use isn't enabled」那条处理：先校验 state，不换码，告诉用户是套餐的事，给出升级套餐 /
 > `/auth login identity` / 配 `api_key` 三条路（浏览器失败页上也是这段话）。
 
-### 请求这一段：靠回归测试钉住（`cordis-spine/src/llm/http/wire_test.rs`）
+### 请求这一段：靠回归测试钉住（`dock-harness/dock-spine/src/llm/http/wire_test.rs`）
 
 真账号验不到请求（上面那两个阻塞点），所以请求这一段由**本地假上游**钉死，
-下面这些用例（`cargo test -p cordis-spine --lib wire_test`）：
+下面这些用例（`cargo test -p dock-spine --lib wire_test`）：
 
 | 用例 | 钉住的行为 |
 |---|---|
@@ -273,7 +273,7 @@ PKCE 只支持 S256 / ID token 只用 RS256 / 支持 refresh_token / 公开客�
 | 带套餐 scope 的凭据给出 lease | 给的正是落盘那个 access token |
 
 「没走订阅通道的模型请求体逐字节不变」这条还有一条更早的回归：
-`cordis-spine/src/llm/http/responses.rs` 里的 `default_policy_leaves_the_body_untouched`。
+`dock-harness/dock-spine/src/llm/http/responses.rs` 里的 `default_policy_leaves_the_body_untouched`。
 
 ## 界面与入口
 
@@ -290,7 +290,7 @@ trait 说话，不认识哪一家的凭据文件。
   `/auth import`（官方：127.0.0.1 回调落在开浏览器的那台机器上）。
 - `/auth` 也在桌面端的斜杠下拉里（命令表是同一份）。
 
-**浏览器回调页**（`cordis-spine/src/auth/callback_page.{rs,html}`，MCP 登录共用）：
+**浏览器回调页**（`dock-harness/dock-spine/src/auth/callback_page.{rs,html}`，MCP 登录共用）：
 收到回调先发前半页「正在连接 ChatGPT…」，连接不关；换码有了结果再补一段
 `settle(结果)` 把页面切过去——连上了（邮箱、套餐额度开没开、Manage usage）/
 还差一步（首登换码被拒，浏览器马上开第二轮）/ 没连上（一句原因 + 接下来可以

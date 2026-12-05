@@ -1,0 +1,76 @@
+[package]
+name = "dock-spine"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "DSH-shaped plugin spine with a Grok-shaped one-step agent turn"
+license = "Apache-2.0"
+
+[dependencies]
+base64 = "0.22"
+bm25 = "2.3"
+getrandom = "0.2"
+sha2 = "0.10"
+hmac = "0.12"
+webbrowser = "1"
+cordis = { path = "../../dock-kernel/cordis" }
+dock-base = { path = "../dock-base" }
+dock-memory = { path = "../dock-memory" }
+dock-sandbox = { path = "../../dock-integrations/dock-sandbox" }
+futures-util = "0.3"
+regex = "1"
+reqwest = { version = "0.12", default-features = true, features = ["json", "stream", "gzip", "brotli", "deflate", "multipart"] }
+# ID token 的 RS256 验签（JWKS）。ring 早就在树里（rustls 带的），这里只是提一条依赖边。
+ring = "0.17"
+htmd = "0.5.4"
+arc-swap = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+toml = "0.8"
+toml_edit = "0.22"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "macros", "time", "process", "io-util", "net", "fs"] }
+tokio-util = { version = "0.7", features = ["compat", "rt"] }
+uuid = { version = "1", features = ["v7", "v4"] }
+url = "2"
+percent-encoding = "2.3"
+indexmap = { version = "2", features = ["serde"] }
+# `internals` 只为读编译后的语法树（流程图、工具登记）。不改脚本怎么跑。
+rhai = { version = "1.25", features = ["serde", "sync", "internals"] }
+# Rhai 生态里只做计算的包（tools/dynamic_runner/rhai_packages.rs）。别加 rhai-fs / rhai-http /
+# rhai-dylib：它们绕开权限门，要这些能力走 host.call_tool。rand 与 rhai-rand 同版本。
+rhai-url = "0.0.6"
+rhai-rand = { version = "0.2", default-features = false, features = ["float", "array"] }
+rand = "0.9"
+async-lsp = { version = "=0.2.3", features = ["tokio", "tracing"] }
+async-trait = "0.1"
+tracing = "0.1"
+schemars = "0.8"
+# workflow `agent(output_schema:)` 的产出契约校验。schemars 是生成 schema 的，
+# 校验要另一颗；版本与 grok 对齐。
+jsonschema = { version = "0.30", default-features = false }
+libc = "0.2"
+# 定时任务的 cron 表达式：按本机时区算下一次（夏令时由它处理）。chrono 树里本来就有（tui / dock-memory）。
+croner = "4"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 定时任务的「文件变化」触发。和 dock-memory 同一个版本（Cargo.lock 里已有）。
+notify = "7"
+dock-workflow = { path = "../../dock-orchestration/dock-workflow" }
+ignore = "0.4"
+globset = "0.4"
+# read_file document/multimodal (Grok-aligned)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+# Pure-Rust PDF engine (same as Grok). `rendering` enables page→JPEG
+# (hayro-jpeg2000 needs rustc ≥ 1.92; dock MSRV is 1.94 to match live
+# xai-org/grok-build). Default format=image.
+pdf_oxide = { version = "0.3", features = ["rendering"] }
+# PPTX: zip + DrawingML. default-features off avoids aes/bzip2/lzma/zstd.
+zip = { version = "3", default-features = false, features = ["deflate-flate2"] }
+quick-xml = "0.41"
+# Cross-session FTS (Grok xai-grok-session-search); bundled = FTS5, no system lib.
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }

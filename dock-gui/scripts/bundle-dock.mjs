@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 打包桌面 App，把 dock 一起装进去：拖进「应用程序」就能用，不用另装 dock。
 //
-//   npm run bundle            # release：cargo build --release -p cordis-app，再 tauri build
+//   npm run bundle            # release：cargo build --release -p dock-cli，再 tauri build
 //   npm run bundle -- --debug # 快速自测：用 debug 版 dock，tauri build --debug
 //
 // dock 放进 src-tauri/binaries/dock-cli-<目标三元组>（Tauri sidecar 的命名要求），
@@ -32,7 +32,7 @@ const run = (cmd, argv, cwd) => {
   execFileSync(cmd, argv, { cwd, stdio: "inherit" });
 };
 
-const cargoArgs = ["build", "-p", "cordis-app"];
+const cargoArgs = ["build", "-p", "dock-cli"];
 if (!debug) cargoArgs.push("--release");
 if (targetIdx >= 0) cargoArgs.push("--target", target);
 run("cargo", cargoArgs, repo);

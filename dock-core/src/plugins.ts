@@ -1,6 +1,6 @@
 // 插件给界面的东西：视图树 dock.view.1、插件面板、状态项、工具卡视图。
-// 契约见 `docs/PLUGIN-VIEWS.md`；视图树的规范化与 `cordis-base/src/view.rs` 一一对应，
-// 面板 / 状态项 / 工具卡的外形来自 `cordis-gateway/src/handlers/{surface,status,tool_view}.rs`。
+// 契约见 `docs/PLUGIN-VIEWS.md`；视图树的规范化与 `dock-harness/dock-base/src/view.rs` 一一对应，
+// 面板 / 状态项 / 工具卡的外形来自 `dock-surfaces/dock-gateway/src/handlers/{surface,status,tool_view}.rs`。
 // 网关给的已经是规范化过的树，这里再过一遍：类型落地，旧网关或手写数据也不会把界面画坏。
 
 export type Tone = 'default' | 'muted' | 'accent' | 'success' | 'warning' | 'danger';
@@ -394,7 +394,7 @@ export function parseToolView(result: unknown): ViewNode | null {
 
 /**
  * 按哪个工具名找视图：按需工具（插件的工具都是）经 `use_tool { tool_name, tool_input }`
- * 调用，要看里面那颗。和 `cordis-spine` 的 `effective_call` 同一条规则。
+ * 调用，要看里面那颗。和 `dock-spine` 的 `effective_call` 同一条规则。
  */
 export function viewToolName(toolName: string, args: unknown): string {
   if (toolName === 'use_tool') {

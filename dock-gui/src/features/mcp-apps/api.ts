@@ -1,4 +1,4 @@
-// MCP Apps 的 dock.1 方法（cordis-gateway/README.md「MCP Apps」）。外形由 dock-core 解析。
+// MCP Apps 的 dock.1 方法（dock-surfaces/dock-gateway/README.md「MCP Apps」）。外形由 dock-core 解析。
 // 全部只认受信 ticket（GUI 有）。旧版 Dock 没有能力位 `mcpApps`：工具表当空的。
 
 import {

@@ -7,7 +7,7 @@
 - **ctx**：`"workflows"` + `"tools"`
 - **模型工具**：`workflow`（按需；目录 reminder 只要 `use_tool` 可达就照常列出）
 
-Grok Rhai 引擎（`vendor/xai/workflow`）+ 同款 oneshot ack。内置 `deep-research` / `code-review` 脚本在 `cordis-spine/src/tools/workflow/workflows/`；磁盘扫描 bundled → 内置 → `{cwd}/.dock/workflows/<name>.rhai` → `~/.dock/workflows/`（同名不覆盖已有）。目录走历史 `<system-reminder>`（`agent/step-start` 槽位 `ORDER_STEP_START_WORKFLOWS=12`，`remind_preamble`；窗口 token ×4 ×**3%**，与技能共用 `src/prompt/listing.rs`），不再登记系统提示段。同样两道门：**只有主会话拿这一段**（同 `listings: true` 开关），且 `workflow` 工具必须本会话叫得动才发：在工具表上，或按需且经 `use_tool` 可达（`Tools::reachable_on`）。每个目录项登记 slash extra（`kind: tool`，`text=workflow`；不可盖 `RESERVED_SLASH` / `/skills`）。`/name` 与 `/workflow <name>` 直接 `Tools::execute`，不经模型。`tools/execute` 路径靠近 workflows 目录时中途发现。`code` / `cordis` 允许名单含 `workflow`。普通 `register`；`code` / `cordis` 的 `on_demand_tools` 把它设成按需（不进 sampler），目录点了名，模型按精确名 `search_tool` 一次拿 schema 再经 `use_tool` 启动。
+Grok Rhai 引擎（`dock-orchestration/dock-workflow`）+ 同款 oneshot ack。内置 `deep-research` / `code-review` 脚本在 `dock-harness/dock-spine/src/tools/workflow/workflows/`；磁盘扫描 bundled → 内置 → `{cwd}/.dock/workflows/<name>.rhai` → `~/.dock/workflows/`（同名不覆盖已有）。目录走历史 `<system-reminder>`（`agent/step-start` 槽位 `ORDER_STEP_START_WORKFLOWS=12`，`remind_preamble`；窗口 token ×4 ×**3%**，与技能共用 `src/prompt/listing.rs`），不再登记系统提示段。同样两道门：**只有主会话拿这一段**（同 `listings: true` 开关），且 `workflow` 工具必须本会话叫得动才发：在工具表上，或按需且经 `use_tool` 可达（`Tools::reachable_on`）。每个目录项登记 slash extra（`kind: tool`，`text=workflow`；不可盖 `RESERVED_SLASH` / `/skills`）。`/name` 与 `/workflow <name>` 直接 `Tools::execute`，不经模型。`tools/execute` 路径靠近 workflows 目录时中途发现。`code` / `cordis` 允许名单含 `workflow`。普通 `register`；`code` / `cordis` 的 `on_demand_tools` 把它设成按需（不进 sampler），目录点了名，模型按精确名 `search_tool` 一次拿 schema 再经 `use_tool` 启动。
 
 创作手册是内置技能 **`dock-harness`** 的 `references/workflows.md`（`src/tools/skills/builtin/dock-harness/`，编译期嵌入、启动物化到 `$DOCK_HOME/bundled/skills/`）：脚本形状、方言、host API、dock 与 grok 的差异、踩过的坑都在那一份，`workflow` 工具的描述直接指着它。改了这里的行为就同步改它——工具描述让模型「动手前先读」，那份读物过期就是在教错。用户敲 `/create-workflow` 走同一份。
 
@@ -55,7 +55,7 @@ run 归**起它的那一页**（工具调用时的 `exec_ctx`；桌面端每个�
 - 每条 run 各占一个任务：一条在跑不挡下一次启动（别的会话、同一页再起一条）。
 
 快照带 `page` / `tool_call_id` / `started_wall`；变化发 `WORKFLOW_CHANGED`（载荷 `WorkflowChanged { run_id }`）。
-网关据此推 `workflow/updated`、给 `workflow/list` / `workflow/stop`（见 `cordis-gateway/README.md`「工作流」）。
+网关据此推 `workflow/updated`、给 `workflow/list` / `workflow/stop`（见 `dock-surfaces/dock-gateway/README.md`「工作流」）。
 
 ### 启动与冒烟（对照 grok）
 
@@ -105,4 +105,4 @@ run 归**起它的那一页**（工具调用时的 `exec_ctx`；桌面端每个�
 
 子代理归到哪一阶段：先看 `agent(phase:)`，没写就回退到脚本当时 `phase()` 的那一段。两者都没有的才落到末尾的「其它」；脚本完全没声明阶段时左栏整个收掉。
 
-**没有 pause/resume**，底栏不列这两个键。两条都卡在引擎上：`Paused` 只能由脚本自己发起（`vendor/xai/workflow` 的 `engine.rs` 把 `pause()` / `needs_input()` 翻成 `ControlToken::Pause`），host 侧只有取消，没有「按一下停在这儿」；resume 要把 `Journal::new(Some(path))` 落盘再 `Journal::load` 回来，那是一份新的落盘格式。引擎是冻结副本，不为本仓需求改。
+**没有 pause/resume**，底栏不列这两个键。两条都卡在引擎上：`Paused` 只能由脚本自己发起（`dock-orchestration/dock-workflow` 的 `engine.rs` 把 `pause()` / `needs_input()` 翻成 `ControlToken::Pause`），host 侧只有取消，没有「按一下停在这儿」；resume 要把 `Journal::new(Some(path))` 落盘再 `Journal::load` 回来，那是一份新的落盘格式。引擎是冻结副本，不为本仓需求改。

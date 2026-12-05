@@ -85,4 +85,4 @@ enabled = true
 - agent 光标：每次桌面动作后问 `get_agent_cursor_state`，画在实时画面上。
   - 窗口截图里没有 cua-driver 的光标浮层，所以客户端自己画。
 - 截不到时说原因（没有窗口 / 截图失败），不一直显示「正在连接」。钉住的窗口截不到也不改去看前台。
-- 协议细节见 `cordis-gateway/README.md` 的「桌面画面」。
+- 协议细节见 `dock-surfaces/dock-gateway/README.md` 的「桌面画面」。

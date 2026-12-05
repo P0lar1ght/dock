@@ -133,7 +133,7 @@
 
 终端里的 `dock` 画 TUI；桌面端拉起无头的 `dock serve`，和宿主页一样只连回环 Gateway（协议 `dock.1`），不另起一套循环。会话历史都落在 `$DOCK_HOME`，所以哪一端建的会话，另一端都能接着聊。
 
-`cordis-app` 起一个运行时：先 `install_app` 挂会话、模型、工具、权限、MCP 等能力，再挂系统提示基座、agent 循环、会话队列、网关、定时驱动和界面。TUI 的 `/pair` 才让网关开始监听（默认 `127.0.0.1:18991`，占用换端口）；`dock serve`（桌面 GUI 的子进程）挂载即听，ticket 只经 stdout 交给父进程。细节、挂载顺序与磁盘布局见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+`dock-cli` 起一个运行时：先 `install_app` 挂会话、模型、工具、权限、MCP 等能力，再挂系统提示基座、agent 循环、会话队列、网关、定时驱动和界面。TUI 的 `/pair` 才让网关开始监听（默认 `127.0.0.1:18991`，占用换端口）；`dock serve`（桌面 GUI 的子进程）挂载即听，ticket 只经 stdout 交给父进程。细节、挂载顺序与磁盘布局见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ```mermaid
 flowchart TB
@@ -247,9 +247,9 @@ Debian 13+ / Fedora 40+）；更老的发行版与 Windows 暂无可用产物，
 
 ```bash
 # 从源码
-cargo run -p cordis-app
-cargo run -p cordis-app -- --resume          # 恢复本 cwd 最近一次会话
-cargo run -p cordis-app -- --resume <id>     # 恢复指定会话
+cargo run -p dock-cli
+cargo run -p dock-cli -- --resume          # 恢复本 cwd 最近一次会话
+cargo run -p dock-cli -- --resume <id>     # 恢复指定会话
 
 # 已安装的二进制
 dock
@@ -285,9 +285,9 @@ context_window = 200000
 测试：
 
 ```bash
-cargo test -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps
+cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps
 cargo test -p cordis
-cargo test -p cordis-spine --test round -- install_app_registers
+cargo test -p dock-spine --test round -- install_app_registers
 ```
 
 核对工具表是否还对，跑上面这条 `install_app_registers`。
@@ -301,7 +301,7 @@ cargo test -p cordis-spine --test round -- install_app_registers
 需要本机 **Rust 1.94+**、**Node ≥ 20.19**（Vite 8 的下限）与 Tauri 的系统依赖。先在仓库根构建二进制：
 
 ```bash
-cargo build -p cordis-app
+cargo build -p dock-cli
 
 cd dock-gui
 npm install
@@ -348,25 +348,20 @@ npm run build
 
 ## 仓库
 
-第一方 crate 多为 `cordis-*`；`dock-memory`、`dock-core`、`dock-gui` 与二进制 `dock` 用产品名。其余是入口、注入与冻结副本。
+第一方 crate 都用 `dock-*`，按架构分组放在 `dock-kernel` / `dock-harness` / `dock-orchestration` / `dock-integrations` / `dock-surfaces` 下（分层见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#分层)）；插件树内核保留原名 `cordis`，外部来源的副本保留上游原名。
 
 ```
 dock/
-├── cordis-rust/          # 运行时内核 crate `cordis`：Context、inject、named services
-├── cordis-base/          # 底座：wire 类型、config.toml、纯引擎（不挂能力）
-├── cordis-spine/         # Agent 循环、工具、MCP、会话、预设
-├── cordis-tui/           # 全屏终端 UI
-├── cordis-gateway/       # 回环 HTTP/WS：配对与 dock.1 投影
-├── cordis-app/           # 二进制入口
-├── cordis-browser/       # 内置浏览器 MCP 服务（chromiumoxide CDP）
-├── cordis-apps/          # 内置 MCP Apps 服务（白板：Excalidraw）
-├── dock-memory/          # 跨会话记忆引擎（默认关）
-├── dock-render/          # Markdown / Mermaid（crate 名暂仍 cordis-markdown / xai-grok-mermaid）
+├── dock-kernel/          # 插件树内核 crate `cordis`：Context、inject、named services
+├── dock-harness/         # 单 agent 执行框架：dock-base（类型与配置）、dock-spine（Agent 循环、工具、MCP、会话、预设）、dock-memory（记忆）
+├── dock-orchestration/   # 编排：dock-workflow（Rhai 工作流引擎）
+├── dock-integrations/    # 外部集成：dock-sandbox（沙箱与审计）、dock-browser（浏览器 MCP）、dock-mcp-apps（白板）
+├── dock-surfaces/        # 接入：dock-gateway（回环 HTTP/WS）、dock-tui（终端界面）、dock-render（Markdown / Mermaid）、dock-cli（二进制 dock）
 ├── dock-core/            # dock.1 协议核心（TS）：类型化线程事件 + reducer，无 DOM
 ├── dock-gui/             # 桌面 GUI（Tauri 2 + React）
 ├── embed-sdk/            # 宿主页 JS 注入（dock-embed.js）
 ├── examples/             # 插件示例：activity / trajectory
-├── vendor/               # 冻结副本（mermaid 栈在 dock-render/third_party/）
+├── vendor/               # 冻结副本：只剩 grok-tools 对照源
 ├── skills/               # 通用技能（mcp-builder 等），不进二进制
 ├── .agents/skills/       # 仓库流程 skills（Agents scope）
 ├── docs/                 # 架构与开发细节
@@ -377,7 +372,7 @@ dock/
 └── config.toml.example   # 用户 / 项目模型目录样例
 ```
 
-内置技能 `dock-harness`（`/dock`）在 `cordis-spine/src/tools/skills/builtin/`，启动时物化到 `$DOCK_HOME/bundled/skills/`：Dock 的实现、用法、配置，以及写预设 / 工作流 / 插件 / 技能的手册和脚本。
+内置技能 `dock-harness`（`/dock`）在 `dock-harness/dock-spine/src/tools/skills/builtin/`，启动时物化到 `$DOCK_HOME/bundled/skills/`：Dock 的实现、用法、配置，以及写预设 / 工作流 / 插件 / 技能的手册和脚本。
 
 ---
 
@@ -400,7 +395,7 @@ dock/
 | [CHANGELOG.md](CHANGELOG.md) | 用户可见变更（Keep a Changelog 格式） |
 | [embed-sdk/README.md](embed-sdk/README.md) | 浏览器 SDK 属性、事件、配对 |
 | [dock-gui/README.md](dock-gui/README.md) | 桌面端结构与开发 |
-| [cordis-spine/src/tools/skills/builtin/dock-harness/SKILL.md](cordis-spine/src/tools/skills/builtin/dock-harness/SKILL.md) | Dock 自述与扩展手册：实现、预设、子代理、工作流、插件、技能（内置技能） |
+| [dock-harness/dock-spine/src/tools/skills/builtin/dock-harness/SKILL.md](dock-harness/dock-spine/src/tools/skills/builtin/dock-harness/SKILL.md) | Dock 自述与扩展手册：实现、预设、子代理、工作流、插件、技能（内置技能） |
 | [.agents/skills/](.agents/skills/) | 仓库流程 skills：git-commit、create-pr |
 
 Crate README 管该包的 API。产品面的权威清单：`TOOLS.md`（模型工具）、`CLI.md`（斜杠 / 快捷键 / overlay）；实现细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。

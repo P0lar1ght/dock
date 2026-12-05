@@ -1,6 +1,6 @@
 //! 拉起并看管一个 headless Dock（`dock serve`）。
 //!
-//! 控制通道是 Dock 的 stdin / stdout，一行一个 JSON（见 `cordis-gateway/src/serve.rs`）：
+//! 控制通道是 Dock 的 stdin / stdout，一行一个 JSON（见 `dock-surfaces/dock-gateway/src/serve.rs`）：
 //! 启动后 Dock 写 `{"event":"ready","ws":…,"ticket":…}`；往 stdin 写
 //! `{"cmd":"ticket"}` 换一张新 ticket（有效期 1 小时；每次连 WS 都要一张新的，
 //! 省得管过期）；GUI 退出时
@@ -253,7 +253,7 @@ impl DockProcess {
     }
 }
 
-/// Dock 可执行文件：`DOCK_BIN` 优先；开发构建用仓库里 `cargo build -p cordis-app`
+/// Dock 可执行文件：`DOCK_BIN` 优先；开发构建用仓库里 `cargo build -p dock-cli`
 /// 出来的 `target/debug/dock`；都没有就找 PATH 上的 `dock`。
 /// 拉起哪个 dock：`DOCK_BIN` → 开发构建用仓库里刚编的 debug 版 → App 里内置的
 /// （`Dock.app/Contents/MacOS/dock-cli`，打包时放进去，见 scripts/bundle-dock.mjs）→ PATH 里的 `dock`。

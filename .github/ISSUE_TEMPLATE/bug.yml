@@ -27,7 +27,7 @@ body:
     attributes:
       label: 复现步骤
       placeholder: |
-        1. cargo run -p cordis-app
+        1. cargo run -p dock-cli
         2. 在 prompt 里输入 …
         3. 观察到 …
     validations:

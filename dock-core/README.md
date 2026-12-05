@@ -4,7 +4,7 @@ dock.1 协议核心：线程事件的类型化契约 + 线程状态 reducer。�
 
 ## 为什么单独一层
 
-网关投影出的线程事件（`cordis-gateway/src/transcript.rs` 里每个 `push`）以前只有松散的 `Record<string, unknown>`，各客户端各自解析。这里把它写成一份类型（`src/events.ts`），状态怎么随事件变化也只写一份（`src/thread.ts`）。
+网关投影出的线程事件（`dock-surfaces/dock-gateway/src/transcript.rs` 里每个 `push`）以前只有松散的 `Record<string, unknown>`，各客户端各自解析。这里把它写成一份类型（`src/events.ts`），状态怎么随事件变化也只写一份（`src/thread.ts`）。
 
 - **保真**：工具的原始参数、完整输出都留着。脱敏、截断是展示层的事（embed-sdk 嵌进第三方页面要脱敏，就在自己那层做）。
 - **按轮组织**：`Turn { status, error, startedAt, endedAt, items }`，`items` 按出现顺序排：用户消息、助手文字、工具、权限、提问、计划、elicitation。
@@ -34,7 +34,7 @@ dock.1 协议核心：线程事件的类型化契约 + 线程状态 reducer。�
     `subagent/history` 再接上。
   - `taskPrompt` 去掉 Dock 给任务加的开头和回报说明。
 - 插件给界面的东西（`src/plugins.ts`，契约见 `docs/PLUGIN-VIEWS.md`）：
-  - `parseView`：视图树 dock.view.1，规范化与 `cordis-base/src/view.rs` 一一对应
+  - `parseView`：视图树 dock.view.1，规范化与 `dock-harness/dock-base/src/view.rs` 一一对应
     （深度 8、节点含条目 500、文字 20000，超出截掉补一行说明；链接只放行 http / https / mailto）。
   - `viewActions`：能点的动作，默认跳过折叠的 `section`。
   - `splitPanelFooter`：根 `stack` 最后一行全是按钮 → 固定在面板底部。
@@ -42,9 +42,9 @@ dock.1 协议核心：线程事件的类型化契约 + 线程状态 reducer。�
     `viewToolName` 透过 `use_tool` 找视图（同 spine 的 `effective_call`）。
   - `parsePluginPush`：`surface/changed`、`status/changed`、`tool/views/changed`（连接级，不用订阅）。
 - 插件设置卡（`src/pluginSettings.ts`）：`plugin/settings/*` 的结果解析；
-  `checkSettingsField` / `settingsErrors` 与 `cordis-base/src/plugin_settings.rs` 同一套校验与文案，
+  `checkSettingsField` / `settingsErrors` 与 `dock-harness/dock-base/src/plugin_settings.rs` 同一套校验与文案，
   界面先标错、禁用保存，最终以 Dock 回的 `errors` 为准。
-- MCP Apps（`src/mcpApps.ts`，契约见 `cordis-gateway/README.md`「MCP Apps」）：
+- MCP Apps（`src/mcpApps.ts`，契约见 `dock-surfaces/dock-gateway/README.md`「MCP Apps」）：
   - `mcp/app/tools|resource|result` 的结果解析；`appToolFor` 认工具卡挂哪个界面（透过 `use_tool`）；
   - `appToolArgs`：交给界面的工具输入，经 `use_tool` 调的拆出里面那颗的 `tool_input`；
   - `appCsp` / `appAllow`：按资源 `_meta.ui` 生成沙箱 iframe 的 CSP 与 `allow`，默认不联网，
@@ -53,7 +53,7 @@ dock.1 协议核心：线程事件的类型化契约 + 线程状态 reducer。�
     Worker 也是脚本，官方 map 示例的 Cesium 从 CDN 起 Worker，不放开地球是黑的。
   - `viewToolsForExpose` / `parseViewCall`：界面自己的工具——`tools/list` 结果整理成
     `mcp/app/view/expose` 要的样子；解析推送 `mcp/app/view/call`。
-- 工具参数流式（`src/toolInput.ts`，契约见 `cordis-gateway/README.md`「工具参数流式」）：
+- 工具参数流式（`src/toolInput.ts`，契约见 `dock-surfaces/dock-gateway/README.md`「工具参数流式」）：
   - `feedToolInput`：按 `chunk` 拼 `item/tool_input_delta`；漏了段就作废（`broken`）；
   - `partialJson`：残缺 JSON 前缀尽量补全（没写完的字符串照收、没写到值的键丢掉）；
   - `liveToolCall`：调的是哪颗、参数是什么（经 `use_tool` 的等 `tool_name` 写完才认）。

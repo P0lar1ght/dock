@@ -1,24 +1,24 @@
 [workspace]
 resolver = "2"
 members = [
-    "cordis-rust",
-    "cordis-base",
-    "cordis-spine",
-    "cordis-tui",
-    "cordis-gateway",
-    "cordis-app",
-    "cordis-browser",
-    "cordis-apps",
-    "dock-memory",
-    "dock-sandbox",
-    "dock-render/markdown",
-    "dock-render/mermaid",
-    "dock-render/third_party/ordered_hashmap",
-    "dock-render/third_party/graphlib_rust",
-    "dock-render/third_party/dagre_rust",
-    "dock-render/third_party/mermaid-to-svg",
-    "cordis-tui/fuzzy-file-search",
-    "vendor/xai/workflow",
+    "dock-kernel/cordis",
+    "dock-harness/dock-base",
+    "dock-harness/dock-spine",
+    "dock-harness/dock-memory",
+    "dock-orchestration/dock-workflow",
+    "dock-integrations/dock-sandbox",
+    "dock-integrations/dock-browser",
+    "dock-integrations/dock-mcp-apps",
+    "dock-surfaces/dock-gateway",
+    "dock-surfaces/dock-tui",
+    "dock-surfaces/dock-tui/fuzzy-file-search",
+    "dock-surfaces/dock-cli",
+    "dock-surfaces/dock-render/markdown",
+    "dock-surfaces/dock-render/mermaid",
+    "dock-surfaces/dock-render/third_party/ordered_hashmap",
+    "dock-surfaces/dock-render/third_party/graphlib_rust",
+    "dock-surfaces/dock-render/third_party/dagre_rust",
+    "dock-surfaces/dock-render/third_party/mermaid-to-svg",
 ]
 
 [workspace.package]
@@ -27,7 +27,7 @@ rust-version = "1.94"
 license = "Apache-2.0"
 version = "0.3.1"
 
-# 调试信息占了构建产物的绝大头：`cordis-spine` 的 rlib 一份 200MB、`dock` 二进制
+# 调试信息占了构建产物的绝大头：`dock-spine` 的 rlib 一份 200MB、`dock` 二进制
 # 165MB，链接时间也随之走高。`line-tables-only` 保留 backtrace 的「文件:行」
 # （测试和 panic 定位要的就是它），砍掉类型与局部变量的 DWARF。
 #

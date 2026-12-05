@@ -6,7 +6,7 @@
 
 - **ctx**：→ `"tools"`（不提供 named service）
 - **模型工具**：`canvas_create` `canvas_edit` `canvas_data` `canvas_read`（按需，经 `search_tool` / `use_tool`；GUI 按 `use_tool` 的内层工具名认画布项）
-- **源码**：`cordis-spine/src/tools/canvas/`；落盘引擎 `cordis-base/src/canvas.rs`
+- **源码**：`dock-harness/dock-spine/src/tools/canvas/`；落盘引擎 `dock-harness/dock-base/src/canvas.rs`
 
 模型写一页自包含 HTML，Dock 桌面端放进会话旁的沙箱 iframe 里跑。
 用来放看板、图表、报告、表格、对比、小工具、界面原型。
@@ -52,6 +52,6 @@
 
 ### 客户端
 
-- 网关 `canvas/*`：见 `cordis-gateway/README.md` 的「画布」。
+- 网关 `canvas/*`：见 `dock-surfaces/dock-gateway/README.md` 的「画布」。
 - TUI 没有画布面板：工具结果里有画布 id，文件在会话目录。
 - 桌面端从工具结果文字里读 `canvas-<n>`、`v<n>`、`「标题」`：改结果措辞时三样都要留着。

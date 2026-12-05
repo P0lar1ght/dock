@@ -6,7 +6,7 @@
 
 - **ctx**：→ `"tools"`（live `"tabs"` `"subagents"` `"roster"`）
 - **模型工具**：`project_task`（`code` 预设里按需）
-- **源码**：`cordis-spine/src/tools/project_task/mod.rs`
+- **源码**：`dock-harness/dock-spine/src/tools/project_task/mod.rs`
 
 日常聊天（不选项目的会话）是想清楚之前的头脑风暴入口。
 想清楚之后，聊天里的 agent 用 `project_task` 让某个项目真的动手。
@@ -79,8 +79,8 @@
 
 ### 测试
 
-- 单元：`cargo test -p cordis-spine project_task`（通知正文、只取这一轮的回复、项目解析、权限键）。
-- 端到端：`cargo test -p cordis-app --test tabs -- project_task`。
+- 单元：`cargo test -p dock-spine project_task`（通知正文、只取这一轮的回复、项目解析、权限键）。
+- 端到端：`cargo test -p dock-cli --test tabs -- project_task`。
   - 聊天页派活 → 项目目录开新页、继承档位 → 回复回到聊天页并叫醒；接着说进同一份；派给自己被拒。
 
 ### 没做的
