@@ -8,8 +8,10 @@ import { IN_TAURI, IconButton } from "./components/chrome";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { FeatureHostContext, navPageFor, panelFor, type FeatureHost } from "./features/registry";
 import {
+  focusGateway,
   gatewayArg,
   lastSessionKey,
+  openGateway,
   presetKey,
   mergeProjects,
   type DirProject,
@@ -289,19 +291,39 @@ export default function App() {
   }, []);
 
   const activeSession = dock.sessions.find((s) => s.id === activeSessionId) ?? null;
+
+  /**
+   * 新对话页换计算机：主界面切到那台 Dock，并停在它的新对话页（不回到它上次看的会话）。
+   * 项目 / 预设 / 模型都换成那台的（新对话页按前台网关取）。没打开的远程先连上。
+   */
+  const pickComputer = (target: string) => {
+    if (target === gw) return;
+    const snap = workspaceSnaps.get(target);
+    if (snap) {
+      const { stack, index } = snap.history;
+      if (stack[index] !== null) snap.history = { stack: [...stack.slice(0, index + 1), null], index: index + 1 };
+      snap.subagentView = null;
+      snap.navPage = null;
+      snap.newChatSeed = null;
+    }
+    if (target === "local") focusGateway(null);
+    else void openGateway(target).catch((e) => store.reportError(e));
+  };
   const subagentState = useSubagents(activeSession?.id ?? null);
   const subagentsRunning = subagentState.order.filter((id) => subagentState.byId[id].info.status === "running").length;
   // 告诉 store 正在看哪个会话：它跑完不算通知，看了就从「刚完成」里移出。
   useEffect(() => store.focus([activeSessionId, split]), [activeSessionId, split, gw]);
   // 最近看过的会话的目录：新对话页默认归到这里。
-  const [lastCwdSeen, setLastCwd] = useState("");
+  // 最近看过的项目目录记在哪台网关上：换了计算机，别把这台的路径带到那台。
+  const [lastCwdSeen, setLastCwd] = useState({ gw: "", cwd: "" });
   useEffect(() => {
     // 日常聊天的目录是 Dock 建的临时目录，不当「最近的项目」。
-    if (activeSession && !activeSession.chat) setLastCwd(activeSession.cwd);
-  }, [activeSession]);
-  // 没有最近会话可跟时用「常规 › 默认项目目录」。
-  const projectDir = usePrefs().projectDir;
-  const lastCwd = lastCwdSeen || projectDir;
+    if (activeSession && !activeSession.chat) setLastCwd({ gw, cwd: activeSession.cwd });
+  }, [activeSession, gw]);
+  // 没有最近会话可跟时用「常规 › 默认项目目录」。那是本机路径：只在看本机 Dock 时用。
+  const prefDir = usePrefs().projectDir;
+  const projectDir = gw === "local" ? prefDir : "";
+  const lastCwd = (lastCwdSeen.gw === gw ? lastCwdSeen.cwd : "") || projectDir;
   /** PR 页的项目下拉：侧栏「项目」里的目录（所有预设），同一目录只算一个。 */
   const dirProjects = useMemo(() => mergeProjects(dock.groups), [dock.groups]);
   const prProjects = useMemo(() => dirProjects.map((p) => ({ name: p.name, path: p.path })), [dirProjects]);
@@ -892,6 +914,7 @@ export default function App() {
                       initialCwd={newChatSeed ? newChatSeed.cwd : projectDir || null}
                       initialPreset={newChatSeed?.presetId ?? null}
                       remoteName={dock.remote?.name ?? null}
+                      onPickComputer={pickComputer}
                       canChat={dock.connection !== "open" || store.canChat()}
                       onStarted={navigate}
                       onManagePresets={() => window.dispatchEvent(new CustomEvent("dock:open-presets", { detail: {} }))}

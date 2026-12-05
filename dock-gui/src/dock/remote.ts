@@ -10,9 +10,11 @@ export interface SshTarget {
   port?: number | null;
   /** 私钥文件；空着走 ssh-agent / ~/.ssh/config。 */
   identity?: string | null;
+  /** 用密码登录（密码只在钥匙串里）。 */
+  passwordAuth?: boolean;
   /** 远端 `dock serve --remote --bind 127.0.0.1:<这个>`。 */
   remotePort: number;
-  /** 远端 Dock 没在跑时经 SSH 跑这条，如 `systemctl start dock`。 */
+  /** 远端 Dock 没在跑时经 SSH 跑这条；空着 = GUI 自己 `nohup dock serve --remote`。 */
   startCommand?: string | null;
 }
 
@@ -41,14 +43,35 @@ const plain = (e: unknown) => new Error(String(e).replace(FATAL_PREFIX, ""));
 
 export const remoteList = () => invoke<Remotes>("remote_list");
 
-export const remoteSave = (r: { id?: string; name: string; url: string; ssh?: SshTarget | null; token?: string }) =>
+export const remoteSave = (r: {
+  id?: string;
+  name: string;
+  url: string;
+  ssh?: SshTarget | null;
+  token?: string;
+  password?: string;
+}) =>
   invoke<Remote>("remote_save", {
     id: r.id ?? null,
     name: r.name,
     url: r.url,
     ssh: r.ssh ?? null,
     token: r.token || null,
+    password: r.password || null,
   });
+
+/** 「重新连接」：钥匙串上次被拒的话允许再问一次，拆掉这条的隧道再连。 */
+export const gatewayRetry = (id: string) => invoke<void>("gateway_retry", { id });
+
+/** 重启走 SSH 的远程 Dock（停掉再拉起来，等它能连上），然后这条连接重连。 */
+export const remoteRestart = (id: string) => invoke<void>("remote_restart", { id }).catch((e: unknown) => {
+  throw plain(e);
+});
+
+/** 走 SSH 的连接：经 SSH 重签设备令牌，然后重连。 */
+export const remoteReissue = (id: string) => invoke<void>("remote_reissue", { id }).catch((e: unknown) => {
+  throw plain(e);
+});
 
 export const remoteDelete = (id: string) => invoke<void>("remote_delete", { id });
 
@@ -69,11 +92,17 @@ interface Conn {
 
 /**
  * 试连一个远程 Dock：鉴权 + `initialize`，回 Dock 的名字和版本。
- * 传 `id` 用已存的配置；传 `url` / `ssh` + `token` 试还没存的。走 SSH 的开临时隧道，测完关掉。
+ * 传 `id` 用已存的配置（走 SSH 又没令牌的会经 SSH 签一枚）；传 `url` / `ssh` 试还没存的。
+ * 走 SSH 的开临时隧道（远端没在跑会拉起来），测完关掉。没存的 SSH 配置不填令牌：只验到隧道和
+ * 远端 Dock 在跑（`tunnelOnly`），令牌等保存后第一次连接再签，不为测试留一台设备。
+ * `password` 空着、`savedId` 有值：用那条连接存着的 SSH 密码。
  */
 export async function remoteTest(
-  target: { id: string } | { url: string; token: string } | { ssh: SshTarget; token: string },
-): Promise<{ name?: string; version?: string }> {
+  target:
+    | { id: string }
+    | { url: string; token: string }
+    | { ssh: SshTarget; token: string; password?: string; savedId?: string },
+): Promise<{ name?: string; version?: string; tunnelOnly?: boolean }> {
   const conn: Conn =
     "id" in target
       ? await invoke<Conn>("remote_connection", { id: target.id }).catch((e: unknown) => {
@@ -81,13 +110,18 @@ export async function remoteTest(
         })
       : "ssh" in target
         ? {
-            ...(await invoke<Conn>("remote_tunnel_open", { ssh: target.ssh }).catch((e: unknown) => {
+            ...(await invoke<Conn>("remote_tunnel_open", {
+              ssh: target.ssh,
+              password: target.password || null,
+              id: target.savedId ?? null,
+            }).catch((e: unknown) => {
               throw plain(e);
             })),
             token: target.token.trim(),
           }
         : { ws: await invoke<string>("remote_ws_url", { url: target.url }), token: target.token.trim() };
   try {
+    if ("ssh" in target && !conn.token) return { tunnelOnly: true };
     return await probe(conn.ws, conn.token ?? "");
   } finally {
     if (conn.tunnel !== undefined) void invoke("remote_tunnel_close", { tunnel: conn.tunnel });

@@ -1,15 +1,29 @@
 // 新对话页：打开就能输入。中间一句欢迎语，底部是输入框；输入框上面一行选在哪跑
-// （「此计算机」/ 远程 Dock 的名字）和项目（可选）。不选项目 = 日常聊天，目录由 Dock 建。
+// （「此计算机」/ 远程 Dock）和项目（可选）。不选项目 = 日常聊天，目录由 Dock 建。
+// 换计算机 = 主界面切到那台 Dock 的新对话页：项目、预设、模型、推理、审批都用那台的；
+// 打的字和图跟过去（carryDraft），选的项目不跟（路径是另一台机器上的）。没打开的远程先连上。
 // 预设在输入框上面选。发第一条之前就 `thread/start`（silent，确认 live 后再 hidePending），
 // 输入框复用 Composer：模型 / 推理 / 审批走 `thread/environment/get`。草稿用 draftScope，
 // 不跟会话 id，换项目 / 预设 / 切走再回来字和图都还在。发出去再进侧栏。
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Folder, FolderOpen, Laptop, MessageCircle, Server, X } from "lucide-react";
+import { Check, ChevronDown, Folder, FolderOpen, Laptop, MessageCircle, Server, Settings2, X } from "lucide-react";
 import { isRunning } from "dock-core";
 import type { PresetOption } from "../model";
-import { CHAT_LABEL, basename, store, useApp, useEnv, useGatewayId, useThreadSelector, type DirProject } from "../dock/store";
-import { Composer, forgetDraft } from "./Composer";
+import {
+  CHAT_LABEL,
+  basename,
+  store,
+  useApp,
+  useEnv,
+  useGatewayId,
+  useGateways,
+  useThreadSelector,
+  type DirProject,
+  type GatewayAttention,
+} from "../dock/store";
+import { remoteList, remoteWhere, type Remote } from "../dock/remote";
+import { Composer, carryDraft, forgetDraft } from "./Composer";
 import { MenuButton, Popover } from "./Popover";
 import { pickDirectory } from "./pickDirectory";
 import { presetIcon } from "./presetIcon";
@@ -27,6 +41,7 @@ export function NewChat({
   initialCwd,
   initialPreset,
   remoteName,
+  onPickComputer,
   canChat,
   onStarted,
   onManagePresets,
@@ -44,6 +59,8 @@ export function NewChat({
   initialPreset: string | null;
   /** 连的是远程 Dock：「此计算机」换成它的名字。 */
   remoteName: string | null;
+  /** 换计算机（`"local"` 或远程连接 id）：切到那台的新对话页。 */
+  onPickComputer: (id: string) => void;
   /** 网关认不认日常聊天；不认就必须选项目。 */
   canChat: boolean;
   /** 发出去之后切到这一页。 */
@@ -164,13 +181,14 @@ export function NewChat({
       <div className={`mx-auto flex w-full shrink-0 flex-col ${COMPOSER_WIDTH}`}>
         {/* 输入框上面那一行：在哪跑 + 项目 + 预设。底下垫一块灰，输入框压在它下沿上。 */}
         <div className="glass-tile mx-7 -mb-4 flex items-center gap-1 rounded-t-[18px] bg-[#f5f5f7] px-2.5 pb-5 pt-1.5">
-          <span
-            title={remoteName ? `会话跑在远程 Dock「${remoteName}」上` : "会话跑在这台电脑上的 Dock 里"}
-            className="flex h-7 items-center gap-1.5 px-1.5 text-[13px] font-medium text-ink-2"
-          >
-            {remoteName ? <Server size={14} className="text-ink-3" /> : <Laptop size={14} className="text-ink-3" />}
-            <span className="max-w-[160px] truncate">{remoteName ?? "此计算机"}</span>
-          </span>
+          <ComputerPicker
+            current={gw}
+            name={remoteName ?? "此计算机"}
+            onPick={(id) => {
+              carryDraft(gw, id, "new-chat");
+              onPickComputer(id);
+            }}
+          />
           <ProjectPicker
             cwd={cwd}
             name={project}
@@ -284,6 +302,100 @@ function HeroMark() {
       </svg>
       <span className="hero-mark-shine" />
     </div>
+  );
+}
+
+/** 在哪跑：此计算机 + 打开着的远程 + 存着但没打开的远程（选了就连上）。 */
+function ComputerPicker({ current, name, onPick }: { current: string; name: string; onPick: (id: string) => void }) {
+  const { entries } = useGateways();
+  const [saved, setSaved] = useState<Remote[]>([]);
+  const load = () =>
+    remoteList()
+      .then((r) => setSaved(r.remotes))
+      .catch(() => {});
+  // 名单在设置里增删：打开过的连接变了也重读一次。
+  useEffect(() => {
+    void load();
+  }, [entries.length]);
+  const opened = new Set(entries.map((e) => e.id));
+  const rows: { id: string; label: string; where: string; attention: GatewayAttention; connected: boolean }[] = [
+    { id: "local", label: "此计算机", where: "本机 Dock", attention: entries.find((e) => e.id === "local")?.attention ?? null, connected: true },
+    ...saved.map((r) => ({
+      id: r.id,
+      label: r.name,
+      where: remoteWhere(r),
+      attention: entries.find((e) => e.id === r.id)?.attention ?? null,
+      connected: opened.has(r.id),
+    })),
+  ];
+  const remote = current !== "local";
+  return (
+    <Popover
+      title="在哪台计算机上跑"
+      align="left"
+      side="top"
+      wrapperClassName="min-w-0 shrink-0"
+      panelClassName="min-w-[260px] max-w-[340px] max-h-80"
+      className="motion-colors flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2 text-[13px] font-medium text-ink-2 hover:bg-[#ececf0]"
+      trigger={
+        <>
+          {remote ? <Server size={14} className="shrink-0 text-ink-3" /> : <Laptop size={14} className="shrink-0 text-ink-3" />}
+          <span key={current} className="enter-fade max-w-[160px] truncate">
+            {name}
+          </span>
+          <ChevronDown size={11} className="shrink-0 text-ink-4" />
+        </>
+      }
+    >
+      {(close) => (
+        <>
+          <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold tracking-[0.275px] text-ink-4">计算机</div>
+          <div className="thin-scroll flex min-h-0 flex-col overflow-y-auto">
+            {rows.map((r) => {
+              const active = r.id === current;
+              const Icon = r.id === "local" ? Laptop : Server;
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  title={r.where}
+                  onClick={() => {
+                    close();
+                    if (!active) onPick(r.id);
+                  }}
+                  className={`motion-colors flex shrink-0 items-center gap-2.5 px-2.5 py-1.5 text-left ${
+                    active ? "bg-[#0a84ff14]" : "hover:bg-hover"
+                  }`}
+                >
+                  <Icon size={14} className={active ? "shrink-0 text-accent" : "shrink-0 text-ink-3"} />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-[13px] text-ink">{r.label}</span>
+                    <span className="truncate font-mono text-[11px] text-ink-4">
+                      {r.connected ? r.where : `${r.where} · 未连接`}
+                    </span>
+                  </span>
+                  {r.attention === "error" && <span className="size-1.5 shrink-0 rounded-full bg-[#ff3b30]" />}
+                  {active && <Check size={13} className="shrink-0 text-accent" />}
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-1 flex flex-col border-t border-line-soft pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                close();
+                window.dispatchEvent(new CustomEvent("dock:open-settings", { detail: "gateway" }));
+              }}
+              className="motion-colors flex h-8 shrink-0 items-center gap-2.5 px-2.5 text-left text-[13px] text-ink-2 hover:bg-hover"
+            >
+              <Settings2 size={14} className="text-ink-3" />
+              <span className="flex-1">添加 / 管理远程 Dock…</span>
+            </button>
+          </div>
+        </>
+      )}
+    </Popover>
   );
 }
 

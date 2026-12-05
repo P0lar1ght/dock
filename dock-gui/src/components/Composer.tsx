@@ -98,6 +98,13 @@ function draftKeyOf(gw: string, scope: string) {
   return `${gw}\n${scope}`;
 }
 
+/** 这个 scope 的草稿卸载时改存到另一台网关下（新对话页换计算机：字和图跟过去）。 */
+const carried = new Map<string, string>();
+
+export function carryDraft(fromGw: string, toGw: string, scope: string) {
+  if (fromGw !== toGw) carried.set(draftKeyOf(fromGw, scope), draftKeyOf(toGw, scope));
+}
+
 /** 发出去成功：清掉这个 scope 的草稿，卸载时也不再写回。 */
 export function forgetDraft(gw: string, scope: string) {
   const id = draftKeyOf(gw, scope);
@@ -142,6 +149,15 @@ export function Composer({
   useEffect(
     () => () => {
       if (forgotten.delete(draftId)) return;
+      const to = carried.get(draftId);
+      if (to) {
+        carried.delete(draftId);
+        drafts.delete(draftId);
+        imageDrafts.delete(draftId);
+        if (textRef.current) drafts.set(to, textRef.current);
+        if (draftScope && imagesRef.current.length) imageDrafts.set(to, imagesRef.current);
+        return;
+      }
       drafts.set(draftId, textRef.current);
       if (draftScope) imageDrafts.set(draftId, imagesRef.current);
     },
