@@ -26,7 +26,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { PresetGroup, PresetOption, SessionSummary } from "../model";
-import { mergeProjects, recentSessions, type DirProject } from "../dock/store";
+import { groupsForPreset, mergeProjects, recentSessions, type DirProject } from "../dock/store";
 import { COMING_SOON, IconButton, TrafficLights } from "./chrome";
 import { HelpButton, ProfileButton } from "./ProfileMenu";
 import { SessionWithSubagents, type SubagentTarget } from "./SubagentRows";
@@ -52,7 +52,7 @@ export interface SidebarProps {
   /** 连接状态 / 错误，显示在树的上方。 */
   status: string | null;
   presets: PresetOption[];
-  /** 新对话默认预设（品牌行显示它）。 */
+  /** 品牌行选中的预设：新对话默认用它，侧栏「项目」和「最近」也只列它的。 */
   newChatPreset: string | null;
   onSetNewChatPreset: (id: string) => void;
   /** 铃铛（通知菜单，见 NotificationMenu.tsx）：品牌行右侧。 */
@@ -217,7 +217,7 @@ function BrandMenu(props: SidebarProps) {
       }
       footer={
         <div className="flex flex-col gap-1">
-          <span className="text-[11px] text-ink-4">新对话默认用这个预设，输入框里也能换</span>
+          <span className="text-[11px] text-ink-4">新对话默认用这个预设；下面的项目和最近只显示它的会话</span>
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent("dock:open-presets", { detail: {} }))}
@@ -241,9 +241,11 @@ export function Sidebar(props: SidebarProps) {
   const [renamingProject, setRenamingProject] = useState<string | null>(null);
   const closeProjectMenu = useCallback(() => setProjectMenu(null), []);
   const { groups, activeSessionId, expanded, notifications } = props;
-  // 「项目」：同一目录在各预设下的合成一行（日常聊天不在里面）；「最近」：所有会话按时间。
-  const projects = useMemo(() => mergeProjects(groups), [groups]);
-  const recent = useMemo(() => recentSessions(groups), [groups]);
+  // 品牌行的预设筛这两列。搜索换掉导航和树，范围跟这两列一样。
+  const scoped = useMemo(() => groupsForPreset(groups, props.newChatPreset), [groups, props.newChatPreset]);
+  // 「项目」：这个预设下同一目录合成一行（日常聊天不在里面）；「最近」：它的会话按时间。
+  const projects = useMemo(() => mergeProjects(scoped), [scoped]);
+  const recent = useMemo(() => recentSessions(scoped), [scoped]);
   const [recentShown, setRecentShown] = useState(RECENT_PAGE);
   // 每个项目展开后先列几条（大项目几百个会话会把「最近」挤到底）；正在看的那个总在里面。
   const [projectShown, setProjectShown] = useState<Record<string, number>>({});
@@ -314,7 +316,7 @@ export function Sidebar(props: SidebarProps) {
 
       {props.searching ? (
         <SessionSearch
-          groups={groups}
+          groups={scoped}
           activeSessionId={activeSessionId}
           onSelect={(id, split) => {
             props.onSearch(false);

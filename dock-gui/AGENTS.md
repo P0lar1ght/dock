@@ -106,7 +106,7 @@
 - 侧栏「项目」按目录合成一行（store.mergeProjects）：置顶、改名、移除对合进来的各预设项目逐个做。
 - 日常聊天（会话摘要 chat: true）不进「项目」，只在「最近」；同预设的收进一个虚拟项目（path 空），搜索里叫「日常聊天」。
 - 新对话页发第一条才 thread/start：开出来先切过去，再 send。不选项目要网关能力 chatThreads。
-- 品牌行的预设只是新对话的默认值，不再筛侧栏。
+- 品牌行的预设是新对话的默认值，同时筛侧栏「项目」和「最近」（`groupsForPreset`）。搜索跟这两列同一范围。PR 页的项目下拉仍是所有预设。
 - 原生选文件夹面板是系统进程画的：cua 拿不到树，后台发不进键。
 - 拖到窗口外别靠 WebView 的 pointer 事件：交给 Rust pop_out_drag 问系统鼠标状态。
 - 在跑时三种发法：turn/enqueue 排队、turn/queue/steer 插话（步骤边界并进这一轮）、turn/start 停止并发送。

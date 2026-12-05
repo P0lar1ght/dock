@@ -2012,6 +2012,15 @@ export function recentSessions(groups: PresetGroup[]): SessionSummary[] {
   return groups.flatMap((g) => g.projects.flatMap((p) => p.sessions)).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+/**
+ * 品牌行选中的预设：侧栏「项目」和「最近」只留这一组（含这个预设下还没会话的项目）。
+ * 没选中就原样返回。
+ */
+export function groupsForPreset(groups: PresetGroup[], presetId: string | null): PresetGroup[] {
+  if (!presetId) return groups;
+  return groups.filter((g) => g.id === presetId);
+}
+
 export function basename(path: string): string {
   const parts = path.split("/").filter(Boolean);
   return parts[parts.length - 1] ?? path;

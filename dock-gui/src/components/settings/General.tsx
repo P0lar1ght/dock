@@ -28,7 +28,7 @@ export function GeneralPane() {
     <Page title="常规" subtitle="新对话、启动与通知">
       <Section title="新对话">
         <Card>
-          <Row label="默认预设" desc="选了项目的新对话用它；侧栏品牌行的下拉也改这一项">
+          <Row label="默认预设" desc="选了项目的新对话用它；侧栏品牌行的下拉也改这一项，并只列出这个预设的项目和最近会话">
             <Select
               value={preset}
               options={app.presets.filter((x) => x.available).map((x) => ({ value: x.id, label: x.label }))}
