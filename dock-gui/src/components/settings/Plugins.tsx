@@ -1,61 +1,33 @@
-// 插件与技能（ose / bis / yox）：三个页签。
-// - 插件：插件目录（用户级 + 每个项目，按目录认）。插件就是 .dock/plugins/<id>/，没有「只在内存里」的那一种；
-// - 技能：每一层发现的技能，被更高层同名遮住的标出来；
+// 技能与密钥。插件的启停、源码和设置卡在侧栏「插件」整页（components/plugins）。
+// - 技能：每一层发现的技能，被更高层同名遮住的标出来；只读。
 // - 密钥：插件用 host.secret 读的 $DOCK_HOME/secrets.json（只列名字，值只进不出）。
 
-import { Fragment, useState, type ReactNode } from "react";
-import { usePluginRows, type PluginRowProps } from "../../features/registry";
-import { FolderOpen, LoaderCircle, Plus, RotateCw, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { FolderOpen, Plus } from "lucide-react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useApp } from "../../dock/store";
-import {
-  errorText,
-  pluginDelete,
-  pluginEnable,
-  pluginList,
-  secretDelete,
-  secretList,
-  secretSet,
-  skillList,
-  type DiskPlugin,
-  type PluginListing,
-  type SkillRow,
-} from "../../dock/settingsApi";
-import {
-  Card,
-  ErrorLine,
-  Loading,
-  Modal,
-  Page,
-  Pill,
-  Section,
-  Tabs,
-  TextInput,
-  Toggle,
-  autosave,
-  primaryButton,
-  secondaryButton,
-  smallButton,
-  useLoad,
-} from "./ui";
+import { errorText, secretDelete, secretList, secretSet, skillList, type SkillRow } from "../../dock/settingsApi";
+import { Card, ErrorLine, Loading, Modal, Page, Pill, Section, Tabs, TextInput, autosave, primaryButton, secondaryButton, smallButton, useLoad } from "./ui";
 
-type Tab = "plugins" | "skills" | "secrets";
-
-export function PluginsPane({ initialTab = "plugins" }: { initialTab?: Tab } = {}) {
-  const [tab, setTab] = useState<Tab>(initialTab);
+export function PluginsPane() {
+  const [tab, setTab] = useState<"skills" | "secrets">("skills");
   return (
-    <Page title="插件与技能" subtitle="Cordis 插件、斜杠技能与插件密钥">
-      <Tabs
-        value={tab}
-        onChange={setTab}
-        tabs={[
-          { value: "plugins", label: "插件" },
-          { value: "skills", label: "技能" },
-          { value: "secrets", label: "密钥" },
-        ]}
-      />
+    <Page title="技能与密钥" subtitle="斜杠技能与插件密钥。插件的启停和源码在侧栏「插件」。">
+      <div className="flex items-center justify-between gap-3">
+        <Tabs
+          value={tab}
+          onChange={setTab}
+          tabs={[
+            { value: "skills", label: "技能" },
+            { value: "secrets", label: "密钥" },
+          ]}
+        />
+        <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("dock:open-plugins"))} className="shrink-0 text-[12px] text-accent hover:underline">
+          打开插件页 →
+        </button>
+      </div>
       <div key={tab} className="enter-fade flex flex-col gap-5">
-        {tab === "plugins" ? <PluginsTab /> : tab === "skills" ? <SkillsTab /> : <SecretsTab />}
+        {tab === "skills" ? <SkillsTab /> : <SecretsTab />}
       </div>
     </Page>
   );
@@ -64,234 +36,6 @@ export function PluginsPane({ initialTab = "plugins" }: { initialTab?: Tab } = {
 const rowClass = "group flex items-center justify-between gap-3 border-b border-[#f0f0f3] px-4 py-3 last:border-b-0";
 const tilde = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
 const baseName = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
-const dangerButton = "motion-colors flex h-7 items-center rounded-md bg-[#ff3b30] px-3 text-[11.5px] font-medium text-white hover:bg-[#e0352b]";
-
-/** 一个永久插件现在是什么状态：只看 Dock 给的字段，不猜。 */
-function diskState(p: DiskPlugin): { label: string; kind: "green" | "gray" | "orange" | "red"; title?: string } {
-  // 新版没起来、上一版还在跑：功能没断，但要让人看见出过错。
-  if (p.running && p.error) return { label: "运行中 · 上次重载失败", kind: "orange", title: "新版没跑起来，仍在运行上一版" };
-  if (p.error) return { label: "加载失败", kind: "red" };
-  if (p.shadowedBy) return { label: "被同名插件占用", kind: "orange", title: `已经装着 ${tilde(p.shadowedBy)} 的同名插件` };
-  if (!p.enabled) return { label: "已停用", kind: "gray" };
-  if (p.untrusted)
-    return { label: "待确认", kind: "orange", title: "项目自带的插件，第一次加载（或文件改过之后）要你点头；点「立即加载」就是同意" };
-  if (p.running) return { label: "运行中", kind: "green" };
-  if (p.loaded) return { label: "已停止", kind: "gray" };
-  return { label: "未加载", kind: "gray", title: "打开这个项目的会话时自动加载；也可以现在就加载" };
-}
-
-function PluginsTab() {
-  const list = useLoad(pluginList);
-  const [busy, setBusy] = useState<string | null>(null);
-  const act = async (key: string, f: () => Promise<PluginListing>) => {
-    setBusy(key);
-    const r = await autosave(f);
-    if (r) list.set(r);
-    setBusy(null);
-  };
-  if (list.loading && !list.data) return <Loading />;
-  if (list.error) return <ErrorLine>读不到插件：{list.error}</ErrorLine>;
-  const data = list.data!;
-  const user = data.disk.filter((p) => p.scope === "user");
-  const byProject = new Map<string, DiskPlugin[]>();
-  for (const p of data.disk.filter((x) => x.scope === "project" && x.project)) {
-    byProject.set(p.project!, [...(byProject.get(p.project!) ?? []), p]);
-  }
-
-  return (
-    <>
-      <Section
-        title="插件"
-        right={<span className="text-[11.5px] text-ink-4">插件就是 .dock/plugins/&lt;id&gt;/ 目录，启动 / 打开项目的会话时自动加载</span>}
-      >
-        <div className="flex flex-col gap-3">
-          <DiskGroup
-            title="用户级"
-            root={data.userRoot}
-            rows={user}
-            empty="还没有。在创造模式里让 agent 写一个，或把插件目录放进 ~/.dock/plugins/。"
-            busy={busy}
-            act={act}
-          />
-          {[...byProject].map(([project, rows]) => (
-            <DiskGroup
-              key={project}
-              title={`项目 · ${baseName(project)}`}
-              root={rows[0].root}
-              rows={rows}
-              busy={busy}
-              act={act}
-            />
-          ))}
-          {byProject.size === 0 && (
-            <span className="text-[12px] text-ink-4">
-              {data.projects.length} 个项目里都没有 .dock/plugins。项目插件放在 &lt;项目&gt;/.dock/plugins/&lt;id&gt;/。
-            </span>
-          )}
-        </div>
-      </Section>
-
-    </>
-  );
-}
-
-function DiskGroup({
-  title,
-  root,
-  rows,
-  empty,
-  busy,
-  act,
-}: {
-  title: string;
-  root: string;
-  rows: DiskPlugin[];
-  empty?: string;
-  busy: string | null;
-  act: (key: string, f: () => Promise<PluginListing>) => Promise<void>;
-}) {
-  // 连远程 Dock 时插件目录在远端，本机访达打不开。
-  const remote = useApp().remote;
-  const [confirm, setConfirm] = useState<string | null>(null);
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-[12px] text-ink-3">
-          <span className="font-medium text-ink-2">{title}</span>
-          <span className="ml-2 font-mono text-[11px] text-ink-4">{tilde(root)}</span>
-        </span>
-        {!remote && (
-          <button type="button" onClick={() => revealItemInDir(root).catch(() => {})} className="shrink-0 text-[11.5px] text-ink-4 hover:text-ink-2">
-            在访达中显示
-          </button>
-        )}
-      </div>
-      <Card>
-        {rows.length === 0 && <div className="px-4 py-3 text-[12.5px] text-ink-4">{empty}</div>}
-        {rows.map((p) => {
-          const st = diskState(p);
-          const canLoad = p.enabled && !p.loaded && !p.shadowedBy && !p.error;
-          // 改了文件之后：按目录里最新的文件重新装一次；新版起不来时上一版照跑。
-          const canReload = p.enabled && p.loaded;
-          return (
-            <PluginRowSlot key={p.path} pluginId={p.id}>
-              {({ action, panel }) => (
-                <div className="flex flex-col border-b border-[#f0f0f3] last:border-b-0">
-                  <div className="group flex items-center justify-between gap-3 px-4 py-3">
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[12.5px] text-ink">{p.id}</span>
-                        {p.name && p.name !== p.id && <span className="text-[12.5px] text-ink-2">{p.name}</span>}
-                        <Pill kind={st.kind} title={st.title}>
-                          {st.label}
-                        </Pill>
-                      </div>
-                      {p.purpose && <span className="truncate text-xs text-ink-4">{p.purpose}</span>}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      {action}
-                      {confirm === p.path ? (
-                        <span className="enter-fade flex items-center gap-1.5">
-                          <span className="text-[12px] text-ink-3">删除这个目录？</span>
-                          <button type="button" onClick={() => setConfirm(null)} className={smallButton}>
-                            取消
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirm(null);
-                              void act(p.path, () => pluginDelete(p.path));
-                            }}
-                            className={dangerButton}
-                          >
-                            删除
-                          </button>
-                        </span>
-                      ) : (
-                        <span className="flex gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-                          {!remote && (
-                            <button
-                              type="button"
-                              aria-label="在访达中显示"
-                              title="在访达中显示"
-                              onClick={() => revealItemInDir(p.path).catch(() => {})}
-                              className="rounded-md p-1.5 text-ink-4 hover:bg-hover hover:text-ink"
-                            >
-                              <FolderOpen size={13} />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            aria-label="删除"
-                            title="删除"
-                            onClick={() => setConfirm(p.path)}
-                            className="rounded-md p-1.5 text-ink-4 hover:bg-[#ff3b3014] hover:text-[#ff3b30]"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </span>
-                      )}
-                      {canLoad && (
-                        <button
-                          type="button"
-                          disabled={busy === p.path}
-                          onClick={() => act(p.path, () => pluginEnable(p.path, true))}
-                          className={smallButton}
-                          title="现在就装上并运行（不用等打开这个项目的会话）"
-                        >
-                          {busy === p.path && <LoaderCircle size={11} className="animate-spin" />}
-                          立即加载
-                        </button>
-                      )}
-                      {canReload && (
-                        <button
-                          type="button"
-                          disabled={busy === p.path}
-                          onClick={() => act(p.path, () => pluginEnable(p.path, true))}
-                          className={smallButton}
-                          title="按目录里最新的文件重新加载；新版跑不起来时上一版照跑"
-                        >
-                          {busy === p.path ? <LoaderCircle size={11} className="animate-spin" /> : <RotateCw size={11} />}
-                          重新加载
-                        </button>
-                      )}
-                      <Toggle
-                        on={p.enabled}
-                        label={p.enabled ? "停用" : "启用"}
-                        disabled={busy === p.path || (!!p.error && !p.loaded)}
-                        onChange={(v) => act(p.path, () => pluginEnable(p.path, v))}
-                      />
-                    </div>
-                  </div>
-                  {panel}
-                  {p.error && <div className="border-t border-[#fee2e2] bg-[#fef2f2] px-4 py-2 text-xs break-words text-[#d70015]">{p.error}</div>}
-                </div>
-              )}
-            </PluginRowSlot>
-          );
-        })}
-      </Card>
-    </div>
-  );
-}
-
-/**
- * 功能登记的插件行扩展（插件设置卡的「配置」+ 展开区），见 features/registry.ts。
- * 多个登记就一层层套：操作按登记顺序排在原有操作左边，展开区依次排在行下面。
- */
-function PluginRowSlot({ pluginId, children }: PluginRowProps) {
-  const rows = usePluginRows();
-  const render = (i: number, action: ReactNode[], panel: ReactNode[]): ReactNode => {
-    if (i === rows.length) return children({ action: <>{action}</>, panel: <>{panel}</> });
-    const Row = rows[i];
-    return (
-      <Row pluginId={pluginId}>
-        {(parts) => render(i + 1, [...action, <Fragment key={i}>{parts.action}</Fragment>], [...panel, <Fragment key={i}>{parts.panel}</Fragment>])}
-      </Row>
-    );
-  };
-  return <>{render(0, [], [])}</>;
-}
 
 function SkillsTab() {
   const list = useLoad(skillList);

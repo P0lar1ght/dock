@@ -217,6 +217,7 @@ pub use tools::registry::{
     own_registered, simulate_pre_execute, tools, workspace_tools, PreExecuteVerdict, ToolBody,
     Tools,
 };
+pub use tools::rhai_outline::outline_script;
 pub use tools::sched::{
     expired_task_notice, format_fire_note, format_scheduled_fire_reminder,
     format_scheduled_task_prompt, format_scheduled_task_reminder, interval_to_human, loop_command,
@@ -241,7 +242,8 @@ pub use tools::tool_images::{
 };
 pub use tools::web_fetch::{tool_web, web_fetch_params, WebFetchParams};
 pub use tools::workflow::{
-    check_workflow_script, extra_tool_slash_arguments, tool_workflow, workflow_command,
-    workflow_command_arguments, workflow_slash_arguments, WorkflowAgentRow, WorkflowChanged,
-    WorkflowCheck, WorkflowInfo, WorkflowRunSnap, Workflows, WORKFLOW_TOOL_NAME,
+    check_workflow_script, extra_tool_slash_arguments, tool_workflow, workflow_catalog,
+    workflow_command, workflow_command_arguments, workflow_slash_arguments, WorkflowAgentRow,
+    WorkflowCatalogEntry, WorkflowChanged, WorkflowCheck, WorkflowInfo, WorkflowRunSnap, Workflows,
+    WORKFLOW_TOOL_NAME,
 };

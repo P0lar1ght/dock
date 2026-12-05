@@ -90,7 +90,7 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
     label: "工具与扩展",
     items: [
       { id: "mcp", label: "MCP 服务", icon: Server, keys: ["MCP", "添加服务", "OAuth", "工具开关"] },
-      { id: "plugins", label: "插件与技能", icon: Puzzle, keys: ["插件", "技能", "插件密钥", "secrets"] },
+      { id: "plugins", label: "技能与密钥", icon: Puzzle, keys: ["技能", "SKILL.md", "密钥", "secrets", "插件密钥", "插件"] },
       { id: "cua", label: "电脑操控 (CUA)", icon: Monitor, keys: ["cua-driver", "辅助功能", "屏幕录制", "agent 光标"] },
       { id: "browser", label: "浏览器与联网", icon: Globe, keys: ["有头", "网页抓取", "超时", "域名", "转发代理", "localhost"] },
       {

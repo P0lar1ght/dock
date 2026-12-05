@@ -104,13 +104,16 @@ fn settings_gate(
         method,
         protocol::DESKTOP_VIEW_WINDOWS | protocol::DESKTOP_VIEW_PIN | protocol::DESKTOP_VIEW_INPUT
     );
-    // `fs/read` 的绝对路径能读到工作区外（agent 改过的文件）：配对来的网页只看工作区。
+    // 工作流目录带整段脚本，`cwd` 能填任意绝对路径（读那个项目的 `.dock/workflows`）：
+    // 和 `fs/read` 的绝对路径一样，配对来的网页不给。
+    let workflow_catalog = method == protocol::WORKFLOW_CATALOG;
+    // `fs/read` 的绝对路径和 `~` 能读到工作区外任意进程打得开的文件：配对来的网页只看工作区。
     // `fs/read` 是插件方法，这里只拦，不分派（别写成 `method == …`：那是核心方法分支的写法）。
     let outside_read = matches!(method, protocol::FS_READ)
-        && params
-            .get("path")
-            .and_then(Value::as_str)
-            .is_some_and(|p| std::path::Path::new(p.trim()).is_absolute());
+        && params.get("path").and_then(Value::as_str).is_some_and(|p| {
+            let p = p.trim();
+            p.starts_with('~') || std::path::Path::new(p).is_absolute()
+        });
     // 定时任务设成「始终允许」：落盘、跨重启，之后每一轮都在没人看着时放宽权限门
     // （同 `subagent/approval/set` 的 `auto`）。配对来的网页只能选询问 / 智能授权。
     let unattended_allow = matches!(
@@ -118,6 +121,7 @@ fn settings_gate(
         protocol::SCHEDULE_CREATE | protocol::SCHEDULE_UPDATE
     ) && params.get("approval").and_then(Value::as_str) == Some("auto");
     if (desktop_control
+        || workflow_catalog
         || outside_read
         || unattended_allow
         || crate::methods::policy_of(gateway, method).trusted_only)

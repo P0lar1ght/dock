@@ -379,7 +379,7 @@ export function PluginsSection({ draft, patch }: { draft: PresetDraft; patch: Pa
         actions={
           <button
             type="button"
-            onClick={() => window.dispatchEvent(new CustomEvent("dock:open-settings", { detail: "plugins" }))}
+            onClick={() => window.dispatchEvent(new CustomEvent("dock:open-plugins"))}
             className="shrink-0 text-xs text-accent hover:underline"
           >
             管理插件 →
@@ -406,7 +406,7 @@ export function PluginsSection({ draft, patch }: { draft: PresetDraft; patch: Pa
         </span>
         <Switch on={hooksOn} onChange={(v) => patch({ hooks: v ? null : false })} label="运行 hooks" />
       </div>
-      <span className="text-[11.5px] text-ink-4">插件本身的启停、信任在设置里管；这里只定它在哪些预设里生效。子代理跟所属预设走。</span>
+      <span className="text-[11.5px] text-ink-4">插件本身的启停、信任在侧栏「插件」里管；这里只定它在哪些预设里生效。子代理跟所属预设走。</span>
     </>
   );
 }

@@ -25,6 +25,7 @@ import { pairingAccept } from "./dock/settingsApi";
 import type { SessionSummary } from "./model";
 import { LaunchSplash } from "./components/LaunchSplash";
 import { PresetsPage, type PresetPageIntent } from "./components/preset/PresetsPage";
+import { PluginsPage } from "./components/plugins/PluginsPage";
 import { Settings, type SettingsSection } from "./components/settings/index";
 import { DEFAULT_SPLIT, SplitDivider } from "./components/SplitDivider";
 import { FloatingWindowControls, Sidebar, type SidebarProps } from "./components/Sidebar";
@@ -144,12 +145,19 @@ export default function App() {
       setPresetIntent({ ...d, key: Date.now() });
       setNavPage("presets");
     };
+    const openPlugins = () => {
+      setSettings(null);
+      setBenchOpen(false);
+      setNavPage("plugins");
+    };
     // 连接横条「连接设置」：令牌失效时去网关页换一个。
     const openSection = (e: Event) => setSettings((e as CustomEvent<SettingsSection>).detail);
     window.addEventListener("dock:open-presets", openPresets);
+    window.addEventListener("dock:open-plugins", openPlugins);
     window.addEventListener("dock:open-settings", openSection);
     return () => {
       window.removeEventListener("dock:open-presets", openPresets);
+      window.removeEventListener("dock:open-plugins", openPlugins);
       window.removeEventListener("dock:open-settings", openSection);
     };
   }, []);
@@ -687,7 +695,6 @@ export default function App() {
     onNewChatIn: newChatIn,
     splitSessionId: split,
     onOpenSettings: () => setSettings("general"),
-    onOpenPlugins: () => setSettings("plugins"),
     onOpenPage: (page) => {
       setBenchOpen(false);
       setNavPage(page);
@@ -706,9 +713,9 @@ export default function App() {
 
   // 功能登记的整页（记忆图谱）：宿主只按 key 找，不认识具体是哪一页。
   const FeaturePage = navPageFor(navPage);
-  // 整页（Pull Request、定时任务、记忆图谱）只盖会话列：开着时右侧那一栏收起，整页照旧占满到窗口右边，
+  // 整页（Pull Request、定时任务、插件、预设、记忆图谱）只盖会话列：开着时右侧那一栏收起，整页照旧占满到窗口右边，
   // 底部终端照旧露在下面。进整页直接收（整页自己淡入），回会话时右栏照常展开。
-  const fullPage = navPage === "pull-requests" || navPage === "schedules" || navPage === "presets" || !!FeaturePage;
+  const fullPage = navPage === "pull-requests" || navPage === "schedules" || navPage === "presets" || navPage === "plugins" || !!FeaturePage;
   const sideShown = panelOpen && !fullPage;
 
   return (
@@ -813,6 +820,9 @@ export default function App() {
                 navigate(null);
               }}
             />
+          )}
+          {navPage === "plugins" && (
+            <PluginsPage insetLeft={sidebarCollapsed} cwd={activeSession?.cwd ?? (lastCwd || null)} />
           )}
           {FeaturePage && (
             <FeaturePage.Page

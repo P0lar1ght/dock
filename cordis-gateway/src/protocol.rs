@@ -48,8 +48,8 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     ("workspaceFiles", true),
     // `fs/read { raw: true, offset?, length? }` → `kind:"bytes"`：分块原样读字节（表格 / 文档预览）。
     ("workspaceFilesRaw", true),
-    // `fs/read` 也收绝对路径：只放行这个会话里 agent 用 `search_replace` / `write_file` 改过的
-    // 文件（每轮改动里记着的，工作区外的也算），只读。只认受信连接。
+    // `fs/read` / `fs/write` 收绝对路径和 `~`：进程打得开就能读、能改，不需要开会话。
+    // 只认受信连接。相对路径仍限在会话 cwd 里。
     ("workspaceFilesOutside", true),
     // `fs/write` / `fs/mkdir` / `fs/rename` / `fs/trash`：文件面板里直接改工作区（保存文本、
     // 新建、改名 / 移动、移到废纸篓）。只认受信连接；改了的下一步提醒 agent。
@@ -78,6 +78,8 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     ("subagents", true),
     // `workflow/list` / `stop` + 推送 `workflow/updated`：工作流 run 的阶段、子代理行、
     // 日志与结果（挂在起它的那一页；它派的子代理照常走 `subagents`）。
+    // `workflow/catalog { cwd? }`：目录里的脚本（内置 + 磁盘），给界面画流程图。只认受信连接。
+    // `workflow/outline { threadId, runId }`：这条 run 启动时那份脚本的流程图（运行卡点亮用）。
     ("workflows", true),
     // `turn/changes/list` / `diff` / `revert` + 推送 `turn/changes/updated`：每轮 agent 用
     // `search_replace` / `write_file` 改了哪些文件（行数、diff、撤销）。
@@ -370,6 +372,12 @@ pub const JOB_KILL: &str = "job/kill";
 
 /// 一个线程起的工作流 run（当前状态，和推送 `workflow/updated` 的 `run` 同形）。
 pub const WORKFLOW_LIST: &str = "workflow/list";
+/// 能启动的工作流目录（内置 + 磁盘），每份带整段脚本。不需要开会话。
+pub const WORKFLOW_CATALOG: &str = "workflow/catalog";
+/// 一条 run 启动时那份脚本的流程图（同 `rhai/outline` 的结果）。只认起它的那一页。
+pub const WORKFLOW_OUTLINE: &str = "workflow/outline";
+/// 用 Rhai 语法树看一份脚本：`meta`、流程图节点和 register_tool 登记。不需要开会话。
+pub const RHAI_OUTLINE: &str = "rhai/outline";
 /// 停下一条在跑的 run（连同它派的子代理）。
 pub const WORKFLOW_STOP: &str = "workflow/stop";
 

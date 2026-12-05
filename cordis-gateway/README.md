@@ -525,7 +525,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 | 方法 | 作用 |
 |---|---|
 | `fs/list { threadId?, path?, hidden? }` | 列一层：`entries[{ name, path, kind, size?, modifiedMs? }]`、`truncated` |
-| `fs/read { threadId?, path, maxBytes? }` | 读一个文件，`kind` 见下；`path` 也可以是 agent 改过的文件的绝对路径（见下） |
+| `fs/read { threadId?, path, maxBytes? }` | 读一个文件，`kind` 见下；受信连接的 `path` 也可以是绝对路径或 `~`（见下） |
 | `fs/read { threadId?, path, raw: true, offset?, length? }` | 原样读一段字节，见下 |
 | `fs/find { threadId?, query, limit? }` | 按名字找文件（快速打开）：`paths` |
 | `fs/write { threadId?, path, text \| data \| uploadId, baseModifiedMs?, create? }` | 保存 / 新建，见下 |
@@ -543,12 +543,12 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 - `raw` 一块默认 1 MiB、最多 4 MiB（`length`）；`offset` 过了末尾回空块。
 - 照 `.gitignore`（不管是不是 git 仓库）；默认不列点开头的文件，`hidden: true` 才列。
 - 一层最多 5000 项；找文件最多走 10 万个文件，按文件名连续命中打分。
-- 出了会话 cwd 就拒（`..`、绝对路径、指到外面的符号链接）：`invalid_params`。
-- 例外（能力 `workspaceFilesOutside`）：`fs/read` 收这个会话里 agent 改过的文件的绝对路径，工作区外的也算，只读。
-- 「改过」= 每轮改动（`turn/changes/*`）里记着的：`search_replace` / `write_file` 改的；bash 里改的不算。
-- 回的 `path` 是那个绝对路径；`raw` 分块读同样认。别的绝对路径照旧 `invalid_params`。
-- 绝对路径只认受信连接（桌面 GUI、设备令牌）：配对来的网页在连接这一层就回 `forbidden`。
-- 只认开着的会话（`thread_not_open`）；不占连接锁，读盘在阻塞线程里。
+- 相对路径出了会话 cwd 就拒（`..`、指到外面的符号链接）：`invalid_params`。
+- 绝对路径和 `~` / `~/…`（能力 `workspaceFilesOutside`）：受信连接能读、能改进程自己打得开的文件，不需要开会话。读不了、写不了就是没有这个权限。
+- 回的 `path`：读是调用方给的路径，写是规范化后的绝对路径。`raw` 分块读同样认绝对路径。
+- 绝对路径和 `~` 只认受信连接（桌面 GUI、设备令牌）：配对来的网页在连接这一层就回 `forbidden`。
+- 新建、改名、移动、移到废纸篓仍只收相对路径，出了会话 cwd 就拒。
+- 相对路径只认开着的会话（`thread_not_open`）；不占连接锁，读盘在阻塞线程里。
 - 改文件的四个方法（能力 `workspaceEdit`）只认受信连接；配对来的网页 `forbidden`。
 - `fs/write` 回 `path`、`size`、`modifiedMs`；先写同目录临时文件再换上，照原文件权限。
 - `baseModifiedMs` 是打开时的修改时间：对不上（期间被 agent 改过）回 `conflict`，不写。
@@ -805,15 +805,33 @@ MCP 服务器给工具挂的 `ui://` 界面（见 `docs/tools/mcp.md`「MCP Apps
 
 ### 工作流（能力 `workflows`）
 
-模型用 `workflow` 起的 run，挂在起它的那一页：只有那一页的订阅者收到推送，`workflow/*` 也只认那一页的 `threadId`。
+模型用 `workflow` 起的 run，挂在起它的那一页：只有那一页的订阅者收到推送。
+`workflow/list`、`workflow/stop`、`workflow/outline` 只认那一页的 `threadId`。
+`workflow/catalog`、`rhai/outline` 不看会话；`workflow/catalog` 带整段脚本，只认受信连接。
 run 只在 Dock 内存里（不落盘），Dock 重启后 `workflow/list` 是空的。它派的子代理照常走「子代理」一节（`toolCallId` 为 `null`）。
 
 | 方法 / 推送 | 作用 |
 |---|---|
+| `workflow/catalog { cwd? }` | 能启动的脚本 `{ workflows: [{ name, description, whenToUse, source, path, script }] }`。不需要开会话；`cwd` 是绝对路径时带上该项目的 `.dock/workflows` |
+| `rhai/outline { script }` | 用 Rhai 语法树抽出 `{ meta, nodes, tools }`，不执行，见下。编译失败回 `invalid_params` |
+| `workflow/outline { threadId?, runId }` | 这条 run 启动时那份脚本的 `{ meta, nodes, tools }`（内联脚本、重名 run 也行） |
 | `workflow/list { threadId? }` | 这个线程起的 run `{ runs: [Run] }`，先起的在前 |
 | `workflow/stop { threadId?, runId }` | 停下在跑的 run（连同它派的子代理）；已结束的回 `stopped: false` |
 | 推送 `workflow/updated { run }` | run 出现了或变了（阶段、子代理行、日志、收尾）；只推不记，`seq` 为 0 |
 
+- `rhai/outline` 的结果：
+  - `meta`：脚本顶层 `let meta = #{ … }` 的 `name` / `description` / `whenToUse` / `phases`，没有是 `null`；
+  - `nodes`：agent 流程，不是语法树原样。只留 `phase` / `agent` / `parallel` / `gate`（`pause`、`await_user`）/
+    `finish`（`complete`）/ `stop`（顶层 `return`、`throw`、`exit`）/ `file`（scratch 读写）；
+  - 含这些步骤的 `branch` / `switch` / `loop` / `try` / `group` 才留，`log` 只在留下的块里当旁注；
+  - `parallel` 的 `agents` 按变量连回任务表：`push` / `append` / `+=`、返回任务表的脚本函数、`.map(|x| #{ … })`；
+  - `over`：任务是在哪几层循环里加进表的（外层在前，只算任务表声明之后进的循环）；
+  - `agent` / `agents[]` 带 `label`、`mode`、`model`、`effort`、`phase`、`role`（`agent_type`）、`prompt`、`schema`（`output_schema` 的字段）；
+  - 选项是变量时后补的键（`opts.model = …`）也算；
+  - `switch` 的每一支带取值（`"bug"`）：语法树里只剩哈希，从原文那一支的 `=>` 左边读；
+  - 提示词和 label 是拼出来的：字面量照抄，运行时的值写成 `{表达式}`；每个节点带源码 `line`；
+  - 优化关掉；深度和大小上限同跑工作流、跑插件的引擎里更宽的那一档；`import` 当空模块，不读盘；
+  - `tools`：插件 `host.register_tool` 的登记。
 - `Run` 的字段：
   - `runId`、`toolCallId`（起它的那次 `workflow` 调用）、`name`（显示名）、`builtin`；
   - `description`：这次要做什么（`args.objective` / `args.query`，没有就是脚本描述）；

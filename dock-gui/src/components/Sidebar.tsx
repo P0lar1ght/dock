@@ -89,9 +89,7 @@ export interface SidebarProps {
   /** 打开「新建自定义预设」。 */
   /** 打开设置页（⌘,）。 */
   onOpenSettings: () => void;
-  /** 侧栏「插件」：打开设置页的「插件与技能」。 */
-  onOpenPlugins: () => void;
-  /** 侧栏「Pull Request」「定时任务」和功能登记的页（记忆）：打开对应的整页。 */
+  /** 侧栏「Pull Request」「定时任务」「插件」「Agent 预设」和功能登记的页（记忆）：打开对应的整页。 */
   onOpenPage: (page: NavPage) => void;
   /** 正开着的整页（导航里那一项画选中态）。 */
   activePage: NavPage | null;
@@ -102,7 +100,7 @@ export interface SidebarProps {
 interface NavItem {
   icon: LucideIcon;
   label: string;
-  action?: "new-chat" | "plugins" | NavPage;
+  action?: "new-chat" | NavPage;
 }
 
 const NAV: NavItem[] = [
@@ -114,7 +112,7 @@ const NAV: NavItem[] = [
 ];
 
 /** 侧栏导航能打开的整页（盖住会话区，侧栏留着）。`feature:<id>` 是功能登记的页（features/registry）。 */
-export type NavPage = "pull-requests" | "schedules" | "presets" | `feature:${string}`;
+export type NavPage = "pull-requests" | "schedules" | "plugins" | "presets" | `feature:${string}`;
 
 /** 功能登记的整页排在内置两页后面、「插件」前面。 */
 const PAGES_END = 3;
@@ -125,15 +123,11 @@ function navItems(): NavItem[] {
 }
 
 const isPage = (action: NavItem["action"]): action is NavPage =>
-  action === "pull-requests" || action === "schedules" || action === "presets" || !!action?.startsWith("feature:");
+  action === "pull-requests" || action === "schedules" || action === "plugins" || action === "presets" || !!action?.startsWith("feature:");
 
 /** 导航项点了做什么。 */
-function navAction(
-  props: Pick<SidebarProps, "onNewChat" | "onOpenPlugins" | "onOpenPage">,
-  action: NavItem["action"],
-) {
+function navAction(props: Pick<SidebarProps, "onNewChat" | "onOpenPage">, action: NavItem["action"]) {
   if (action === "new-chat") return props.onNewChat;
-  if (action === "plugins") return props.onOpenPlugins;
   if (isPage(action)) return () => props.onOpenPage(action);
   return undefined;
 }

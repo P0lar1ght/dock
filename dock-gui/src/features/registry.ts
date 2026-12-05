@@ -249,6 +249,15 @@ export function registerPluginRow(Row: ComponentType<PluginRowProps>) {
 
 export const usePluginRows = () => pluginRows;
 
+/** 插件页里的设置卡表单。功能在启动时登记，宿主按插件 id 挂上。 */
+let pluginSettingsPanel: ComponentType<{ pluginId: string }> | null = null;
+
+export function registerPluginSettingsPanel(Panel: ComponentType<{ pluginId: string }>) {
+  pluginSettingsPanel = Panel;
+}
+
+export const pluginSettingsPanelEntry = () => pluginSettingsPanel;
+
 // ---- 轮次脚注 ----
 
 export interface TurnFooterProps {
@@ -368,6 +377,8 @@ export interface FileEditorProps {
   onSave: () => void;
   /** 打开后跳到这一行（从 1 起）。 */
   line?: number | null;
+  /** 光标动了：行、列都从 1 起。 */
+  onCursor?: (line: number, column: number) => void;
 }
 
 export interface FileEditorEntry {

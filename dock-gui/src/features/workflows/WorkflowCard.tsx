@@ -1,11 +1,12 @@
 // 对话流里的工作流卡（`workflow` 工具）。照子代理卡的样子画（SubagentCard / SubagentGroup）：
-// 头一行是状态、名字、当前阶段、在跑几个、用时；展开按脚本声明的阶段列出它派的子代理，
-// 点一行在右侧子代理面板看那个子代理的过程；结束后给结果（或失败原因）。
+// 头一行是状态、名字、当前阶段、在跑几个、用时；展开画这条 run 的 agent 流程图（workflow/outline），
+// 按子代理状态点亮，点卡片在右侧子代理面板看那个子代理的过程；结束后给结果（或失败原因）。
+// 拿不到流程图（旧 Dock、脚本读不了）时退回按阶段列子代理。
 //
 // run 只在 Dock 内存里（`workflow/updated` / `workflow/list`）：找不到（Dock 重启过、旧会话、
 // `validate_only`）就不画，工具卡本身还在。
 
-import { useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, MessageSquareWarning, Square, Workflow } from "lucide-react";
 import {
   codeReviewOf,
@@ -19,6 +20,8 @@ import {
 } from "dock-core";
 import { store, useSubagents, useWorkflows } from "../../dock/store";
 import { activityText, clock, RolePill, useNow } from "../../components/SubagentCard";
+import { useRunOutline } from "../../components/plugins/outline";
+import { FlowGraph, type LiveRun } from "../../components/workflow/FlowGraph";
 import { useFeatureHost } from "../registry";
 
 const SETTLED: Record<string, string> = {
@@ -43,6 +46,9 @@ function RunCard({ run, threadId }: { run: WorkflowRun; threadId: string }) {
   const [open, setOpen] = useState<boolean | null>(null);
   const [full, setFull] = useState(false);
   const expanded = open ?? running;
+  // 展开过才去取流程图；之后一直挂着，收起时 fold 动画里还有内容。
+  const opened = useRef(false);
+  if (expanded) opened.current = true;
   const failed = run.status === "failed" || run.status === "paused";
   const live = run.agents.filter((a) => a.status === "running").length;
   const host = useFeatureHost();
@@ -117,18 +123,22 @@ function RunCard({ run, threadId }: { run: WorkflowRun; threadId: string }) {
       <div className="fold" data-open={expanded} aria-hidden={!expanded}>
         <div>
           <div className="flex flex-col gap-2 pl-[34px] pt-1">
-            {workflowPhases(run).map((group) => (
-              <PhaseBlock
-                key={group.phase ?? "_rest"}
-                run={run}
-                title={group.phase}
-                detail={group.detail}
-                agents={group.agents}
-                subs={subs.byId}
-                now={now}
-                threadId={threadId}
-              />
-            ))}
+            {opened.current && (
+              <RunFlow run={run} threadId={threadId} subs={subs.byId} now={now}>
+                {workflowPhases(run).map((group) => (
+                  <PhaseBlock
+                    key={group.phase ?? "_rest"}
+                    run={run}
+                    title={group.phase}
+                    detail={group.detail}
+                    agents={group.agents}
+                    subs={subs.byId}
+                    now={now}
+                    threadId={threadId}
+                  />
+                ))}
+              </RunFlow>
+            )}
             {running && latestLog && <div className="truncate text-[11px] text-[#8e8e93]">{latestLog}</div>}
           </div>
         </div>
@@ -158,6 +168,46 @@ function RunCard({ run, threadId }: { run: WorkflowRun; threadId: string }) {
           </span>
         </div>
       )}
+    </div>
+  );
+}
+
+/** 展开后的流程图：按 run 启动时那份脚本画，子代理按 label 对回节点点亮。拿不到就画 `children`（阶段列表）。 */
+function RunFlow({
+  run,
+  threadId,
+  subs,
+  now,
+  children,
+}: {
+  run: WorkflowRun;
+  threadId: string;
+  subs: Record<string, Subagent>;
+  now: number;
+  children: ReactNode;
+}) {
+  const { outline } = useRunOutline(threadId, run.runId);
+  const live = useMemo<LiveRun>(
+    () => ({
+      run,
+      now,
+      elapsed: (row) => {
+        const sub = subs[row.agentId];
+        return sub && row.status === "running" && sub.info.startedAt > 0 ? now - sub.info.startedAt : row.durationMs;
+      },
+      activity: (row) => {
+        const sub = subs[row.agentId];
+        return sub ? activityText(currentActivity(sub), true) : null;
+      },
+      canOpen: (row) => Boolean(subs[row.agentId]),
+      onOpen: (row) => store.openSubagent(threadId, row.agentId),
+    }),
+    [run, now, subs, threadId],
+  );
+  if (!outline || outline.nodes.length === 0) return <>{children}</>;
+  return (
+    <div className="pb-1 pr-1 pt-1">
+      <FlowGraph outline={outline} density="card" live={live} />
     </div>
   );
 }

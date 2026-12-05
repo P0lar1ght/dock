@@ -90,6 +90,26 @@ pub fn workflow_detail(name: &str) -> Option<(WorkflowInfo, String)> {
     Some((WorkflowInfo::from(listing), resolved.script))
 }
 
+/// 目录里每一份能解析的工作流：元数据加上整段脚本。`cwd` 用来收项目的 `.dock/workflows`。
+pub struct WorkflowCatalogEntry {
+    pub info: WorkflowInfo,
+    pub script: String,
+}
+
+pub fn workflow_catalog(cwd: Option<&std::path::Path>) -> Vec<WorkflowCatalogEntry> {
+    let (registry, listings) = registry::workflow_snapshot(cwd);
+    listings
+        .into_iter()
+        .filter_map(|listing| {
+            let script = registry.resolve_by_name(&listing.name).ok()?.script;
+            Some(WorkflowCatalogEntry {
+                info: WorkflowInfo::from(listing),
+                script,
+            })
+        })
+        .collect()
+}
+
 /// Map typed slash args for an extra `kind: tool` command.
 /// Workflow extras (`text` = `workflow`) build `source.type=name` JSON.
 pub fn extra_tool_slash_arguments(entry: &SlashEntry, args: &str) -> Result<String, String> {
@@ -524,6 +544,17 @@ async fn run_workflow_tool(ctx: &cordis::Context, call: ToolCall) -> ToolResult 
 mod tests {
     use super::*;
     use crate::host::slash::slash;
+
+    #[test]
+    fn catalog_includes_builtin_scripts() {
+        let rows = workflow_catalog(None);
+        let research = rows.iter().find(|row| row.info.name == "deep-research");
+        assert!(research.is_some(), "内置 deep-research 应该在目录里");
+        assert!(
+            research.unwrap().script.contains("phase(\"Plan\")"),
+            "目录要带上整段脚本"
+        );
+    }
 
     /// 子代理不许再起工作流。
     ///

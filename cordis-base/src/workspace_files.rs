@@ -250,12 +250,98 @@ fn save_with(
     let real = file
         .canonicalize()
         .map_err(|e| EditError::Io(e.to_string()))?;
-    let meta = std::fs::metadata(&real).map_err(|e| EditError::Io(format!("读不了 {rel}：{e}")))?;
+    commit_replace(&real, rel, base_modified_ms, write)?;
+    saved(root, &real)
+}
+
+/// 保存一个已有的绝对路径。不看工作区：调用方（受信的桌面 GUI）已经决定要改这个文件，
+/// 写不写得成只看进程自己的权限。回的 `path` 是规范化后的绝对路径。
+pub fn save_text_absolute(
+    path: &Path,
+    text: &str,
+    base_modified_ms: Option<u64>,
+) -> Result<Saved, EditError> {
+    save_bytes_absolute(path, text.as_bytes(), base_modified_ms)
+}
+
+/// 同 [`save_text_absolute`]，内容是任意字节。
+pub fn save_bytes_absolute(
+    path: &Path,
+    bytes: &[u8],
+    base_modified_ms: Option<u64>,
+) -> Result<Saved, EditError> {
+    use std::io::Write;
+    save_absolute(path, base_modified_ms, |out| out.write_all(bytes))
+}
+
+/// 同 [`save_upload`]，目标是绝对路径。
+pub fn save_upload_absolute(
+    path: &Path,
+    upload_id: &str,
+    size: Option<u64>,
+    base_modified_ms: Option<u64>,
+) -> Result<Saved, EditError> {
+    let staged = upload_path(upload_id)?;
+    let mut src = std::fs::File::open(&staged)
+        .map_err(|e| EditError::Invalid(format!("没有这份上传（{upload_id}），要重新传：{e}")))?;
+    if let Some(want) = size {
+        let have = src
+            .metadata()
+            .map_err(|e| EditError::Io(e.to_string()))?
+            .len();
+        if have != want {
+            return Err(EditError::Invalid(format!(
+                "上传不完整：收到 {have} 字节，应该是 {want}"
+            )));
+        }
+    }
+    let saved = save_absolute(path, base_modified_ms, |out| {
+        std::io::copy(&mut src, out).map(|_| ())
+    })?;
+    drop(src);
+    let _ = std::fs::remove_file(&staged);
+    Ok(saved)
+}
+
+fn save_absolute(
+    path: &Path,
+    base_modified_ms: Option<u64>,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<Saved, EditError> {
+    let label = path.display().to_string();
+    if !path.is_absolute() {
+        return Err(EditError::Invalid(format!("不是绝对路径：{label}")));
+    }
+    let real = path.canonicalize().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            EditError::Invalid(format!("没有这个路径：{label}"))
+        } else {
+            EditError::Io(format!("读不了 {label}：{e}"))
+        }
+    })?;
+    commit_replace(&real, &label, base_modified_ms, write)?;
+    let meta = std::fs::metadata(&real).map_err(|e| EditError::Io(e.to_string()))?;
+    Ok(Saved {
+        path: real.display().to_string(),
+        size: meta.len(),
+        modified_ms: modified_ms(&meta),
+    })
+}
+
+/// 换上 `real` 的内容。`label` 只用来写报错。
+fn commit_replace(
+    real: &Path,
+    label: &str,
+    base_modified_ms: Option<u64>,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<(), EditError> {
+    let meta =
+        std::fs::metadata(real).map_err(|e| EditError::Io(format!("读不了 {label}：{e}")))?;
     if !meta.is_file() {
-        return Err(EditError::Invalid(format!("不是文件：{rel}")));
+        return Err(EditError::Invalid(format!("不是文件：{label}")));
     }
     if meta.permissions().readonly() {
-        return Err(EditError::Io(format!("{rel} 是只读的")));
+        return Err(EditError::Io(format!("{label} 是只读的")));
     }
     if let Some(base) = base_modified_ms {
         let now = modified_ms(&meta);
@@ -264,7 +350,7 @@ fn save_with(
         }
     }
     let dir = real.parent().unwrap_or(Path::new("."));
-    let io = |e: std::io::Error| EditError::Io(format!("写不了 {rel}：{e}"));
+    let io = |e: std::io::Error| EditError::Io(format!("写不了 {label}：{e}"));
     let mut tmp = tempfile::Builder::new()
         .prefix(".dock-save-")
         .tempfile_in(dir)
@@ -272,8 +358,8 @@ fn save_with(
     write(tmp.as_file_mut()).map_err(io)?;
     tmp.as_file().sync_all().map_err(io)?;
     std::fs::set_permissions(tmp.path(), meta.permissions()).map_err(io)?;
-    tmp.persist(&real).map_err(|e| io(e.error))?;
-    saved(root, &real)
+    tmp.persist(real).map_err(|e| io(e.error))?;
+    Ok(())
 }
 
 /// 分块上传一块最多这么大（base64 后约 5.3 MB 一帧，和读的一样）。
@@ -550,7 +636,13 @@ pub fn read_absolute(path: &Path, max_text: usize) -> Result<FileRead, String> {
 
 /// `file` 是解析好的路径，`rel` 只用来写报错，`path` 是回给调用方的显示路径。
 fn read_at(file: &Path, rel: &str, path: String, max_text: usize) -> Result<FileRead, String> {
-    let meta = std::fs::metadata(file).map_err(|e| format!("读不了 {rel}：{e}"))?;
+    let meta = std::fs::metadata(file).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("没有这个路径：{rel}")
+        } else {
+            format!("读不了 {rel}：{e}")
+        }
+    })?;
     if !meta.is_file() {
         return Err(format!("不是文件：{rel}"));
     }
@@ -806,6 +898,29 @@ mod tests {
         assert!(read_absolute(outside.path(), TEXT_LIMIT)
             .unwrap_err()
             .contains("不是文件"));
+    }
+
+    #[test]
+    fn save_text_absolute_writes_that_file_and_refuses_relative_paths() {
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join("note.md");
+        std::fs::write(&file, "旧\n").unwrap();
+        let before = read_absolute(&file, TEXT_LIMIT).unwrap();
+        let saved = save_text_absolute(&file, "新\n", before.modified_ms).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&file).unwrap().display().to_string(),
+            saved.path
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "新\n");
+        let stale = save_text_absolute(&file, "覆盖", Some(1)).unwrap_err();
+        assert!(matches!(stale, EditError::Conflict { .. }), "{stale:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "新\n");
+        assert!(save_text_absolute(Path::new("note.md"), "x", None).is_err());
+        let missing = outside.path().join("nope.md");
+        assert!(save_text_absolute(&missing, "x", None)
+            .unwrap_err()
+            .to_string()
+            .contains("没有这个路径"));
     }
 
     #[test]

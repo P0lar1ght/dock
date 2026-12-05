@@ -24,10 +24,10 @@
 //! - `fs/rename { threadId?, from, to }` → `{ path }`：改名 / 移动，目标已存在就拒绝。
 //! - `fs/trash { threadId?, path }` → `{}`：移到系统废纸篓；没有回收站回 `write_failed`，不硬删。
 //!
-//! 路径都相对会话的 cwd，出了这个目录就拒绝（见 [`cordis_base::workspace_files`]）。
-//! 例外：`fs/read` 收这个会话里 agent 改过的文件的绝对路径（工作区外的也算，只读；能力
-//! `workspaceFilesOutside`，只认受信连接）。
-//! 只认开着的会话（要从页上拿 cwd）。读盘放到阻塞线程里，不占网关的异步线程。
+//! 相对路径都相对会话的 cwd，出了这个目录就拒绝（见 [`cordis_base::workspace_files`]）。
+//! 绝对路径和 `~`（能力 `workspaceFilesOutside`）只认受信连接：读、写进程自己打得开的文件，
+//! 不需要开会话。配对来的网页在连接层就被挡掉。
+//! 相对路径只认开着的会话（要从页上拿 cwd）。读盘放到阻塞线程里，不占网关的异步线程。
 //!
 //! - `fs/dirs { path?, hidden? }` → `{ path, parent, home, entries: [{ name, path }], truncated }`：
 //!   选目录用（远程 GUI 新建会话）。`path` 是绝对路径或 `~` 开头，空着就是主目录；
@@ -60,17 +60,19 @@ pub async fn dispatch(
     method: &str,
     params: Value,
 ) -> Result<Value, RpcError> {
+    if method == protocol::FS_READ {
+        if let Some(abs) = unscoped_path(path_param(&params))? {
+            return tokio::task::spawn_blocking(move || read_unscoped(&abs, &params))
+                .await
+                .map_err(|e| RpcError::app("internal", format!("读文件的任务没跑完：{e}")))?;
+        }
+    }
     let page = threads::resolve_param(gateway, &params)?;
     let root = cordis_spine::session_cwd(&page.ctx);
-    let outside = if method == protocol::FS_READ {
-        edited_outside(&page.ctx, path_param(&params))?
-    } else {
-        None
-    };
     let method = method.to_string();
     tokio::task::spawn_blocking(move || match method.as_str() {
         protocol::FS_LIST => list(&root, &params),
-        protocol::FS_READ => read(&root, outside.as_deref(), &params),
+        protocol::FS_READ => read(&root, &params),
         protocol::FS_FIND => find(&root, &params),
         other => Err(RpcError::method_not_found(other)),
     })
@@ -80,6 +82,20 @@ pub async fn dispatch(
 
 /// 改工作区的方法：写盘在阻塞线程里，成功后给这一页记一条用户改动。
 pub async fn edit(gateway: &GatewayHandle, method: &str, params: Value) -> Result<Value, RpcError> {
+    if method == protocol::FS_WRITE {
+        if let Some(abs) = unscoped_path(path_param(&params))? {
+            let thread = explicit_thread(&params).map(str::to_string);
+            let (out, note) = tokio::task::spawn_blocking(move || write_unscoped(&abs, &params))
+                .await
+                .map_err(|e| RpcError::app("internal", format!("写文件的任务没跑完：{e}")))??;
+            if let (Some(note), Some(thread)) = (note, thread) {
+                if let Ok(page) = threads::resolve(gateway, &thread) {
+                    cordis_spine::record_user_edit(&page.ctx, note);
+                }
+            }
+            return Ok(out);
+        }
+    }
     let page = threads::resolve_param(gateway, &params)?;
     let root = cordis_spine::session_cwd(&page.ctx);
     let method = method.to_string();
@@ -90,6 +106,25 @@ pub async fn edit(gateway: &GatewayHandle, method: &str, params: Value) -> Resul
         cordis_spine::record_user_edit(&page.ctx, note);
     }
     Ok(out)
+}
+
+/// 调用方写了 `threadId` 才记给那一页。省略时不绑会话（`live` 不是调用方点名的）。
+fn explicit_thread(params: &Value) -> Option<&str> {
+    params
+        .get("threadId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// 绝对路径，或 `~` / `~/…`。相对路径回 `None`，仍走会话 cwd。
+fn unscoped_path(raw: &str) -> Result<Option<PathBuf>, RpcError> {
+    let raw = raw.trim();
+    if raw.is_empty() || !(raw.starts_with('~') || Path::new(raw).is_absolute()) {
+        return Ok(None);
+    }
+    dirs_target(raw, home_dir().as_deref())
+        .map(Some)
+        .map_err(RpcError::invalid_params)
 }
 
 fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, RpcError> {
@@ -226,55 +261,53 @@ fn list(root: &std::path::Path, params: &Value) -> Result<Value, RpcError> {
     }))
 }
 
-/// `fs/read` 的绝对路径：只放行这一页 agent 改过的文件（每轮改动里记着的，工作区外的也算）。
-/// 相对路径回 `None`，照常限在工作区里读。配对来的网页在 `ws` 那一层就被挡了（只认受信连接）。
-fn edited_outside(page: &cordis::Context, path: &str) -> Result<Option<PathBuf>, RpcError> {
-    let wanted = Path::new(path.trim());
-    if !wanted.is_absolute() {
-        return Ok(None);
-    }
-    let edited = page
-        .get::<cordis_spine::TurnChanges>(cordis_spine::TURN_CHANGES)
-        .map(|c| c.edited_paths(page))
-        .unwrap_or_default();
-    // 记下的路径和传进来的可能一个走了软链接一个没走（macOS 的 `/tmp` → `/private/tmp`）。
-    // 对上了读的是记下的那个文件（规范化后），不是调用方给的路径：后者在 `/tmp` 这类人人可写的
-    // 目录里，检查完、打开前可能被换成指向别处的软链接。
-    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    let want = canonical(wanted);
-    edited
-        .into_iter()
-        .map(|e| canonical(&e))
-        .find(|e| *e == want)
-        .map(Some)
-        .ok_or_else(|| {
-            RpcError::invalid_params(format!(
-                "路径不在工作区里：{path}（工作区外只看得到这个会话里 agent 改过的文件）"
-            ))
-        })
-}
-
-fn read(root: &Path, outside: Option<&Path>, params: &Value) -> Result<Value, RpcError> {
+fn read(root: &Path, params: &Value) -> Result<Value, RpcError> {
     let path = path_param(params);
     if path.is_empty() {
         return Err(RpcError::invalid_params("path is required"));
     }
     if params.get("raw").and_then(Value::as_bool) == Some(true) {
-        return read_raw(root, outside, path, params);
+        return read_raw(root, path, params);
     }
-    let max = params
+    let max = text_limit(params);
+    let file = files::read(root, path, max).map_err(RpcError::invalid_params)?;
+    Ok(file_value(file, None))
+}
+
+/// 绝对路径：不看会话、不看是不是 agent 改过的。读不了就是进程没有这个权限。
+fn read_unscoped(path: &Path, params: &Value) -> Result<Value, RpcError> {
+    let label = path_param(params);
+    if params.get("raw").and_then(Value::as_bool) == Some(true) {
+        let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
+        let length = raw_length(params);
+        let got =
+            files::read_range_absolute(path, offset, length).map_err(RpcError::invalid_params)?;
+        return Ok(range_value(got, Some(label)));
+    }
+    let file = files::read_absolute(path, text_limit(params)).map_err(RpcError::invalid_params)?;
+    Ok(file_value(file, Some(label)))
+}
+
+fn text_limit(params: &Value) -> usize {
+    params
         .get("maxBytes")
         .and_then(Value::as_u64)
         .map(|n| (n as usize).clamp(1, files::TEXT_LIMIT))
-        .unwrap_or(files::TEXT_LIMIT);
-    let file = match outside {
-        Some(abs) => files::read_absolute(abs, max),
-        None => files::read(root, path, max),
-    }
-    .map_err(RpcError::invalid_params)?;
+        .unwrap_or(files::TEXT_LIMIT)
+}
+
+fn raw_length(params: &Value) -> usize {
+    params
+        .get("length")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, RAW_CHUNK_MAX))
+        .unwrap_or(RAW_CHUNK_DEFAULT)
+}
+
+fn file_value(file: files::FileRead, path_label: Option<&str>) -> Value {
+    let path = path_label.unwrap_or(file.path.as_str()).to_string();
     let mut out = json!({
-        // 工作区外：回调用方给的路径（读的是规范化后的那个，见 `edited_outside`）。
-        "path": if outside.is_some() { path.to_string() } else { file.path },
+        "path": path,
         "size": file.size,
         "modifiedMs": file.modified_ms,
     });
@@ -294,36 +327,64 @@ fn read(root: &Path, outside: Option<&Path>, params: &Value) -> Result<Value, Rp
         }
         Content::Binary => out["kind"] = json!("binary"),
     }
-    Ok(out)
+    out
 }
 
-fn read_raw(
-    root: &Path,
-    outside: Option<&Path>,
-    path: &str,
-    params: &Value,
-) -> Result<Value, RpcError> {
+fn read_raw(root: &Path, path: &str, params: &Value) -> Result<Value, RpcError> {
     let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
-    let length = params
-        .get("length")
-        .and_then(Value::as_u64)
-        .map(|n| (n as usize).clamp(1, RAW_CHUNK_MAX))
-        .unwrap_or(RAW_CHUNK_DEFAULT);
-    let got = match outside {
-        Some(abs) => files::read_range_absolute(abs, offset, length),
-        None => files::read_range(root, path, offset, length),
-    }
-    .map_err(RpcError::invalid_params)?;
+    let got = files::read_range(root, path, offset, raw_length(params))
+        .map_err(RpcError::invalid_params)?;
+    Ok(range_value(got, None))
+}
+
+fn range_value(got: files::RangeRead, path_label: Option<&str>) -> Value {
     let end = got.offset + got.bytes.len() as u64;
-    Ok(json!({
-        "path": if outside.is_some() { path.to_string() } else { got.path },
+    let path = path_label.unwrap_or(got.path.as_str()).to_string();
+    json!({
+        "path": path,
         "size": got.size,
         "modifiedMs": got.modified_ms,
         "kind": "bytes",
         "offset": got.offset,
         "data": base64::engine::general_purpose::STANDARD.encode(&got.bytes),
         "eof": end >= got.size,
-    }))
+    })
+}
+
+/// 改一个绝对路径上已有的文件。新建、改名、删除仍限在会话目录里。
+fn write_unscoped(path: &Path, params: &Value) -> Result<Edited, RpcError> {
+    if params.get("create").and_then(Value::as_bool) == Some(true) {
+        return Err(RpcError::invalid_params("新建仍限在会话目录里"));
+    }
+    let text = params.get("text").and_then(Value::as_str);
+    let upload = params.get("uploadId").and_then(Value::as_str);
+    let given = [
+        text.is_some(),
+        params.get("data").is_some(),
+        upload.is_some(),
+    ];
+    if given.iter().filter(|g| **g).count() != 1 {
+        return Err(RpcError::invalid_params(
+            "text、data、uploadId 要给且只给一个",
+        ));
+    }
+    let base = params.get("baseModifiedMs").and_then(Value::as_u64);
+    let saved = match (text, upload) {
+        (Some(text), _) => files::save_text_absolute(path, text, base),
+        (None, Some(id)) => {
+            let size = params.get("size").and_then(Value::as_u64);
+            files::save_upload_absolute(path, id, size, base)
+        }
+        (None, None) => files::save_bytes_absolute(path, &base64_param(params)?, base),
+    }
+    .map_err(edit_error)?;
+    // 回调用方给的路径，不回规范化后的（macOS 的 `/tmp` → `/private/tmp` 会把界面上的路径换掉）。
+    let shown = path.display().to_string();
+    let note = format!("编辑 {shown}");
+    Ok((
+        json!({ "path": shown, "size": saved.size, "modifiedMs": saved.modified_ms }),
+        Some(note),
+    ))
 }
 
 fn find(root: &std::path::Path, params: &Value) -> Result<Value, RpcError> {

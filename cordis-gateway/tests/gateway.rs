@@ -5954,6 +5954,30 @@ complete(#{ report: "done", data: #{ kind: "probe", n: 2 } });
         "第 1 页不该看到别的线程的 run"
     );
 
+    // 内联脚本按名字查不回来：流程图按 run 启动时那份脚本画。
+    let outlined = rpc
+        .call(
+            "workflow/outline",
+            json!({ "threadId": id, "runId": run_id }),
+        )
+        .await;
+    let nodes = &outlined["result"]["nodes"];
+    assert_eq!(nodes[0]["type"], "phase", "{outlined}");
+    assert_eq!(nodes[1]["agent"]["label"], "a", "{outlined}");
+    assert_eq!(nodes[2]["agent"]["label"], "b", "{outlined}");
+    assert_eq!(nodes[3]["type"], "finish", "{outlined}");
+    assert_eq!(outlined["result"]["meta"]["name"], "page-probe");
+    let foreign_outline = rpc
+        .call(
+            "workflow/outline",
+            json!({ "threadId": "live", "runId": run_id }),
+        )
+        .await;
+    assert_eq!(
+        foreign_outline["error"]["details"]["code"], "not_found",
+        "{foreign_outline}"
+    );
+
     let stopped = rpc
         .call("workflow/stop", json!({ "threadId": id, "runId": run_id }))
         .await;
@@ -8779,8 +8803,8 @@ impl Sampler for EditOutside {
     }
 }
 
-/// `fs/read` 收绝对路径：这个会话里 agent 改过的工作区外文件看得到（文本、分块字节都行），
-/// 没改过的照旧拒；配对来的网页连问都不让问（只认受信连接）。
+/// `fs/read` 收绝对路径：受信连接不需要会话，进程读得了就能读（agent 改过的、没改过的都算）。
+/// 配对来的网页连问都不让问。
 #[tokio::test]
 async fn fs_read_opens_files_the_agent_edited_outside_the_workspace() {
     let outside = project_dir("fs-outside-files");
@@ -8833,16 +8857,20 @@ async fn fs_read_opens_files_the_agent_edited_outside_the_workspace() {
         )
         .await;
 
-    // 还没改过：工作区外的绝对路径一律拒。
+    // 不需要会话：绝对路径只要进程读得了就能读，没改过的也算。
     let before = gui
+        .call("fs/read", json!({ "path": note.display().to_string() }))
+        .await;
+    assert_eq!(before["result"]["text"], "hello\nworld\n", "{before}");
+    let untouched_read = gui
         .call(
             "fs/read",
-            json!({ "threadId": id, "path": note.display().to_string() }),
+            json!({ "path": untouched.display().to_string() }),
         )
         .await;
     assert_eq!(
-        before["error"]["details"]["code"], "invalid_params",
-        "{before}"
+        untouched_read["result"]["text"], "secret\n",
+        "{untouched_read}"
     );
 
     let _ = gui
@@ -8871,26 +8899,135 @@ async fn fs_read_opens_files_the_agent_edited_outside_the_workspace() {
         .await;
     assert_eq!(raw["result"]["kind"], "bytes", "{raw}");
     assert_eq!(raw["result"]["data"], "SEVMTE8=", "{raw}");
-    // 同一个目录里 agent 没改过的文件照旧拒。
-    let denied = gui
+}
+
+/// 受信连接读写绝对路径不绑会话。相对路径出了 cwd 照旧拒。
+#[tokio::test]
+async fn trusted_client_reads_and_writes_absolute_paths_without_a_session() {
+    let root = harness_root().await;
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let _ = gui.call("initialize", json!({})).await;
+
+    let dir = project_dir("fs-anywhere");
+    let note = dir.join("note.md");
+    std::fs::write(&note, "外面\n").unwrap();
+
+    let read = gui
+        .call("fs/read", json!({ "path": note.display().to_string() }))
+        .await;
+    assert_eq!(read["result"]["kind"], "text", "{read}");
+    assert_eq!(read["result"]["text"], "外面\n", "{read}");
+    let base = read["result"]["modifiedMs"].as_u64().unwrap();
+    let saved = gui
         .call(
-            "fs/read",
-            json!({ "threadId": id, "path": untouched.display().to_string() }),
+            "fs/write",
+            json!({
+                "path": note.display().to_string(),
+                "text": "改过\n",
+                "baseModifiedMs": base,
+            }),
         )
         .await;
-    assert_eq!(
-        denied["error"]["details"]["code"], "invalid_params",
-        "{denied}"
-    );
+    assert!(saved.get("error").is_none(), "{saved}");
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "改过\n");
+    let stale = gui
+        .call(
+            "fs/write",
+            json!({
+                "path": note.display().to_string(),
+                "text": "覆盖",
+                "baseModifiedMs": 1,
+            }),
+        )
+        .await;
+    assert_eq!(stale["error"]["details"]["code"], "conflict", "{stale}");
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "改过\n");
+
+    // 相对路径没有点名会话：不靠绝对路径这条路把工作区打开。
+    let rel = gui
+        .call("fs/read", json!({ "path": "../fs-anywhere-escape.md" }))
+        .await;
+    assert_eq!(rel["error"]["details"]["code"], "invalid_params", "{rel}");
+}
+
+/// `workflow/catalog` 不需要开会话，内置脚本整段都在。
+#[tokio::test]
+async fn workflow_catalog_returns_builtin_scripts_without_a_session() {
+    let root = harness_root().await;
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let _ = gui.call("initialize", json!({})).await;
+    let listed = gui.call("workflow/catalog", json!({})).await;
+    let rows = listed["result"]["workflows"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{listed}"));
+    let research = rows
+        .iter()
+        .find(|row| row["name"] == "deep-research")
+        .unwrap_or_else(|| panic!("{listed}"));
     assert!(
-        denied["error"]["message"]
+        research["script"]
             .as_str()
-            .is_some_and(|m| m.contains("agent 改过")),
-        "{denied}"
+            .is_some_and(|s| s.contains("phase(\"Plan\")")),
+        "{research}"
     );
 }
 
-/// 配对来的网页：`fs/read` 的绝对路径在连接这一层就挡掉（不管有没有这个会话）；相对路径不受影响。
+/// `rhai/outline` 不执行脚本。函数体、非常量参数、闭包里的 register_tool 都在结果里。
+#[tokio::test]
+async fn rhai_outline_walks_the_ast_without_a_session() {
+    let root = harness_root().await;
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let _ = gui.call("initialize", json!({})).await;
+    let outlined = gui
+        .call(
+            "rhai/outline",
+            json!({
+                "script": r#"
+                    fn prepare(target) {
+                        phase("Prep");
+                        agent("look at " + target, #{ label: "scout:" + target });
+                    }
+                    if ready { prepare(name); } else { pause("verification", "missing"); }
+                    host.register_tool(#{
+                        name: "memo_get",
+                        description: "读便签",
+                        parameters: #{
+                            "type": "object",
+                            properties: #{ q: #{ "type": "string", description: "问什么" } },
+                            required: ["q"],
+                        },
+                        execute: |args| { "memo-ok" },
+                    });
+                "#,
+            }),
+        )
+        .await;
+    let nodes = outlined["result"]["nodes"].to_string();
+    assert!(nodes.contains("Prep"), "{outlined}");
+    assert!(nodes.contains("scout:"), "{outlined}");
+    assert!(nodes.contains("look at"), "{outlined}");
+    assert_eq!(
+        outlined["result"]["tools"][0]["name"], "memo_get",
+        "{outlined}"
+    );
+    assert_eq!(
+        outlined["result"]["tools"][0]["returns"], "memo-ok",
+        "{outlined}"
+    );
+    assert_eq!(
+        outlined["result"]["tools"][0]["params"][0]["required"], true,
+        "{outlined}"
+    );
+    let bad = gui
+        .call("rhai/outline", json!({ "script": "this is not { rhai" }))
+        .await;
+    assert_eq!(bad["error"]["details"]["code"], "invalid_params", "{bad}");
+}
+
+/// 配对来的网页：`fs/read` 的绝对路径、`workflow/catalog` 在连接这一层就挡掉（不管有没有这个会话）；相对路径不受影响。
 #[tokio::test]
 async fn paired_pages_cannot_read_absolute_paths() {
     let h = Harness::boot().await;
@@ -8899,10 +9036,20 @@ async fn paired_pages_cannot_read_absolute_paths() {
     let _ = page.call("initialize", json!({})).await;
     let denied = page.call("fs/read", json!({ "path": "/etc/hosts" })).await;
     assert_eq!(denied["error"]["details"]["code"], "forbidden", "{denied}");
+    let tilde = page.call("fs/read", json!({ "path": "~/note.md" })).await;
+    assert_eq!(tilde["error"]["details"]["code"], "forbidden", "{tilde}");
     let relative = page.call("fs/read", json!({ "path": "README.md" })).await;
     assert_ne!(
         relative["error"]["details"]["code"], "forbidden",
         "{relative}"
+    );
+    // 工作流目录带整段脚本，`cwd` 又能填任意绝对路径（读那个项目的 `.dock/workflows`）：同样只给受信连接。
+    let catalog = page
+        .call("workflow/catalog", json!({ "cwd": "/etc" }))
+        .await;
+    assert_eq!(
+        catalog["error"]["details"]["code"], "forbidden",
+        "{catalog}"
     );
 }
 

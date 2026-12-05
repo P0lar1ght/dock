@@ -35,6 +35,7 @@ pub mod project_task;
 pub mod read_file;
 pub mod read_only;
 pub mod registry;
+pub mod rhai_outline;
 pub mod sched;
 pub mod search_replace;
 pub mod skills;

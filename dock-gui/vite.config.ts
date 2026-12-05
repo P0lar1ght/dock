@@ -22,6 +22,9 @@ export default defineConfig(() => ({
       "@codemirror/commands",
       "@codemirror/language",
       "@codemirror/language-data",
+      "@codemirror/lang-html",
+      "@codemirror/lang-markdown",
+      "@codemirror/legacy-modes/mode/toml",
     ],
   },
 

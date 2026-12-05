@@ -165,7 +165,7 @@ export function FilesPanel({
   const guarded = (run: () => void) => (dirty.current ? setConfirm({ run }) : run());
 
   const changed = useMemo(() => changedPaths(writes, root), [writes, root]);
-  // 这个会话里 agent 改过的工作区外文件（每轮改动里路径是绝对的那些）：树里没有，单列一组只读看。
+  // 这个会话里 agent 改过的工作区外文件（每轮改动里路径是绝对的那些）：树里没有，单列一组。
   const turnChanges = useTurnChanges(sessionId);
   const outside = useMemo(() => (dock.capabilities.workspaceFilesOutside ? outsideEdits(turnChanges) : []), [turnChanges]);
   // 按写的次数而不是按路径集合触发重读：同一个文件再改一次，集合不变，内容变了。
@@ -446,7 +446,7 @@ export function FilesPanel({
 
   /** 树上的键：F2 改名、⌘⌫ 移到废纸篓（对着打开的那个文件）。 */
   const onTreeKey = (e: ReactKeyboardEvent) => {
-    // 工作区外的文件只读：F2 / ⌘⌫ 不动它。
+    // 改名 / 移到废纸篓仍只对会话目录里的相对路径。工作区外的文件能改内容，不能改名或删。
     if (!canEdit || !selected || naming || isOutside(selected)) return;
     if (e.key === "F2") {
       e.preventDefault();
@@ -570,7 +570,7 @@ export function FilesPanel({
           </div>
           <Preview
             sessionId={sessionId}
-            canEdit={canEdit && !(selected && isOutside(selected))}
+            canEdit={canEdit}
             editRequest={editRequest}
             dirtyRef={dirty}
             guard={guarded}
@@ -1052,11 +1052,10 @@ function Preview({
         )}
         {isOutside(selected) && (
           <span
-            title={`Agent 改过的工作区外文件：${selected}`}
-            // 窄的时候让给文件名：左边那组和底栏已经写着「只读」。
+            title={selected}
             className="hidden h-5 shrink-0 items-center rounded-full bg-fill px-2 text-[11px] font-medium text-ink-3 @[520px]:flex"
           >
-            工作区外 · 只读
+            工作区外
           </span>
         )}
         <div className="flex-1" />
@@ -1455,11 +1454,11 @@ function outsideEdits(state: TurnChangesState): string[] {
   return [...out].sort();
 }
 
-/** 树下面的「工作区外」一组：agent 改过的工作区外文件，点开只读看。 */
+/** 树下面的「工作区外」一组：agent 改过的工作区外文件。点开能看、能改内容。 */
 function OutsideGroup({ paths, selected, onOpen }: { paths: string[]; selected: string | null; onOpen: (path: string) => void }) {
   return (
     <div className="mt-2 flex flex-col gap-px border-t border-line-soft pt-2">
-      <div className="px-2 pb-1 text-[11px] font-medium text-ink-4">工作区外 · agent 改过（只读）</div>
+      <div className="px-2 pb-1 text-[11px] font-medium text-ink-4">工作区外 · agent 改过</div>
       {paths.map((path) => {
         const name = path.slice(path.lastIndexOf("/") + 1);
         const dir = path.slice(0, path.lastIndexOf("/")) || "/";
