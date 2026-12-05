@@ -125,7 +125,7 @@ pub struct LspManager {
     pub diagnostics_ready: DiagnosticsNotify,
     pub shutting_down: bool,
     pub next_lifecycle_id: u64,
-    pub notification_handle: crate::tools::lsp::notify::ToolNotificationHandle,
+    pub notification_handle: crate::notify::ToolNotificationHandle,
     /// When set, each spawned server's process group is registered here so the
     /// agent can reap the language-server trees on session close. `None` outside
     /// an agent session.
@@ -145,7 +145,7 @@ impl Default for LspManager {
             diagnostics_ready: Arc::new(tokio::sync::Notify::new()),
             shutting_down: false,
             next_lifecycle_id: 1,
-            notification_handle: crate::tools::lsp::notify::ToolNotificationHandle::noop(),
+            notification_handle: crate::notify::ToolNotificationHandle::noop(),
             process_scope: None,
         }
     }
@@ -156,7 +156,7 @@ impl LspManager {
         servers: BTreeMap<String, LspServerConfig>,
         workspace_root: PathBuf,
         tools_enabled: bool,
-        notification_handle: crate::tools::lsp::notify::ToolNotificationHandle,
+        notification_handle: crate::notify::ToolNotificationHandle,
     ) -> Self {
         let workspace_root = match workspace_root.canonicalize() {
             Ok(p) => p,
@@ -239,12 +239,11 @@ impl LspManager {
             if self.shutting_down {
                 return;
             }
-            self.notification_handle.send_lsp_starting(
-                crate::tools::lsp::notify::LspServerStarting {
+            self.notification_handle
+                .send_lsp_starting(crate::notify::LspServerStarting {
                     server_name: name.clone(),
                     command: server_config.command.clone(),
-                },
-            );
+                });
             let lifecycle_id = self.alloc_lifecycle_id();
             match LspClient::start(
                 name.clone(),
@@ -274,22 +273,20 @@ impl LspManager {
                         return;
                     }
                     tracing::info!(server = %name, "LSP server ready");
-                    self.notification_handle.send_lsp_ready(
-                        crate::tools::lsp::notify::LspServerReady {
+                    self.notification_handle
+                        .send_lsp_ready(crate::notify::LspServerReady {
                             server_name: name.clone(),
-                        },
-                    );
+                        });
                     self.clients.insert(name, client);
                 }
                 Err(e) => {
                     tracing::warn!(server = %name, error = %e, "failed to start LSP server, skipping");
-                    self.notification_handle.send_lsp_failed(
-                        crate::tools::lsp::notify::LspServerFailed {
+                    self.notification_handle
+                        .send_lsp_failed(crate::notify::LspServerFailed {
                             server_name: name.clone(),
                             error: e.to_string(),
                             attempts: 0,
-                        },
-                    );
+                        });
                 }
             }
         }

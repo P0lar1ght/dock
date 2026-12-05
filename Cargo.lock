@@ -1296,6 +1296,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dock-lsp"
+version = "0.3.1"
+dependencies = [
+ "async-lsp",
+ "async-trait",
+ "dock-base",
+ "libc",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "dock-markdown"
 version = "0.3.1"
 dependencies = [
@@ -1399,6 +1417,7 @@ dependencies = [
  "cordis",
  "croner",
  "dock-base",
+ "dock-lsp",
  "dock-memory",
  "dock-sandbox",
  "dock-workflow",

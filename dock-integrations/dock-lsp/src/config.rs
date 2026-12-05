@@ -12,7 +12,7 @@ pub const DEFAULT_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
 pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Load LSP servers from user/project config, merge plugin-provided configs, and
-/// return the [`ConfigSource`](crate::tools::lsp::config_source::ConfigSource) of each.
+/// return the [`ConfigSource`](crate::config_source::ConfigSource) of each.
 ///
 /// Plugin configs fill gaps (new server names) but never override user/project config.
 /// This is the canonical merge function — both session startup and `grok inspect` call it.
@@ -24,14 +24,8 @@ pub fn load_servers_with_plugins_sourced(
     plugin_inline_lsp: &[&serde_json::Value],
     plugin_names: &[&str],
     inline_plugin_names: &[&str],
-) -> BTreeMap<
-    String,
-    (
-        LspServerConfig,
-        crate::tools::lsp::config_source::ConfigSource,
-    ),
-> {
-    use crate::tools::lsp::config_source::ConfigSource;
+) -> BTreeMap<String, (LspServerConfig, crate::config_source::ConfigSource)> {
+    use crate::config_source::ConfigSource;
 
     debug_assert!(
         plugin_names.is_empty() || plugin_names.len() == plugin_lsp_paths.len(),
@@ -119,16 +113,10 @@ pub fn load_servers_with_plugins_sourced(
 /// Single source of truth for the folder-trust LSP load gate, shared by the
 /// workspace build path and the shell's per-session gate.
 pub fn filter_project_lsp_when_untrusted(
-    sourced: BTreeMap<
-        String,
-        (
-            LspServerConfig,
-            crate::tools::lsp::config_source::ConfigSource,
-        ),
-    >,
+    sourced: BTreeMap<String, (LspServerConfig, crate::config_source::ConfigSource)>,
     project_trusted: bool,
 ) -> BTreeMap<String, LspServerConfig> {
-    use crate::tools::lsp::config_source::ConfigSource;
+    use crate::config_source::ConfigSource;
     sourced
         .into_iter()
         .filter_map(|(name, (cfg, source))| {
@@ -215,15 +203,18 @@ pub fn load_servers_or_defaults(cwd: &Path) -> BTreeMap<String, LspServerConfig>
 
 /// File-relative or absolute path → absolute `file://` URI.
 /// Canonicalized so macOS `/var` vs `/private/var` matches `workspace_root`.
+///
+/// 这里不知道会话：相对路径按进程 cwd 展开。Dock 的 `lsp` 工具在交给 [`crate::LspBackend::dispatch`]
+/// 之前已经按调用方会话的 cwd 展开成绝对路径（dock-spine `tools/lsp.rs`），走不到这一支。
 pub fn resolve_tool_path(path: &str) -> PathBuf {
+    resolve_tool_path_in(&std::env::current_dir().unwrap_or_default(), path)
+}
+
+/// 同 [`resolve_tool_path`]，相对路径按 `base` 展开。
+pub fn resolve_tool_path_in(base: &Path, path: &str) -> PathBuf {
     let p = PathBuf::from(path);
-    if p.is_absolute() {
-        p.canonicalize().unwrap_or(p)
-    } else {
-        // 相对路径按调用方会话的 cwd 展开（多页可能在不同项目）。
-        let joined = crate::session::cwd::current_cwd().join(p);
-        joined.canonicalize().unwrap_or(joined)
-    }
+    let joined = if p.is_absolute() { p } else { base.join(p) };
+    joined.canonicalize().unwrap_or(joined)
 }
 
 #[derive(Deserialize)]
@@ -519,7 +510,7 @@ impl LspServerConfig {
 #[cfg(test)]
 mod tests {
     use super::{filter_project_lsp_when_untrusted, LspServerConfig};
-    use crate::tools::lsp::config_source::ConfigSource;
+    use crate::config_source::ConfigSource;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 

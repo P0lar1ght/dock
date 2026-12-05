@@ -40,11 +40,6 @@ impl LspHub {
             .clone()
     }
 
-    /// 正在跑的会话所在项目的 LSP（[`crate::session::cwd::current_cwd`]）。
-    pub fn current(&self) -> Arc<LspBackendAdapter> {
-        self.for_root(&crate::session::cwd::current_cwd())
-    }
-
     /// 已经建过的项目根，给 `/cordis inspect` 之类的诊断用。
     pub fn roots(&self) -> Vec<PathBuf> {
         let mut roots: Vec<_> = self.by_root.lock().unwrap().keys().cloned().collect();
@@ -56,7 +51,7 @@ impl LspHub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::lsp::LspBackend;
+    use crate::LspBackend;
 
     /// 回归：两个项目各一份 LSP，同一个项目复用同一份——以前只有一个
     /// manager，工作根跟着进程 cwd 走。

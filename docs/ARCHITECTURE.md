@@ -36,6 +36,7 @@ dock-integrations/           外部集成：只提供能力，不含插件
   dock-sandbox/              按命令的系统沙箱（Seatbelt / Landlock + seccomp）与审计，见 docs/SANDBOX.md
   dock-browser/              浏览器 MCP 服务（chromiumoxide CDP）
   dock-mcp-apps/             内置 MCP Apps（白板）
+  dock-lsp/                  LSP 客户端引擎（按项目根的 language server、文档、诊断）；spine 的 tools/lsp.rs 接成 `lsp` 工具
 dock-surfaces/               接入
   dock-gateway/              回环 HTTP/WS 插件：配对、dock.1 JSON-RPC 投影、slash list|execute
   dock-tui/                  全屏终端 UI 插件：theme、scrollback、prompt、statusBar、shortcuts…；fuzzy-file-search crate
@@ -71,13 +72,12 @@ crate 按 agent 平台的常见分法分组，目录名就是组名：
 | `dock-kernel/` | 插件树内核 | `cordis` |
 | `dock-harness/` | Harness（单 agent）：Model + Tools + 提示词工程 + 上下文工程 | `dock-base`、`dock-spine`、`dock-memory`、`dock-scripting` |
 | `dock-orchestration/` | Orchestrator：多 agent 协作（Controller）、调度与触发（Scheduler / Queue / Listener） | `dock-workflow` |
-| `dock-integrations/` | 外部集成：沙箱、浏览器、MCP Apps | `dock-sandbox`、`dock-browser`、`dock-mcp-apps` |
+| `dock-integrations/` | 外部集成：沙箱、浏览器、MCP Apps、LSP | `dock-sandbox`、`dock-browser`、`dock-mcp-apps`、`dock-lsp` |
 | `dock-surfaces/` | 接入：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |
 
 编排的接线（子代理与团队 `tools/task`、工作流宿主 `tools/workflow`、目标 `tools/goal`、定时任务
 `tools/cron` / `tools/sched`）现在还在 `dock-spine` 里，`dock-orchestration` 只有引擎；后续拆成
-`dock-orchestrator`、`dock-triggers`。同样待拆：`tools/mcp` → `dock-mcp`、`tools/lsp` → `dock-lsp`
-（integrations），`auth/` → `dock-auth`（harness）。Rhai 语法树分析已拆成 `dock-scripting`；插件运行时
+`dock-orchestrator`、`dock-triggers`。同样待拆：`tools/mcp` → `dock-mcp`（integrations），`auth/` → `dock-auth`（harness）。Rhai 语法树分析已拆成 `dock-scripting`；插件运行时
 `tools/dynamic_runner` 和 spine 耦合深（用到 12 个模块），留在 spine。
 
 **依赖方向**（`scripts/check-layers.py`，CI lint 任务里跑）：

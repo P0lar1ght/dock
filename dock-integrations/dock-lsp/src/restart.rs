@@ -156,7 +156,7 @@ async fn send_failed_notification(
         .lock()
         .await
         .notification_handle
-        .send_lsp_failed(crate::tools::lsp::notify::LspServerFailed {
+        .send_lsp_failed(crate::notify::LspServerFailed {
             server_name: server_name.to_string(),
             error,
             attempts,
@@ -200,7 +200,7 @@ async fn restart_lsp_with_retries(
             .lock()
             .await
             .notification_handle
-            .send_lsp_starting(crate::tools::lsp::notify::LspServerStarting {
+            .send_lsp_starting(crate::notify::LspServerStarting {
                 server_name: server_name.to_string(),
                 command: server_config.command.clone(),
             });
@@ -358,14 +358,14 @@ pub async fn restart_monitor(
             .lock()
             .await
             .notification_handle
-            .send_lsp_crashed(crate::tools::lsp::notify::LspServerCrashed {
+            .send_lsp_crashed(crate::notify::LspServerCrashed {
                 server_name: server_name.clone(),
             });
         lsp_manager
             .lock()
             .await
             .notification_handle
-            .send_lsp_retrying(crate::tools::lsp::notify::LspServerRetrying {
+            .send_lsp_retrying(crate::notify::LspServerRetrying {
                 server_name: server_name.clone(),
                 attempt: attempts + 1,
                 max_restarts,
@@ -402,7 +402,7 @@ pub async fn restart_monitor(
                     "LSP server ready after restart"
                 );
                 lsp_manager.lock().await.notification_handle.send_lsp_ready(
-                    crate::tools::lsp::notify::LspServerReady {
+                    crate::notify::LspServerReady {
                         server_name: server_name.clone(),
                     },
                 );

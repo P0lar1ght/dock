@@ -355,7 +355,7 @@ dock/
 ├── dock-kernel/          # 插件树内核 crate `cordis`：Context、inject、named services
 ├── dock-harness/         # 单 agent 执行框架：dock-base（类型与配置）、dock-spine（Agent 循环、工具、MCP、会话、预设）、dock-memory（记忆）、dock-scripting（Rhai 脚本分析）
 ├── dock-orchestration/   # 编排：dock-workflow（Rhai 工作流引擎）
-├── dock-integrations/    # 外部集成：dock-sandbox（沙箱与审计）、dock-browser（浏览器 MCP）、dock-mcp-apps（白板）
+├── dock-integrations/    # 外部集成：dock-sandbox（沙箱与审计）、dock-browser（浏览器 MCP）、dock-mcp-apps（白板）、dock-lsp（LSP 客户端）
 ├── dock-surfaces/        # 接入：dock-gateway（回环 HTTP/WS）、dock-tui（终端界面）、dock-render（Markdown / Mermaid）、dock-cli（二进制 dock）
 ├── dock-core/            # dock.1 协议核心（TS）：类型化线程事件 + reducer，无 DOM
 ├── dock-gui/             # 桌面 GUI（Tauri 2 + React）
