@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 打包时 icons/Dock.icon 经 actool 编进 Resources/Assets.car（scripts/bundle-dock.mjs）：
+	     macOS 26+ 按这个名字找图标，白天 / 夜间自动换；老系统和没编 Assets.car 时用 CFBundleIconFile（icon.icns）。 -->
+	<key>CFBundleIconName</key>
+	<string>Dock</string>
+</dict>
+</plist>

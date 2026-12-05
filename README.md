@@ -310,6 +310,7 @@ npm run build          # tsc + vite
 ```
 
 开发构建默认用 `../target/debug/dock`，可用 `DOCK_BIN` 指定别的可执行文件、`DOCK_GUI_CWD` 指定启动目录。
+`npm run bundle` 打出的 `Dock.app` 内置 dock，拖进「应用程序」就能用（见 [dock-gui/README.md](dock-gui/README.md)）。
 
 界面能力：侧栏会话树（跨项目）、子代理独立页与逐条对话、每轮改动卡（文件清单 + 逐行 diff + 撤销）、审查面板（工作区 git diff 或单轮改动，批注落行）、浏览器面板（页面渲染 + 截图）、白板（MCP App）、预设编辑器、模型与密钥设置、排程页。设计稿在 `dock-gui/wonder-ui/`（只读），进度在 `dock-gui/docs/PROGRESS.md`。
 

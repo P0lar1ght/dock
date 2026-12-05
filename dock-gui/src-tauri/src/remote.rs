@@ -5,19 +5,19 @@
 //!   旧文件里的 `active` 会在读的时候迁进 `opened` / `foreground`。
 //! - 两种连法：直连 `url`（反向代理 / Tailscale / 自己开的隧道），或 `ssh`：GUI 自己开 SSH 隧道
 //!   （见 tunnel.rs），远端 Dock 没在跑时还能经 SSH 跑一条启动命令。
-//! - 设备令牌只进 macOS 钥匙串（service `dock-gui`，account 是连接 id），不落盘、不进前端存储。
-//!   读过一次就缓存在进程里：重连不再碰钥匙串（签名变了的开发构建每读一次都可能弹授权框）。
+//! - 设备令牌、SSH 密码只进 macOS 钥匙串，全部连接共用一条（见 secrets.rs）。
+//!   走 SSH 的连接不用填令牌：第一次连时经 SSH 在远端 `dock device add` 签一枚（见 tunnel.rs）。
 //! - `url` 存用户填的样子；连的时候规范成 `wss://…/api/ws`。和 SDK 同一条规矩：
 //!   只认 `https`，`http` 只允许回环（SSH 隧道、本机测试）。
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Url};
 
-const KEYCHAIN_SERVICE: &str = "dock-gui";
+use crate::secrets::Secrets;
+
 const WS_PATH: &str = "/api/ws";
 /// 不会自己好的错误带这个前缀（拿不到令牌、SSH 认证失败、远端 Dock 起不来）：前端认得出来，
 /// 不再自动重连——再试只会再弹授权框 / 再撞一次认证。
@@ -45,9 +45,13 @@ pub struct SshTarget {
     /// 私钥文件；空着走 ssh-agent / ~/.ssh/config。
     #[serde(default)]
     pub identity: Option<String>,
+    /// 用密码登录（密码在钥匙串里，经 `SSH_ASKPASS` 交给 ssh）。
+    #[serde(default)]
+    pub password_auth: bool,
     /// 远端 `dock serve --remote --bind 127.0.0.1:<这个>`。
     pub remote_port: u16,
-    /// 远端 Dock 没在跑时经 SSH 跑这条（如 `systemctl start dock`）；空着就只报错。
+    /// 远端 Dock 没在跑时经 SSH 跑这条（如 `systemctl start dock`）。
+    /// 空着 = GUI 自己在远端 `nohup dock serve --remote` 拉起来（见 tunnel.rs）。
     #[serde(default)]
     pub start_command: Option<String>,
 }
@@ -67,7 +71,11 @@ impl SshTarget {
             return Err("远端端口不能为空".into());
         }
         let blank = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        self.identity = blank(self.identity);
+        self.identity = if self.password_auth {
+            None
+        } else {
+            blank(self.identity)
+        };
         self.start_command = blank(self.start_command);
         Ok(self)
     }
@@ -117,8 +125,8 @@ pub fn normalize(mut remotes: Remotes) -> Remotes {
 #[derive(Clone, Default)]
 pub struct RemoteStore {
     inner: Arc<Mutex<Option<PathBuf>>>,
-    /// 连接 id → 令牌（钥匙串里读出来 / 刚存进去的）。
-    tokens: Arc<Mutex<HashMap<String, String>>>,
+    /// 钥匙串里的令牌和 SSH 密码（进程内缓存，启动后只读一次）。
+    secrets: Secrets,
 }
 
 impl RemoteStore {
@@ -161,8 +169,9 @@ impl RemoteStore {
         std::fs::rename(&tmp, &file).map_err(|e| format!("写连接名单失败：{e}"))
     }
 
-    /// 新建（`id` 空）或改一个连接。`token` 空着 = 改的时候保留原来的令牌；新建必须给。
-    /// 给了 `ssh` 就走隧道，`url` 不用。
+    /// 新建（`id` 空）或改一个连接。`token` / `password` 空着 = 保留原来的。
+    /// 直连的新建必须给令牌；走 SSH 的可以不给（第一次连时经 SSH 签）。
+    /// 选了密码登录的新建必须给密码；改成密钥登录就把存着的密码删掉。
     pub fn save(
         &self,
         id: Option<String>,
@@ -170,6 +179,7 @@ impl RemoteStore {
         url: String,
         ssh: Option<SshTarget>,
         token: Option<String>,
+        password: Option<String>,
     ) -> Result<Remote, String> {
         let name = name.trim().to_string();
         if name.is_empty() {
@@ -187,7 +197,14 @@ impl RemoteStore {
         let token = token
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty());
+        let password_auth = ssh.as_ref().is_some_and(|s| s.password_auth);
+        let password = password.filter(|p| !p.is_empty() && password_auth);
         let mut remotes = self.load();
+        let had_password = id
+            .as_ref()
+            .and_then(|id| remotes.remotes.iter().find(|r| &r.id == id))
+            .and_then(|r| r.ssh.as_ref())
+            .is_some_and(|s| s.password_auth);
         if remotes
             .remotes
             .iter()
@@ -208,8 +225,11 @@ impl RemoteStore {
                 found.clone()
             }
             None => {
-                if token.is_none() {
+                if token.is_none() && ssh.is_none() {
                     return Err("要填设备令牌（在远端跑 dock device add 拿到）".into());
+                }
+                if password_auth && password.is_none() {
+                    return Err("要填 SSH 密码".into());
                 }
                 let remote = Remote {
                     id: new_id(),
@@ -221,11 +241,26 @@ impl RemoteStore {
                 remote
             }
         };
-        if let Some(token) = token {
-            keychain(&remote.id)?
-                .set_password(&token)
-                .map_err(|e| format!("存进钥匙串失败：{e}"))?;
-            self.tokens.lock().unwrap().insert(remote.id.clone(), token);
+        // 用户动了这条连接：钥匙串上次被拒的话允许再问一次。
+        self.secrets.retry();
+        let known: Vec<String> = remotes.remotes.iter().map(|r| r.id.clone()).collect();
+        let id = remote.id.clone();
+        // 只改名字 / 地址不碰钥匙串。从密码登录改成密钥登录：存着的密码删掉。
+        if token.is_some() || password.is_some() || (had_password && !password_auth) {
+            self.secrets.update(&known, |v| {
+                if let Some(token) = token {
+                    v.tokens.insert(id.clone(), token);
+                }
+                match password {
+                    Some(pw) => {
+                        v.passwords.insert(id.clone(), pw);
+                    }
+                    None if !password_auth => {
+                        v.passwords.remove(&id);
+                    }
+                    None => {}
+                }
+            })?;
         }
         self.store(&remotes)?;
         Ok(remote)
@@ -241,10 +276,8 @@ impl RemoteStore {
             remotes.foreground = None;
         }
         self.store(&remotes)?;
-        self.tokens.lock().unwrap().remove(id);
-        if let Ok(entry) = keychain(id) {
-            let _ = entry.delete_credential();
-        }
+        let known: Vec<String> = remotes.remotes.iter().map(|r| r.id.clone()).collect();
+        self.secrets.forget(id, &known);
         Ok(was_open)
     }
 
@@ -294,25 +327,41 @@ impl RemoteStore {
             .ok_or_else(|| "这个连接已经不在了".to_string())
     }
 
-    /// 这个连接的设备令牌：先看进程里的缓存，没有再读钥匙串。
-    pub fn token(&self, id: &str) -> Result<String, String> {
-        if let Some(token) = self.tokens.lock().unwrap().get(id) {
-            return Ok(token.clone());
-        }
-        let token = keychain(id)?.get_password().map_err(|e| match e {
-            keyring::Error::NoEntry => format!("{FATAL}钥匙串里没有这个连接的令牌，重新填一次"),
-            e => format!("{FATAL}读钥匙串失败（{e}）"),
-        })?;
-        self.tokens
-            .lock()
-            .unwrap()
-            .insert(id.to_string(), token.clone());
-        Ok(token)
+    fn known(&self) -> Vec<String> {
+        self.load().remotes.into_iter().map(|r| r.id).collect()
     }
-}
 
-fn keychain(id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, id).map_err(|e| format!("打不开钥匙串：{e}"))
+    /// 这个连接的设备令牌。没有回 `None`（走 SSH 的由调用方经 SSH 去签一枚）。
+    pub fn token(&self, id: &str) -> Result<Option<String>, String> {
+        self.secrets.token(id, &self.known())
+    }
+
+    /// 经 SSH 签到的令牌存起来。
+    pub fn set_token(&self, id: &str, token: String) -> Result<(), String> {
+        self.secrets.update(&self.known(), |v| {
+            v.tokens.insert(id.to_string(), token);
+        })
+    }
+
+    /// 这条连接的 SSH 密码（只有选了密码登录的才要）。
+    pub fn ssh_password(&self, remote: &Remote) -> Result<Option<String>, String> {
+        match &remote.ssh {
+            Some(ssh) if ssh.password_auth => {
+                match self.secrets.password(&remote.id, &self.known())? {
+                    Some(pw) => Ok(Some(pw)),
+                    None => Err(format!(
+                        "{FATAL}钥匙串里没有这个连接的 SSH 密码，编辑连接重新填"
+                    )),
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// 用户主动重连 / 测试：钥匙串上次被拒的话允许再问一次。
+    pub fn retry_keychain(&self) {
+        self.secrets.retry();
+    }
 }
 
 fn new_id() -> String {

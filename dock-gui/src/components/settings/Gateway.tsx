@@ -1,9 +1,12 @@
 // 网关与设备（hah / joy / its）：连哪台 Dock（Connections.tsx）、本机 Dock 进程、网页配对
 // （GUI 拉起的 dock serve 没有 TUI，待批的请求在这里批）、远程设备令牌（dock device）。
-// 待批请求每 2 秒刷新一次。连着远程 Dock 时只有「连接」：下面几块管的是本机这一台。
+// 待批请求每 2 秒刷新一次。「当前连接」显示主界面正连着的那台（本机或远程）和状态，能重启：
+// 本机重启 GUI 拉起的进程；走 SSH 的远程经 SSH 停掉再拉起来；直连地址的只能重连。
+// 连着远程 Dock 时没有网页配对（远程模式没有配对入口）；设备令牌管的是正连着的那台。
 
 import { useEffect, useState } from "react";
-import { Copy, LoaderCircle, RotateCw } from "lucide-react";
+import { Copy, KeyRound, LoaderCircle, RefreshCw, RotateCw } from "lucide-react";
+import { gatewayRetry, remoteReissue, remoteRestart, remoteWhere } from "../../dock/remote";
 import { store, useApp } from "../../dock/store";
 import { prefs, usePrefs } from "../../dock/prefs";
 import {
@@ -52,7 +55,8 @@ export function GatewayPane() {
   return (
     <Page title="网关与设备" subtitle="连接、网页配对与远程设备">
       <ConnectionsSection />
-      {/* 连着远程时：本机进程、网页配对（远程模式没有配对入口）都不适用；设备令牌管的是远端那台。 */}
+      <CurrentConnection />
+      {/* 连着远程时：网页配对（远程模式没有配对入口）不适用；设备令牌管的是远端那台。 */}
       {!app.remote && <LocalGateway />}
       <DevicesSection />
     </Page>
@@ -60,11 +64,9 @@ export function GatewayPane() {
 }
 
 function LocalGateway() {
-  const app = useApp();
   const p = usePrefs();
   const [pairing, setPairing] = useState<PairingListing | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
-  const [restarting, setRestarting] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -81,37 +83,8 @@ function LocalGateway() {
     };
   }, []);
 
-  const connected = app.connection === "open";
   return (
     <>
-      <Section title="本机连接">
-        <Card>
-          <Row
-            label={
-              <span className="flex items-center gap-2">
-                <span className={`size-2 rounded-full ${connected ? "bg-[#34c759]" : "bg-[#ff9f0a]"}`} />
-                {connected ? "Dock 进程运行中" : "正在连接 Dock…"}
-              </span>
-            }
-            desc={pairing ? <span className="font-mono">{pairing.listen}{pairing.remote ? " · 远程模式" : ""}</span> : undefined}
-          >
-            <button
-              type="button"
-              disabled={restarting}
-              onClick={async () => {
-                setRestarting(true);
-                await store.restartDock();
-                window.setTimeout(() => setRestarting(false), 3000);
-              }}
-              className={secondaryButton}
-            >
-              {restarting ? <LoaderCircle size={13} className="animate-spin" /> : <RotateCw size={13} />}
-              重启 Dock
-            </button>
-          </Row>
-        </Card>
-      </Section>
-
       <Section title="网页配对">
         {pairError && <ErrorLine>读不到配对状态：{pairError}</ErrorLine>}
         <Card>
@@ -176,6 +149,130 @@ function LocalGateway() {
       </Section>
 
     </>
+  );
+}
+
+/** 主界面正连着的那台：在哪、连没连上、能不能重启。 */
+function CurrentConnection() {
+  const app = useApp();
+  const remote = app.remote;
+  const [busy, setBusy] = useState<"restart" | "retry" | "reissue" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [listen, setListen] = useState<string | null>(null);
+  const open = app.connection === "open";
+
+  // 本机网关的监听地址（远程模式没有配对接口，地址就是连接里填的）。
+  useEffect(() => {
+    if (remote || !open) return;
+    let alive = true;
+    pairingList().then(
+      (r) => alive && setListen(r.listen),
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [remote, open]);
+
+  const act = async (kind: "restart" | "retry" | "reissue", fn: () => Promise<unknown>) => {
+    setBusy(kind);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setBusy(null);
+  };
+
+  const status = app.fatal
+    ? { dot: "bg-[#ff3b30]", text: `连不上：${app.fatal}` }
+    : app.exited
+      ? { dot: "bg-[#ff3b30]", text: `Dock 已退出（${app.exited}）` }
+      : open
+        ? { dot: "bg-[#34c759]", text: remote ? "已连接" : "Dock 进程运行中" }
+        : { dot: "bg-[#ff9f0a]", text: app.reconnects > 0 ? `正在重连…（第 ${app.reconnects} 次）` : "正在连接…" };
+  const where = remote
+    ? remote.ssh
+      ? `${remoteWhere(remote)} → 远端 127.0.0.1:${remote.ssh.remotePort}`
+      : remoteWhere(remote)
+    : listen;
+  const spin = <LoaderCircle size={13} className="animate-spin" />;
+
+  return (
+    <Section title="当前连接">
+      <Card>
+        <Row
+          label={
+            <span className="flex min-w-0 items-center gap-2">
+              <span className={`size-2 shrink-0 rounded-full ${status.dot}`} />
+              <span className="shrink-0">{remote ? `远程 Dock「${remote.name}」` : "本机 Dock"}</span>
+              <span className={`truncate text-[12px] font-normal ${app.fatal || app.exited ? "text-[#ff3b30]" : "text-ink-3"}`}>
+                {status.text}
+              </span>
+            </span>
+          }
+          desc={where ? <span className="font-mono">{where}</span> : undefined}
+        >
+          <span className="flex shrink-0 gap-1.5">
+            {remote && (app.fatal || !open) && (
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => act("retry", () => gatewayRetry(remote.id))}
+                className={secondaryButton}
+              >
+                {busy === "retry" ? spin : <RefreshCw size={13} />}
+                重新连接
+              </button>
+            )}
+            {remote?.ssh && app.fatal && (
+              <button
+                type="button"
+                disabled={busy !== null}
+                title="经 SSH 在远端重新签一枚设备令牌（令牌被撤销 / 失效时用）"
+                onClick={() => act("reissue", () => remoteReissue(remote.id))}
+                className={secondaryButton}
+              >
+                {busy === "reissue" ? spin : <KeyRound size={13} />}
+                重签令牌
+              </button>
+            )}
+            {(!remote || remote.ssh) && (
+              <button
+                type="button"
+                disabled={busy !== null}
+                title={remote ? "经 SSH 停掉远端 dock serve 再拉起来" : undefined}
+                onClick={() =>
+                  act("restart", async () => {
+                    if (remote) await remoteRestart(remote.id);
+                    else {
+                      await store.restartDock();
+                      await new Promise((r) => window.setTimeout(r, 3000));
+                    }
+                  })
+                }
+                className={secondaryButton}
+              >
+                {busy === "restart" ? spin : <RotateCw size={13} />}
+                {remote ? "重启远端 Dock" : "重启 Dock"}
+              </button>
+            )}
+          </span>
+        </Row>
+        {remote && !remote.ssh && (
+          <div className="px-4 py-2.5 text-[12px] text-ink-4">直连地址的远程 Dock 要在那台机器上重启。</div>
+        )}
+        {busy === "restart" && remote && (
+          <div className="enter-fade px-4 py-2.5 text-[12px] text-ink-3">正在经 SSH 重启，等远端 Dock 起来…</div>
+        )}
+        {error && (
+          <div className="px-4 py-2.5">
+            <ErrorLine>{error}</ErrorLine>
+          </div>
+        )}
+      </Card>
+    </Section>
   );
 }
 

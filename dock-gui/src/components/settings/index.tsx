@@ -104,7 +104,7 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: "系统",
     items: [
-      { id: "gateway", label: "网关与设备", icon: Plug, keys: ["连接", "远程 Dock", "配对", "网页连接", "远程设备", "令牌", "重启 Dock"] },
+      { id: "gateway", label: "网关与设备", icon: Plug, keys: ["连接", "当前连接", "远程 Dock", "SSH", "配对", "网页连接", "远程设备", "令牌", "重启 Dock"] },
       { id: "about", label: "关于 Dock", icon: Info, keys: ["版本", "Dock 路径", "协议"] },
     ],
   },

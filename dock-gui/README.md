@@ -34,6 +34,23 @@ npm run build          # tsc + vite
 先在仓库根 `cargo build -p cordis-app`。
 开发构建默认用 `../target/debug/dock`。
 
+可执行文件叫 `Dock`（`target/debug/Dock`）。
+
+## 打包
+
+```bash
+npm run bundle                         # release：编 dock，装进 Dock.app，tauri build
+npm run bundle -- --debug --bundles app  # 快速自测
+```
+
+- `Dock.app` 内置 dock（`Contents/MacOS/dock-cli`）：拖进「应用程序」就能用，不用另装。
+- 不叫 `dock`：macOS 默认不分大小写，会和主程序 `Dock` 撞成同一个文件。
+- 找 dock 的顺序：`DOCK_BIN` → 开发构建用 `../target/debug/dock` → 内置的 → PATH。
+- 图标源文件是 `src-tauri/icons/Dock.icon`（Xcode 的 Icon Composer 打开改）：打包时 actool 编成 `Assets.car`，
+  浅色 / 深色两套；App 开着时程序坞图标跟白天 / 黑夜换（`app_icon.rs`），没开着时由系统按「图标和小组件样式」定。改了它要重新导出 `icons/dev-light.png`、`dev-dark.png`
+  （开发版用）和 `icon.icns` 等（`ictool … --rendition Default|Dark`，再 `npx tauri icon`）。
+- 还没签名公证：别的机器上打开会被 Gatekeeper 拦（右键「打开」或 `xattr -dr com.apple.quarantine`）。
+
 ## 环境变量
 
 - `DOCK_BIN`：Dock 可执行文件路径。

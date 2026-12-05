@@ -104,15 +104,23 @@ server {
 
 - 设置 → 网关与设备 → 连接 →「+ 添加远程 Dock」：填名字、连接方式、令牌，可以先「测试连接」。
 - 连接方式「SSH 隧道」（能 SSH 到这台机器就用它，不用挂代理）：
-  - 填用户、主机、端口、私钥（空着用 ssh-agent / `~/.ssh/config`）、远端端口（默认 18990）。
+  - 填用户、主机、端口、远端端口（默认 18990）；登录方式选「密钥」（私钥，空着用 ssh-agent /
+    `~/.ssh/config`）或「密码」（只存进钥匙串，经 `SSH_ASKPASS` 交给 ssh，不进命令行）。
   - GUI 自己开 `ssh -N -L`，本机端口随机、只绑 `127.0.0.1`，不会暴露到局域网。
-  - ssh 断了（网络抖动、进程被杀），GUI 自动重连时会重开隧道。只用 `BatchMode`，不弹密码框。
-  - 远端 Dock 没在跑时，GUI 经 SSH 执行「启动命令」（默认 `systemctl start dock`），再等它起来。
-  - 启动命令要 SSH 用户有权限执行，而 `BatchMode` 下输不了 sudo 密码：
-    用 root 登录；或给 `sudo systemctl start dock` 配 NOPASSWD 并把启动命令改成它；
-    或改用 `systemctl --user` 单元。没权限时 GUI 会报「启动命令失败」并停止重连。
+  - ssh 断了（网络抖动、进程被杀），GUI 自动重连时会重开隧道。密钥登录用 `BatchMode`，不弹密码框。
+  - 设备令牌可以不填：第一次连接时 GUI 经 SSH 在远端跑 `dock device add dock-gui-<连接 id>`
+    （同名的先撤掉），令牌存进钥匙串。`dock device list` 里能看到它。
+  - 远端 Dock 没在跑时 GUI 经 SSH 拉起来：
+    - 没填启动命令：`nohup dock serve --remote --bind 127.0.0.1:<远端端口>` 放后台，不要求 systemd。
+      pid 和日志在远端 `$DOCK_HOME/serve-<端口>.pid`、`serve-<端口>.log`（默认 `~/.dock`）。
+      `dock` 按 PATH、登录 shell 的 PATH、`~/.cargo/bin`、`~/.local/bin`、`/usr/local/bin` 的顺序找。
+    - 填了启动命令（如 `systemctl start dock`）就跑它；要 SSH 用户有权限执行。
+    - 远端开了 systemd-logind 的 `KillUserProcesses=yes` 时，SSH 断开会带走后台进程：
+      `loginctl enable-linger <用户>`，或改用 systemd 单元 + 启动命令。
+  - 设置「网关与设备」→「当前连接」：看正连着的那台、重启远端 Dock（停掉再拉起来）、
+    令牌失效时「重签令牌」。
 - 连接方式「地址」：反向代理 / Tailscale 的 `https://` 地址，或自己开的隧道 `http://127.0.0.1:端口`。
-- 令牌只存进 macOS 钥匙串；点「使用」切过去，所有窗口重载。
+- 令牌、SSH 密码只存进 macOS 钥匙串，全部远程连接共用一条（启动后授权一次）。
 - 连着远程时本机不拉起 Dock；本机终端、「在访达中显示」不出现（路径在远端）。
 - 设置页改的是远端那台 Dock 的配置，本机配置不动。
 - 新建对话选目录走应用内的框，经网关 `fs/dirs` 看远端目录；也可以直接填路径。

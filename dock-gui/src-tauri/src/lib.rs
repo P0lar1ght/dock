@@ -1,14 +1,17 @@
+#[cfg(target_os = "macos")]
+mod app_icon;
 mod dock;
 mod mcp_app;
 mod pty;
 mod remote;
+mod secrets;
 mod tunnel;
 #[cfg(target_os = "macos")]
 mod webkit;
 
 use dock::DockProcess;
 use pty::Terminals;
-use remote::{Remote, RemoteStore, Remotes, SshTarget};
+use remote::{Remote, RemoteStore, Remotes, SshTarget, FATAL};
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{Emitter, Manager, RunEvent};
@@ -31,6 +34,72 @@ fn tunnel_ws(port: u16) -> String {
     format!("ws://127.0.0.1:{port}/api/ws")
 }
 
+/// ssh 经 `SSH_ASKPASS` 回调本程序要密码：环境变量里有就打印出来，回 `true`（main 直接退出）。
+pub fn askpass() -> bool {
+    let Some(password) = std::env::var_os(tunnel::ASKPASS_ENV) else {
+        return false;
+    };
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let _ = out.write_all(password.to_string_lossy().as_bytes());
+    let _ = out.write_all(b"\n");
+    true
+}
+
+/// 一条已存远程连接的凭据：SSH 密码（密码登录才有）、隧道端口（走 SSH 的）、设备令牌。
+/// 走 SSH 又没令牌的，经 SSH 在远端签一枚存进钥匙串。`temp` = 测试用的临时隧道。
+fn remote_credentials(
+    remotes: &RemoteStore,
+    tunnels: &Tunnels,
+    id: &str,
+    temp: bool,
+) -> Result<Connection, String> {
+    let remote = remotes.get(id)?;
+    let password = remotes.ssh_password(&remote)?;
+    let (ws, tunnel) = match &remote.ssh {
+        Some(ssh) if temp => {
+            let port = tunnels.open_temp(ssh, password.as_deref())?;
+            (tunnel_ws(port), Some(port))
+        }
+        Some(ssh) => (
+            tunnel_ws(tunnels.ensure(&remote.id, ssh, password.as_deref())?),
+            None,
+        ),
+        None => (remote::ws_url(&remote.url)?, None),
+    };
+    let token = match remotes.token(&remote.id) {
+        Ok(Some(token)) => Ok(token),
+        Ok(None) => match &remote.ssh {
+            Some(ssh) => issue_token(remotes, &remote, ssh, password.as_deref()),
+            None => Err(format!("{FATAL}钥匙串里没有这个连接的令牌，编辑连接重新填")),
+        },
+        Err(e) => Err(e),
+    }
+    .inspect_err(|_| {
+        if let Some(port) = tunnel {
+            tunnels.close_temp(port);
+        }
+    })?;
+    Ok(Connection {
+        ws,
+        ticket: None,
+        token: Some(token),
+        tunnel,
+    })
+}
+
+/// 经 SSH 在远端签一枚设备令牌，存进钥匙串。
+fn issue_token(
+    remotes: &RemoteStore,
+    remote: &Remote,
+    ssh: &SshTarget,
+    password: Option<&str>,
+) -> Result<String, String> {
+    let token = tunnel::provision_token(ssh, password, &tunnel::device_name(&remote.id))?;
+    remotes.set_token(&remote.id, token.clone())?;
+    Ok(token)
+}
+
 /// 前端每次建 WS 连接前调一次。`id` 空 = 本机 Dock（一张新 ticket）；否则是那台远程
 /// （设备令牌，走 SSH 的先确保这条连接自己的隧道，不拆别的）。
 #[tauri::command]
@@ -45,18 +114,7 @@ async fn dock_connection(
     let tunnels = tunnels.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(id) = id.filter(|id| !id.is_empty()) {
-            let remote = remotes.get(&id)?;
-            let token = remotes.token(&remote.id)?;
-            let ws = match &remote.ssh {
-                Some(ssh) => tunnel_ws(tunnels.ensure(&remote.id, ssh)?),
-                None => remote::ws_url(&remote.url)?,
-            };
-            return Ok(Connection {
-                ws,
-                ticket: None,
-                token: Some(token),
-                tunnel: None,
-            });
+            return remote_credentials(&remotes, &tunnels, &id, false);
         }
         let local = dock.connection()?;
         Ok(Connection {
@@ -79,6 +137,8 @@ fn remote_list(remotes: tauri::State<'_, RemoteStore>) -> Remotes {
 /// 新建 / 改一个远程连接。令牌只进钥匙串；改的时候 `token` 空着就保留原来的。
 /// 改的是已经打开的那条（换了令牌 / 地址 / SSH）：只拆它自己的隧道，让那条连接重连。
 /// 本机 Dock 和别的远程连接不动，页面不重载。
+// 参数就是前端传来的字段（Tauri 命令按名字取），拆不开。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn remote_save(
     app: tauri::AppHandle,
@@ -89,10 +149,11 @@ async fn remote_save(
     url: String,
     ssh: Option<SshTarget>,
     token: Option<String>,
+    password: Option<String>,
 ) -> Result<Remote, String> {
     let remotes = remotes.inner().clone();
     let saved = tauri::async_runtime::spawn_blocking(move || {
-        let saved = remotes.save(id, name, url, ssh, token)?;
+        let saved = remotes.save(id, name, url, ssh, token, password)?;
         let opened = remotes.load().opened.iter().any(|x| x == &saved.id);
         Ok::<_, String>((saved, opened))
     })
@@ -130,7 +191,74 @@ async fn remote_delete(
 /// 打开一条远程连接：记下来，主界面可以切过去。不关本机 Dock，也不拆别的隧道。
 #[tauri::command]
 fn gateway_open(remotes: tauri::State<'_, RemoteStore>, id: String) -> Result<(), String> {
+    remotes.retry_keychain();
     remotes.open_id(&id)
+}
+
+/// 「重新连接」：钥匙串上次被拒的话允许再问一次，拆掉这条的隧道，让它重连。
+#[tauri::command]
+fn gateway_retry(
+    app: tauri::AppHandle,
+    remotes: tauri::State<'_, RemoteStore>,
+    tunnels: tauri::State<'_, Tunnels>,
+    id: String,
+) {
+    remotes.retry_keychain();
+    tunnels.stop_id(&id);
+    let _ = app.emit("dock://gateway-reconnect", &id);
+}
+
+/// 重启一台走 SSH 的远程 Dock（停掉再拉起来，等它能连上），然后让这条连接重连。
+/// 直连地址的没法从这里重启。
+#[tauri::command]
+async fn remote_restart(
+    app: tauri::AppHandle,
+    remotes: tauri::State<'_, RemoteStore>,
+    tunnels: tauri::State<'_, Tunnels>,
+    id: String,
+) -> Result<(), String> {
+    let remotes = remotes.inner().clone();
+    let tunnels = tunnels.inner().clone();
+    let rid = id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let remote = remotes.get(&rid)?;
+        let Some(ssh) = &remote.ssh else {
+            return Err("直连地址的远程 Dock 要在那台机器上重启".to_string());
+        };
+        remotes.retry_keychain();
+        let password = remotes.ssh_password(&remote)?;
+        tunnels.restart(&remote.id, ssh, password.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.replace(FATAL, ""))?;
+    let _ = app.emit("dock://gateway-reconnect", &id);
+    Ok(())
+}
+
+/// 走 SSH 的连接令牌失效（被撤销 / 远端换了 DOCK_HOME）：经 SSH 重签一枚，让它重连。
+#[tauri::command]
+async fn remote_reissue(
+    app: tauri::AppHandle,
+    remotes: tauri::State<'_, RemoteStore>,
+    id: String,
+) -> Result<(), String> {
+    let remotes = remotes.inner().clone();
+    let rid = id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let remote = remotes.get(&rid)?;
+        let Some(ssh) = &remote.ssh else {
+            return Err("直连地址的连接要手动换令牌".to_string());
+        };
+        remotes.retry_keychain();
+        let password = remotes.ssh_password(&remote)?;
+        issue_token(&remotes, &remote, ssh, password.as_deref()).map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.replace(FATAL, ""))?;
+    let _ = app.emit("dock://gateway-reconnect", &id);
+    Ok(())
 }
 
 /// 关掉一条远程连接的 GUI 侧（套接字由前端关，这里拆隧道、从打开列表拿掉）。
@@ -165,35 +293,41 @@ async fn remote_connection(
     let remotes = remotes.inner().clone();
     let tunnels = tunnels.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let remote = remotes.get(&id)?;
-        let token = remotes.token(&id)?;
-        let (ws, tunnel) = match &remote.ssh {
-            Some(ssh) => {
-                let port = tunnels.open_temp(ssh)?;
-                (tunnel_ws(port), Some(port))
-            }
-            None => (remote::ws_url(&remote.url)?, None),
-        };
-        Ok(Connection {
-            ws,
-            ticket: None,
-            token: Some(token),
-            tunnel,
-        })
+        remotes.retry_keychain();
+        remote_credentials(&remotes, &tunnels, &id, true)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// 「测试连接」还没存的 SSH 配置：开一条临时隧道，回地址和隧道 id。
+/// 「测试连接」还没存的 SSH 配置：开一条临时隧道（远端 Dock 没在跑会拉起来），回地址和隧道 id。
+/// 密码登录没填密码、又是改已存的连接（`id`）：用存着的密码。
 #[tauri::command]
 async fn remote_tunnel_open(
+    remotes: tauri::State<'_, RemoteStore>,
     tunnels: tauri::State<'_, Tunnels>,
     ssh: SshTarget,
+    password: Option<String>,
+    id: Option<String>,
 ) -> Result<Connection, String> {
+    let remotes = remotes.inner().clone();
     let tunnels = tunnels.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let port = tunnels.open_temp(&ssh.normalized()?)?;
+        let ssh = ssh.normalized()?;
+        let password = match password.filter(|p| !p.is_empty()) {
+            Some(pw) => Some(pw),
+            None if ssh.password_auth => {
+                let Some(id) = id else {
+                    return Err("要填 SSH 密码".to_string());
+                };
+                remotes.retry_keychain();
+                let mut saved = remotes.get(&id)?;
+                saved.ssh = Some(ssh.clone());
+                remotes.ssh_password(&saved)?
+            }
+            None => None,
+        };
+        let port = tunnels.open_temp(&ssh, password.as_deref())?;
         Ok(Connection {
             ws: tunnel_ws(port),
             ticket: None,
@@ -678,6 +812,9 @@ pub fn run() {
                 objc2::MainThreadMarker::new().expect("setup 在主线程"),
             ));
             builder.build()?;
+            // 程序坞图标跟白天 / 黑夜走（app_icon.rs）。
+            #[cfg(target_os = "macos")]
+            app_icon::follow_system(app.handle());
             let remotes = app.state::<RemoteStore>();
             remotes.init(app.handle());
             // 本机 Dock 跟 GUI 同寿命。看远程的时候它也留着，上面的回合不会被停掉。
@@ -696,6 +833,9 @@ pub fn run() {
             gateway_open,
             gateway_close,
             gateway_focus,
+            gateway_retry,
+            remote_restart,
+            remote_reissue,
             dock_restart,
             dock_path,
             open_chat_window,

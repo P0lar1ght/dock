@@ -2,7 +2,8 @@
 // - 「打开」连上并切过去；「切换」只换主界面在看哪一台；「关闭」拆掉那条套接字和隧道。
 // - 切走不停任务、不重载页面。关掉的是 GUI 这边，远端的 dock serve 继续跑。
 // - 新建 / 编辑在弹框里：名字、连法（直连地址 / SSH 隧道）、设备令牌（只进钥匙串；编辑时空着 = 不换）。
-// - SSH 隧道由 GUI 自己开；远端 Dock 没在跑时按「启动命令」经 SSH 拉起来。
+// - SSH 隧道由 GUI 自己开，密钥或密码登录（密码只进钥匙串）。设备令牌不用填：第一次连时经 SSH
+//   在远端签一枚。远端 Dock 没在跑时经 SSH 拉起来：填了启动命令跑它，没填 GUI 自己 nohup 起。
 // - 「测试连接」真的鉴权 + initialize 一次，回 Dock 版本。
 
 import { useState } from "react";
@@ -197,12 +198,14 @@ function ConnectionRow({
 }
 
 type Mode = "url" | "ssh";
+type Auth = "key" | "password";
 
 /** 编辑框里的 SSH 字段（都是字符串，存的时候再转）。 */
 interface SshDraft {
   host: string;
   user: string;
   port: string;
+  auth: Auth;
   identity: string;
   remotePort: string;
   startCommand: string;
@@ -212,9 +215,10 @@ const sshDraft = (s?: SshTarget | null): SshDraft => ({
   host: s?.host ?? "",
   user: s?.user ?? "root",
   port: s?.port ? String(s.port) : "",
+  auth: s?.passwordAuth ? "password" : "key",
   identity: s?.identity ?? "",
   remotePort: String(s?.remotePort ?? 18990),
-  startCommand: s?.startCommand ?? "systemctl start dock",
+  startCommand: s?.startCommand ?? "",
 });
 
 function sshTarget(d: SshDraft): SshTarget {
@@ -223,7 +227,8 @@ function sshTarget(d: SshDraft): SshTarget {
     host: d.host.trim(),
     user: d.user.trim(),
     port: port && Number.isInteger(port) ? port : null,
-    identity: d.identity.trim() || null,
+    passwordAuth: d.auth === "password",
+    identity: d.auth === "key" ? d.identity.trim() || null : null,
     remotePort: Number(d.remotePort) || 0,
     startCommand: d.startCommand.trim() || null,
   };
@@ -235,13 +240,18 @@ function RemoteEditor({ remote, onClose, onSaved }: { remote: Remote | null; onC
   const [url, setUrl] = useState(remote?.url ?? "");
   const [ssh, setSsh] = useState<SshDraft>(() => sshDraft(remote?.ssh));
   const [token, setToken] = useState("");
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const field = (k: keyof SshDraft) => (v: string) => setSsh((d) => ({ ...d, [k]: v }));
-  const where = mode === "ssh" ? ssh.host.trim() && ssh.user.trim() && Number(ssh.remotePort) > 0 : url.trim();
-  const ready = name.trim() && where && (remote || token.trim());
+  const savedPassword = !!remote?.ssh?.passwordAuth;
+  // 密码登录：新建、或原来不是密码登录的，要填密码；改已有的空着 = 用存着的。
+  const passwordOk = ssh.auth === "key" || !!password || savedPassword;
+  const where = mode === "ssh" ? ssh.host.trim() && ssh.user.trim() && Number(ssh.remotePort) > 0 && passwordOk : url.trim();
+  // 走 SSH 的令牌可以不填（经 SSH 自动签）；直连的新建要填。
+  const ready = name.trim() && where && (remote || mode === "ssh" || token.trim());
 
   const test = async () => {
     setTesting(true);
@@ -249,16 +259,24 @@ function RemoteEditor({ remote, onClose, onSaved }: { remote: Remote | null; onC
     try {
       // 配置和令牌都没动就用存着的；动了就试新填的（令牌没填时用不了存着的，得重填）。
       const target = sshTarget(ssh);
+      const same = (a?: SshTarget | null, b?: SshTarget | null) =>
+        JSON.stringify({ ...a, passwordAuth: !!a?.passwordAuth }) === JSON.stringify({ ...b, passwordAuth: !!b?.passwordAuth });
       const untouched =
         remote &&
         !token.trim() &&
-        (mode === "ssh" ? JSON.stringify(remote.ssh) === JSON.stringify(target) : !remote.ssh && url.trim() === remote.url);
+        !password &&
+        (mode === "ssh" ? same(remote.ssh, target) : !remote.ssh && url.trim() === remote.url);
       const info = untouched
         ? await remoteTest({ id: remote.id })
         : mode === "ssh"
-          ? await remoteTest({ ssh: target, token })
+          ? await remoteTest({ ssh: target, token, password, savedId: remote?.id })
           : await remoteTest({ url, token });
-      setResult({ ok: true, text: `已连上 ${info.name ?? "Dock"} ${info.version ?? ""}`.trim() });
+      setResult({
+        ok: true,
+        text: info.tunnelOnly
+          ? "SSH 通了，远端 Dock 在运行。保存后第一次连接会经 SSH 自动签设备令牌"
+          : `已连上 ${info.name ?? "Dock"} ${info.version ?? ""}`.trim(),
+      });
     } catch (e) {
       setResult({ ok: false, text: errorText(e) });
     }
@@ -270,7 +288,14 @@ function RemoteEditor({ remote, onClose, onSaved }: { remote: Remote | null; onC
     setBusy(true);
     setError(null);
     try {
-      await remoteSave({ id: remote?.id, name, url: mode === "url" ? url : "", ssh: mode === "ssh" ? sshTarget(ssh) : null, token });
+      await remoteSave({
+        id: remote?.id,
+        name,
+        url: mode === "url" ? url : "",
+        ssh: mode === "ssh" ? sshTarget(ssh) : null,
+        token,
+        password: mode === "ssh" && ssh.auth === "password" ? password : "",
+      });
       onSaved();
     } catch (e) {
       setError(errorText(e));
@@ -286,7 +311,11 @@ function RemoteEditor({ remote, onClose, onSaved }: { remote: Remote | null; onC
   return (
     <Modal onClose={onClose}>
       <span className="text-base font-semibold text-ink">{remote ? "编辑远程 Dock" : "添加远程 Dock"}</span>
-      <span className="text-xs text-ink-4">在远端跑 dock device add &lt;名字&gt; 拿令牌。令牌只存进 macOS 钥匙串。</span>
+      <span className="text-xs text-ink-4">
+        {mode === "ssh"
+          ? "能 SSH 上去就行：远端 Dock 没在跑会自动拉起，设备令牌经 SSH 自动签。令牌、密码只进钥匙串。"
+          : "在远端跑 dock device add <名字> 拿令牌。令牌只进钥匙串。"}
+      </span>
       <div className="flex flex-col gap-2.5" onKeyDown={(e) => e.key === "Enter" && !imeComposing(e) && save()}>
         <Field label="名字">
           <TextInput value={name} onChange={setName} placeholder="如 vps" width="100%" autoFocus={!remote} />
@@ -326,16 +355,41 @@ function RemoteEditor({ remote, onClose, onSaved }: { remote: Remote | null; onC
                 </Field>
               </div>
             </div>
-            <Field label="私钥（可选，空着用 ssh-agent / ~/.ssh/config）">
-              <div className="flex gap-2">
-                <div className="min-w-0 flex-1">
-                  <TextInput value={ssh.identity} onChange={field("identity")} placeholder="~/.ssh/id_ed25519" width="100%" mono />
-                </div>
-                <button type="button" onClick={pickKey} className={secondaryButton}>
-                  选择…
-                </button>
+            <Field label="登录方式">
+              <div className="flex">
+                <Segmented<Auth>
+                  value={ssh.auth}
+                  onChange={(v) => setSsh((d) => ({ ...d, auth: v }))}
+                  options={[
+                    { value: "key", label: "密钥", title: "私钥文件、ssh-agent 或 ~/.ssh/config" },
+                    { value: "password", label: "密码", title: "SSH 账号密码，只存进钥匙串" },
+                  ]}
+                />
               </div>
             </Field>
+            {ssh.auth === "key" ? (
+              <Field label="私钥（可选，空着用 ssh-agent / ~/.ssh/config）">
+                <div className="flex gap-2">
+                  <div className="min-w-0 flex-1">
+                    <TextInput value={ssh.identity} onChange={field("identity")} placeholder="~/.ssh/id_ed25519" width="100%" mono />
+                  </div>
+                  <button type="button" onClick={pickKey} className={secondaryButton}>
+                    选择…
+                  </button>
+                </div>
+              </Field>
+            ) : (
+              <Field label="SSH 密码">
+                <TextInput
+                  value={password}
+                  onChange={setPassword}
+                  placeholder={savedPassword ? "不换就留空" : "只存进钥匙串"}
+                  type="password"
+                  width="100%"
+                  mono
+                />
+              </Field>
+            )}
             <div className="flex gap-2">
               <div className="w-[96px]">
                 <Field label="远端端口">
@@ -343,18 +397,32 @@ function RemoteEditor({ remote, onClose, onSaved }: { remote: Remote | null; onC
                 </Field>
               </div>
               <div className="min-w-0 flex-1">
-                <Field label="启动命令（远端没在跑时经 SSH 执行）">
-                  <TextInput value={ssh.startCommand} onChange={field("startCommand")} placeholder="systemctl start dock" width="100%" mono />
+                <Field label="启动命令（可选）">
+                  <TextInput
+                    value={ssh.startCommand}
+                    onChange={field("startCommand")}
+                    placeholder="空着：自动在后台起 dock serve"
+                    width="100%"
+                    mono
+                  />
                 </Field>
               </div>
             </div>
           </div>
         )}
-        <Field label="设备令牌">
+        <Field label={mode === "ssh" ? "设备令牌（可选）" : "设备令牌"}>
           <TextInput
             value={token}
             onChange={setToken}
-            placeholder={remote ? "不换就留空" : "dock device add 打印的那串"}
+            placeholder={
+              mode === "ssh"
+                ? remote
+                  ? "不换就留空（还没有的话经 SSH 自动签）"
+                  : "空着：第一次连接时经 SSH 自动签"
+                : remote
+                  ? "不换就留空"
+                  : "dock device add 打印的那串"
+            }
             type="password"
             width="100%"
             mono
@@ -371,7 +439,7 @@ function RemoteEditor({ remote, onClose, onSaved }: { remote: Remote | null; onC
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
-          disabled={testing || !where || (!remote && !token.trim())}
+          disabled={testing || !where || (!remote && mode === "url" && !token.trim())}
           onClick={test}
           className={secondaryButton}
         >

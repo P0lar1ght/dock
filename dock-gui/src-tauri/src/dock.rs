@@ -255,6 +255,9 @@ impl DockProcess {
 
 /// Dock 可执行文件：`DOCK_BIN` 优先；开发构建用仓库里 `cargo build -p cordis-app`
 /// 出来的 `target/debug/dock`；都没有就找 PATH 上的 `dock`。
+/// 拉起哪个 dock：`DOCK_BIN` → 开发构建用仓库里刚编的 debug 版 → App 里内置的
+/// （`Dock.app/Contents/MacOS/dock-cli`，打包时放进去，见 scripts/bundle-dock.mjs）→ PATH 里的 `dock`。
+/// 从访达打开的 App 拿不到 shell 的 PATH，所以打包版靠内置的那份，拖进「应用程序」就能用。
 pub fn dock_bin() -> PathBuf {
     if let Some(bin) = std::env::var_os("DOCK_BIN") {
         return PathBuf::from(bin);
@@ -265,8 +268,24 @@ pub fn dock_bin() -> PathBuf {
             return repo;
         }
     }
+    if let Some(bundled) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| bundled_dock(&exe))
+    {
+        return bundled;
+    }
     PathBuf::from("dock")
 }
+
+/// 主程序旁边内置的 dock（打包版才有）。
+fn bundled_dock(exe: &std::path::Path) -> Option<PathBuf> {
+    exe.parent()
+        .map(|dir| dir.join(BUNDLED_DOCK))
+        .filter(|path| path.is_file())
+}
+
+/// App 里内置的 dock 的文件名（和主程序 `Dock` 放在同一目录；不分大小写的盘上不能叫 `dock`）。
+const BUNDLED_DOCK: &str = "dock-cli";
 
 /// ticket 绑在 webview 的 Origin 上，WS 握手时要对得上：开发时是 Vite 的地址，
 /// 打包后 macOS 上是 `tauri://localhost`。
@@ -278,5 +297,22 @@ fn webview_origin() -> String {
         "http://localhost:1420".into()
     } else {
         "tauri://localhost".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_dock_sits_next_to_the_app_binary() {
+        let dir = std::env::temp_dir().join(format!("dock-gui-bundle-{}", std::process::id()));
+        let macos = dir.join("Dock.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        let exe = macos.join("Dock");
+        assert_eq!(bundled_dock(&exe), None, "没内置就退回 PATH");
+        std::fs::write(macos.join(BUNDLED_DOCK), b"").unwrap();
+        assert_eq!(bundled_dock(&exe), Some(macos.join("dock-cli")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -17,6 +17,12 @@ edition = "2021"
 name = "dock_gui_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# 可执行文件叫 Dock：开发时钥匙串授权框、活动监视器里显示的就是它；打包后是 Dock.app/Contents/MacOS/Dock。
+# 内置的 dock 二进制因此不能也叫 dock（macOS 默认不分大小写，会和 Dock 撞成同一个文件），叫 dock-cli。
+[[bin]]
+name = "Dock"
+path = "src/main.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -32,9 +38,13 @@ portable-pty = "0.9.0"
 keyring = { version = "3", features = ["apple-native"] }
 
 # webkit.rs：建 webview 前关掉 60 帧封顶。三个都是 tauri / wry 已经在用的版本。
+# security-framework(-sys)：直接调钥匙串（secrets.rs）。只有读密码要授权，写 / 删 / 查在不在都不读密码，
+# keyring 的写和删会先读一遍、多弹授权框。两个都是 keyring 已经在用的版本。
 [target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+security-framework-sys = { version = "2.17", default-features = false }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSString"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKPreferences", "WKWebViewConfiguration"] }
 
 
