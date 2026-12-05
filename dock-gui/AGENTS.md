@@ -47,6 +47,8 @@
 - 对话字体 / 代码字体 / 高亮配色是 GUI 偏好（prefs.ts），走 CSS 变量 --font-chat / --font-mono。
 - 回复里路径可点要有 PathLinkContext（Transcript / 子代理面板给）；没给就是普通行内代码。
 - 工具卡画法在 components/tools/specs.tsx：按 Dock 实际输出写，认不出就退回原文，别丢信息。
+- 工作流流程图在 components/workflow/（插件页、运行卡共用）：节点来自 Dock 的 rhai/outline，GUI 只排版。
+- 流程图缺语义（新的步骤、变量跟不回来）先改 cordis-spine 的 rhai_outline/flow.rs，别在 GUI 里扫脚本文本。
 - 新工具卡先录真实输出（docs/TOOL-CARDS.md「重跑实测」），样本放 src/preview/fixtures/。
 - MCP App 界面只经 AppFrame（官方 AppBridge）：server 由宿主按实例定死，不信 iframe 传来的。
 - MCP App iframe 只给 allow-scripts；CSP 用 dock-core appCsp，权限只照给写剪贴板。
@@ -121,6 +123,10 @@
 - 新建只在「创建预设」时写一次盘（`preset/create { preset }`）；之前都是界面里的草稿。
 - 没保存就离开整页：草稿留在内存（PresetStudio 的 stashes），回来接着改。
 - 技能 / MCP / 插件 / 开场示例那几步看网关能力 `presetScopes`，老 Dock 不画。
+- 插件在侧栏「插件」整页（components/plugins/PluginsPage.tsx），不放回设置页。
+- 设置页「技能与密钥」只留技能和全局密钥。单颗插件的设置卡在插件页，经 registry 的 pluginSettingsPanelEntry 挂上，宿主不 import features/plugins。
+- 别处打开插件页发 `dock:open-plugins`。
+- 插件源码按绝对路径走 fs/read、fs/write（components/plugins/files.ts），不绑会话。用户级 ~/.dock/plugins 也能在这一页改。
 - 工具中文简介在 preset/toolGroups.ts；Dock 给的是英文。
 - 工具的完整描述和参数表在 preset/ToolDetail.tsx（按 `tool/catalog` 的 `parameters` JSON Schema 画）。
 - 设计稿按功能放在 wonder-ui/{shell,chat,preset,tools,pages}。
@@ -143,7 +149,8 @@
 - browser/view/input 网关按收到顺序处理（#158 起）；GUI 仍串行发，兼容旧网关。
 - 首帧可能早于 open 的回包：推送按 threadId 收，不要只认 viewId。
 - 文件面板只走 dock.1 fs/*：不读本机磁盘（远程 Dock 的文件不在本机）。
-- 面板能改文件（能力 workspaceEdit）：调用都在 dock/fsEdit.ts，路径相对会话 cwd。
+- 面板能改文件（能力 workspaceEdit）：调用都在 dock/fsEdit.ts。相对路径限在会话 cwd；绝对路径和 `~/` 不绑会话，进程打得开就能读、能改（能力 workspaceFilesOutside，只认受信连接）。
+- 改名、移动、废纸篓、新建仍只对会话目录里的相对路径。
 - 保存已有文件总带 baseModifiedMs：被 agent 改过回 conflict，让人选覆盖还是放弃。
 - 有没保存的修改时，换文件 / 关面板 / 动它之前都要经 guarded 问一句。
 - 树上拖动用 pointer 事件（files/TreeOps.tsx），别换成 HTML5 拖放（Tauri 会接管）。
@@ -161,6 +168,10 @@
 - PPTX 库预先打成 IIFE（scripts/bundle-frame-libs.mjs → file-preview/vendor/），升级后重跑。
 - PDF 在主窗口画（pdf.js，isEvalSupported 关）：大文件按需取段，字体映射用 glob 成资源。
 - 文本编辑器是 CodeMirror（features/file-edit，registerFileEditor）；看文件仍走只读视图。
+- 编辑器根节点要撑满父级的定高（h-full + 父级 min-h-0 flex-1），滚动发生在 .cm-scroller。别让它按内容长高，整页 overflow 会把多出来的行裁掉。
+- `.rhai` 用 file-edit/rhai.ts 高亮。插件源码这一页的无头检查是 preview.html，`node scripts/e2e-plugin-editor.mjs`（两者都只在本地）。
+- 插件页里的 HTML 预览是沙箱 iframe（components/plugins/htmlPreview.tsx）：只 `allow-scripts`，注入 CSP。不接 `window.dock`，那是真正的 web 面板才有的桥。
+- 同一页左栏的工作流来自 `workflow/catalog`。流程图和插件「作用」只画 `rhai/outline` 的结果（Rhai 语法树，界面不扫脚本）。编译深度和跑工作流、跑插件的引擎取更宽的那一档。无头检查的流程图是内置 deep-research 编出来的节点（`builtin_workflows_outline` 写到 public/real-outline.json），工具卡那一页仍是写好的节点。
 - vite dev 第一次用到新依赖会整页重载：无头测之前先预热一遍。
 - 无头测的 addInitScript 也在 iframe 里跑：碰 localStorage 前先判 window.top。
 - 浏览器 / 文件 / 桌面 / 画布在右侧排成一排（App 的 panes），每种最多一个；开着时不画快捷面板。

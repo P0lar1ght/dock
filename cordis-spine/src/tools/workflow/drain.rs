@@ -60,6 +60,9 @@ pub struct WorkflowRunSnap {
     pub phases: Arc<Vec<(String, String)>>,
     /// 这次 run 起过的子代理，按启动顺序。
     pub agents: Arc<Vec<WorkflowAgentRow>>,
+    /// 启动时解析好的那份脚本。界面按它画这条 run 的流程图（`workflow/outline`）：
+    /// 内联脚本、重名的 run、跑起来之后磁盘上又改过的，按名字都找不回原样。
+    pub script: Arc<str>,
 }
 
 /// run 里一个子代理的状态行。overlay 详情页右栏按它渲染。
@@ -513,6 +516,7 @@ async fn handle_launch(
                 .collect(),
         ),
         agents: Arc::new(Vec::new()),
+        script: Arc::from(resolved.script.as_str()),
     };
     let started = Instant::now();
     if !state.try_insert(snap, cancel.clone()) {
@@ -769,6 +773,7 @@ mod tests {
             logs: Arc::new(Vec::new()),
             phases: Arc::new(Vec::new()),
             agents: Arc::new(Vec::new()),
+            script: Arc::from(""),
         }
     }
 

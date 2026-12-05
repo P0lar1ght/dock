@@ -36,7 +36,8 @@ uuid = { version = "1", features = ["v7", "v4"] }
 url = "2"
 percent-encoding = "2.3"
 indexmap = { version = "2", features = ["serde"] }
-rhai = { version = "1.25", features = ["serde", "sync"] }
+# `internals` 只为读编译后的语法树（流程图、工具登记）。不改脚本怎么跑。
+rhai = { version = "1.25", features = ["serde", "sync", "internals"] }
 # Rhai 生态里只做计算的包（tools/dynamic_runner/rhai_packages.rs）。别加 rhai-fs / rhai-http /
 # rhai-dylib：它们绕开权限门，要这些能力走 host.call_tool。rand 与 rhai-rand 同版本。
 rhai-url = "0.0.6"

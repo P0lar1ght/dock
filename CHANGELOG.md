@@ -10,6 +10,23 @@
 
 ### 新增
 
+- **桌面端「插件」成了侧栏里的独立整页**：左栏列出插件和工作流，右边看状态、设置卡和源码。
+  - 源码编辑器给 Rhai / TOML / HTML / Markdown 高亮，HTML 能切沙箱预览。
+  - 插件的「作用」按 Rhai 语法树列出它登记的工具、参数和能看到的返回。
+  - 「设置 → 插件与技能」改名「技能与密钥」，插件的启停、信任、设置卡都在新页里。
+- **工作流画成 agent 流程图**：按阶段画出子代理、并行扇出再汇合、提前结束 / 暂停的侧出口，日志是连线旁的灰字。
+  - 只整理数据的分支、循环和辅助函数不画；完整逻辑看「源码」。
+  - 点子代理看它的提示词、权限、角色和要交回的字段，能跳到源码那一行。
+  - 用户自己写的常见写法都连得上：函数造任务、`.map` 闭包、`append` / `+=`、多层循环、`opts.model = …`、switch 取值。
+  - 对话流里的工作流卡展开后画同一张图，按子代理状态点亮，点卡片在右侧看那个子代理。
+- **桌面端按绝对路径读写文件**：文件面板里工作区外的文件能改内容；回复里写的绝对路径、`~/` 能点开。
+  - 只对桌面 GUI 和设备令牌开放；配对来的网页仍只看会话目录。新建、改名、删除仍限在会话目录里。
+- **协议**：
+  - `workflow/catalog { cwd? }`（只认受信连接）：能启动的工作流和整段脚本。
+  - `rhai/outline { script }`：脚本的 `meta`、agent 流程节点和 `register_tool` 登记，不执行脚本。
+  - `workflow/outline { threadId, runId }`：一条 run 启动时那份脚本的流程图。
+  - `fs/read` / `fs/write` 收绝对路径和 `~`，不需要会话（能力 `workspaceFilesOutside`，只认受信连接）。
+
 - **MCP 客户端支持标准 Resources 与 SEP-2640 Skills，并把服务器 instructions 去重注入上下文**：
   - 模型侧宿主工具只有两个：`list_resources` / `read_resource`，分别转发该 MCP 服务的标准 `resources/list` 与 `resources/read`。参数名按仓库惯例用 snake_case：`server_name`（必填，Dock 配置里 `[mcp_servers.<name>]` 的键，例如 `sungods`）和 `uri`。解析时也接受 PascalCase 的 `ServerName` / `Uri`。资源 URI 不限 `file://` / `https://`，`skill://` 等自定义 scheme 都可以读。不认识 Skills 扩展时，模型仍能列出并按需把正文读进上下文。
   - 握手识别 `capabilities.extensions["io.modelcontextprotocol/skills"]`。`skills/list` 与 `skills/get` **不作为模型工具**；读取 `SKILL.md` 时若服务器已声明该扩展且本地还没有清单，宿主会在内部调用 `skills/get`，把 frontmatter 与带 size / sha256 的文件清单缓存到 `$DOCK_HOME/cache/mcp-skills/`（不混进本地技能目录），随后的 `read_resource` 按清单校验。

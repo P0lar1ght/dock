@@ -6,14 +6,15 @@ import { basicSetup, EditorView } from "codemirror";
 import { Compartment, EditorState } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
 import { indentWithTab } from "@codemirror/commands";
-import { LanguageDescription } from "@codemirror/language";
+import { LanguageDescription, type LanguageSupport } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import type { FileEditorProps } from "../registry";
+import { rhaiLanguage } from "./rhai";
 
 const theme = EditorView.theme({
-  "&": { height: "100%", fontSize: "12.5px", backgroundColor: "#ffffff" },
+  "&": { height: "100%", maxHeight: "100%", fontSize: "12.5px", backgroundColor: "#ffffff" },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "21px" },
+  ".cm-scroller": { overflow: "auto", fontFamily: "var(--font-mono)", lineHeight: "21px" },
   ".cm-content": { padding: "12px 0", caretColor: "#0a84ff" },
   ".cm-gutters": { backgroundColor: "#ffffff", border: "none", color: "#c7c7cc" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 12px 0 16px", fontSize: "12px" },
@@ -25,13 +26,24 @@ const theme = EditorView.theme({
   ".cm-searchMatch": { backgroundColor: "#ffd60a55" },
 });
 
-export function CodeEditor({ path, initial, onChange, onSave, line }: FileEditorProps) {
+/** 按文件名选高亮。`.rhai` 不在语言包里，用本目录的分词。 */
+function languageFor(name: string): Promise<LanguageSupport | null> {
+  if (name.toLowerCase().endsWith(".rhai")) return Promise.resolve(rhaiLanguage());
+  return LanguageDescription.matchFilename(languages, name)?.load() ?? Promise.resolve(null);
+}
+
+export function CodeEditor({ path, initial, onChange, onSave, onCursor, line }: FileEditorProps) {
   const host = useRef<HTMLDivElement>(null);
-  const latest = useRef({ onChange, onSave });
-  latest.current = { onChange, onSave };
+  const latest = useRef({ onChange, onSave, onCursor });
+  latest.current = { onChange, onSave, onCursor };
 
   useEffect(() => {
     const language = new Compartment();
+    const tellCursor = (view: EditorView) => {
+      const pos = view.state.selection.main.head;
+      const row = view.state.doc.lineAt(pos);
+      latest.current.onCursor?.(row.number, pos - row.from + 1);
+    };
     const view = new EditorView({
       parent: host.current!,
       state: EditorState.create({
@@ -54,23 +66,36 @@ export function CodeEditor({ path, initial, onChange, onSave, line }: FileEditor
           /\r\n/.test(initial) ? EditorState.lineSeparator.of("\r\n") : [],
           EditorView.updateListener.of((u) => {
             if (u.docChanged) latest.current.onChange(() => u.view.state.doc.toString());
+            if (u.docChanged || u.selectionSet) tellCursor(u.view);
           }),
           theme,
         ],
       }),
     });
     const name = path.slice(path.lastIndexOf("/") + 1);
-    LanguageDescription.matchFilename(languages, name)
-      ?.load()
-      .then((support) => view.dispatch({ effects: language.reconfigure(support) }))
+    let alive = true;
+    languageFor(name)
+      .then((support) => {
+        if (alive && support) view.dispatch({ effects: language.reconfigure(support) });
+      })
       .catch(() => {});
     if (line) {
       const at = view.state.doc.line(Math.min(Math.max(1, line), view.state.doc.lines));
       view.dispatch({ selection: { anchor: at.from }, effects: EditorView.scrollIntoView(at.from, { y: "center" }) });
     }
+    tellCursor(view);
     view.focus();
-    return () => view.destroy();
-  }, [path, initial]);
+    return () => {
+      alive = false;
+      view.destroy();
+    };
+  }, [path, initial, line]);
 
-  return <div ref={host} className="min-h-0 flex-1 overflow-hidden" />;
+  // 外层是 flex 子项，高度由剩余空间定，不按文档长高。编辑器绝对铺满这一层，
+  // .cm-scroller 才有固定视口，多出来的行在里面滚，而不是把整页撑高后被裁掉。
+  return (
+    <div className="relative min-h-0 w-full flex-1 overflow-hidden">
+      <div ref={host} className="absolute inset-0 overflow-hidden" />
+    </div>
+  );
 }

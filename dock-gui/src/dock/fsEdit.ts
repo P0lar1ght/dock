@@ -17,6 +17,14 @@ export function saveFile(threadId: string, path: string, text: string, baseModif
   return dock.call<SavedFile>("fs/write", { threadId, path, text, ...(baseModifiedMs ? { baseModifiedMs } : {}) });
 }
 
+/**
+ * 保存一个绝对路径（或 `~/…`）。不需要会话。只认受信连接；进程没有权限就失败。
+ * 带了 `threadId` 时，写成功仍会提醒那一页的 agent。
+ */
+export function saveFileAt(path: string, text: string, baseModifiedMs?: number, threadId?: string): Promise<SavedFile> {
+  return dock.call<SavedFile>("fs/write", { path, text, ...(threadId ? { threadId } : {}), ...(baseModifiedMs ? { baseModifiedMs } : {}) });
+}
+
 /** 连着的 Dock 能不能按字节写（表格之类的二进制、大文件分块上传）。 */
 export const canEditBytes = () => !!dock.capabilities.workspaceEditBytes;
 

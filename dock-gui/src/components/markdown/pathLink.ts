@@ -1,12 +1,12 @@
 // 回复里行内代码写的文件路径（`src/app.ts:42`）点了在文件面板里打开。
 // 只认像路径的：带 `/` 且末段有扩展名，或不带 `/` 但扩展名是常见文件类型（`store.ts`、`README.md`），
-// 免得 `self.db`、`console.log` 这种也变成链接。文件面板只读会话目录里的（dock.1 fs/*），
-// 绝对路径要落在会话目录下才认。
+// 免得 `self.db`、`console.log` 这种也变成链接。会话目录里的换成相对路径；
+// 绝对路径 / `~/` 落在目录外也认，文件面板按绝对路径打开（受信连接能读进程有权限的文件）。
 
 import { createContext } from "react";
 
 export interface PathTarget {
-  /** 相对会话目录。 */
+  /** 相对会话目录，或工作区外的绝对路径。 */
   path: string;
   line: number | null;
 }
@@ -55,9 +55,15 @@ export function parsePath(code: string): { path: string; line: number | null } |
   return { path, line: line ? Number(line) : null };
 }
 
+/** macOS 上 `/var` 与 `/private/var` 是同一处。只用来比较。 */
+function norm(p: string): string {
+  const s = p.replace(/\/+$/, "");
+  return s.startsWith("/private/") ? s.slice("/private".length) : s;
+}
+
 /**
- * 换成相对 `cwd` 的路径：相对路径去掉 `./`；绝对路径 / `~/` 要在 `cwd` 下面，否则 `null`
- * （文件面板只看会话目录）。
+ * 换成文件面板认的路径：相对路径去掉 `./`；绝对路径 / `~/` 在 `cwd` 下面就收成相对的，
+ * 否则原样留着（工作区外，按绝对路径打开）。
  */
 export function relativeTo(path: string, cwd: string): string | null {
   let p = path;
@@ -68,9 +74,14 @@ export function relativeTo(path: string, cwd: string): string | null {
     p = home + p.slice(1);
   }
   if (p.startsWith("/")) {
-    const root = cwd.replace(/\/+$/, "");
-    if (!p.startsWith(root + "/")) return null;
-    p = p.slice(root.length + 1);
+    if (p.split("/").some((part) => part === "..")) return null;
+    const root = norm(cwd);
+    const abs = norm(p);
+    if (abs === root || abs.startsWith(`${root}/`)) {
+      p = abs.slice(root.length).replace(/^\//, "");
+    } else {
+      return p;
+    }
   }
   p = p.replace(/^(\.\/)+/, "");
   if (!p || p.split("/").some((part) => part === "..")) return null;

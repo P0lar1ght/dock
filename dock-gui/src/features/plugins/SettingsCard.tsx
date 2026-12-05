@@ -1,5 +1,4 @@
-// 插件设置卡：设置 › 插件与技能 里登记了 `plugin.settings` 的插件，行右侧多一个「配置」，
-// 点开在这一行下面就地展开表单。设计：wonder-ui/plugins/SettingsPluginsConfig（sir）、
+// 插件设置卡：侧栏「插件」页里按 schema 画的表单。设计：wonder-ui/plugins/SettingsPluginsConfig（sir）、
 // …Invalid（but）、…Saved（say）。
 // - 表单按 schema 生成：select / secret / boolean / number / string / text，字段下灰字 description。
 // - 校验和 Dock 同一套（dock-core `settingsErrors`）：有错标红、保存禁用；最终以 Dock 回的为准。
@@ -43,6 +42,11 @@ function useHasSettings(pluginId: string) {
     () => ids,
   );
   return set.has(pluginId);
+}
+
+/** 插件整页里的配置区：展开就拉一份当前值。 */
+export function PluginSettingsPanel({ pluginId }: { pluginId: string }) {
+  return <SettingsForm pluginId={pluginId} active plain />;
 }
 
 export function PluginSettingsRow({ pluginId, children }: PluginRowProps) {
@@ -94,7 +98,7 @@ function wireOf(field: SettingsField, v: string | boolean): unknown {
   return v;
 }
 
-function SettingsForm({ pluginId, active }: { pluginId: string; active: boolean }) {
+function SettingsForm({ pluginId, active, plain = false }: { pluginId: string; active: boolean; plain?: boolean }) {
   const [snap, setSnap] = useState<PluginSettingsSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>({});
@@ -165,7 +169,7 @@ function SettingsForm({ pluginId, active }: { pluginId: string; active: boolean 
   };
 
   return (
-    <div className="flex flex-col gap-4 border-t border-line-soft bg-pane p-4">
+    <div className={plain ? "flex flex-col gap-4 p-6" : "flex flex-col gap-4 border-t border-line-soft bg-pane p-4"}>
       {snap.schema.fields.map((f) => (
         <Field key={f.key} field={f} value={draft[f.key]} secretSet={snap.secrets[f.key]} error={errors[f.key]} onChange={(v) => set(f.key, v)} />
       ))}

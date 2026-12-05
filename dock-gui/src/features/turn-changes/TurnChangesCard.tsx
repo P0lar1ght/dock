@@ -1,7 +1,7 @@
 // 一轮结束后的改动卡：「已编辑 N 个文件 +x -y · 查看文件 … 撤销 审查」（用户给的设计图）。
 // 数据是 Dock 的每轮改动（`turn/changes/*`，只认 agent 的 search_replace / write_file）。
 // 「查看文件」展开文件列表：行首箭头在卡里展开这个文件的 diff，点文件名在右侧「审查」里定位到它，
-// 行尾按钮在文件面板打开（工作区外的文件只读，要 Dock 有 `workspaceFilesOutside`）；
+// 行尾按钮在文件面板打开（工作区外的文件按绝对路径开，要 Dock 有 `workspaceFilesOutside`）；
 // 「审查」在右侧开这一轮的 diff；「撤销」点两下才动手，之后又被改过的文件不动、在卡里说明。
 
 import { useEffect, useRef, useState } from "react";
@@ -214,7 +214,7 @@ function FileRow({
         <button
           type="button"
           disabled={!canOpen}
-          title={gone ? "这个文件被删了" : canOpen ? (outside ? "在文件面板打开（工作区外，只读）" : "在文件面板打开") : "这个 Dock 版本打不开工作区外的文件"}
+          title={gone ? "这个文件被删了" : canOpen ? (outside ? "在文件面板打开（工作区外）" : "在文件面板打开") : "这个 Dock 版本打不开工作区外的文件"}
           onClick={() => store.openFile(threadId, { path: file.path, line: null })}
           className="motion-colors flex size-6 shrink-0 items-center justify-center rounded text-ink-4 opacity-0 hover:bg-white hover:text-ink-2 focus-visible:opacity-100 group-hover:opacity-100 disabled:hidden"
         >
