@@ -1,0 +1,17 @@
+安装 Dock
+
+1. 把 Dock 拖进右边的「应用程序」文件夹。
+
+2. Dock 还没做苹果签名，第一次打开 macOS 可能会说「已损坏，无法打开」或「无法验证开发者」。
+   任选一种办法去掉下载时打上的隔离标记：
+
+   办法一：双击「修复无法打开.command」。
+           如果它自己也被拦下，在它上面点右键 →「打开」→ 再点「打开」。
+
+   办法二：打开「终端」，粘贴下面这行，回车：
+
+           xattr -dr com.apple.quarantine /Applications/Dock.app
+
+3. 之后从「应用程序」或启动台打开 Dock 就行，不用再做。
+
+Dock 自带命令行 dock，不用另装。项目主页：https://github.com/P0lar1ght/dock
