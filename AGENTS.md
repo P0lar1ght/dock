@@ -28,6 +28,7 @@ dock-harness/      单 agent 执行框架：模型、工具、提示词、上下
   dock-scripting/  Rhai 脚本分析：读语法树抽工作流流程图、插件登记的工具，不执行脚本；不含插件
 dock-orchestration/  编排：多 agent 协作、触发
   dock-workflow/   Rhai 工作流引擎（派生自 grok-build xai-workflow，Apache-2.0，见其 README）；不含插件，宿主在 spine 的 tools/workflow
+  dock-triggers/   定时任务引擎：interval / cron / at / watch / 文件变化 / 手动触发，落盘 schedules.json；不含插件，spine 的 tools/cron.rs 挂成 `"cron"`，`/loop` 与 scheduler 工具在 tools/sched
 dock-integrations/ 外部集成：只提供能力、不含插件，由 spine 接成插件
   dock-sandbox/    沙箱引擎：系统沙箱（Seatbelt / Landlock + seccomp）、策略规则、审计（出口代理含 HTTPS 解密、哈希链日志、链路图）；接进 Dock 的是 spine 的 `sandbox` / `audit` 插件，见 docs/SANDBOX.md
   dock-browser/    浏览器 MCP 服务（chromiumoxide CDP，按会话分标签页）
@@ -59,15 +60,15 @@ cargo run -p dock-cli                      # 起 TUI
 cargo run -p dock-cli -- --resume          # 恢复本 cwd 最近一次会话（--resume <id> 指定）
 
 # 默认回归集合（改行为的常规验证）。推荐 nextest：快得多、挂住的用例 2 分钟就杀掉报名（docs/DEVELOPMENT.md「构建速度」）
-cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox -p dock-base -p dock-scripting -p dock-workflow
-cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox -p dock-base -p dock-scripting -p dock-workflow   # 没装 nextest 时
+cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox -p dock-base -p dock-scripting -p dock-workflow -p dock-triggers
+cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox -p dock-base -p dock-scripting -p dock-workflow -p dock-triggers   # 没装 nextest 时
 cargo test -p cordis                         # 内核单独跑（包名是 cordis，目录是 dock-kernel/cordis）
 # 单文件 / 单测
 cargo test -p dock-tui --test dispatch
 cargo test -p dock-spine --test round -- install_app_registers
 cargo test -p dock-spine --test dynamic -- <test_name>   # 动态插件相关
 
-cargo fmt --check -p cordis -p dock-base -p dock-spine -p dock-scripting -p dock-workflow -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox   # 格式门禁（CI 同款，第一方 crate）
+cargo fmt --check -p cordis -p dock-base -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox   # 格式门禁（CI 同款，第一方 crate）
 cargo clippy -p dock-spine --all-targets --no-deps -- -D warnings   # lint（按改动的 crate 跑，CI 同款）
 ```
 

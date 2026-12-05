@@ -1420,6 +1420,7 @@ dependencies = [
  "dock-lsp",
  "dock-memory",
  "dock-sandbox",
+ "dock-triggers",
  "dock-workflow",
  "futures-util",
  "getrandom 0.2.17",
@@ -1459,6 +1460,25 @@ dependencies = [
  "uuid",
  "webbrowser",
  "zip 3.0.0",
+]
+
+[[package]]
+name = "dock-triggers"
+version = "0.3.1"
+dependencies = [
+ "chrono",
+ "croner",
+ "dock-base",
+ "globset",
+ "libc",
+ "notify",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
 ]
 
 [[package]]

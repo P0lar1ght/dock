@@ -16,6 +16,7 @@ webbrowser = "1"
 cordis = { path = "../../dock-kernel/cordis" }
 dock-base = { path = "../dock-base" }
 dock-lsp = { path = "../../dock-integrations/dock-lsp" }
+dock-triggers = { path = "../../dock-orchestration/dock-triggers" }
 dock-memory = { path = "../dock-memory" }
 dock-sandbox = { path = "../../dock-integrations/dock-sandbox" }
 futures-util = "0.3"

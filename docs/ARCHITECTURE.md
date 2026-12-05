@@ -32,6 +32,7 @@ dock-harness/                单 agent 执行框架
   dock-scripting/            Rhai 脚本分析（语法树 → 工作流流程图、插件工具登记），不执行脚本；网关的 rhai/outline、workflow/outline 用
 dock-orchestration/          编排
   dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
+  dock-triggers/             定时任务引擎（六种触发、schedules.json、跨进程认领）；spine 的 tools/cron.rs 挂成 "cron"
 dock-integrations/           外部集成：只提供能力，不含插件
   dock-sandbox/              按命令的系统沙箱（Seatbelt / Landlock + seccomp）与审计，见 docs/SANDBOX.md
   dock-browser/              浏览器 MCP 服务（chromiumoxide CDP）
@@ -71,13 +72,13 @@ crate 按 agent 平台的常见分法分组，目录名就是组名：
 |---|---|---|
 | `dock-kernel/` | 插件树内核 | `cordis` |
 | `dock-harness/` | Harness（单 agent）：Model + Tools + 提示词工程 + 上下文工程 | `dock-base`、`dock-spine`、`dock-memory`、`dock-scripting` |
-| `dock-orchestration/` | Orchestrator：多 agent 协作（Controller）、调度与触发（Scheduler / Queue / Listener） | `dock-workflow` |
+| `dock-orchestration/` | Orchestrator：多 agent 协作（Controller）、调度与触发（Scheduler / Queue / Listener） | `dock-workflow`、`dock-triggers` |
 | `dock-integrations/` | 外部集成：沙箱、浏览器、MCP Apps、LSP | `dock-sandbox`、`dock-browser`、`dock-mcp-apps`、`dock-lsp` |
 | `dock-surfaces/` | 接入：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |
 
-编排的接线（子代理与团队 `tools/task`、工作流宿主 `tools/workflow`、目标 `tools/goal`、定时任务
-`tools/cron` / `tools/sched`）现在还在 `dock-spine` 里，`dock-orchestration` 只有引擎；后续拆成
-`dock-orchestrator`、`dock-triggers`。同样待拆：`tools/mcp` → `dock-mcp`（integrations），`auth/` → `dock-auth`（harness）。Rhai 语法树分析已拆成 `dock-scripting`；插件运行时
+编排的接线（子代理与团队 `tools/task`、工作流宿主 `tools/workflow`、目标 `tools/goal`）现在还在
+`dock-spine` 里，后续拆成 `dock-orchestrator`。定时任务引擎已拆成 `dock-triggers`，`/loop` 与
+`scheduler_*` 工具（`tools/sched`）和会话、页面耦合深，留在 spine。同样待拆：`tools/mcp` → `dock-mcp`（integrations），`auth/` → `dock-auth`（harness）。Rhai 语法树分析已拆成 `dock-scripting`；插件运行时
 `tools/dynamic_runner` 和 spine 耦合深（用到 12 个模块），留在 spine。
 
 **依赖方向**（`scripts/check-layers.py`，CI lint 任务里跑）：
