@@ -9,7 +9,7 @@ use croner::parser::{CronParser, Seconds, Year};
 use serde::{Deserialize, Serialize};
 
 use super::CronError;
-use crate::tools::sched::{interval_to_human, parse_interval};
+use crate::interval::{interval_to_human, parse_interval};
 
 pub(super) const DAY_MS: u64 = 86_400_000;
 

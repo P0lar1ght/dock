@@ -1,4 +1,10 @@
-use super::SchedulerError;
+//! 间隔的写法（`5m` / `2h` / `1d`）：解析与显示。cron 的调度和 spine 的 `/loop`、`scheduler_*` 共用。
+
+#[derive(Debug, thiserror::Error)]
+pub enum SchedulerError {
+    #[error("invalid interval: {0}")]
+    InvalidInterval(String),
+}
 
 const MINIMUM_INTERVAL_SECS: u64 = 60;
 
