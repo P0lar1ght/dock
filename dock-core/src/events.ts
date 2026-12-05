@@ -1,4 +1,4 @@
-// dock.1 线程事件的类型化契约。来源：cordis-gateway 的 `transcript.rs`（每个
+// dock.1 线程事件的类型化契约。来源：dock-gateway 的 `transcript.rs`（每个
 // `push` 的方法名与载荷）。实时推送（`method` + 平铺的 `params`）和
 // `thread/history` 的 `events`（`method` + `payload` + `seq`）都先过
 // `parseEvent`，之后只和这里的类型打交道。

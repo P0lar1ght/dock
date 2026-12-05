@@ -1,7 +1,7 @@
 # cargo-nextest 配置（`cargo nextest run`）。见 docs/DEVELOPMENT.md「测试」。
 #
 # 为什么用 nextest：每条测试一个进程。
-# - 进程级状态（`DOCK_HOME`、env、cwd）互不干扰，`cordis_base::test_env` 那把全进程锁
+# - 进程级状态（`DOCK_HOME`、env、cwd）互不干扰，`dock_base::test_env` 那把全进程锁
 #   不再把上百条用例串成一队（`cargo test` 下 spine 库内单测大半时间在排这把锁）。
 # - 各个测试二进制一起并行，不是一个跑完再下一个。
 #
@@ -10,7 +10,7 @@
 # setup 脚本在这个 nextest 版本里还要显式启用。
 experimental = ["setup-scripts"]
 
-# 测试进程不走代理（`cordis_base::http::TEST_NO_PROXY_ENV`）：macOS 上建 HTTP 客户端要找
+# 测试进程不走代理（`dock_base::http::TEST_NO_PROXY_ENV`）：macOS 上建 HTTP 客户端要找
 # configd 要系统代理，每条测试一个进程时十几个进程一起排队，一条 0.5 秒的用例拖到 5–7 秒。
 [scripts.setup.no-proxy]
 command = ["sh", "-c", "echo DOCK_TEST_NO_PROXY=1 >> \"$NEXTEST_ENV\""]

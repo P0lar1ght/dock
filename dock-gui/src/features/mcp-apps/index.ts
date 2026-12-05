@@ -1,7 +1,7 @@
 // MCP Apps 宿主（规范 io.modelcontextprotocol/ui 2026-01-26）：
 // - Gen UI：工具卡下面内联界面（一次调用一份）；
 // - UI Plugin：常驻面板 `mcp-app:<server>:<uri>`，按项目一份，Agent 和用户在同一处编辑。
-// 协议：cordis-gateway/README.md「MCP Apps」；只在这里往宿主登记，宿主不 import 本目录。
+// 协议：dock-surfaces/dock-gateway/README.md「MCP Apps」；只在这里往宿主登记，宿主不 import 本目录。
 
 import { AppWindow } from "lucide-react";
 import { registerPanel, registerPanelEntryGroup, registerSplitGroup, registerThreadWatcher, registerToolCard } from "../registry";

@@ -129,7 +129,7 @@ MCP 要等模型来调；插件包在模型外面，每一次调用、每一轮�
 ### 技能 `dock-harness`（内置）
 
 随二进制发，启动物化到 `$DOCK_HOME/bundled/skills/`，任何项目都能加载（`/dock`、`/dock-harness`）。
-写插件的部分在 `cordis-spine/src/tools/skills/builtin/dock-harness/` 下：
+写插件的部分在 `dock-harness/dock-spine/src/tools/skills/builtin/dock-harness/` 下：
 - `references/plugins.md`：选载体、插件目录、标准流程（含离线检查）、两颗工具、路由表、交付规矩。
 - `references/plugins/*.md`：package / host-api / ui / hooks / http / lifecycle / rhai-pitfalls / troubleshooting，按需 `read_file`。
 - `examples/plugins/`：`plugin.toml`、`ping.rhai`、`memo.rhai`、`api-tool.rhai` 和三个行为插件。
@@ -137,4 +137,4 @@ MCP 要等模型来调；插件包在模型外面，每一次调用、每一轮�
 加文件要登记进 `builtin.rs` 的 `BUILTIN_FILES`（`shipped_skills_conform_to_spec` 会查）。
 模型可见文字（工具描述、技能全部文件）只许点名活着的 `cordis_*` 工具、不许提退役的那几个：
 `every_cordis_name_in_model_text_is_a_live_tool` 守着。
-例子能真跑：`cargo test -p cordis-spine --test dynamic -- bundled_skill_examples`。
+例子能真跑：`cargo test -p dock-spine --test dynamic -- bundled_skill_examples`。

@@ -7,55 +7,92 @@ Dock 的 harness 是一棵 Cordis 插件树。内核是 crate `cordis`（`Contex
 ## 目录地图
 
 ```
-cordis-rust/             crate `cordis`：Context、inject、named service、fiber、waterfall
-cordis-base/             spine 的底座：wire 类型、config.toml、纯引擎。**不含插件**
-  src/types.rs           LogEvent / ToolCall / ToolResult 与会话身份原语
-  src/config.rs          config.toml 解析与模型目录     src/usage.rs   token / 费用账本
-  src/chat_chunk.rs      流式分片                       src/stream_acc.rs  流式累积
-  src/grep.rs            进程内 ripgrep 引擎            src/tool_output.rs 工具输出预算
-  src/cua.rs             cua-driver 发现与授权          src/acp.rs     ACP 权限选项种类
-  src/view.rs            插件视图 dock.view.1 的数据模型（契约见 docs/PLUGIN-VIEWS.md；TUI / GUI 各自画）
-cordis-spine/            Agent 循环、工具粒、MCP、会话、预设、权限；install_app
-  src/*.rs               lib / names（ctx 键）/ error / bundle（组合根）
-  src/agent/             runtime、loop_plugin、turn、agents、presets、capability（子会话委派档位）
-  src/session/           log（内存事件流）、persist（落盘）、roster（跨 cwd 名册）
-  src/llm/               sampler、http/（三条 wire）、compact/
-  src/prompt/            assemble、context_book、listing、project_instructions、context_usage
-  src/tools/             registry（那张唯一的 "tools" 表）+ 全部工具插件
-  src/host/              宿主 live-look 的表：settings、permissions（+ approval：智能授权的规则与判断模型）、slash、tui_slots、user_edits；
-                         宿主之间的契约：session_port、tabs（分页）、gateway_port（配对）
-  presets/               内置 Agent 预设 YAML（code / minimal / cordis / warden）
-  tests/                 round.rs（install_app_registers）、dynamic.rs、subagents.rs
-cordis-tui/              全屏终端 UI 插件：theme、scrollback、prompt、statusBar、shortcuts…；fuzzy-file-search crate
-  src/app/               状态与派发：actions、dispatch、event_loop、input、clipboard
-  src/views/             画出来的东西：overlay、dashboard、各 *_view / *_modal / pane
-  src/seam/              TUI 自己的座：shortcuts；分页落到终端的部分（每页视图名、带回输入框）
-  src/theme/             调色板（grokday / groknight / tokyonight）
-  src/scrollback/        transcript 渲染与卡片
-  src/grok/              从 grok pager 冻结复制的 chrome（glyphs、picker、wrapping…）
-cordis-gateway/          回环 HTTP/WS 插件：配对、dock.1 JSON-RPC 投影、slash list|execute
-cordis-app/              二进制入口：一个 Context，install_app + agent-loop + gateway + tui
-dock-memory/             crate `dock-memory`：跨会话 topics/observations + FTS（默认关）
-dock-sandbox/            crate `dock-sandbox`：按命令的系统沙箱（Seatbelt / Landlock + seccomp）；不含插件，见 docs/SANDBOX.md
-dock-render/markdown/    crate `cordis-markdown`
-dock-render/mermaid/     crate `xai-grok-mermaid`
-embed-sdk/               宿主页 JS SDK（`dist/dock-embed.js`，协议 dock.1）
-dock-render/third_party/ 冻结的 mermaid 布局栈（dagre / graphlib / to-svg / ordered_hashmap）
-vendor/xai/              冻结的 xai 拷贝（workflow、grok-tools；fuzzy-file-search 在 cordis-tui/）
-skills/                  Bundled skills
-.agents/skills/          Agents scope skills（仓库流程）
-assets/logo/             品牌图
-config.toml.example      用户 / 项目模型目录样例
+dock-kernel/
+  cordis/                    crate `cordis`：Context、inject、named service、fiber、waterfall
+dock-harness/                单 agent 执行框架
+  dock-base/                 wire 类型、config.toml、纯引擎。**不含插件**
+    src/types.rs             LogEvent / ToolCall / ToolResult 与会话身份原语
+    src/config.rs            config.toml 解析与模型目录     src/usage.rs   token / 费用账本
+    src/chat_chunk.rs        流式分片                       src/stream_acc.rs  流式累积
+    src/grep.rs              进程内 ripgrep 引擎            src/tool_output.rs 工具输出预算
+    src/cua.rs               cua-driver 发现与授权          src/acp.rs     ACP 权限选项种类
+    src/view.rs              插件视图 dock.view.1 的数据模型（契约见 docs/PLUGIN-VIEWS.md；TUI / GUI 各自画）
+  dock-spine/                Agent 循环、工具粒、MCP、会话、预设、权限；install_app
+    src/*.rs                 lib / names（ctx 键）/ error / bundle（组合根）
+    src/agent/               runtime、loop_plugin、turn、agents、presets、capability（子会话委派档位）
+    src/session/             log（内存事件流）、persist（落盘）、roster（跨 cwd 名册）
+    src/llm/                 sampler、http/（三条 wire）、compact/
+    src/prompt/              assemble、context_book、listing、project_instructions、context_usage
+    src/tools/               registry（那张唯一的 "tools" 表）+ 全部工具插件
+    src/host/                宿主 live-look 的表：settings、permissions（+ approval：智能授权的规则与判断模型）、slash、tui_slots、user_edits；
+                             宿主之间的契约：session_port、tabs（分页）、gateway_port（配对）
+    presets/                 内置 Agent 预设 YAML（code / minimal / cordis / warden）
+    tests/                   round.rs（install_app_registers）、dynamic.rs、subagents.rs
+  dock-memory/               跨会话 topics/observations + FTS（默认关）
+dock-orchestration/          编排
+  dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
+dock-integrations/           外部集成：只提供能力，不含插件
+  dock-sandbox/              按命令的系统沙箱（Seatbelt / Landlock + seccomp）与审计，见 docs/SANDBOX.md
+  dock-browser/              浏览器 MCP 服务（chromiumoxide CDP）
+  dock-mcp-apps/             内置 MCP Apps（白板）
+dock-surfaces/               接入
+  dock-gateway/              回环 HTTP/WS 插件：配对、dock.1 JSON-RPC 投影、slash list|execute
+  dock-tui/                  全屏终端 UI 插件：theme、scrollback、prompt、statusBar、shortcuts…；fuzzy-file-search crate
+    src/app/                 状态与派发：actions、dispatch、event_loop、input、clipboard
+    src/views/               画出来的东西：overlay、dashboard、各 *_view / *_modal / pane
+    src/seam/                TUI 自己的座：shortcuts；分页落到终端的部分（每页视图名、带回输入框）
+    src/theme/               调色板（grokday / groknight / tokyonight）
+    src/scrollback/          transcript 渲染与卡片
+    src/grok/                从 grok pager 冻结复制的 chrome（glyphs、picker、wrapping…）
+  dock-render/
+    markdown/                crate `dock-markdown`
+    mermaid/                 crate `xai-grok-mermaid`
+    third_party/             冻结的 mermaid 布局栈（dagre / graphlib / to-svg / ordered_hashmap）
+  dock-cli/                  二进制 `dock`：一个 Context，install_app + agent-loop + gateway + tui
+dock-gui/                    桌面 GUI（Tauri 2 + React，独立工程）
+embed-sdk/                   宿主页 JS SDK（`dist/dock-embed.js`，协议 dock.1）
+dock-core/                   dock.1 协议核心（TS）
+vendor/xai/grok-tools/       冻结的 Grok 工具库，只作对照源，不编译
+skills/                      Bundled skills
+.agents/skills/              Agents scope skills（仓库流程）
+assets/logo/                 品牌图
+config.toml.example          用户 / 项目模型目录样例
 ```
 
 `vendor/xai/grok-tools` 不是 workspace 成员（`Cargo.toml` 的 `members` 里没有它）；成员列表以根 `Cargo.toml` 为准。
 
+## 分层
+
+crate 按 agent 平台的常见分法分组，目录名就是组名：
+
+| 组 | 对应 | 放什么 |
+|---|---|---|
+| `dock-kernel/` | 插件树内核 | `cordis` |
+| `dock-harness/` | Harness（单 agent）：Model + Tools + 提示词工程 + 上下文工程 | `dock-base`、`dock-spine`、`dock-memory` |
+| `dock-orchestration/` | Orchestrator：多 agent 协作（Controller）、调度与触发（Scheduler / Queue / Listener） | `dock-workflow` |
+| `dock-integrations/` | 外部集成：沙箱、浏览器、MCP Apps | `dock-sandbox`、`dock-browser`、`dock-mcp-apps` |
+| `dock-surfaces/` | 接入：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |
+
+编排的接线（子代理与团队 `tools/task`、工作流宿主 `tools/workflow`、目标 `tools/goal`、定时任务
+`tools/cron` / `tools/sched`）现在还在 `dock-spine` 里，`dock-orchestration` 只有引擎；后续拆成
+`dock-orchestrator`、`dock-triggers`。同样待拆：`tools/mcp` → `dock-mcp`、`tools/lsp` → `dock-lsp`
+（integrations），`auth/` → `dock-auth`、`tools/dynamic_runner` + `rhai_outline` → `dock-scripting`（harness）。
+
+**依赖方向**（`scripts/check-layers.py`，CI lint 任务里跑）：
+
+- 库 crate 不含插件：不依赖内核 `cordis`，也不依赖插件 crate。能力由 `dock-spine` 接成插件。
+- 插件 crate 只有 `dock-spine`、`dock-gateway`、`dock-tui`、`dock-cli`。新增插件 crate 要改脚本里的名单。
+- `dock-spine` 不依赖接入层；`dock-gateway` 与 `dock-tui` 互不依赖，由 `dock-cli` 组装；谁都不依赖 `dock-cli`。
+
+目录分组表达「属于架构图里哪一块」，依赖规则守「插件边界」，两件事分开：比如 `dock-sandbox`
+（integrations）依赖 `dock-render/third_party` 的 `mermaid-to-svg` 画审计链路图，两边都是库，合规。
+
 ## 树怎么长出来
 
-`cordis-app` 起**一个** `Context`，分两步：
+`dock-cli` 起**一个** `Context`，分两步：
 
 1. `install_app` 先挂 Spine 五件套 + Harness 服务 + 工具粒；尾部是 `llm`，之后 `compact`。
-2. `main` 再挂 `system-prompt.base`、`agent-loop`、`session_actor`、`gateway`（默认不监听）、`cron-driver`、`tabs`、TUI 视图件（`cordis_tui::views()`），最后 `tui`。
+2. `main` 再挂 `system-prompt.base`、`agent-loop`、`session_actor`、`gateway`（默认不监听）、`cron-driver`、`tabs`、TUI 视图件（`dock_tui::views()`），最后 `tui`。
    `dock serve`（无头，给桌面 GUI 当子进程）同一条组装，分页照挂（不带视图），不挂 TUI 视图件与 `tui`，网关换成 `gateway_serve`：挂载即监听，额外 provide `"gateway.serve"`（`ServeControl`），`main` 用它跑 stdin / stdout 控制通道，stdin 关闭即返回退出。
 
 `main` 只做组装，不焊行为逻辑——基座系统提示、1s 调度都是各自一颗插件。TUI 与 Gateway 都是树上的插件，不是旁路进程。`embed-sdk` 只连回环 Gateway（`dock.1`），不另起 harness，也不直连 TUI。
@@ -73,16 +110,16 @@ config.toml.example      用户 / 项目模型目录样例
 | 工具插件 | `tool-web` `tool-todo` `tool-ask-user` `tool-jobs` `tool-scheduler` `tool-task` `tool-memory` `tool-monitor` `tool-goal` `tool-lsp` `tool-skills` `tool-workflow` `mcp-client` `tool-cordis` | 向 `"tools"` `register` |
 | 流程钩子插件 | `hooks-bridge`（跑 Dock / Claude Code / Codex 格式的 command hook，见 `docs/HOOKS.md`） | 挂 `tools/pre-execute` `tools/execute` `agent/pre-step` `agent/step-start` `agent/turn-end` |
 | 宿主契约 | `session_actor` 提供 `session` / `session.port`（`SessionRef`）；`tabs` 提供 `Tabs` | 同名 |
-| TUI | `theme` `tui.scrollback` `tui.prompt` `tui.statusBar` `tui.welcome` `tui.shortcuts` `tui.pairing`；`tui` 只跑事件循环，视图件由组合根挂（`cordis_tui::views()`） | 同名 |
-| 回环网关 | `gateway`；功能插件 `gateway.settings` `gateway.presets` `gateway.fs` `gateway.canvas` `gateway.mcpApps` `gateway.vcs` `gateway.schedule` `gateway.surfaces` `gateway.status` `gateway.toolViews` `gateway.pluginSettings` `gateway.memory`（`cordis_gateway::features()`，往 `"gateway.methods"` 登记 dock.1 方法） | `"gateway"`（`GatewayRef`）、`"gateway.methods"`，事件 `gateway/pairing` |
+| TUI | `theme` `tui.scrollback` `tui.prompt` `tui.statusBar` `tui.welcome` `tui.shortcuts` `tui.pairing`；`tui` 只跑事件循环，视图件由组合根挂（`dock_tui::views()`） | 同名 |
+| 回环网关 | `gateway`；功能插件 `gateway.settings` `gateway.presets` `gateway.fs` `gateway.canvas` `gateway.mcpApps` `gateway.vcs` `gateway.schedule` `gateway.surfaces` `gateway.status` `gateway.toolViews` `gateway.pluginSettings` `gateway.memory`（`dock_gateway::features()`，往 `"gateway.methods"` 登记 dock.1 方法） | `"gateway"`（`GatewayRef`）、`"gateway.methods"`，事件 `gateway/pairing` |
 
 `settings` 持有模式、模型、权限开关；TUI 只把按键映射成 Action，再 live-lookup `settings`。会话落盘在 `$DOCK_HOME/sessions/<cwd-key>/<id>/`（`meta.json` + `chat_history.jsonl`），不是项目 `.dock/`。`<cwd-key>` 是会话**工作区的项目目录**（`Sessions::disk_home`），不是当前 cwd：cwd 只是工作区（`dock_sandbox::space::Space`，原地或工作树）里的当前目录，见 `docs/SANDBOX.md`「隔离：工作区」。子代理的对话落在父会话目录下 `subagents/<agent-id>/`（`chat_history.jsonl` + `subagent.json`），不是会话，不进名册和搜索。`meta.json` 记着这个会话的预设、模型、推理强度；恢复（`/resume`、`--resume`、开页）时 `Sessions::restore` live-lookup 这一页的 `settings` 把模型和强度切回去，模型已不在目录里就留着当前的。
 
-新东西往 `cordis-base` 还是 `cordis-spine` 放，判据是**有没有插件**：base 不 `provide` 任何 named service、不认识 ctx 键（所以 `names` 不在那儿）、也不依赖内核 crate `cordis`；它只有 wire 类型、`config.toml` 解析和纯引擎（ripgrep、cua 发现）。反过来，`settings` / `permissions` / `slash` / `cron` 虽然也不成环，但它们 provide 服务，留在 spine。这条线由编译器守着——base 反向依赖 spine 会直接编译失败，以前只能靠约定。
+新东西往 `dock-base` 还是 `dock-spine` 放，判据是**有没有插件**：base 不 `provide` 任何 named service、不认识 ctx 键（所以 `names` 不在那儿）、也不依赖内核 crate `cordis`；它只有 wire 类型、`config.toml` 解析和纯引擎（ripgrep、cua 发现）。反过来，`settings` / `permissions` / `slash` / `cron` 虽然也不成环，但它们 provide 服务，留在 spine。这条线由编译器守着——base 反向依赖 spine 会直接编译失败，以前只能靠约定。
 
 订阅通道（`[model.<id>].auth = "chatgpt"`）走同一条线：类型与 trait 在
-`cordis-base/src/auth.rs`（`Lease` / `WirePolicy` / `AuthProvider`），服务本体在
-`cordis-spine/src/auth/`（named service `"auth"`）。provider 插件（`chatgpt-auth`、
+`dock-harness/dock-base/src/auth.rs`（`Lease` / `WirePolicy` / `AuthProvider`），服务本体在
+`dock-harness/dock-spine/src/auth/`（named service `"auth"`）。provider 插件（`chatgpt-auth`、
 `grok-auth`）把自己注册进 `"auth"`，采样侧只经它拿短期 access token——**refresh token 不出
 provider**，子代理与 workflow 也拿不到。通道对请求体的硬约束（`store: false`、
 system 走 `instructions`、上游不收的字段）写成 `WirePolicy` 数据，由
@@ -92,20 +129,20 @@ system 走 `instructions`、上游不收的字段）写成 `WirePolicy` 数据�
 同目录临时文件 → fsync → rename），本机 host id 单独存 `$DOCK_HOME/host_id`——
 **凭据复制到别的机器时 host id 不跟着走**，那台机器用它自己的 id 接管刷新。刷新
 全程持跨进程锁（refresh token 每次刷新都轮换，两边同时刷有一方会撞上
-`refresh_token_reused`）。`/auth` 命令组在 `cordis-spine/src/auth/commands.rs`。
+`refresh_token_reused`）。`/auth` 命令组在 `dock-harness/dock-spine/src/auth/commands.rs`。
 
 账号状态归 provider（每次读盘，多进程一致），`"auth"` 服务只管 provider 表、
 登录会话（每家同时一个、可取消）和学到的「通道不收的字段」，有变化发
 `auth/changed`。命令、网关、界面都经 `AuthProvider` trait（`accounts` /
 `active_account` / `set_active` / `import` / `info`）读写账号，不碰哪一家的凭据文件。
 OAuth 的共用原语（PKCE、只认回调路径的回环监听、创建即 0600 的原子写、文件锁）在
-`cordis-spine/src/auth/oauth.rs`，MCP 的 OAuth（`tools/mcp/oauth.rs`）也用它；浏览器
+`dock-harness/dock-spine/src/auth/oauth.rs`，MCP 的 OAuth（`tools/mcp/oauth.rs`）也用它；浏览器
 回调页（`auth/callback_page.rs`）先发「正在连接」、换码出结果再把同一页切过去。
 登录 / 切账号 / 导入 / 登出之后，`AuthManager` 把活动账号能用的模型写进
-`$DOCK_HOME/auth_models.json`，`cordis_base::config::load_catalog` 读目录时并进来
+`$DOCK_HOME/auth_models.json`，`dock_base::config::load_catalog` 读目录时并进来
 （`config/auth_models.rs`）——目录仍然只有一个入口，各宿主不用各自去问上游。
 
-`cordis-spine/src/tools/` 把注册表与全部工具实现收在一起，对齐 Grok 的 `xai-grok-tools`（那边同样是 `registry/` + `implementations/` 一个 crate）。注册表要问预设的允许名单、工具又要往注册表 register，这圈依赖是工具表这件事的固有形态，不是 dock 特有的耦合，所以不拆成两个 crate。**布局标准**：一能力一顶层目录（`ask_user/`、`browser/`、`read_file/`、`bash/`、`jobs/`…）；共享助手可以是旁边的 `*_common.rs`；工作区七颗由薄 `workspace.rs` 套件调度，**没有** `tools/workspace/` 伞目录。子会话委派档位（`CapabilityMode`）在 `agent/capability.rs`，不是模型工具，不进 `tools/`。
+`dock-harness/dock-spine/src/tools/` 把注册表与全部工具实现收在一起，对齐 Grok 的 `xai-grok-tools`（那边同样是 `registry/` + `implementations/` 一个 crate）。注册表要问预设的允许名单、工具又要往注册表 register，这圈依赖是工具表这件事的固有形态，不是 dock 特有的耦合，所以不拆成两个 crate。**布局标准**：一能力一顶层目录（`ask_user/`、`browser/`、`read_file/`、`bash/`、`jobs/`…）；共享助手可以是旁边的 `*_common.rs`；工作区七颗由薄 `workspace.rs` 套件调度，**没有** `tools/workspace/` 伞目录。子会话委派档位（`CapabilityMode`）在 `agent/capability.rs`，不是模型工具，不进 `tools/`。
 
 `roster` 与 `sessions` 不是一回事，别混：`sessions` 是**本页**的会话日志（每页一份，`archived()` 走 `load_cwd`，只看当前 cwd 且会把整份 transcript 解出来）；`roster` 是**跨 cwd** 的会话抬头名册（全局一份，扫 `$DOCK_HOME/sessions/*/*/`，每条只读 `meta.json` 加 jsonl 尾部 64KB 取一行摘要，压 2s TTL 备忘挡住每帧重扫）。名册项的 `cwd` **只能从 `meta.json` 读**——`encode_cwd_dirname` 把 `/` 和非字母数字都压成 `-` 再折叠连续 `-`，目录名是有损的、反解不回来。对应 Grok pager 的 `app/roster.rs`，是 agent dashboard 的行来源之一。
 
@@ -152,11 +189,11 @@ completed / cancelled / failed（failed 带 `error`）；更早的会话没有�
 - 子代理出现或状态变了发 `subagent/changed`（`SubagentChanged { id }`），现状在
   `Subagents::snapshot` 里取。
 - 子代理不记 `TurnEnd`，一轮的收尾看 `subagent/changed` 之后的快照（空闲 / 结束 / 失败）。
-- 网关把这两条投成父页上的 `subagent/event` / `subagent/updated`（见 `cordis-gateway/README.md`）。
+- 网关把这两条投成父页上的 `subagent/event` / `subagent/updated`（见 `dock-surfaces/dock-gateway/README.md`）。
 
 **子代理的上下文占用**：跟主会话同一套算法（`prompt::context_usage`）——有锚点时是上游 usage 真账加上锚点之后的本地估算，没锚点时全靠估算。差别只在「谁的账」：算法跑在**子代理自己的 `Context`** 里，锚点与历史都取它那个 `"sessions"`，所以读不到父会话的用量。每轮跑完算一次（压缩也发生在一轮里，这一算就是压缩后的数），占用变化不到上一次占用的 1% 就不推。固定前缀（系统提示 + 工具表 + 窗口）与会话历史分开存，于是占用能脱离 `Context` 重算 —— 面板上的数可以对着子代理的会话直接核。
 
-装一页要挂哪些插件由**组合根**决定（`cordis-app` 的 `tab_mount()`），TUI 只管开 /
+装一页要挂哪些插件由**组合根**决定（`dock-cli` 的 `tab_mount()`），TUI 只管开 /
 关 / 切：`"tabs"` 拿到的是一个建页插件工厂。关页 `dispose` 那一颗页 fiber，
 它下面的会话、循环、actor、视图一起走。
 
@@ -166,7 +203,7 @@ completed / cancelled / failed（failed 带 `error`）；更早的会话没有�
 替用户说话不是分页该做的事。
 
 **旁问**（`/btw`）是第三种语义：同样是分叉，但那一页 `TabKind::Aside` —— 它的
-`agentPresets` 不从来源页复制，而是一份**只读**预设（`cordis-app` 的 `aside_preset()`）。
+`agentPresets` 不从来源页复制，而是一份**只读**预设（`dock-cli` 的 `aside_preset()`）。
 它就是一张**普通分页**，进标签栏（标 `?`）、有自己的滚动区，所以答案走的是和主线
 一样的渲染路径（markdown、工具卡、流式）。「不打断」指的是主线那一轮照跑，不是把
 答案塞进一个额外的面板里 —— 早先那版把它画成输入框上方的 pane，既不渲染 markdown
@@ -233,7 +270,7 @@ agent/turn-end               有人要续跑 → 落 <system-reminder> 回到采
 - **空**：落一条 `<system-reminder>` 再采（算一步）。不原样重采是因为 chat wire（推理或 `thinking_blocks` 非空）和 messages wire（`thinking_blocks` 非空）会把这一步回放成空正文的 assistant 消息，原样重采的话请求以它结尾；responses wire 直接丢掉这一步。连着 `MAX_EMPTY_SAMPLES = 3` 次都空就按失败收尾：原因放 `error`（不进模型历史；同样标 `stopped_by_loop`），`end_turn` 与子代理照「本轮最后一次采样出错」记失败（子代理交给父级的结果同样是失败，带这条原因）。中间有一步交出了东西就重新数。
 - **出错**：错误已经落在这次采样的事件里，直接收尾，不跑 `agent/turn-end`。goal 不受影响：actor 照常排 GoalSummary 续跑。
 
-**一次回复里的工具调用：只读的一起跑，别的一颗一颗跑。** 循环把 `tool_calls` 切成几批（`agent/runtime.rs` 的 `parallel_batches`）：连在一起的只读调用（读文件、搜索、看目录、查网页、读记忆、LSP、读技能、`search_tool`，以及只读的 bash 命令——判断同只读场景，`cordis_base::read_only_shell`）一批并发执行，别的每颗自成一批；批与批按顺序跑，结果按模型给的顺序落成 `ToolExecute`，所以「先改再读」的先后不变。分类在 `agent/capability.rs` 的 `parallel_safe`，认不出来的（MCP、动态包、浏览器）一律不并行。参考 Codex 的 `tools/parallel.rs`（能并行的拿读锁，别的拿写锁）。系统提示词同时要求彼此不依赖的调用放进同一次回复，少一来一回。
+**一次回复里的工具调用：只读的一起跑，别的一颗一颗跑。** 循环把 `tool_calls` 切成几批（`agent/runtime.rs` 的 `parallel_batches`）：连在一起的只读调用（读文件、搜索、看目录、查网页、读记忆、LSP、读技能、`search_tool`，以及只读的 bash 命令——判断同只读场景，`dock_base::read_only_shell`）一批并发执行，别的每颗自成一批；批与批按顺序跑，结果按模型给的顺序落成 `ToolExecute`，所以「先改再读」的先后不变。分类在 `agent/capability.rs` 的 `parallel_safe`，认不出来的（MCP、动态包、浏览器）一律不并行。参考 Codex 的 `tools/parallel.rs`（能并行的拿读锁，别的拿写锁）。系统提示词同时要求彼此不依赖的调用放进同一次回复，少一来一回。
 
 **插话在步骤边界送达，不取消。** 一轮在跑时再发一条有三种意思：排队（actor 队列，轮后单独成一轮）、插话（`SessionCommand::Steer` → `Sessions::push_steer` + `TurnControl::request_yield`）、停止并发送（`send_now`：取消 + 排到最前）。插话进的是会话自己的收件箱，循环在每一步开头（和信箱同一处，绝不夹在 tool_calls 与结果之间）取走，落成 `STEER_REMINDER` + `User`；模型要收尾时收件箱还有东西就再采一步；这一轮已经收尾才到的，actor 转成排在最前的消息。`request_yield` 是软信号：前台 bash 宽限 2 秒后转后台让路，别的都照常跑完。子代理用同一个收件箱（用户发给在跑的子代理的话）。
 
@@ -268,7 +305,7 @@ agent/turn-end               有人要续跑 → 落 <system-reminder> 回到采
 1. **换插件，不改 loop。** 新 UI 面是 `tui.*` 插件；新采样是 `llm` 插件。新的终端浮层实现 `OverlayView` 登记进 `"tui.overlays"`、用 `Overlay::view(kind, arg)` 打开，不再给 `Overlay` 加变体（老浮层碰到再迁，插件面板 `slot` 是第一个）。不要把功能焊进 `event_loop` 或 `agent-loop`。不要调用 `xai_grok_pager::app::run`，不要 spawn Grok `MvpAgent`。
 2. **一张 `"tools"` 表。** 工具能力插件 `inject: ["tools"]` 后 `ctx.tools.register()`；MCP 也进同一张表，不是 `tools.mcp` 之类的副表。
 3. **live-lookup，不捕获。** 调用点 `ctx.get` / `ctx.require`。不要把 `Arc<T>` 关进长生命周期闭包（TUI frame、HTTP 重试、cron tick、sampler `on_delta` 这类闭包里也要重新 `get`）。
-4. **扩展走 waterfall。** 七条：`agent/pre-step`、`agent/step-start`、`agent/turn-end`、`llm/stream`、`tools/pre-execute`、`tools/execute`、`system-prompt/assemble`。工具那两条分工是**时机**：`tools/pre-execute` 夹在允许名单的两次检查之间（入站一次挡模型越界、改写后一次挡插件替它越界）、权限门之前，载荷 `PreExecute` 带着 `arguments`，可以 `rewrite_args`（改参数）/ `rewrite`（改道到另一颗工具）/ `deny`（拒绝，理由直接成为模型看到的结果）；两道门读的是改写**之后**的名字，所以改道会跟着换一套门。`deny` 是**单调**的——第一次拒绝说了算，后面的 handler 掀不翻，否则「这条策略成不成立」就由挂载顺序决定了。它是**同步**的（内核 waterfall 收同步 handler），做不了异步询问，自定义权限询问仍走 `acp::needs_permission` + `Permissions::request`。`tools/execute` 则是 post-hoc 的，载荷 `ToolResult`（带 `is_error`：门拒绝、工具报错时为真；工具没表态时由注册表的 `finish` 按 `tool_output_looks_failed` 在进这条 waterfall 前补一次，随结果落盘，客户端不再按输出猜）。循环里不留第八条私有扩展点。拦截接 `on_waterfall`，默认实现放在 `waterfall(..., || default)` 的闭包里。监听必须把控制权交给下一环，不许吞链。handler **拿不到执行 ctx**（`EventArgs` 只有 payload 和 `next`），只有注册时捕获的那个 ctx；跟着会话走的东西（如 `identity`）要放进载荷，per-turn 状态由 handler 自己存、按载荷里的信号（如 `StepStart::step == 0`）重置。`agent/step-start` 是例外：循环把**当前这个 agent 的** ctx 挂成 task-local（`cordis_spine` 的 `tools::exec_ctx()` / `with_exec_ctx`），要子代理自己那份会话 / 窗口的 handler 走它——子代理是隔离 ctx，注册时捕获的那个只看得见主会话。多个 handler 会抢同一个结果、或要定彼此先后时用显式 order 槽（`system-prompt/assemble` 的段序、`agent/turn-end` 的 `ORDER_TURN_END_*`、`agent/step-start` 的 `ORDER_STEP_START_*` = 规约 5 / 记忆 7 / todo 10 / 技能目录 11 / 工作流目录 12 / 名册 13 / 动态 50），不靠挂载顺序定胜负。其中 `agent/step-start` 与 `agent/turn-end` 对磁盘 Rhai 包开放（`host.on`，槽位 `*_DYNAMIC = 50`，排在内建之后）—— 这两条的契约是「返回正文、循环 append」，脚本既碰不到 `Sessions` 也吞不掉链；其余五条不可脚本化。`agent/step-start` 的提醒有两种落位：`remind` 追加在尾部；`remind_preamble` 给「整场对话的背景」（规约、记忆），会话还没向模型发过请求时由 `Sessions::insert_preamble` 排在第一条用户消息之前，之后同样追加——只在什么都还没发时往前插，才改写不到任何已经发出去、被上游缓存过的前缀。
+4. **扩展走 waterfall。** 七条：`agent/pre-step`、`agent/step-start`、`agent/turn-end`、`llm/stream`、`tools/pre-execute`、`tools/execute`、`system-prompt/assemble`。工具那两条分工是**时机**：`tools/pre-execute` 夹在允许名单的两次检查之间（入站一次挡模型越界、改写后一次挡插件替它越界）、权限门之前，载荷 `PreExecute` 带着 `arguments`，可以 `rewrite_args`（改参数）/ `rewrite`（改道到另一颗工具）/ `deny`（拒绝，理由直接成为模型看到的结果）；两道门读的是改写**之后**的名字，所以改道会跟着换一套门。`deny` 是**单调**的——第一次拒绝说了算，后面的 handler 掀不翻，否则「这条策略成不成立」就由挂载顺序决定了。它是**同步**的（内核 waterfall 收同步 handler），做不了异步询问，自定义权限询问仍走 `acp::needs_permission` + `Permissions::request`。`tools/execute` 则是 post-hoc 的，载荷 `ToolResult`（带 `is_error`：门拒绝、工具报错时为真；工具没表态时由注册表的 `finish` 按 `tool_output_looks_failed` 在进这条 waterfall 前补一次，随结果落盘，客户端不再按输出猜）。循环里不留第八条私有扩展点。拦截接 `on_waterfall`，默认实现放在 `waterfall(..., || default)` 的闭包里。监听必须把控制权交给下一环，不许吞链。handler **拿不到执行 ctx**（`EventArgs` 只有 payload 和 `next`），只有注册时捕获的那个 ctx；跟着会话走的东西（如 `identity`）要放进载荷，per-turn 状态由 handler 自己存、按载荷里的信号（如 `StepStart::step == 0`）重置。`agent/step-start` 是例外：循环把**当前这个 agent 的** ctx 挂成 task-local（`dock_spine` 的 `tools::exec_ctx()` / `with_exec_ctx`），要子代理自己那份会话 / 窗口的 handler 走它——子代理是隔离 ctx，注册时捕获的那个只看得见主会话。多个 handler 会抢同一个结果、或要定彼此先后时用显式 order 槽（`system-prompt/assemble` 的段序、`agent/turn-end` 的 `ORDER_TURN_END_*`、`agent/step-start` 的 `ORDER_STEP_START_*` = 规约 5 / 记忆 7 / todo 10 / 技能目录 11 / 工作流目录 12 / 名册 13 / 动态 50），不靠挂载顺序定胜负。其中 `agent/step-start` 与 `agent/turn-end` 对磁盘 Rhai 包开放（`host.on`，槽位 `*_DYNAMIC = 50`，排在内建之后）—— 这两条的契约是「返回正文、循环 append」，脚本既碰不到 `Sessions` 也吞不掉链；其余五条不可脚本化。`agent/step-start` 的提醒有两种落位：`remind` 追加在尾部；`remind_preamble` 给「整场对话的背景」（规约、记忆），会话还没向模型发过请求时由 `Sessions::insert_preamble` 排在第一条用户消息之前，之后同样追加——只在什么都还没发时往前插，才改写不到任何已经发出去、被上游缓存过的前缀。
 5. **提示词分段归贡献插件。** `inject: ["context"]` 后向 `ContextBook` 登记 `set_base` / `section` / `replace_base`（fiber dispose 注销）。`systemPrompt` 只是 facade；基座只写身份与工作底线，**不列工具名**。目标、**工作区规约（`AGENTS.md`）与长期记忆（`MEMORY.md`）**走历史里的 `<system-reminder>`，不进系统提示——`AGENTS.md` 是仓库内容、`MEMORY.md` 由会话内容沉淀，都不能借用 harness 自己的声音（中和 `<system-reminder>` 变体后再包进带标记的块；内容与历史里最近一份一致就不重注）。规约与记忆在新会话里排在第一条用户消息之前（第 4 条的 `remind_preamble`），所以每个新会话（以及同一角色先后派生的子代理之间）的请求在用户消息之前逐字节相同，跨会话命中前缀缓存。段序只剩 `ORDER_PERSONA=20`（人设）与 `ORDER_HOOKS=45`（磁盘插件）；Cordis 写法在技能 `cordis-plugin-development`，不进系统提示。**这张表里没有任何一段跟着 cwd 变**，`/cd` 不再让前缀作废，主会话、各分页、子代理共享的头更长。**工具用法不进系统提示**——信箱语义留在 `task` / `send_message` / `interrupt_agent` 的 description，基座只写身份与不随预设改变的工作底线。**技能目录、工作流目录、子代理名册也走历史 `<system-reminder>`**（`agent/step-start` 槽位 11 / 12 / 13，`remind_preamble`；与历史最近一份一致就不重注，压缩后重注），只发主会话（子代理靠 `agents/<type>.yml` 的 `listings: true` opt-in），且各自 header 点名的 loader（`skill` / `workflow`）必须本会话叫得动才发——在 `specs_for_model_on` 里，或按需且经 `use_tool` 可达（`Tools::reachable_on`）；listing 不能宣传一个这个预设调不动的工具。预算与渲染共用 `src/prompt/listing.rs`。
 6. **MCP / 按需工具 fail-open。** 连不上仍是 `Active`，往 `"mcp"` 写空 / 失败状态。本地工具常驻还是按需**由预设 YAML 声明**（`on_demand_tools`，写法同 `resident_tools`，常驻优先），代码里一律普通 `register`；`Tools::hidden_on(exec, name)` 按这一页的预设判断，`specs_for_model_on` / `search_tool` 索引 / `use_tool` 派发 / `/context` 都问它。MCP、运行中动态包（`register_dynamic`，照样绕过预设允许名单）与第三方显式 `register_deferred` 的工具按登记方式藏。它们注册进 `"tools"` 但**不进** sampler 的 `specs_for_model`；模型侧固定 `search_tool` + `use_tool`。模型只需要知道按需工具的**名字**：`specs_for_model_on` 给 `search_tool` 的描述末尾拼上这一页藏起来、又在允许名单里的本地工具名（`search_tool_names_every_builtin_on_demand_tool` 钉着）。被别的描述或目录点名**不是**常驻的理由（`workflow` 的 listing 认 `use_tool` 可达，见 `Tools::reachable_on`）。**代码守卫**（不可配）：`search_tool` / `use_tool` 永不按需；这一页工具表上没有 `use_tool`（只读档、`minimal`）时按需名单不生效——只读档不给 `use_tool`，藏起来等于把 `web_*` / `memory_*` 从 `deep-research` 的 researcher 手里拿走。`memory_search` / `memory_get` 在 memory **启用**时注册，关闭时不进表。工具描述保持静态，以保住 tools JSON 前缀缓存。
 7. **工具名不撞车。** MCP 公名 `mcp_{server}__{tool}`，不能盖掉 `bash` 之类的内置名。
@@ -276,10 +313,10 @@ agent/turn-end               有人要续跑 → 落 <system-reminder> 回到采
    - **受信连接**（能调 `trusted_only` 方法：设置页、插件面板、`fs/dirs`）= `dock serve` 交给父进程的 ticket，或设备令牌。
    - 设备令牌本来就能跑命令、读写工作区，受信不多给能力；配对来的网页**不**受信。
 9. **reasoning 不混进助手 markdown。** 推理走 `StreamDelta::Reasoning` / `LlmOutput.reasoning`；工具卡折叠显示 name + 参数摘要，展开先「输入」再「输出」，参数在 `LogEvent::ToolExecute.arguments`。
-10. **一次 workflow run 一个预算 + 一个并发池。** host 在 `cordis-spine/src/tools/workflow/host.rs`，每 run 一个 `WorkflowHost`。引擎（`vendor/xai/workflow`）**自己不记账**——`agent()` 预留 1、`parallel()` 一次预留整批，全靠 host 的 `ReserveAgentCalls` 回执决定放不放行，所以 `agent_budget` 只能在这里兑现；超了回 `AgentCallQuotaExceeded`，引擎翻成 `WorkflowOutcome::BudgetExceeded`。并发同理：`admission.rs` 对 workflow owner 的子代理**直接放行**（注释里的 "follow the run's own pool"），会话限流管不到它们，那个 pool 就是 host 的 semaphore。子代理的 owner 必须带**真实 run id** 并共用 run 的 `CancellationToken`，否则按 run 取消（`cancel_workflow_children` + `workflow_cancel_waiters`）一个也匹配不到。`workflow` 工具在 `depth > 0` 拒绝：宽口径角色的工具集里有它，不挡则每层递归都拿一份全新预算。
+10. **一次 workflow run 一个预算 + 一个并发池。** host 在 `dock-harness/dock-spine/src/tools/workflow/host.rs`，每 run 一个 `WorkflowHost`。引擎（`dock-orchestration/dock-workflow`）**自己不记账**——`agent()` 预留 1、`parallel()` 一次预留整批，全靠 host 的 `ReserveAgentCalls` 回执决定放不放行，所以 `agent_budget` 只能在这里兑现；超了回 `AgentCallQuotaExceeded`，引擎翻成 `WorkflowOutcome::BudgetExceeded`。并发同理：`admission.rs` 对 workflow owner 的子代理**直接放行**（注释里的 "follow the run's own pool"），会话限流管不到它们，那个 pool 就是 host 的 semaphore。子代理的 owner 必须带**真实 run id** 并共用 run 的 `CancellationToken`，否则按 run 取消（`cancel_workflow_children` + `workflow_cancel_waiters`）一个也匹配不到。`workflow` 工具在 `depth > 0` 拒绝：宽口径角色的工具集里有它，不挡则每层递归都拿一份全新预算。
 11. **workflow 只在收尾时叫醒主线程一次。** 子代理通往父信箱的两条路都按 owner 拦在 `ChildStore`：回合结束通知看 `SubagentRequest::surface_completion`（`runner.rs` 真的读它），子代理发给父级的 `send_message` 看 `owner.workflow_run_id()` 分流进 run 自己的队列。run 还在跑时推「某个孩子跑完了」，主线程就会在一份残缺的中间结果上烧一整轮，而一次 deep-research 有十来个孩子。过程上报折进 run 快照供 overlay 显示，并在 run 里按发生顺序攒着（上限 64 条），收尾时随 `ParentNotice::WorkflowDone` **整批**交付——行上的 `latest_report` 是覆盖写的，从它反推等于对主线程少说一半。
 12. **能力档位压在允许名单之上。** `agent::capability::CapabilityMode` 挂在**受限子会话**的 `"capability"`（主会话没有这一项 = 不设限），`Tools::outside_allowlist` 与 `specs_for_model_on` 两处都查，且查在 `bypasses_allowlist` **之前**——MCP 与动态包工具绕过预设允许名单是有意的，但绕不过「这次委派只准读」。分类按工具名、**默认关闭**：新工具忘了归类是在受限子代理里不可用，而不是带着写盘能力溜进只读会话。同一套做法给采样：`"model-override"` 只挂在受限子会话上，`llm` 采样器先查它再回落 `"settings"`。**两个名字都必须先 `isolate` 再 `provide`**——没隔离的名字 provide 进的是共用注册表，第二个同样收窄的孩子会撞「service 已注册」直接起不来，而那张 `Disposable` 被 `ChildStore` 攥到孩子被处置为止，期间**主会话**自己也查得到那份 read-only，工具表跟着被收窄。**不给子会话隔离一份 `AppSettings`**——那里面还有权限档位这类会话级状态，隔离一份等于让子代理带着一张过期的权限快照跑。唯一的例外是 `bash`：`read-only` 档也放进工具表，由执行时的只读场景把关（`tools::read_only`：只读命令直接跑，别的 `request_strict` 问用户），`read_only` 角色和只读能力档位走同一道关。
-13. **cwd 跟会话走，不跟进程走。** 同一进程里的分页（将来 GUI 的多项目会话）可以在不同目录，所以工具、系统提示的辅助函数、子进程、TUI 视图不直接读 `std::env::current_dir()`：有 ctx 用 `cordis_spine::session_cwd(ctx)`，没有就用 `current_cwd()`（读 `exec_ctx()`——`LoopHandle` 把整轮、`Tools::execute_on` 把每次工具调用都挂在这页的 ctx 下）。来源是 `Sessions::workspace_cwd`：没钉 = 跟随进程 cwd，子代理起步时继承父会话钉住的值，新分页继承开它那页的。`/cd` 走 `cordis_spine::change_dir`，只钉这一页（连同这页预设的项目层），**不调 `set_current_dir`**，所以进程 cwd 从启动起就不再变。起子进程一律显式 `current_dir`（`bash` 不传 `workdir` 也给会话 cwd）；在后台任务里执行的（如 workflow 启动）要在工具调用时取好 cwd 随请求带过去，那里没有 exec ctx。`cordis-base` 不依赖 spine，需要 cwd 的函数由调用方传入（如 `grep::run(.., cwd)`）。LSP 按项目根各一份（`LspHub::for_root`）。**只认启动目录（进程 cwd）的项目级资源**：`.dock/config.toml`（模型目录、MCP、浏览器、web_fetch、memory 配置）、skills、动态插件——它们在启动时装进全局服务 / 斜杠表，按页拆要动一张 `"tools"` 表与前缀缓存；`/cd` 到带这些的目录时 flash 会说明。会话落盘（`attach_disk`）按会话自己的 cwd，分页各落各的项目。
+13. **cwd 跟会话走，不跟进程走。** 同一进程里的分页（将来 GUI 的多项目会话）可以在不同目录，所以工具、系统提示的辅助函数、子进程、TUI 视图不直接读 `std::env::current_dir()`：有 ctx 用 `dock_spine::session_cwd(ctx)`，没有就用 `current_cwd()`（读 `exec_ctx()`——`LoopHandle` 把整轮、`Tools::execute_on` 把每次工具调用都挂在这页的 ctx 下）。来源是 `Sessions::workspace_cwd`：没钉 = 跟随进程 cwd，子代理起步时继承父会话钉住的值，新分页继承开它那页的。`/cd` 走 `dock_spine::change_dir`，只钉这一页（连同这页预设的项目层），**不调 `set_current_dir`**，所以进程 cwd 从启动起就不再变。起子进程一律显式 `current_dir`（`bash` 不传 `workdir` 也给会话 cwd）；在后台任务里执行的（如 workflow 启动）要在工具调用时取好 cwd 随请求带过去，那里没有 exec ctx。`dock-base` 不依赖 spine，需要 cwd 的函数由调用方传入（如 `grep::run(.., cwd)`）。LSP 按项目根各一份（`LspHub::for_root`）。**只认启动目录（进程 cwd）的项目级资源**：`.dock/config.toml`（模型目录、MCP、浏览器、web_fetch、memory 配置）、skills、动态插件——它们在启动时装进全局服务 / 斜杠表，按页拆要动一张 `"tools"` 表与前缀缓存；`/cd` 到带这些的目录时 flash 会说明。会话落盘（`attach_disk`）按会话自己的 cwd，分页各落各的项目。
 15. **沙箱放行的命令一定在沙箱里跑。** 这一页开了 `/sandbox` 且 `[sandbox] confine = true` 时（只开沙箱不开限制，关卡照旧：沙箱只做审计和策略，策略落在 `tools/pre-execute` 和出口代理上），注册表先问 `host::sandbox::gate`：判「沙箱里跑」的 `bash` / `monitor` 不再过只读关卡和权限门，档位（工作区可写 / 只读）经任务局部变量交给工具体（`with_access` / `granted_access`），工具体照它包命令（`dock_sandbox::prepare`），包不上就报错**不跑**。不让工具体自己再判一次：两次判断之间有人切了开关，就成了「没问、也没进沙箱」。出沙箱（`"sandbox": false`）走普通权限门。只管模型临时写的命令；MCP 服务器、LSP、浏览器、cua-driver 是用户配置的程序，不进沙箱。开关在这一页的 `AppSettings`（不隔离给子会话，子代理跟着页走）；`[sandbox]` 只认 `$DOCK_HOME/config.toml`，项目配置不能替用户关掉或放宽它。
 
 14. **skills 覆盖顺序。** `scan_all` 按 Builtin（`$DOCK_HOME/bundled/skills`，编译期嵌入、启动物化）→ Bundled（`{cwd}/skills`）→ User（`~/.dock/skills`）→ Agents（`{cwd}/.agents/skills`）→ Project（`{cwd}/.dock/skills`）合并，同名后者覆盖前者。
@@ -293,15 +330,15 @@ agent/turn-end               有人要续跑 → 落 <system-reminder> 回到采
 
 ## 已知边界
 
-- `cordis-gateway` 的 rustc **1.94+** 下限由根 `Cargo.toml` 的 `[workspace.package].rust-version` 固化，见 [DEVELOPMENT.md](DEVELOPMENT.md)。
-- `dock-render` 的 mermaid 面依赖 `dock-render/third_party/` 冻结副本。
+- `dock-gateway` 的 rustc **1.94+** 下限由根 `Cargo.toml` 的 `[workspace.package].rust-version` 固化，见 [DEVELOPMENT.md](DEVELOPMENT.md)。
+- `dock-render` 的 mermaid 面依赖 `dock-surfaces/dock-render/third_party/` 冻结副本。
 - `embed-sdk` 只解析、采集（截图）、把 Gateway 的 `{ kind }` 画出来；斜杠目录迭代 `"slash"` 命令表 + extras + `/screenshot*`，不手抄表。标 `terminal` 的命令（`/cd`、`/settings` 含带参）execute 拒绝。
 - 本机桌面 CUA 走外部 cua-driver MCP，不自研键鼠；全部与 `bash` 同级权限门。cua-driver 自带的 `browser_*` ≠ Dock BUA 的 `mcp_browser__browser_*`。
-- 浏览器（BUA）是内置 MCP `browser`：`dock mcp browser`（crate `cordis-browser`），不在进程内注册工具。
+- 浏览器（BUA）是内置 MCP `browser`：`dock mcp browser`（crate `dock-browser`），不在进程内注册工具。
   `tool-browser` 只剩 `/browser` 驾驶舱。按会话分标签页，会话身份走 `tools/call` 的 `_meta`。
   网关 `browser/view/*` 按 MCP 写的运行时名册找到会话的标签页，另开 CDP 连接推画面；客户端不碰 CDP 端口。
 - MCP Apps（`io.modelcontextprotocol/ui`）：MCP 客户端认工具 `_meta.ui`，网关 `mcp/app/*` 给桌面端读界面、转发界面的调用、
   交界面上下文（spine 插件 `mcp-app-context` 经 `agent/step-start` 交给模型）；界面自己的工具经 `mcp-app-views` 交给模型、
   调用推回桌面端。内联（Gen UI）还是常驻面板（UI Plugin）由桌面端按
-  标准信号（`ui/request-display-mode`）和用户动作定，不要服务器声明。内置白板是 `dock mcp whiteboard`（crate `cordis-apps`），
+  标准信号（`ui/request-display-mode`）和用户动作定，不要服务器声明。内置白板是 `dock mcp whiteboard`（crate `dock-mcp-apps`），
   场景按项目存在 `$DOCK_HOME/apps/whiteboard/`。

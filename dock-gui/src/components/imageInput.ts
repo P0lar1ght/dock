@@ -1,5 +1,5 @@
 // 输入框附件：把用户给的图（选文件 / 粘贴 / 拖进来）规范成网关收的样子。
-// 网关的限制（cordis-gateway image_store.rs）：PNG / JPEG / WebP，≤ 2MB，边长 ≤ 4096，
+// 网关的限制（dock-gateway image_store.rs）：PNG / JPEG / WebP，≤ 2MB，边长 ≤ 4096，
 // digest = 字节的 SHA-256 十六进制，一轮最多 4 张。
 
 import type { ImageInput } from "../model";

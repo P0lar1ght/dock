@@ -48,6 +48,7 @@ jobs:
               - 'rust-toolchain*'
               - '.cargo/**'
               - '.config/nextest.toml'
+              - 'scripts/check-layers.py'
               - 'install.sh'
               - '.github/workflows/ci.yml'
               - '.github/workflows/verify.yml'
@@ -81,16 +82,20 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # 格式门禁：只覆盖第一方 crate，vendor/ 是冻结副本，不要格式化。
+      # 格式门禁：只覆盖第一方 crate，外部来源的副本（vendor/、third_party/、fuzzy-file-search）不格式化。
       - name: Format
-        run: "cargo fmt --check -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox"
+        run: "cargo fmt --check -p cordis -p dock-base -p dock-spine -p dock-workflow -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox"
 
-      # lint 门禁：第一方 crate 已清零，这里挡住新增。vendor/ 冻结副本不参与。
+      # lint 门禁：第一方 crate 已清零，这里挡住新增。外部来源的副本不参与。
       - name: Clippy
-        # `--no-deps` 必须有：--locked 下的 workspace 成员含 vendor/ 冻结副本，
-        # 不排除的话它们会一起被 lint，`-D warnings` 会被上游的既有 warning 打红
-        # （2026-09 那次就是在 vendor/xai/workflow 上挂的）。
-        run: cargo clippy --locked -p cordis -p cordis-spine -p cordis-tui -p cordis-gateway -p cordis-app -p cordis-markdown -p xai-grok-mermaid -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox --all-targets --no-deps -- -D warnings
+        # `--no-deps` 必须有：workspace 成员里还有外部来源的副本（fuzzy-file-search、
+        # dock-render/third_party 的 Mermaid 布局栈），不排除会一起被 lint，被上游既有的
+        # warning 打红。dock-workflow 2026-12 收回成第一方，已清零，在上面的 -p 列表里。
+        run: cargo clippy --locked -p cordis -p dock-base -p dock-spine -p dock-workflow -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox --all-targets --no-deps -- -D warnings
+
+      # 依赖方向：库 crate 不含插件，插件只挂在 dock-spine 与接入层（docs/ARCHITECTURE.md「分层」）。
+      - name: Layers
+        run: python3 scripts/check-layers.py
 
   # 默认回归集合（Linux）。
   rust-tests:
@@ -118,17 +123,17 @@ jobs:
 
       # **一次** cargo 调用编完全部测试。以前按 crate 分四步各跑 `cargo test -p …`，
       # 每步的 -p 组合不同、依赖的 feature 合并结果不同，ring / rustls / reqwest /
-      # cordis-spine 每步重编一遍（编译占了测试步骤九成时间）。所以也不按 crate 再切：
+      # dock-spine 每步重编一遍（编译占了测试步骤九成时间）。所以也不按 crate 再切：
       # 只编一部分会换一套 feature、对不上 main 的缓存，反而更慢。
       # nextest：每条测试一个进程、各测试二进制并行；超过 2 分钟没完的杀掉并报出用例名，
       # 不重试（.config/nextest.toml 的 ci profile）。这几个 crate 没有文档测试。
-      # 需要真实 Chrome 的浏览器冒烟（cordis-browser/tests/real_chrome.rs）已标 #[ignore]。
+      # 需要真实 Chrome 的浏览器冒烟（dock-integrations/dock-browser/tests/real_chrome.rs）已标 #[ignore]。
       - name: Test
         env:
           # 沙箱后端（Linux 上是 Landlock + seccomp）不可用时端到端用例会自己跳过、照样绿；
           # CI 上要它真跑，不可用就失败。只有 spine 和 dock-sandbox 的用例读这个变量。
           DOCK_SANDBOX_REQUIRE: "1"
-        run: cargo nextest run --locked --profile ci -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
+        run: cargo nextest run --locked --profile ci -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-workflow
 
   # 完整档：PR 不跑的那几个 crate（内核、markdown、mermaid）。
   rust-full:
@@ -152,7 +157,7 @@ jobs:
           # 钉版本：`.config/nextest.toml` 用了实验特性 setup-scripts，升级可能改它的行为。
           tool: cargo-nextest@0.9.152
       - name: Test (kernel / markdown / mermaid)
-        run: cargo nextest run --locked --profile ci -p cordis -p cordis-markdown -p xai-grok-mermaid
+        run: cargo nextest run --locked --profile ci -p cordis -p dock-markdown -p xai-grok-mermaid
 
   # 完整档：macOS 上整组回归。Seatbelt 沙箱端到端、configd 系统代理、FSEvents 文件监听、
   # Security.framework 首次握手——这些路径只有 macOS 有，2026-12 的几条偶发失败都出在这里。
@@ -180,7 +185,7 @@ jobs:
         env:
           # macOS 上的后端是 Seatbelt（sandbox-exec），不可用就失败。
           DOCK_SANDBOX_REQUIRE: "1"
-        run: cargo nextest run --locked --profile ci -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser -p cordis-apps -p dock-sandbox
+        run: cargo nextest run --locked --profile ci -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-sandbox -p dock-base -p dock-workflow
 
   # 桌面端前端：类型检查 + 构建（`tsc && vite build`）。没有单测。
   gui:

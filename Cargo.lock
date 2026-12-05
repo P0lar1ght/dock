@@ -825,202 +825,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cordis-app"
-version = "0.3.1"
-dependencies = [
- "cordis",
- "cordis-apps",
- "cordis-base",
- "cordis-browser",
- "cordis-gateway",
- "cordis-spine",
- "cordis-tui",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
-]
-
-[[package]]
-name = "cordis-apps"
-version = "0.3.1"
-dependencies = [
- "cordis-base",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "cordis-base"
-version = "0.3.1"
-dependencies = [
- "grep-matcher",
- "grep-regex",
- "grep-searcher",
- "ignore",
- "indexmap",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "toml",
- "toml_edit",
- "tracing",
- "trash",
- "uuid",
-]
-
-[[package]]
-name = "cordis-browser"
-version = "0.3.1"
-dependencies = [
- "async-tungstenite",
- "base64 0.22.1",
- "chromiumoxide",
- "cordis-base",
- "dock-sandbox",
- "futures-util",
- "libc",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "cordis-gateway"
-version = "0.3.1"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "chrono",
- "cordis",
- "cordis-base",
- "cordis-browser",
- "cordis-spine",
- "dock-memory",
- "futures-util",
- "getrandom 0.2.17",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-tungstenite 0.26.2",
- "uuid",
-]
-
-[[package]]
-name = "cordis-markdown"
-version = "0.3.1"
-dependencies = [
- "anstyle",
- "anstyle-lossy",
- "anstyle-syntect",
- "html-escape",
- "linkify",
- "pretty_assertions",
- "pulldown-cmark",
- "ratatui",
- "supports-color",
- "syntect",
- "textwrap",
- "two-face",
- "unicode-segmentation",
- "unicode-width 0.2.0",
- "url",
-]
-
-[[package]]
-name = "cordis-spine"
-version = "0.3.1"
-dependencies = [
- "arc-swap",
- "async-lsp",
- "async-trait",
- "base64 0.22.1",
- "bm25",
- "chrono",
- "cordis",
- "cordis-base",
- "croner",
- "dock-memory",
- "dock-sandbox",
- "futures-util",
- "getrandom 0.2.17",
- "globset",
- "hmac",
- "htmd",
- "ignore",
- "image",
- "indexmap",
- "jsonschema",
- "libc",
- "notify",
- "pdf_oxide",
- "percent-encoding",
- "quick-xml",
- "rand 0.9.5",
- "regex",
- "reqwest 0.12.28",
- "rhai",
- "rhai-rand",
- "rhai-url",
- "ring",
- "rusqlite",
- "schemars",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-util",
- "toml",
- "toml_edit",
- "tracing",
- "url",
- "uuid",
- "webbrowser",
- "xai-workflow",
- "zip 3.0.0",
-]
-
-[[package]]
-name = "cordis-tui"
-version = "0.3.1"
-dependencies = [
- "anstyle",
- "blake3",
- "chrono",
- "cordis",
- "cordis-base",
- "cordis-markdown",
- "cordis-spine",
- "crossterm",
- "dock-memory",
- "nucleo",
- "pretty_assertions",
- "ratatui",
- "serde_json",
- "syntect",
- "textwrap",
- "thiserror 2.0.20",
- "tokio",
- "unicode-segmentation",
- "unicode-width 0.2.0",
- "xai-fuzzy-file-search",
- "xai-grok-mermaid",
-]
-
-[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1409,6 +1213,119 @@ dependencies = [
 ]
 
 [[package]]
+name = "dock-base"
+version = "0.3.1"
+dependencies = [
+ "grep-matcher",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
+ "indexmap",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "toml_edit",
+ "tracing",
+ "trash",
+ "uuid",
+]
+
+[[package]]
+name = "dock-browser"
+version = "0.3.1"
+dependencies = [
+ "async-tungstenite",
+ "base64 0.22.1",
+ "chromiumoxide",
+ "dock-base",
+ "dock-sandbox",
+ "futures-util",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "dock-cli"
+version = "0.3.1"
+dependencies = [
+ "cordis",
+ "dock-base",
+ "dock-browser",
+ "dock-gateway",
+ "dock-mcp-apps",
+ "dock-spine",
+ "dock-tui",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+]
+
+[[package]]
+name = "dock-gateway"
+version = "0.3.1"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "cordis",
+ "dock-base",
+ "dock-browser",
+ "dock-memory",
+ "dock-spine",
+ "futures-util",
+ "getrandom 0.2.17",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "uuid",
+]
+
+[[package]]
+name = "dock-markdown"
+version = "0.3.1"
+dependencies = [
+ "anstyle",
+ "anstyle-lossy",
+ "anstyle-syntect",
+ "html-escape",
+ "linkify",
+ "pretty_assertions",
+ "pulldown-cmark",
+ "ratatui",
+ "supports-color",
+ "syntect",
+ "textwrap",
+ "two-face",
+ "unicode-segmentation",
+ "unicode-width 0.2.0",
+ "url",
+]
+
+[[package]]
+name = "dock-mcp-apps"
+version = "0.3.1"
+dependencies = [
+ "dock-base",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "dock-memory"
 version = "0.3.1"
 dependencies = [
@@ -1416,7 +1333,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "chrono",
- "cordis-base",
+ "dock-base",
  "notify",
  "parking_lot",
  "reqwest 0.12.28",
@@ -1458,6 +1375,105 @@ dependencies = [
  "tokio",
  "tokio-native-tls",
  "tokio-rustls",
+]
+
+[[package]]
+name = "dock-spine"
+version = "0.3.1"
+dependencies = [
+ "arc-swap",
+ "async-lsp",
+ "async-trait",
+ "base64 0.22.1",
+ "bm25",
+ "chrono",
+ "cordis",
+ "croner",
+ "dock-base",
+ "dock-memory",
+ "dock-sandbox",
+ "dock-workflow",
+ "futures-util",
+ "getrandom 0.2.17",
+ "globset",
+ "hmac",
+ "htmd",
+ "ignore",
+ "image",
+ "indexmap",
+ "jsonschema",
+ "libc",
+ "notify",
+ "pdf_oxide",
+ "percent-encoding",
+ "quick-xml",
+ "rand 0.9.5",
+ "regex",
+ "reqwest 0.12.28",
+ "rhai",
+ "rhai-rand",
+ "rhai-url",
+ "ring",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "toml_edit",
+ "tracing",
+ "url",
+ "uuid",
+ "webbrowser",
+ "zip 3.0.0",
+]
+
+[[package]]
+name = "dock-tui"
+version = "0.3.1"
+dependencies = [
+ "anstyle",
+ "blake3",
+ "chrono",
+ "cordis",
+ "crossterm",
+ "dock-base",
+ "dock-markdown",
+ "dock-memory",
+ "dock-spine",
+ "nucleo",
+ "pretty_assertions",
+ "ratatui",
+ "serde_json",
+ "syntect",
+ "textwrap",
+ "thiserror 2.0.20",
+ "tokio",
+ "unicode-segmentation",
+ "unicode-width 0.2.0",
+ "xai-fuzzy-file-search",
+ "xai-grok-mermaid",
+]
+
+[[package]]
+name = "dock-workflow"
+version = "0.3.1"
+dependencies = [
+ "libc",
+ "rhai",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -6206,22 +6222,6 @@ dependencies = [
  "tracing",
  "wait-timeout",
  "which 7.0.3",
-]
-
-[[package]]
-name = "xai-workflow"
-version = "0.1.0"
-dependencies = [
- "libc",
- "rhai",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-util",
- "tracing",
 ]
 
 [[package]]

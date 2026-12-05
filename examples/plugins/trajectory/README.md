@@ -39,14 +39,14 @@ cp -R examples/plugins/trajectory ~/.dock/plugins/trajectory
 实时更新不能每条都重画（面板和 GUI 同一条主线程，长会话里会把 GUI 拖卡）：
 - 记录表最多 200ms 画一次，只换变了的轮次（`patchLedger`）；计时总览 1 秒一次。
 - 一行摘要只放开头 240 字；看不见的轮次不排版（`content-visibility`）。
-回归：`cargo test -p cordis-spine --test dynamic -- example_trajectory_plugin`。
+回归：`cargo test -p dock-spine --test dynamic -- example_trajectory_plugin`。
 
 ## 还没有的（相对 DSH）
 
 - **harness 系统注入**：dock.1 已新增 `item/system_prompt` / `item/system_reminder` 两条事件，
   面板能看见每轮的系统提示与注入块（规约副本、长期记忆索引、MCP 已连接、todo 这些）。
   但**只在 dock.1 客户端里可见**：TUI 读的是 spine 的会话日志（不走 dock.1），仍按设计不画
-  这些注入块（`cordis-tui/src/scrollback/mod.rs`）；dock-core 的 reducer 不认识这两个 method，
+  这些注入块（`dock-surfaces/dock-tui/src/scrollback/mod.rs`）；dock-core 的 reducer 不认识这两个 method，
   会静默忽略。
 - token 用量、请求级的 TTFT / 解码时间：Dock 还没记每次请求的用量和计时（这里的「等待」是事件时间算的近似）；
 - 虚拟滚动：只画最近 40 轮，更早的点「显示更早」；

@@ -95,7 +95,7 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build
-        run: cargo build --release --locked -p cordis-app --target ${{ matrix.target }}
+        run: cargo build --release --locked -p dock-cli --target ${{ matrix.target }}
 
       # 产物名与 install.sh 的约定一致：dock-<target-triple>.tar.gz（+ .sha256）。
       - name: Package

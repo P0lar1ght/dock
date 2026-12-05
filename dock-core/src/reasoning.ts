@@ -1,6 +1,6 @@
 /** Strip encrypted thinking signatures from text shown on thinking cards.
  *
- * Mirrors cordis-base `visible_reasoning_text` / `split_reasoning_signature`:
+ * Mirrors dock-base `visible_reasoning_text` / `split_reasoning_signature`:
  * - full `<signature>…</signature>` blocks
  * - orphan `AQEA…</signature>\nsummary` (opening tag lost across chunks / old
  *   persisted `reasoning` fields that lack `<signature>`)

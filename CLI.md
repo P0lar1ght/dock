@@ -1,10 +1,10 @@
 # CLI / TUI
 
-对照当前 `cordis-tui` 斜杠目录与 overlay，不是愿望列表。硬规则见 [AGENTS.md](AGENTS.md)，架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。**模型工具**记在 [TOOLS.md](TOOLS.md)；本文件只记人操作的命令、快捷键、overlay、底栏。
+对照当前 `dock-tui` 斜杠目录与 overlay，不是愿望列表。硬规则见 [AGENTS.md](AGENTS.md)，架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。**模型工具**记在 [TOOLS.md](TOOLS.md)；本文件只记人操作的命令、快捷键、overlay、底栏。
 
 用户可见文案中文；Grok 底栏那种短 hint（`Enter:send`）保持英文无空格。
 
-进程入口（`cargo run -p cordis-app -- …`）：`--resume` 恢复本 cwd 最近一次落盘会话，`--resume <id>` 指定 id，`--help` 看用法。`dock serve --origin <origin> [--application <id>] [--bind <addr>]` 是给父进程（桌面 GUI）用的**无头**入口：不挂 TUI，网关挂载即在回环上监听（默认 `127.0.0.1:0` 由 OS 分配端口）；stdout 一行一个 JSON——先 `{"event":"ready","ws":…,"ticket":…}`，之后 stdin 每写一行 `{"cmd":"ticket"}` 回一张新 ticket；stdin 关闭即退出。ticket 只经这条管道交给父进程，不开放 HTTP 领取，也不留下 Origin 绑定。对话在 `$DOCK_HOME/sessions/<cwd-key>/<id>/`（`meta.json` + `chat_history.jsonl`），不是项目 `.dock/`。
+进程入口（`cargo run -p dock-cli -- …`）：`--resume` 恢复本 cwd 最近一次落盘会话，`--resume <id>` 指定 id，`--help` 看用法。`dock serve --origin <origin> [--application <id>] [--bind <addr>]` 是给父进程（桌面 GUI）用的**无头**入口：不挂 TUI，网关挂载即在回环上监听（默认 `127.0.0.1:0` 由 OS 分配端口）；stdout 一行一个 JSON——先 `{"event":"ready","ws":…,"ticket":…}`，之后 stdin 每写一行 `{"cmd":"ticket"}` 回一张新 ticket；stdin 关闭即退出。ticket 只经这条管道交给父进程，不开放 HTTP 领取，也不留下 Origin 绑定。对话在 `$DOCK_HOME/sessions/<cwd-key>/<id>/`（`meta.json` + `chat_history.jsonl`），不是项目 `.dock/`。
 
 装机与维护子命令（不起 TUI）：`dock init`、`dock doctor`、`dock upgrade` / `dock update --check`、`dock check`，见下节。
 
@@ -46,7 +46,7 @@
 
 ## 斜杠
 
-命令表是 spine 的 `"slash"`：宿主无关的命令由各功能插件登记并带 handler（`/goal` 在 goal、`/model` `/effort` 在 settings、`/new` `/resume` 在 session……），TUI 与网关跑的是同一份（TUI 发 `Effect::RunCommand`，把结果落成闪一句 / 文本浮层 / 填输入框 / 选择器）；只有终端画得更丰富的几条保留终端自己的画法：`/resume` 选择器、`/help`、`/usage` 面板、`/workflow` 运行面板、`/goal status|edit` 目标面板、`/protocol` 空参数或打错名字时的选择器。终端专属的（开浮层、`/quit`、`/cd`……）由 TUI 的 `tui.commands` 从 `cordis-tui/src/slash/mod.rs` `CATALOG` 登记。下拉顺序与参数补全仍按 `CATALOG`。别名也能提交。动态插件可以通过 `"slash"` **追加**命令（工厂 `slash` 或 Rhai `host.register_slash`），不能盖掉表里的命令。追加的命令出现在下拉补全和 `/help`；`prompt` 种会填入或发送模板（`{args}` 换成键入的参数），`overlay` 种打开只读标题+正文 overlay，`slot` 种打开已登记的 `tui.slots` id（`text` = 插槽 id），`tool` 种直接跑 live 工具（`text` = 工具名；参数：空=`{}`、以 `{` 开头=原始 JSON、否则 `{"args":"…"}`），结果进 Notice，不经模型。停掉该动态 Plugin 或退出进程后，**会话**额外命令消失；磁盘永久插件会在下次启动时再挂上。
+命令表是 spine 的 `"slash"`：宿主无关的命令由各功能插件登记并带 handler（`/goal` 在 goal、`/model` `/effort` 在 settings、`/new` `/resume` 在 session……），TUI 与网关跑的是同一份（TUI 发 `Effect::RunCommand`，把结果落成闪一句 / 文本浮层 / 填输入框 / 选择器）；只有终端画得更丰富的几条保留终端自己的画法：`/resume` 选择器、`/help`、`/usage` 面板、`/workflow` 运行面板、`/goal status|edit` 目标面板、`/protocol` 空参数或打错名字时的选择器。终端专属的（开浮层、`/quit`、`/cd`……）由 TUI 的 `tui.commands` 从 `dock-surfaces/dock-tui/src/slash/mod.rs` `CATALOG` 登记。下拉顺序与参数补全仍按 `CATALOG`。别名也能提交。动态插件可以通过 `"slash"` **追加**命令（工厂 `slash` 或 Rhai `host.register_slash`），不能盖掉表里的命令。追加的命令出现在下拉补全和 `/help`；`prompt` 种会填入或发送模板（`{args}` 换成键入的参数），`overlay` 种打开只读标题+正文 overlay，`slot` 种打开已登记的 `tui.slots` id（`text` = 插槽 id），`tool` 种直接跑 live 工具（`text` = 工具名；参数：空=`{}`、以 `{` 开头=原始 JSON、否则 `{"args":"…"}`），结果进 Notice，不经模型。停掉该动态 Plugin 或退出进程后，**会话**额外命令消失；磁盘永久插件会在下次启动时再挂上。
 
 浏览器 `embed-sdk` **不要**为每个斜杠单独适配。Gateway 暴露 `slash/list`（补全目录：`"slash"` 命令表 + 子命令提示 + 追加命令 + 浏览器 `/screenshot*`）和 `slash/execute`（接到 spine / session.port）。JS 只做前缀过滤、截图采集、以及把 `{ kind: filled|notice|menu|capture|submitted|applied }` 画出来。TUI overlay 类命令（`/pair` `/theme` `/preset` `/settings` …）和 **`/cd`** execute 会回 Notice「请在 Dock 终端使用」——list 标 `terminal` 的名字不会改进程状态（`/settings timestamps` 也不会）。这些名字由终端登记，无头的 `dock serve` 没挂 TUI，表里没有它们，按未知命令处理。`/timestamps` `/think` `/model` `/effort` 仍可从浏览器直接改。未知 `/foo` 为 `passthrough`，当作普通 prompt 发给模型。`slash/execute` 的 `threadId` 可以是 `live`（或省略）或任意开着的线程的会话 id，命令作用在那一页。
 

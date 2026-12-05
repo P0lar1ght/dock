@@ -4,7 +4,7 @@
 在 `auth.x.ai` 做 OAuth，拿到的 access token 当 Bearer 打公开 API：
 `https://api.x.ai/v1/responses`。
 
-代码在 `cordis-spine/src/auth/grok.rs`（provider 插件 `grok-auth`）。
+代码在 `dock-harness/dock-spine/src/auth/grok.rs`（provider 插件 `grok-auth`）。
 框架与 ChatGPT 那条共用，见 `docs/CHATGPT-SIWC.md`。
 
 ## 来源与边界

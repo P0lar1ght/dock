@@ -8,6 +8,16 @@
 
 ## [Unreleased]
 
+### 变更
+
+- **crate 改名、按架构分组**（不改行为）：`cordis-*` 改成 `dock-*`（`cordis-app` → `dock-cli`、
+  `cordis-apps` → `dock-mcp-apps`），按 Harness / Orchestration / Integrations / Surfaces 放进
+  `dock-kernel/`、`dock-harness/`、`dock-orchestration/`、`dock-integrations/`、`dock-surfaces/`；
+  插件树内核仍叫 `cordis`。工作流引擎从 `vendor/xai/workflow` 收回成第一方 crate `dock-workflow`
+  （仍是 Apache-2.0，来源见它的 README）。CI 新增依赖方向检查（`scripts/check-layers.py`）。
+  - 升级注意：日志的模块名跟着变了，写过 `RUST_LOG=cordis_spine=debug` 这类的要改成 `dock_spine`；
+    从源码构建的命令改成 `cargo build -p dock-cli`。
+
 ### 修复
 
 - **工作流结束时最后几行日志可能丢**：引擎跑完就把 run 标成完成，通道里还排着的 `log()` / `phase()`

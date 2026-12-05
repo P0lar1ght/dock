@@ -14,9 +14,9 @@
 
 | 目录 | 内容 |
 |---|---|
-| `xai/` | Grok 拷贝：`xai-workflow`（workspace 成员）、`grok-tools`（仅对照源）；`xai-fuzzy-file-search` 已迁至 `cordis-tui/fuzzy-file-search` |
+| `xai/` | Grok 拷贝：`grok-tools`（仅对照源，不是 workspace 成员）；工作流引擎已收回成第一方 `dock-orchestration/dock-workflow`；`xai-fuzzy-file-search` 已迁至 `dock-surfaces/dock-tui/fuzzy-file-search` |
 
-Mermaid 布局栈在 [`dock-render/third_party/`](../dock-render/third_party/)（不再放本目录）。
+Mermaid 布局栈在 [`dock-surfaces/dock-render/third_party/`](../dock-surfaces/dock-render/third_party/)（不再放本目录）。
 
 ## 许可证
 
@@ -24,8 +24,6 @@ Mermaid 布局栈在 [`dock-render/third_party/`](../dock-render/third_party/)�
 
 ## 验证
 
-```bash
-cargo test -p xai-workflow
-```
-
-`vendor/` 的 crate 测试失败时先判断是不是上游本身的问题：是就作为已知边界上报，不要就地打补丁藏过去。
+`vendor/` 里已经没有 workspace 成员（`grok-tools` 只作对照源，不编译）。以后再放进参与编译的
+冻结副本时，在这里写它的回归命令；测试失败先判断是不是上游本身的问题，是就作为已知边界上报，
+不要就地打补丁藏过去。

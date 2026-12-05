@@ -4,6 +4,6 @@
 
 | 目录 | 干什么 |
 |---|---|
-| [`xai/`](xai/) | Grok 拷贝：工作流；`grok-tools` 只作对照源（模糊搜文件已迁至 `cordis-tui/fuzzy-file-search`） |
+| [`xai/`](xai/) | Grok 拷贝：`grok-tools` 只作对照源（工作流引擎已收回成 `dock-orchestration/dock-workflow`）（模糊搜文件已迁至 `dock-surfaces/dock-tui/fuzzy-file-search`） |
 
-Mermaid 布局栈已迁至 [`dock-render/third_party/`](../dock-render/third_party/)。
+Mermaid 布局栈已迁至 [`dock-surfaces/dock-render/third_party/`](../dock-surfaces/dock-render/third_party/)。

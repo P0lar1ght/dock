@@ -1,0 +1,29 @@
+[package]
+name = "dock-cli"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "Dock binary entry: install_app assembly + agent-loop + gateway + TUI"
+license = "Apache-2.0"
+
+# 对外二进制名。产品叫 dock；crate 名与库 crate `dock-tui` 保持 cordis-* 前缀。
+[[bin]]
+name = "dock"
+path = "src/main.rs"
+
+[dependencies]
+cordis = { path = "../../dock-kernel/cordis" }
+dock-spine = { path = "../../dock-harness/dock-spine" }
+dock-tui = { path = "../dock-tui" }
+dock-gateway = { path = "../dock-gateway" }
+dock-browser = { path = "../../dock-integrations/dock-browser" }
+dock-mcp-apps = { path = "../../dock-integrations/dock-mcp-apps" }
+dock-base = { path = "../../dock-harness/dock-base" }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signal", "time", "io-std", "io-util"] }
+

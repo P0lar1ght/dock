@@ -63,15 +63,15 @@ pending: 改实现
 
 ### API 变化（相对引入记账之前的 main）
 
-`cordis-spine` / `cordis-base` 对外接口里不兼容的几处，及改法：
+`dock-spine` / `dock-base` 对外接口里不兼容的几处，及改法：
 
 | 变化 | 改法 |
 | --- | --- |
-| `cordis_spine::TODO_GATE_SENTINEL` 不再导出（回合末不再发「continue working」那条提醒） | 改用 `TODO_BOOKKEEPING_SENTINEL`（`"Todo bookkeeping only — update statuses."`）。含义也变了：它只要求记账、这一轮随后结束，不再代表「回合会继续」。它排在提醒正文**第一行**（紧跟 `<system-reminder>`），所以 Rhai 钩子能只靠 `session/event` 的 80 字预览认出它——见下面「插件怎么认出记账提醒」。 |
+| `dock_spine::TODO_GATE_SENTINEL` 不再导出（回合末不再发「continue working」那条提醒） | 改用 `TODO_BOOKKEEPING_SENTINEL`（`"Todo bookkeeping only — update statuses."`）。含义也变了：它只要求记账、这一轮随后结束，不再代表「回合会继续」。它排在提醒正文**第一行**（紧跟 `<system-reminder>`），所以 Rhai 钩子能只靠 `session/event` 的 80 字预览认出它——见下面「插件怎么认出记账提醒」。 |
 | `Todos::gate_reminder` 改名 `Todos::bookkeeping_reminder` | 旧名保留为 `#[deprecated]`，转调新名，返回值是记账提醒正文。 |
 | `TodoStatus` 新增 `AwaitingUser`（枚举不是 `#[non_exhaustive]`） | 穷尽 `match` 要补一支：它既不算完成也不算模型欠的活；没有单独展示的地方按 `Pending` 画即可（旧版就是这么读的）。 |
 | `TodoStats` 新增公有字段 `awaiting_user` | 结构体字面量补 `awaiting_user: 0` 或 `..Default::default()`。`total()` 含它，`open()` 不含，`settled()` 不含。 |
-| `stale_reminder(steps)` 改为 `stale_reminder(steps, &TodoState)`，不再从 `tools::todo_write` 重导出 | `tools` 模块在 crate 内私有，`cordis_spine` 从没导出过它，外部代码碰不到；crate 内改走 `Todos` 的方法。 |
+| `stale_reminder(steps)` 改为 `stale_reminder(steps, &TodoState)`，不再从 `tools::todo_write` 重导出 | `tools` 模块在 crate 内私有，`dock_spine` 从没导出过它，外部代码碰不到；crate 内改走 `Todos` 的方法。 |
 | `Todos::bookkeeping_reminder()` / `Todos::gate_reminder()` 去掉了 `backing_tasks` 参数 | 记账不再豁免被后台任务托底的项（那套扣减是旧关卡留下的：旧语义是「有人托底就别催它干活」，新语义下变成「有人托底就不记它的账」）。调用方直接传空参即可。 |
 | `Todos::focus_reminder()` 移除 | 这条「正在做 / 下一项」的焦点提醒和 `todo_write` 自己的返回结果重复（结果里已逐项列了状态），改由写入结果承担；纪律句并进返回文本。 |
 | `TurnEnd::settle()` 已 `#[deprecated]`；它和 `decision()` 遇到记账胜者都回 `None` | 两者只认「继续干活」票：胜者是记账票时回 `None`（`settle()` 也不扣它的 `on_win`）——只会「拿到正文就接着跑」的旧调用方于是正常收尾，而不是带着全部工具继续干活（那正是记账要防的旧毛病）。驱动自己的循环改用 `settle_round()`：`only_tools` 为 `Some` 时只再采一步、只给这些工具、然后收尾，并且在确定这一步会跑时调 `TurnEndRound::charge()`（记账胜者的 `on_win` 推迟到这里；继续干活的胜者在 `settle_round()` 里已经扣过）。`decision_tools()` 是只读版本。新增的只有 API：`TurnEnd::bookkeep_with`、`TurnEndRound`（`new` / `charge`）。`Continuation` 是私有类型，不算。 |

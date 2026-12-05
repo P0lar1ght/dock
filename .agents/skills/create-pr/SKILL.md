@@ -28,8 +28,8 @@ git diff --stat origin/main...HEAD
 按改动范围选，不要为小改跑全量：
 
 ```bash
-cargo test -p cordis-spine -p cordis-tui -p cordis-app -p cordis-gateway -p dock-memory -p cordis-browser
-cargo test -p cordis-spine --test round -- install_app_registers   # 改工具表时必跑
+cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser
+cargo test -p dock-spine --test round -- install_app_registers   # 改工具表时必跑
 cargo fmt --check -p <改动的 crate>                                # CI 门禁
 cargo clippy -p <改动的 crate> --all-targets --no-deps -- -D warnings   # CI 门禁，warning 也会挡
 ```

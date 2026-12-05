@@ -46,7 +46,7 @@ Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"session
 `SubagentSnap` 带：
 - `parent`（启动它的会话身份）、`tool_call_id`（派它的 `task` 调用）；
 - `failed`（最近一轮以失败收尾，含模型请求出错）、`settled_at`（停下的时刻，`elapsed()` 算到这里）。
-网关据此投影 `subagent/*`（见 `cordis-gateway/README.md`「子代理」）。
+网关据此投影 `subagent/*`（见 `dock-surfaces/dock-gateway/README.md`「子代理」）。
 
 **权限**：子代理不另起权限队列，用派它那一页的 `"permissions"`（「始终允许」共用）。
 - 审批档位默认跟这一页走；`Permissions::set_agent_mode(agent_id, Some(mode))` 可以单独设，盖过页的

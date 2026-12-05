@@ -87,7 +87,7 @@ recent turns.
 - 阶段：`memory` 整理记忆（flush 到门槛才有）→ `summary` 生成摘要 → `apply` 替换历史。
 - 每次变化发 `session/compaction`（`PageCompaction { page, progress }`）。
   - 摘要流式计数最多 250ms 一条；没变的不发。
-- TUI 状态行每帧读它；网关投影成 dock.1 `context/compacted`（见 `cordis-gateway/README.md`）。
+- TUI 状态行每帧读它；网关投影成 dock.1 `context/compacted`（见 `dock-surfaces/dock-gateway/README.md`）。
 - 换会话、清空时清掉。
 
 ### 什么时候干脆不压

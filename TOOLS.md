@@ -1,10 +1,10 @@
 # 工具清单
 
-对照当前 `install_app` 与 `cordis-spine` 源码，不是愿望列表。硬规则见 [AGENTS.md](AGENTS.md)，插件树见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，斜杠 / 快捷键 / overlay 见 [CLI.md](CLI.md)。
+对照当前 `install_app` 与 `dock-spine` 源码，不是愿望列表。硬规则见 [AGENTS.md](AGENTS.md)，插件树见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，斜杠 / 快捷键 / overlay 见 [CLI.md](CLI.md)。
 
 本文件是**索引**：插件粒、权限门、缺口、不要做的事。单颗工具的细节在 [docs/tools/](docs/tools/)，**改一块只读对应那一份**。
 
-核对：`cargo test -p cordis-spine --test round -- install_app_registers`。`install_fakes` 是 echo，**没有**下表能力工具——不要拿 echo 测试当产品清单。
+核对：`cargo test -p dock-spine --test round -- install_app_registers`。`install_fakes` 是 echo，**没有**下表能力工具——不要拿 echo 测试当产品清单。
 
 ---
 
@@ -25,13 +25,13 @@
 
 ## 已有（`install_app`）
 
-挂载顺序见 `cordis-spine/src/bundle.rs`：能力插件在 `workspace_tools` 之后、`llm` 之前；`compact` 在 `llm` 之后（要注入 `"llm"`）。
+挂载顺序见 `dock-harness/dock-spine/src/bundle.rs`：能力插件在 `workspace_tools` 之后、`llm` 之前；`compact` 在 `llm` 之后（要注入 `"llm"`）。
 
 | 插件 | ctx | 模型工具 | 一句话 | 细节 |
 |---|---|---|---|---|
 | `tools`（`workspace_tools`） | `"tools"` | `read_file` `grep` `search_replace` `bash`（别名 `run_terminal_cmd`）`write_file` | 工作区内建五颗，不能被 register 盖掉；看目录用只读 bash | [workspace](docs/tools/workspace.md) |
 
-> 布局标准：一能力一顶层目录（`cordis-spine/src/tools/<tool_name>/`）。五颗文件工具各自一目录 + `fs_common.rs` + 薄 `workspace.rs` 套件调度；详见 [workspace](docs/tools/workspace.md#源码布局)。
+> 布局标准：一能力一顶层目录（`dock-harness/dock-spine/src/tools/<tool_name>/`）。五颗文件工具各自一目录 + `fs_common.rs` + 薄 `workspace.rs` 套件调度；详见 [workspace](docs/tools/workspace.md#源码布局)。
 | `jobs` | `"jobs"` | — | 进程表；前台 bash 也在表上 | [jobs](docs/tools/jobs.md) |
 | `tool-jobs` | → `"tools"` | `kill_task`（按需） | 停后台 bash 与 monitor（不管子代理）；不认识的 id 列出还在跑的 | [jobs](docs/tools/jobs.md) |
 | `tool-monitor` | → `"tools"`（live `"jobs"`） | `monitor`（按需） | 长命令 stdout 每行一个事件推给起它的那段会话，会到期 | [jobs](docs/tools/jobs.md) |
@@ -62,10 +62,10 @@
 | `hooks-bridge` | 挂流程钩子 | — | 跑 Dock / Claude Code / Codex 格式的 command hook（`/hooks` 看生效了哪些） | [HOOKS](docs/HOOKS.md) |
 | `compact` | `"compact"` | — | Grok 会话压缩，85% 自动 | [compact](docs/tools/compact.md) |
 
-浏览器工具：内置 MCP `browser`（`dock mcp browser`，crate `cordis-browser`）。
+浏览器工具：内置 MCP `browser`（`dock mcp browser`，crate `dock-browser`）。
 公名 `mcp_browser__browser_*` 22 颗（含跑 Playwright 脚本的 `browser_js`），按会话分标签页，详见 [browser](docs/tools/browser.md)。
 
-白板：内置 MCP App `whiteboard`（`dock mcp whiteboard`，crate `cordis-apps`）。
+白板：内置 MCP App `whiteboard`（`dock mcp whiteboard`，crate `dock-mcp-apps`）。
 公名 `mcp_whiteboard__whiteboard_read` / `whiteboard_edit`，以及 `whiteboard_find` / `whiteboard_duplicate` / `whiteboard_group` / `align` / `style` / `layer` / `fit_text` / `distribute` / `layout` / `place` / `graph`，按项目一份，桌面端 Excalidraw 界面里用户和 Agent 一起改，详见 [whiteboard](docs/tools/whiteboard.md)。
 
 另见 [工具结果图](docs/tools/images.md)（多模态，`ToolResult.images`）。

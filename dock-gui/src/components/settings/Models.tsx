@@ -63,7 +63,7 @@ import {
 
 const BACKENDS = ["responses", "chat_completions", "messages"] as const;
 const SHORT: Record<string, string> = { responses: "responses", chat_completions: "chat", messages: "messages" };
-/** 不写 `reasoning_efforts` 时 Dock 列的通用档位（同 cordis-base 的 DEFAULT_EFFORT_CHOICES）。 */
+/** 不写 `reasoning_efforts` 时 Dock 列的通用档位（同 dock-base 的 DEFAULT_EFFORT_CHOICES）。 */
 const DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"];
 /** 编辑页能勾的档位（各家用到的都在这）；模型自带的别的值（如 ultra）接在后面。 */
 const KNOWN_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];

@@ -1,5 +1,5 @@
 // MCP Apps（`io.modelcontextprotocol/ui`，规范 2026-01-26）的宿主一侧：`mcp/app/*` 的结果外形、
-// 工具卡认哪个界面、沙箱 iframe 的 CSP。见 cordis-gateway/README.md「MCP Apps」。
+// 工具卡认哪个界面、沙箱 iframe 的 CSP。见 dock-surfaces/dock-gateway/README.md「MCP Apps」。
 
 import { viewToolName } from './plugins.ts';
 

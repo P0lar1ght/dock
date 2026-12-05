@@ -39,7 +39,7 @@
 - 内置：`code` / `cordis` 写了低频工具（canvas_* / workflow / kill_task / list_agents / interrupt_agent /
   monitor / update_goal / lsp；`cordis` 另有 cordis_*）；`warden` 不写，它的调度工具全部常驻。
 - 判断标准：低频，而且不是只读子代理离不开的（`web_*`、`memory_*`、`send_message` 留常驻）。
-- 核对：`cargo test -p cordis-spine --test round -- search_tool_names_every_builtin_on_demand_tool`。
+- 核对：`cargo test -p dock-spine --test round -- search_tool_names_every_builtin_on_demand_tool`。
 
 ### 常驻工具（`resident_tools`）
 

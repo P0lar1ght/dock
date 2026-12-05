@@ -101,7 +101,7 @@ Search results for "rust 1.88 release notes":
 
 ## 配置
 
-`[toolset.web_fetch]`，读 `~/.dock/config.toml` < 项目 `.dock/config.toml`，**逐字段**覆盖（项目只写 `timeout_secs` 不会把用户那份的 `proxy_endpoint` 清掉）。解析在 `cordis-base/src/config.rs`（`load_web_fetch_config`），装配在 `bundle.rs:117` 的 `ctx.plugin(tool_web(), web_fetch_params())`——插件体不 live-read 磁盘，拿到的是已定好的 `WebFetchParams`（和 `tool-task` 收 `TaskConfig` 同一个形状）。
+`[toolset.web_fetch]`，读 `~/.dock/config.toml` < 项目 `.dock/config.toml`，**逐字段**覆盖（项目只写 `timeout_secs` 不会把用户那份的 `proxy_endpoint` 清掉）。解析在 `dock-harness/dock-base/src/config.rs`（`load_web_fetch_config`），装配在 `bundle.rs:117` 的 `ctx.plugin(tool_web(), web_fetch_params())`——插件体不 live-read 磁盘，拿到的是已定好的 `WebFetchParams`（和 `tool-task` 收 `TaskConfig` 同一个形状）。
 
 | 键 | 默认 | 作用 |
 |---|---|---|
@@ -118,7 +118,7 @@ Search results for "rust 1.88 release notes":
 
 `web_search` **不受** `allowed_domains` 约束：它打的是自己的固定端点，白名单是给模型点名的 URL 用的闸，`html.duckduckgo.com` 不可能出现在任何人的白名单里，照判就是整颗 `web_search` 报废（`search_web` 里把 `allowed_domains` 清掉再进 `fetch_url`）。SSRF 与其余参数对搜索照常生效。
 
-注意 `WebFetchParams` 上还有 `#[serde(deny_unknown_fields)]` 和一个 `register_resource!` 时代留下的形状；从 `[toolset.web_fetch]` 进来的是 `WebFetchToolConfig`（`cordis-base`），两者靠 `WebFetchParams::from_tool_config` 对接。
+注意 `WebFetchParams` 上还有 `#[serde(deny_unknown_fields)]` 和一个 `register_resource!` 时代留下的形状；从 `[toolset.web_fetch]` 进来的是 `WebFetchToolConfig`（`dock-base`），两者靠 `WebFetchParams::from_tool_config` 对接。
 
 ## 覆盖
 
@@ -129,7 +129,7 @@ Search results for "rust 1.88 release notes":
 | 代理跳过判定的**决策** | `skips_local_dns_only_for_plain_names_under_proxy`（纯函数，环境无关） |
 | 代理跳过判定的**行为** | `via_proxy_skips_dns_for_plain_hostname`：同一 `.invalid` 名字，`via_proxy=true` 必须 Ok、`false` 必须 Err |
 | 配了代理仍拦 IP 字面量 | `via_proxy_still_blocks_ip_literals` |
-| 配置解析 / 逐字段 overlay / 空表 / typo 不毁文件 | `cordis-base` 的 `web_fetch_toolset_*`、`unknown_web_fetch_key_does_not_drop_the_rest_of_the_file` |
+| 配置解析 / 逐字段 overlay / 空表 / typo 不毁文件 | `dock-base` 的 `web_fetch_toolset_*`、`unknown_web_fetch_key_does_not_drop_the_rest_of_the_file` |
 | 配置真的到了工具上 | `tests/web_toolset.rs` 三条：白名单在 I/O 前生效、不配 `allow_local` 时本地地址被拦、配了之后放行到发请求 |
 
 `tests/web_toolset.rs` 三条都刻意不碰外网：白名单在发请求前就拒，`127.0.0.1:1` 是必然连不上的显式本地地址。所以离线 CI 结果确定。
