@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use cordis_base::types::{LogEvent, NoticeKind};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use xai_workflow::{AgentOpts, AgentResult, BudgetState, HostError, WorkflowHostRequest};
 
@@ -152,10 +152,22 @@ pub(super) struct WorkflowHost {
 }
 
 /// 收 host 请求直到引擎收尾或本次 run 被取消。
+///
+/// 通道里的请求都处理完（引擎收尾、发送端关了）就发 `drained`：调用方等它再把 run
+/// 标成结束。引擎返回时通道里可能还排着 `log()` / `phase()`，不等就会出现「已完成、
+/// 最后几行日志还没写进快照」，结束通知也带不上它们（CI 上偶发过）。收子代理在这之后，
+/// 不拖慢结束。
 pub(super) async fn run(
     params: WorkflowHostParams,
     mut rx: mpsc::UnboundedReceiver<WorkflowHostRequest>,
+    drained: oneshot::Sender<()>,
 ) {
+    let mut drained = Some(drained);
+    let mut mark_drained = move || {
+        if let Some(tx) = drained.take() {
+            let _ = tx.send(());
+        }
+    };
     let _ = std::fs::create_dir_all(&params.scratch);
     let slots = tokio::sync::Semaphore::new(params.max_concurrent_agents.max(1));
     let host = Arc::new(WorkflowHost {
@@ -174,6 +186,7 @@ pub(super) async fn run(
         }
     };
     if !cancelled {
+        mark_drained();
         host.cancel_and_drain_children().await;
         return;
     }
@@ -192,7 +205,10 @@ pub(super) async fn run(
                     let _ = reply.send(Ok(()));
                 }
                 Some(req) => reply_cancelled(req),
-                None => break,
+                None => {
+                    mark_drained();
+                    break;
+                }
             },
             _ = &mut drain, if !drained => drained = true,
         }

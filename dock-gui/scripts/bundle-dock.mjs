@@ -8,10 +8,12 @@
 // tauri.bundle.conf.json 的 externalBin 把它装到 Dock.app/Contents/MacOS/dock-cli。
 // 不叫 dock：macOS 默认不分大小写，会和主程序 Dock 撞成同一个文件。
 // 图标 icons/Dock.icon 经 actool 编成 Assets.car 一起放进去（要 Xcode 26+），白天 / 夜间自动换。
+// 打了 dmg 的话往里补 scripts/dmg/ 下的文件（去掉隔离标记的脚本 + 安装说明）：还没签名，
+// 用户第一次打开会被 Gatekeeper 拦。Tauri 打 dmg 不能加文件，所以转成可写镜像补进去再压回去。
 // 其余参数原样交给 tauri build（如 --bundles app、--target）。
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, chmodSync, mkdirSync } from "node:fs";
+import { copyFileSync, chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -68,3 +70,27 @@ run(
 copyFileSync(join(icons, "Assets.car"), join(gui, "src-tauri", "binaries", "Assets.car"));
 
 run("npx", ["tauri", "build", "--config", "src-tauri/tauri.bundle.conf.json", ...args], gui);
+
+// ---- dmg 补文件 ----
+const dmgDir = join(gui, "src-tauri", "target", ...(targetIdx >= 0 ? [target] : []), debug ? "debug" : "release", "bundle", "dmg");
+const extras = join(gui, "scripts", "dmg");
+if (existsSync(dmgDir)) {
+  for (const name of readdirSync(dmgDir).filter((n) => n.endsWith(".dmg"))) addToDmg(join(dmgDir, name), extras);
+}
+
+function addToDmg(dmg, dir) {
+  const rw = `${dmg}.rw.dmg`;
+  const mount = `${dmg}.mnt`;
+  rmSync(rw, { force: true });
+  run("hdiutil", ["convert", dmg, "-format", "UDRW", "-o", rw], gui);
+  run("hdiutil", ["attach", rw, "-nobrowse", "-noautoopen", "-mountpoint", mount], gui);
+  try {
+    for (const name of readdirSync(dir)) run("cp", ["-p", join(dir, name), join(mount, name)], gui);
+  } finally {
+    run("hdiutil", ["detach", mount], gui);
+  }
+  rmSync(dmg);
+  run("hdiutil", ["convert", rw, "-format", "UDZO", "-imagekey", "zlib-level=9", "-o", dmg], gui);
+  rmSync(rw);
+  console.log(`dmg 里补了：${readdirSync(dir).join("、")}`);
+}
