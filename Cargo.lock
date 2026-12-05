@@ -818,7 +818,7 @@ checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
 name = "cordis"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "thiserror 2.0.20",
  "tokio",
@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "cordis-app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "cordis",
  "cordis-apps",
@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "cordis-apps"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "cordis-base",
  "serde_json",
@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "cordis-base"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "grep-matcher",
  "grep-regex",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "cordis-browser"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-tungstenite",
  "base64 0.22.1",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "cordis-gateway"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "cordis-markdown"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anstyle",
  "anstyle-lossy",
@@ -939,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "cordis-spine"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arc-swap",
  "async-lsp",
@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "cordis-tui"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anstyle",
  "blake3",
@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "dock-memory"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1432,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "dock-sandbox"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "brotli-decompressor",
@@ -6193,7 +6193,7 @@ dependencies = [
 
 [[package]]
 name = "xai-grok-mermaid"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fontdb",
  "image",

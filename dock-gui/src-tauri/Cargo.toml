@@ -1,6 +1,6 @@
 [package]
 name = "dock-gui"
-version = "0.1.0"
+version = "0.3.1"
 description = "Dock 桌面 GUI（Tauri 2 外壳，经 dock.1 连本地 Dock）"
 authors = ["P0lar1ght"]
 license = "Apache-2.0"
