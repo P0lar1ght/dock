@@ -542,6 +542,7 @@ async fn handle_launch(
         .map(|sub| sub.workflow_max_concurrent_agents())
         .unwrap_or(host::DEFAULT_MAX_CONCURRENT_AGENTS);
     let (host_tx, host_rx) = mpsc::unbounded_channel();
+    let (drained_tx, drained_rx) = tokio::sync::oneshot::channel();
     tokio::spawn(host::run(
         WorkflowHostParams {
             run_id: run_id.clone(),
@@ -553,6 +554,7 @@ async fn handle_launch(
             scratch: scratch_dir(&run_id),
         },
         host_rx,
+        drained_tx,
     ));
 
     let script = resolved.script;
@@ -572,6 +574,9 @@ async fn handle_launch(
     .unwrap_or_else(|e| WorkflowOutcome::Failed {
         error: format!("workflow engine join: {e}"),
     });
+    // 引擎发出的请求（最后几行 log、phase）都落进快照了再标结束（host::run）。
+    // host 任务没了（panic）就不等。
+    let _ = drained_rx.await;
 
     state.patch(&run_id, |snap| {
         // 只有在跑时 `list()` 才现算用时；收尾这一刻定住，否则结束的 run 一直报 0。
