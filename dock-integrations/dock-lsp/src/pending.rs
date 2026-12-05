@@ -216,7 +216,7 @@ impl PendingEdits {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::lsp::diagnostics::Answer;
+    use crate::diagnostics::Answer;
     use async_lsp::lsp_types::Diagnostic;
 
     const SERVER: &str = "test-server";

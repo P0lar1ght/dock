@@ -160,7 +160,7 @@ async fn bootstrap_lsp(
         // Hand the monitor a `Weak` so it never keeps the manager (and its
         // language-server children) alive past the owning session.
         let mgr_weak = Arc::downgrade(&lsp_manager);
-        tokio::spawn(crate::tools::lsp::restart_monitor(mgr_weak, name));
+        tokio::spawn(crate::restart_monitor(mgr_weak, name));
     }
     Ok(())
 }
@@ -610,9 +610,9 @@ fn workspace_symbol_to_info(ws: lsp_types::WorkspaceSymbol) -> SymbolInformation
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::lsp::config::{command_on_path, LspServerConfig};
-    use crate::tools::lsp::notify::ToolNotificationHandle;
-    use crate::tools::lsp::{LspBackend, LspOperation, LspToolInput};
+    use crate::config::{command_on_path, LspServerConfig};
+    use crate::notify::ToolNotificationHandle;
+    use crate::{LspBackend, LspOperation, LspToolInput};
     use std::collections::{BTreeMap, HashMap};
     use std::sync::Arc;
 
@@ -645,7 +645,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mgr = Arc::new(tokio::sync::Mutex::new(crate::tools::lsp::LspManager::new(
+        let mgr = Arc::new(tokio::sync::Mutex::new(crate::LspManager::new(
             servers,
             dir.path().canonicalize().unwrap(),
             true,

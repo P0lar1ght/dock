@@ -10,6 +10,7 @@ members = [
     "dock-integrations/dock-sandbox",
     "dock-integrations/dock-browser",
     "dock-integrations/dock-mcp-apps",
+    "dock-integrations/dock-lsp",
     "dock-surfaces/dock-gateway",
     "dock-surfaces/dock-tui",
     "dock-surfaces/dock-tui/fuzzy-file-search",
