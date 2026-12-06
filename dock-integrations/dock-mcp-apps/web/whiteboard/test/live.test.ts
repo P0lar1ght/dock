@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { El } from "../src/geometry.ts";
-import { graphPositions, isLive, LIVE_PREFIX, livePlan } from "../src/live.ts";
+import { graphPositions, isLive, LIVE_PREFIX, livePlan, matchesPageQuery } from "../src/live.ts";
 
 const el = (o: Partial<El> & { id: string; type: string }): El => ({ x: 0, y: 0, width: 100, height: 50, ...o }) as El;
 
@@ -91,12 +91,34 @@ test("graph：照服务器分层（a→b 两层），边从节点的边连到边
   );
   const [a, b, edge] = plan.skeletons;
   assert.deepEqual([a.x, a.y, a.width, a.height, a.label], [100, 100, 200, 80, { text: "开始" }]);
-  assert.deepEqual([b.type, b.x, b.y], ["diamond", 100, 260]);
+  // 带边标签时垂直间距自动放宽到 108，避免文字遮断短箭头
+  assert.deepEqual([b.type, b.x, b.y], ["diamond", 100, 288]);
   assert.equal(edge.type, "arrow");
   assert.deepEqual(edge.label, { text: "是" });
   assert.equal(edge.x, 200);
   assert.equal(edge.y, 188);
   assert.equal(plan.status, "Agent 正在画流程图：2 个节点、1 条边");
+});
+
+test("graph：无标签边保持默认间距 80，且支持透传节点和边样式", () => {
+  const plan = livePlan(
+    {
+      nodes: [
+        { id: "a", fill: "#a5d8ff", roundness: "round", opacity: 35 },
+        { id: "b" },
+      ],
+      edges: [{ from: "a", to: "b", strokeStyle: "dashed", endArrowhead: "none" }],
+    },
+    true,
+    [],
+  );
+  const [a, b, edge] = plan.skeletons;
+  assert.equal(a.backgroundColor, "#a5d8ff");
+  assert.deepEqual(a.roundness, { type: 3 });
+  assert.equal(a.opacity, 35);
+  assert.equal(b.y, 260);
+  assert.equal(edge.strokeStyle, "dashed");
+  assert.equal(edge.endArrowhead, null);
 });
 
 test("graphPositions：回边不改层；row / grid 按实际宽度排", () => {
@@ -153,4 +175,105 @@ test("箭头端点还没写到：先不画（流程图先写 edges 再写 nodes 
   // edit 里引用了还没写到的图形的箭头同理。
   const edit = livePlan({ add: [{ type: "arrow", from: "x", to: "y" }] }, true, []);
   assert.equal(edit.skeletons.length, 0);
+});
+
+test("color 语义色简写：蓝/紫映射成成对边框与填充，显式 fill 可覆盖", () => {
+  const plan = livePlan(
+    {
+      add: [
+        { type: "rectangle", id: "a", color: "blue", x: 0, y: 0 },
+        { type: "rectangle", id: "b", color: "violet", fill: "#ffffff", x: 300, y: 0 },
+      ],
+    },
+    true,
+    [],
+  );
+  assert.equal(plan.skeletons[0].strokeColor, "#1971c2");
+  assert.equal(plan.skeletons[0].backgroundColor, "#a5d8ff");
+  assert.equal(plan.skeletons[1].strokeColor, "#7048e8");
+  assert.equal(plan.skeletons[1].backgroundColor, "#ffffff");
+});
+
+test("run_steps 流式预览：逐步长出清单并提前画出前几步完整草稿", () => {
+  const streaming = livePlan(
+    {
+      steps: [
+        {
+          say: "1. 放置客户端与网关",
+          do: [
+            {
+              op: "graph",
+              nodes: [
+                { id: "c", text: "Client", color: "blue" },
+                { id: "g", text: "Gateway", color: "violet" },
+              ],
+              edges: [{ from: "c", to: "g" }],
+              layout: "row",
+            },
+          ],
+        },
+        {
+          say: "2. 追加数据库",
+          do: [
+            {
+              op: "edit",
+              add: [
+                { type: "rectangle", id: "db", text: "PG", color: "teal", x: 600, y: 100 },
+                { type: "rectangle", id: "partial" },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    false,
+    [],
+  );
+  assert.deepEqual(
+    streaming.steps,
+    [
+      { say: "1. 放置客户端与网关", active: false },
+      { say: "2. 追加数据库", active: true },
+    ],
+  );
+  // 第 1 步已经写完所以 2 个节点 + 1 条边都已渲染；第 2 步正在写，截断最后一项 partial
+  assert.equal(streaming.skeletons.length, 4);
+  assert.ok(streaming.status.includes("2. 追加数据库"));
+});
+
+test("matchesPageQuery：识别跨页调用的 page id 与标题", () => {
+  const pages = [
+    { id: "main", title: "画布 1" },
+    { id: "fsm", title: "状态机流程" },
+  ];
+  assert.equal(matchesPageQuery(undefined, "main", pages), true);
+  assert.equal(matchesPageQuery("", "main", pages), true);
+  assert.equal(matchesPageQuery("main", "main", pages), true);
+  assert.equal(matchesPageQuery("画布 1", "main", pages), true);
+  assert.equal(matchesPageQuery("fsm", "main", pages), false);
+  assert.equal(matchesPageQuery("状态机流程", "main", pages), false);
+});
+
+test("stamp 草稿预览：edit 与 graph 按内置比例定位并支持流式连线", () => {
+  const p = livePlan(
+    {
+      nodes: [
+        { id: "u", stamp: "person/user", text: "用户" },
+        { id: "k8s", stamp: "logo/kubernetes", text: "集群" },
+      ],
+      edges: [{ from: "u", to: "k8s", text: "HTTPS" }],
+      layout: "row",
+    },
+    true,
+    [],
+  );
+  assert.equal(p.skeletons.length, 3);
+  const [u, k8s, arrow] = p.skeletons;
+  assert.equal(u.id, `${LIVE_PREFIX}u`);
+  assert.equal(u.width, 49);
+  assert.equal(u.height, 115);
+  assert.equal(k8s.id, `${LIVE_PREFIX}k8s`);
+  assert.equal(k8s.width, 110);
+  assert.equal(arrow.type, "arrow");
+  assert.ok(String(u.label?.text).includes("person/user"));
 });
