@@ -624,6 +624,118 @@ fn scale_stamp_element(
     Value::Object(obj)
 }
 
+fn estimate_stamp_text_dims(txt: &str, fs: f64) -> (f64, f64) {
+    let lines: Vec<&str> = txt.split('\n').collect();
+    let max_cols = lines
+        .iter()
+        .map(|l| {
+            l.chars()
+                .map(|c| if c.is_ascii() { 1.0 } else { 1.8 })
+                .sum::<f64>()
+        })
+        .fold(1.0, f64::max);
+    let w = (max_cols * fs * 0.62).max(32.0);
+    let h = (lines.len().max(1) as f64) * fs * 1.25;
+    (w, h)
+}
+
+/// 更新图章内文字时按内容重新估算宽/字号并保持围绕目标中心 `anchor_cx` 居中。
+fn rebalance_stamp_text(
+    m: &mut Map<String, Value>,
+    txt: &str,
+    anchor_cx: Option<f64>,
+    max_allowed_w: Option<f64>,
+) {
+    m.insert("text".into(), json!(txt));
+    m.insert("originalText".into(), json!(txt));
+    let mut cd = m
+        .get("customData")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let base_fs = cd
+        .get("dockOrigFontSize")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| m.get("fontSize").and_then(Value::as_f64).unwrap_or(16.0));
+    cd.entry("dockOrigFontSize")
+        .or_insert_with(|| json!(base_fs));
+    m.insert("customData".into(), Value::Object(cd));
+
+    let (raw_w, _) = estimate_stamp_text_dims(txt, base_fs);
+    let fs = if let Some(limit) = max_allowed_w {
+        if raw_w > limit && raw_w > 1.0 {
+            (base_fs * (limit / raw_w)).clamp(10.0, base_fs)
+        } else {
+            base_fs
+        }
+    } else {
+        base_fs
+    };
+    let (new_w, new_h) = estimate_stamp_text_dims(txt, fs);
+    m.insert("fontSize".into(), json!((fs * 10.0).round() / 10.0));
+    if m.get("containerId").is_none_or(Value::is_null) {
+        let old_w = m.get("width").and_then(Value::as_f64).unwrap_or(new_w);
+        let old_x = m.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+        let cx = anchor_cx.unwrap_or(old_x + old_w * 0.5);
+        m.insert(
+            "x".into(),
+            json!(((cx - new_w * 0.5) * 100.0).round() / 100.0),
+        );
+    }
+    m.insert("width".into(), json!((new_w * 100.0).round() / 100.0));
+    m.insert("height".into(), json!((new_h * 100.0).round() / 100.0));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_stamp_caption(
+    cap_id: &str,
+    parent_id: &str,
+    grp_id: &str,
+    txt: &str,
+    px: f64,
+    py: f64,
+    pw: f64,
+    icon_h: f64,
+    stroke: &str,
+    min_version: Option<u64>,
+) -> (Value, f64) {
+    let fs = 16.0;
+    let (cap_w, cap_h) = estimate_stamp_text_dims(txt, fs);
+    let cap_x = px + (pw - cap_w) * 0.5;
+    let cap_y = py + icon_h + 8.0;
+    let mut cap_custom = Map::new();
+    cap_custom.insert("dockStampPart".into(), json!(parent_id));
+    cap_custom.insert("dockStampCaption".into(), json!(true));
+    cap_custom.insert("dockOrigFontSize".into(), json!(fs));
+    if let Some(v) = min_version {
+        cap_custom.insert("dockMinVersion".into(), json!(v));
+    }
+    let val = json!({
+        "type": "text",
+        "id": cap_id,
+        "x": (cap_x * 100.0).round() / 100.0,
+        "y": (cap_y * 100.0).round() / 100.0,
+        "width": (cap_w * 100.0).round() / 100.0,
+        "height": (cap_h * 100.0).round() / 100.0,
+        "text": txt,
+        "originalText": txt,
+        "fontSize": fs,
+        "fontFamily": 5,
+        "textAlign": "center",
+        "verticalAlign": "top",
+        "strokeColor": stroke,
+        "backgroundColor": "transparent",
+        "fillStyle": "solid",
+        "strokeWidth": 1,
+        "strokeStyle": "solid",
+        "roughness": 1,
+        "opacity": 100,
+        "groupIds": [grp_id],
+        "customData": cap_custom,
+    });
+    (val, cap_h)
+}
+
 fn add_stamp_one(scene: &mut Scene, shape: &Value, index: usize) -> Result<String, String> {
     let where_ = format!("add[{index}]");
     let stamp_name = shape
@@ -697,6 +809,7 @@ fn add_stamp_one(scene: &mut Scene, shape: &Value, index: usize) -> Result<Strin
         id_map: &id_map,
         min_version,
     };
+
     let mut replaced_embedded = false;
     for (k, el) in stamp.elements.iter().enumerate() {
         let part_id = format!("{id}__p{k}");
@@ -706,30 +819,7 @@ fn add_stamp_one(scene: &mut Scene, shape: &Value, index: usize) -> Result<Strin
             if let Some(txt) = label_text {
                 if let Some(m) = part.as_object_mut() {
                     if m.get("type").and_then(Value::as_str) == Some("text") {
-                        m.insert("text".into(), json!(txt));
-                        m.insert("originalText".into(), json!(txt));
-                        // 自由文字替换后用中心对齐近似重算新宽，保持在原中心位置附近居中。
-                        let fs = m.get("fontSize").and_then(Value::as_f64).unwrap_or(16.0);
-                        let old_w = m.get("width").and_then(Value::as_f64).unwrap_or(0.0);
-                        let old_x = m.get("x").and_then(Value::as_f64).unwrap_or(x);
-                        let lines: Vec<&str> = txt.split('\n').collect();
-                        let max_cols = lines
-                            .iter()
-                            .map(|l| {
-                                l.chars()
-                                    .map(|c| if c.is_ascii() { 1.0 } else { 1.8 })
-                                    .sum::<f64>()
-                            })
-                            .fold(1.0, f64::max);
-                        let new_w = (max_cols * fs * 0.6).max(24.0);
-                        if m.get("containerId").is_none_or(Value::is_null) {
-                            let cx = old_x + old_w * 0.5;
-                            m.insert(
-                                "x".into(),
-                                json!(((cx - new_w * 0.5) * 100.0).round() / 100.0),
-                            );
-                        }
-                        m.insert("width".into(), json!((new_w * 100.0).round() / 100.0));
+                        rebalance_stamp_text(m, txt, Some(x + w * 0.5), Some((w * 0.92).max(40.0)));
                         replaced_embedded = true;
                     }
                 }
@@ -741,56 +831,16 @@ fn add_stamp_one(scene: &mut Scene, shape: &Value, index: usize) -> Result<Strin
     if let Some(txt) = label_text {
         if !replaced_embedded {
             let cap_id = format!("{id}__caption");
-            let fs = 16.0;
-            let lines_cnt = txt.split('\n').count().max(1) as f64;
-            let max_cols = txt
-                .split('\n')
-                .map(|l| {
-                    l.chars()
-                        .map(|c| if c.is_ascii() { 1.0 } else { 1.8 })
-                        .sum::<f64>()
-                })
-                .fold(1.0, f64::max);
-            let cap_w = (max_cols * fs * 0.62).max(40.0);
-            let cap_h = lines_cnt * fs * 1.25;
-            let cap_x = x + (w - cap_w) * 0.5;
-            let cap_y = y + h + 8.0;
-            // 把底部外挂说明高度计入代理框，连向底边的箭头与排版会自动避让这段文字不穿字。
-            scene.pending[proxy_idx]["height"] =
-                json!(((h + cap_h + 10.0) * 100.0).round() / 100.0);
             let stroke = shape
                 .get("stroke")
                 .and_then(Value::as_str)
                 .unwrap_or("#1e1e1e");
-            let mut cap_custom = Map::new();
-            cap_custom.insert("dockStampPart".into(), json!(id));
-            cap_custom.insert("dockStampCaption".into(), json!(true));
-            if let Some(v) = min_version {
-                cap_custom.insert("dockMinVersion".into(), json!(v));
-            }
-            scene.pending.push(json!({
-                "type": "text",
-                "id": cap_id,
-                "x": (cap_x * 100.0).round() / 100.0,
-                "y": (cap_y * 100.0).round() / 100.0,
-                "width": (cap_w * 100.0).round() / 100.0,
-                "height": (cap_h * 100.0).round() / 100.0,
-                "text": txt,
-                "originalText": txt,
-                "fontSize": fs,
-                "fontFamily": 5,
-                "textAlign": "center",
-                "verticalAlign": "top",
-                "strokeColor": stroke,
-                "backgroundColor": "transparent",
-                "fillStyle": "solid",
-                "strokeWidth": 1,
-                "strokeStyle": "solid",
-                "roughness": 1,
-                "opacity": 100,
-                "groupIds": [grp_id],
-                "customData": cap_custom,
-            }));
+            let (cap_el, cap_h) =
+                make_stamp_caption(&cap_id, &id, &grp_id, txt, x, y, w, h, stroke, min_version);
+            // 把底部外挂说明高度计入代理框，连向底边的箭头与排版会自动避让这段文字不穿字。
+            scene.pending[proxy_idx]["height"] =
+                json!(((h + cap_h + 10.0) * 100.0).round() / 100.0);
+            scene.pending.push(cap_el);
         }
     }
 
@@ -1342,25 +1392,39 @@ fn shift_stamp_parts(scene: &mut Scene, parent_id: &str, dx: f64, dy: f64) {
 }
 
 fn update_stamp_caption_parts(scene: &mut Scene, parent_id: &str, txt: &str) {
-    for p in scene.pending.iter_mut() {
-        if stamp_parent_of(p) == Some(parent_id)
-            && p.pointer("/customData/dockStampCaption")
+    let proxy = scene.shape(parent_id).cloned();
+    let (proxy_cx, proxy_w) = proxy
+        .as_ref()
+        .map(|p| {
+            let px = num(p, "x");
+            let pw = num(p, "width").abs();
+            (px + pw * 0.5, pw)
+        })
+        .unwrap_or((0.0, 120.0));
+    let apply_to_part = |part: &mut Value| -> bool {
+        if stamp_parent_of(part) == Some(parent_id)
+            && part
+                .pointer("/customData/dockStampCaption")
                 .and_then(Value::as_bool)
                 == Some(true)
         {
-            p["text"] = json!(txt);
-            p["originalText"] = json!(txt);
+            let is_external = id_of(part).is_some_and(|i| i.ends_with("__caption"));
+            if let Some(m) = part.as_object_mut() {
+                if is_external {
+                    rebalance_stamp_text(m, txt, Some(proxy_cx), None);
+                } else {
+                    rebalance_stamp_text(m, txt, Some(proxy_cx), Some((proxy_w * 0.92).max(40.0)));
+                }
+            }
+            return true;
         }
+        false
+    };
+    for p in scene.pending.iter_mut() {
+        apply_to_part(p);
     }
     for e in scene.elements.iter_mut() {
-        if !is_deleted(e)
-            && stamp_parent_of(e) == Some(parent_id)
-            && e.pointer("/customData/dockStampCaption")
-                .and_then(Value::as_bool)
-                == Some(true)
-        {
-            e["text"] = json!(txt);
-            e["originalText"] = json!(txt);
+        if !is_deleted(e) && apply_to_part(e) {
             bump(e);
         }
     }
@@ -3330,20 +3394,24 @@ pub fn apply_duplicate(scene: &mut Scene, args: &Value) -> Result<ArrangeReport,
         }
     }
     sources.extend(extras.iter().cloned());
-    // 标签跟着容器走。已经在选区里的不再复制第二遍。
+    // 标签和图章同组子元素跟着主体走。已经在选区里的不再复制第二遍。
     let mut labels: Vec<(String, Value)> = Vec::new();
+    let mut stamp_parts: Vec<(String, Value)> = Vec::new();
     for id in &sources {
         for t in scene.live().chain(scene.pending.iter()) {
-            if t.get("containerId").and_then(Value::as_str) != Some(id.as_str()) {
-                continue;
-            }
             let Some(lid) = id_of(t) else {
                 continue;
             };
-            if source_set.contains(lid) || labels.iter().any(|(_, l)| id_of(l) == Some(lid)) {
-                continue;
+            if t.get("containerId").and_then(Value::as_str) == Some(id.as_str()) {
+                if !source_set.contains(lid) && !labels.iter().any(|(_, l)| id_of(l) == Some(lid)) {
+                    labels.push((id.clone(), t.clone()));
+                }
+            } else if stamp_parent_of(t) == Some(id.as_str())
+                && !source_set.contains(lid)
+                && !stamp_parts.iter().any(|(_, p)| id_of(p) == Some(lid))
+            {
+                stamp_parts.push((id.clone(), t.clone()));
             }
-            labels.push((id.clone(), t.clone()));
         }
     }
     let mut bbox: Option<(f64, f64, f64, f64)> = None;
@@ -3353,6 +3421,9 @@ pub fn apply_duplicate(scene: &mut Scene, args: &Value) -> Result<ArrangeReport,
     }
     for (_, label) in &labels {
         bbox = Some(union_frame(bbox, label));
+    }
+    for (_, part) in &stamp_parts {
+        bbox = Some(union_frame(bbox, part));
     }
     let (min_x, min_y, max_x, max_y) = bbox.ok_or("ids 不能为空：给出要操作的图形 id 数组")?;
     let (bw, bh) = (max_x - min_x, max_y - min_y);
@@ -3403,6 +3474,31 @@ pub fn apply_duplicate(scene: &mut Scene, args: &Value) -> Result<ArrangeReport,
             let new_label = label_copy_id(&new_container, &next, &mut used);
             map.insert(old_label.to_string(), new_label);
         }
+        let mut stamp_part_idx: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (parent, part) in &stamp_parts {
+            let Some(old_part) = id_of(part) else {
+                continue;
+            };
+            let Some(new_parent) = map.get(parent).cloned() else {
+                continue;
+            };
+            let candidate = if old_part.ends_with("__caption") {
+                format!("{new_parent}__caption")
+            } else {
+                let idx = stamp_part_idx.entry(new_parent.clone()).or_insert(0);
+                let c = format!("{new_parent}__p{idx}");
+                *idx += 1;
+                c
+            };
+            let final_id = if next.id_taken(&candidate) || used.contains(&candidate) {
+                copy_id(&candidate, k, &next, &mut used)
+            } else {
+                used.insert(candidate.clone());
+                candidate
+            };
+            map.insert(old_part.to_string(), final_id);
+        }
         let mut group_map: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
         for old_id in &sources {
@@ -3423,9 +3519,15 @@ pub fn apply_duplicate(scene: &mut Scene, args: &Value) -> Result<ArrangeReport,
             retarget_bound(&mut copy, &map);
             retarget_container(&mut copy, &map);
             remap_groups(&mut copy, &mut group_map);
-            // texts 只改请求里的图形；自动带上的内部箭头保留原标签。
+            // texts 只改请求里的图形；自动带上的内部箭头保留原标签；图章仅写 customData.dockStampLabel 不在透明框写字。
             if let Some(t) = text.as_ref().filter(|_| requested.contains(old_id)) {
-                apply_copy_text(&mut copy, t);
+                if stamp_id_of(&copy).is_some() {
+                    if let Some(cd) = copy.get_mut("customData").and_then(Value::as_object_mut) {
+                        cd.insert("dockStampLabel".into(), json!(t));
+                    }
+                } else {
+                    apply_copy_text(&mut copy, t);
+                }
             }
             if copy.get("version").is_some() {
                 bump(&mut copy);
@@ -3433,6 +3535,121 @@ pub fn apply_duplicate(scene: &mut Scene, args: &Value) -> Result<ArrangeReport,
             assign_z(&mut copy, pending, &mut last_key);
             push_copy(&mut next, copy, pending);
             ordered.push(new_id);
+        }
+        let mut caption_updated: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for (parent, part) in &stamp_parts {
+            let Some(old_part) = id_of(part).map(str::to_string) else {
+                continue;
+            };
+            let Some(new_id) = map.get(&old_part).cloned() else {
+                continue;
+            };
+            let Some(new_parent) = map.get(parent).cloned() else {
+                continue;
+            };
+            let pending = stored_pending(scene, parent);
+            let mut p = part.clone();
+            p["id"] = json!(new_id);
+            p["x"] = json!(num(part, "x") + dx_k);
+            p["y"] = json!(num(part, "y") + dy_k);
+            p["isDeleted"] = json!(false);
+            retarget_bound(&mut p, &map);
+            retarget_container(&mut p, &map);
+            remap_groups(&mut p, &mut group_map);
+            if let Some(cd) = p.get_mut("customData").and_then(Value::as_object_mut) {
+                cd.insert("dockStampPart".into(), json!(new_parent));
+            }
+            if let Some(t) = text.as_ref().filter(|_| requested.contains(parent)) {
+                if p.pointer("/customData/dockStampCaption")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    let (pcx, pw) = next
+                        .shape(&new_parent)
+                        .map(|pr| {
+                            let px = num(pr, "x");
+                            let w = num(pr, "width").abs();
+                            (px + w * 0.5, w)
+                        })
+                        .unwrap_or((0.0, 120.0));
+                    let is_ext = old_part.ends_with("__caption");
+                    if let Some(m) = p.as_object_mut() {
+                        if is_ext {
+                            rebalance_stamp_text(m, t, Some(pcx), None);
+                        } else {
+                            rebalance_stamp_text(m, t, Some(pcx), Some((pw * 0.92).max(40.0)));
+                        }
+                    }
+                    caption_updated.insert(new_parent.clone());
+                }
+            }
+            if p.get("version").is_some() {
+                bump(&mut p);
+            }
+            assign_z(&mut p, pending, &mut last_key);
+            push_copy(&mut next, p, pending);
+        }
+        // 原来没有标题的无字图章在 texts 指定新标签时，自动在副本图标正下方补上字幕。
+        if let Some(t) = text.as_ref() {
+            for old_id in &sources {
+                if !requested.contains(old_id) {
+                    continue;
+                }
+                let Some(src) = scene.shape(old_id) else {
+                    continue;
+                };
+                if stamp_id_of(src).is_none() {
+                    continue;
+                }
+                let Some(new_parent) = map.get(old_id).cloned() else {
+                    continue;
+                };
+                if caption_updated.contains(&new_parent) {
+                    continue;
+                }
+                let Some(proxy_copy) = next.shape(&new_parent).cloned() else {
+                    continue;
+                };
+                let (px, py, pw, ph) = frame_xywh(&proxy_copy);
+                let grp_id = proxy_copy
+                    .get("groupIds")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    .unwrap_or("dock-stamp-copy")
+                    .to_string();
+                let cap_id = format!("{new_parent}__caption");
+                let (mut cap_el, cap_h) = make_stamp_caption(
+                    &cap_id,
+                    &new_parent,
+                    &grp_id,
+                    t,
+                    px,
+                    py,
+                    pw,
+                    ph,
+                    "#1e1e1e",
+                    None,
+                );
+                let pending = stored_pending(scene, old_id);
+                if !pending {
+                    cap_el["version"] = json!(1);
+                    cap_el["versionNonce"] = json!(1);
+                    cap_el["seed"] = json!(1);
+                    cap_el["updated"] = json!(now_ms());
+                }
+                assign_z(&mut cap_el, pending, &mut last_key);
+                push_copy(&mut next, cap_el, pending);
+                if let Some(idx) = next.pending_index(&new_parent) {
+                    next.pending[idx]["height"] =
+                        json!(((ph + cap_h + 10.0) * 100.0).round() / 100.0);
+                } else if let Some(idx) = next.index_of(&new_parent) {
+                    next.elements[idx]["height"] =
+                        json!(((ph + cap_h + 10.0) * 100.0).round() / 100.0);
+                    bump(&mut next.elements[idx]);
+                }
+            }
         }
         for (container, label) in &copy_labels {
             let Some(old_label) = id_of(label).map(str::to_string) else {
@@ -3508,9 +3725,9 @@ pub fn apply_graph(scene: &mut Scene, args: &Value) -> Result<GraphReport, Strin
         .get("layout")
         .and_then(Value::as_str)
         .unwrap_or("layered");
-    if !["row", "column", "grid", "layered"].contains(&layout) {
+    if !["row", "column", "grid", "layered", "layered_lr"].contains(&layout) {
         return Err(format!(
-            "layout「{layout}」不认识（row|column|grid|layered）"
+            "layout「{layout}」不认识（row|column|grid|layered|layered_lr）"
         ));
     }
     let columns = args
@@ -3524,7 +3741,17 @@ pub fn apply_graph(scene: &mut Scene, args: &Value) -> Result<GraphReport, Strin
             .and_then(Value::as_str)
             .is_some_and(|t| !t.trim().is_empty())
     });
-    let default_gap_x = if has_edge_labels { 88.0 } else { GRAPH_GAP_X };
+    let default_gap_x = if layout == "layered_lr" {
+        if has_edge_labels {
+            128.0
+        } else {
+            88.0
+        }
+    } else if has_edge_labels {
+        88.0
+    } else {
+        GRAPH_GAP_X
+    };
     let default_gap_y = if has_edge_labels { 108.0 } else { GRAPH_GAP_Y };
     let gap_x = gap_arg(args, "gap_x", default_gap_x)?;
     let gap_y = gap_arg(args, "gap_y", default_gap_y)?;
@@ -3874,14 +4101,42 @@ fn graph_positions(
             for (i, &l) in level.iter().enumerate() {
                 per_level[l].push(i);
             }
-            let mut y = origin_y;
-            for row in &per_level {
-                if row.is_empty() {
-                    continue;
+            if cfg.kind == "layered_lr" {
+                let col_heights: Vec<f64> = per_level
+                    .iter()
+                    .filter(|col| !col.is_empty())
+                    .map(|col| {
+                        col.iter().map(|&i| sizes[i].1).sum::<f64>()
+                            + gap_y * col.len().saturating_sub(1) as f64
+                    })
+                    .collect();
+                let max_col_h = col_heights.into_iter().fold(0.0, f64::max);
+                let mut x = origin_x;
+                for col in &per_level {
+                    if col.is_empty() {
+                        continue;
+                    }
+                    let col_w = col.iter().map(|&i| sizes[i].0).fold(0.0, f64::max);
+                    let col_h = col.iter().map(|&i| sizes[i].1).sum::<f64>()
+                        + gap_y * col.len().saturating_sub(1) as f64;
+                    let mut y = origin_y + (max_col_h - col_h) * 0.5;
+                    for &i in col {
+                        let (w, h) = sizes[i];
+                        pos[i] = (x + (col_w - w) * 0.5, y);
+                        y += h + gap_y;
+                    }
+                    x += col_w + gap_x;
                 }
-                let row_h = row.iter().map(|&i| sizes[i].1).fold(0.0, f64::max);
-                pack_row(row, y, &mut pos);
-                y += row_h + gap_y;
+            } else {
+                let mut y = origin_y;
+                for row in &per_level {
+                    if row.is_empty() {
+                        continue;
+                    }
+                    let row_h = row.iter().map(|&i| sizes[i].1).fold(0.0, f64::max);
+                    pack_row(row, y, &mut pos);
+                    y += row_h + gap_y;
+                }
             }
         }
     }
@@ -6787,5 +7042,189 @@ mod tests {
             arrow.pointer("/end/id").and_then(Value::as_str),
             Some("cache")
         );
+    }
+
+    #[test]
+    fn duplicate_stamp_copies_parts_updates_caption_and_creates_caption_on_plain_stamp() {
+        let mut s = Scene::default();
+        apply_edit(
+            &mut s,
+            &json!({
+                "add": [
+                    { "type": "stamp", "stamp": "sys/relational-db", "id": "db1", "x": 100, "y": 100, "text": "Primary DB" },
+                    { "type": "stamp", "stamp": "logo/kubernetes", "id": "k1", "x": 360, "y": 100 }
+                ]
+            }),
+        )
+        .unwrap();
+
+        // 1) 复制内置带文本的 stamp 并换字：连同子元素完整复制、组 id 隔离、摘要折叠且保留标签
+        let dup_db = apply_duplicate(
+            &mut s,
+            &json!({
+                "ids": ["db1"],
+                "count": 2,
+                "place": "below",
+                "texts": ["Replica DB #2", "Analytics DB #3"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(dup_db.touched.len(), 2, "{:?}", dup_db.touched);
+        let db2 = &dup_db.touched[0];
+        let db3 = &dup_db.touched[1];
+
+        let orig_parts: Vec<_> = s
+            .pending
+            .iter()
+            .filter(|p| stamp_parent_of(p) == Some("db1"))
+            .collect();
+        let copy2_parts: Vec<_> = s
+            .pending
+            .iter()
+            .filter(|p| stamp_parent_of(p) == Some(db2.as_str()))
+            .collect();
+        assert_eq!(
+            copy2_parts.len(),
+            orig_parts.len(),
+            "stamp 副本应克隆全部子元素"
+        );
+        assert_ne!(
+            s.shape("db1").unwrap()["groupIds"],
+            s.shape(db2).unwrap()["groupIds"],
+            "每个 stamp 副本应使用独立组 id"
+        );
+        assert_eq!(
+            shape_label_text(&s, s.shape(db2).unwrap()).as_deref(),
+            Some("Replica DB #2")
+        );
+        assert_eq!(
+            shape_label_text(&s, s.shape(db3).unwrap()).as_deref(),
+            Some("Analytics DB #3")
+        );
+
+        // 2) 复制无字幕纯图章并首次赋 texts：应自动补挂底部 dockStampCaption 并同步自定义元数据
+        let dup_k = apply_duplicate(
+            &mut s,
+            &json!({
+                "ids": ["k1"],
+                "place": "right",
+                "texts": ["Worker Node #2"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(dup_k.touched.len(), 1);
+        let k2 = &dup_k.touched[0];
+        assert!(
+            s.pending.iter().any(|p| {
+                stamp_parent_of(p) == Some(k2.as_str())
+                    && p.pointer("/customData/dockStampCaption")
+                        .and_then(Value::as_bool)
+                        == Some(true)
+            }),
+            "无字幕纯图章复制时传 texts 应补全底部字幕"
+        );
+        assert_eq!(
+            shape_label_text(&s, s.shape(k2).unwrap()).as_deref(),
+            Some("Worker Node #2")
+        );
+
+        // read 摘要仍折叠为 5 个逻辑实体（db1 + 2 副本 + k1 + 1 副本）
+        let (txt, sc) = summary(&s);
+        assert_eq!(sc["shapes"].as_array().unwrap().len(), 5, "{txt}");
+    }
+
+    #[test]
+    fn stamp_label_auto_shrinks_and_recenters_on_update() {
+        let mut s = Scene::default();
+        apply_edit(
+            &mut s,
+            &json!({
+                "add": [
+                    { "type": "stamp", "stamp": "sys/pipeline", "id": "pipe", "x": 100, "y": 100, "text": "Chunk & Embed 超级长实时向量构建流水线" }
+                ]
+            }),
+        )
+        .unwrap();
+
+        let proxy = s.shape("pipe").unwrap();
+        let proxy_cx = num(proxy, "x") + num(proxy, "width") / 2.0;
+        let long_txt = s
+            .pending
+            .iter()
+            .find(|p| stamp_parent_of(p) == Some("pipe") && p["type"] == "text")
+            .unwrap();
+        let shrunk_fs = num(long_txt, "fontSize");
+        assert!(
+            shrunk_fs < 16.0,
+            "长文应自动缩字，实得 fontSize={shrunk_fs}"
+        );
+        let long_cx = num(long_txt, "x") + num(long_txt, "width") / 2.0;
+        assert!(
+            (long_cx - proxy_cx).abs() < 2.0,
+            "长文居中偏差过大: {long_cx} vs {proxy_cx}"
+        );
+
+        // 二次 update 改回短文案后，字号恢复并继续保持在框中心
+        apply_edit(
+            &mut s,
+            &json!({ "update": [{ "id": "pipe", "text": "Embed 管道" }] }),
+        )
+        .unwrap();
+        let proxy_after = s.shape("pipe").unwrap();
+        let proxy_cx_after = num(proxy_after, "x") + num(proxy_after, "width") / 2.0;
+        let short_txt = s
+            .pending
+            .iter()
+            .find(|p| stamp_parent_of(p) == Some("pipe") && p["type"] == "text")
+            .unwrap();
+        let restored_fs = num(short_txt, "fontSize");
+        assert!(
+            restored_fs > shrunk_fs,
+            "改回短字后字号应回弹: {restored_fs} <= {shrunk_fs}"
+        );
+        let short_cx = num(short_txt, "x") + num(short_txt, "width") / 2.0;
+        assert!(
+            (short_cx - proxy_cx_after).abs() < 2.0,
+            "二次改短后应重新居中: {short_cx} vs {proxy_cx_after}"
+        );
+    }
+
+    #[test]
+    fn graph_layered_lr_places_columns_left_to_right() {
+        let mut s = Scene::default();
+        apply_graph(
+            &mut s,
+            &json!({
+                "nodes": [
+                    { "id": "in", "text": "Input" },
+                    { "id": "m1", "text": "Branch 1" },
+                    { "id": "m2", "text": "Branch 2" },
+                    { "id": "out", "text": "Sink" }
+                ],
+                "edges": [
+                    { "from": "in", "to": "m1", "text": "gRPC" },
+                    { "from": "in", "to": "m2" },
+                    { "from": "m1", "to": "out" },
+                    { "from": "m2", "to": "out" }
+                ],
+                "layout": "layered_lr"
+            }),
+        )
+        .unwrap();
+
+        let n_in = s.shape("in").unwrap();
+        let n_m1 = s.shape("m1").unwrap();
+        let n_m2 = s.shape("m2").unwrap();
+        let n_out = s.shape("out").unwrap();
+
+        // 同层 m1 与 m2 同一列、纵向堆叠
+        assert!((num(n_m1, "x") - num(n_m2, "x")).abs() < 1.0);
+        assert!(num(n_m2, "y") > num(n_m1, "y") + num(n_m1, "height"));
+
+        // 左到右列间距：带标签边默认 128
+        let gap_1 = num(n_m1, "x") - (num(n_in, "x") + num(n_in, "width"));
+        let gap_2 = num(n_out, "x") - (num(n_m1, "x") + num(n_m1, "width"));
+        assert!(gap_1 >= 120.0, "layered_lr 带标签列距应放宽，实得 {gap_1}");
+        assert!(gap_2 >= 120.0, "layered_lr 带标签列距应放宽，实得 {gap_2}");
     }
 }

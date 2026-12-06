@@ -277,3 +277,34 @@ test("stamp 草稿预览：edit 与 graph 按内置比例定位并支持流式�
   assert.equal(arrow.type, "arrow");
   assert.ok(String(u.label?.text).includes("person/user"));
 });
+
+test("layered_lr：左到右分层排布并在有边标签时拉宽水平列距", () => {
+  const p = livePlan(
+    {
+      nodes: [
+        { id: "a", text: "A" },
+        { id: "b1", text: "B1" },
+        { id: "b2", text: "B2" },
+        { id: "c", text: "C" },
+      ],
+      edges: [
+        { from: "a", to: "b1", text: "HTTP" },
+        { from: "a", to: "b2" },
+        { from: "b1", to: "c" },
+        { from: "b2", to: "c" },
+      ],
+      layout: "layered_lr",
+    },
+    true,
+    [],
+  );
+  const byId = new Map(p.skeletons.map((s) => [s.id, s]));
+  const a = byId.get(`${LIVE_PREFIX}a`)!;
+  const b1 = byId.get(`${LIVE_PREFIX}b1`)!;
+  const b2 = byId.get(`${LIVE_PREFIX}b2`)!;
+  const c = byId.get(`${LIVE_PREFIX}c`)!;
+  assert.equal(b1.x, b2.x);
+  assert.ok(b2.y > b1.y + b1.height);
+  assert.ok(b1.x - (a.x + a.width) >= 120);
+  assert.ok(c.x - (b1.x + b1.width) >= 120);
+});

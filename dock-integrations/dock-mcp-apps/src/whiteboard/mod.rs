@@ -95,8 +95,8 @@ Dock Whiteboard is a **live, persistent, collaborative Excalidraw canvas** share
      2. Add translucent background zones (`opacity: 35`, `roundness: "round"`) and push them behind with `{ "op": "layer", "ids": [...], "to": "back" }`
      3. Highlight or trace key data flows using `{ "op": "pulse", ... }` / `{ "op": "send", ... }` / `{ "op": "point", ... }`
 3. **Never guess coordinates for topologies**
-   - Use `whiteboard_graph` (or `{ "op": "graph", ... }`) with `nodes` + `edges` and `layout` (`layered` | `row` | `column` | `grid`).
-   - Vertical spacing automatically increases from `80` to `108` when edges carry labels; arrows automatically route around obstacles.
+   - Use `whiteboard_graph` (or `{ "op": "graph", ... }`) with `nodes` + `edges` and `layout` (`layered` | `layered_lr` | `row` | `column` | `grid`).
+   - Use `layered_lr` for horizontal left-to-right data pipelines (`gap_x` defaults to `128` when edges carry labels); `layered` stacks top-to-bottom (`gap_y` defaults to `108` when edges carry labels). Arrows automatically route around obstacles.
 4. **Use semantic `color` shorthands**
    - Pass `"color": "blue"` (or `violet`, `green`, `teal`, `orange`, `yellow`, `red`, `pink`, `gray`, `black`) instead of memorizing hex pairs. Explicit `stroke` / `fill` override it.
    - See `skill://whiteboard-mcp/references/palette.md`.
@@ -223,7 +223,7 @@ const SKILL_STEPS_MD: &str = r##"# Stepped Drawing Protocol (`whiteboard_run_ste
 
 ### Scene Mutation Ops
 - `edit`: `{ "op": "edit", "clear"?: bool, "delete"?: string[], "update"?: Shape[], "add"?: Shape[] }`
-- `graph`: `{ "op": "graph", "nodes": [...], "edges"?: [...], "layout"?: "layered"|"row"|"column"|"grid", "columns"?: int, "gap_x"?: num, "gap_y"?: num }`
+- `graph`: `{ "op": "graph", "nodes": [...], "edges"?: [...], "layout"?: "layered"|"layered_lr"|"row"|"column"|"grid", "columns"?: int, "gap_x"?: num, "gap_y"?: num }`
 - `style`: `{ "op": "style", "ids": string[], "color"?, "stroke"?, "fill"?, "strokeStyle"?, "strokeWidth"?, "opacity"?, "roundness"?, "startArrowhead"?, "endArrowhead"? }`
 - `layer`: `{ "op": "layer", "ids": string[], "to": "front"|"back"|"forward"|"backward" }`
 - `align`: `{ "op": "align", "ids": string[], "align": "left"|"right"|"top"|"bottom"|"center_x"|"center_y" }`
@@ -665,6 +665,15 @@ impl App for Whiteboard {
     fn tools(&self) -> Vec<Value> {
         let app_only = json!({ "ui": { "resourceUri": RESOURCE_URI, "visibility": ["app"] } });
         let ui = || json!({ "ui": { "resourceUri": RESOURCE_URI } });
+        let agy_panel = json!({
+            "ui": { "resourceUri": RESOURCE_URI },
+            "com.google.antigravity/ui": {
+                "entrypoints": [
+                    { "type": "aux_pane", "title": "白板" },
+                    { "type": "global", "title": "白板" }
+                ]
+            }
+        });
         let mut list = vec![
             json!({
                 "name": "whiteboard_pages",
@@ -679,7 +688,7 @@ impl App for Whiteboard {
                         "switch": { "type": "boolean", "description": "Switch active tab to the newly created page (default true)." }
                     }
                 },
-                "_meta": ui(),
+                "_meta": agy_panel,
             }),
             json!({
                 "name": "whiteboard_read",
@@ -841,7 +850,7 @@ impl App for Whiteboard {
             }),
             json!({
                 "name": "whiteboard_graph",
-                "description": "Draw a flowchart from nodes+edges without guessing coordinates. Args: `nodes` [{id, text?, type?, stamp?, color?, fill?, stroke?, roundness?, opacity?, strokeWidth?, width?, height?}] (type default rectangle; also ellipse|diamond|text|stamp; passing `stamp` e.g. \"logo/kubernetes\" inserts a curated hand-drawn stamp), `edges`? [{from, to, text?, id?, color?, stroke?, strokeStyle?, strokeWidth?, startArrowhead?, endArrowhead?}], `layout`? ∈ layered|row|column|grid (default layered: longest path on forward edges; a back edge is still drawn but does not change the level), `columns`? (grid default 3), `gap_x`?/`gap_y`? (default 60/80, or 108 vertically when edges have labels). Regular boxes default 200×80 while stamps keep their natural aspect ratio. Edges automatically route around intermediate nodes. Atomic; unwraps exactly-one-key {item:[...]}. NOT {\"item\":...} wrappers for nodes/edges arrays.",
+                "description": "Draw a flowchart from nodes+edges without guessing coordinates. Args: `nodes` [{id, text?, type?, stamp?, color?, fill?, stroke?, roundness?, opacity?, strokeWidth?, width?, height?}] (type default rectangle; also ellipse|diamond|text|stamp; passing `stamp` e.g. \"logo/kubernetes\" inserts a curated hand-drawn stamp), `edges`? [{from, to, text?, id?, color?, stroke?, strokeStyle?, strokeWidth?, startArrowhead?, endArrowhead?}], `layout`? ∈ layered|layered_lr|row|column|grid (default layered: top-to-bottom longest path; layered_lr: left-to-right horizontal pipelines; back edges still draw without changing level), `columns`? (grid default 3), `gap_x`?/`gap_y`? (default 60/80, or 128 horizontally in layered_lr / 108 vertically when edges have labels). Regular boxes default 200×80 while stamps keep their natural aspect ratio. Edges automatically route around intermediate nodes. Atomic; unwraps exactly-one-key {item:[...]}. NOT {\"item\":...} wrappers for nodes/edges arrays.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -889,7 +898,7 @@ impl App for Whiteboard {
             }),
             json!({
                 "name": "whiteboard_duplicate",
-                "description": "Copy the given shapes together, keeping relative positions. Arrows or lines are also copied when both ends are in `ids` (one-ended arrows stay on the originals). Labels and groups come along; group ids are new per copy. `ids` is a flat string array. `count`? (default 1, max 20); `texts`? copy k uses texts[k] (cycled) as the label of every requested shape; auto-copied arrows keep their labels. `place`? ∈ right|left|above|below shifts by the selection's real bounding box; or pass `dx`/`dy` (the missing one is 0). Otherwise each copy lands in a free spot. Copies get new z-index keys. Returns new ids: requested shapes, then auto-copied arrows — labels are not listed.",
+                "description": "Copy the given shapes together (including full `stamp` sub-elements, labels, and groups), keeping relative positions. Arrows or lines are also copied when both ends are in `ids` (one-ended arrows stay on the originals). Group ids are regenerated per copy. `ids` is a flat string array. `count`? (default 1, max 20); `texts`? copy k uses texts[k] (cycled) as the label/caption of every requested shape (re-centering & auto-fitting stamp captions); auto-copied arrows keep their labels. `place`? ∈ right|left|above|below shifts by the selection's real bounding box; or pass `dx`/`dy` (the missing one is 0). Otherwise each copy lands in a free spot. Copies get new z-index keys. Returns new ids: requested shapes, then auto-copied arrows — labels are not listed.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

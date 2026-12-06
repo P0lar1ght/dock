@@ -92,13 +92,28 @@ const AGENT = "dock-agent";
 const AGENT_ID = "dock-agent-12";
 const AGENT_COLOR = { background: "#0a84ff", stroke: "#0a84ff" };
 
+/**
+ * 是否锁定为仅预览（不编辑、不写回、不推送模型上下文）：
+ * 1) 宿主支持 `fullscreen` 面板切换（如 Dock 桌面端）时，内联 `inline` 卡片锁定为只读，避免和全屏面板抢写；
+ * 2) 不支持 `fullscreen` 的标准 SEP-1865 宿主（如 Antigravity）中，带 `containerDimensions.maxHeight`
+ *    限高约束的属于对话流内联预览卡片，固定为只读预览小窗；右侧 `aux_pane` 与左侧 `global` 视图填满容器，开放完整编辑与上下文同步。
+ */
+function isReadOnlyPreview(hostCtx?: McpUiHostContext | null): boolean {
+  const supportsFullscreen = Boolean(hostCtx?.availableDisplayModes?.includes("fullscreen"));
+  if (supportsFullscreen) {
+    return (hostCtx?.displayMode ?? "inline") !== "fullscreen";
+  }
+  const dims = (hostCtx as { containerDimensions?: { maxHeight?: unknown } } | null | undefined)?.containerDimensions;
+  return typeof dims?.maxHeight === "number";
+}
+
 const app = new App({ name: "dock-whiteboard", version: "0.1.0" }, { tools: { listChanged: true } }, { autoResize: false });
 /** 当前画布（界面工具用）。 */
 let currentApi: ViewApi | null = null;
 const toolsChanged = installViewTools(
   app,
   () => currentApi,
-  () => (app.getHostContext()?.displayMode ?? "inline") === "fullscreen",
+  () => !isReadOnlyPreview(app.getHostContext()),
 );
 /** 只连一次（开发时 StrictMode 会把 effect 跑两遍）。 */
 let connecting: Promise<void> | null = null;
@@ -318,8 +333,8 @@ function Board() {
   const contextTimer = useRef<number | null>(null);
   const lastSelection = useRef("");
   const recent = useRef<string[]>([]);
-  const inline = (ctx?.displayMode ?? "inline") === "inline";
-  const isInline = () => (app.getHostContext()?.displayMode ?? "inline") === "inline";
+  const inline = isReadOnlyPreview(ctx);
+  const isInline = () => isReadOnlyPreview(app.getHostContext());
   const refreshing = useRef<Promise<void>>(Promise.resolve());
 
   const remember = (elements: readonly El[]) => {
@@ -393,6 +408,7 @@ function Board() {
       }
       if (recent.current.length) lines.push(`用户刚在该页改了：${recent.current.join("；")}。`);
       lines.push(selected.length ? `用户当前选中：${selected.map((e) => describe(e, all)).join("；")}。` : "用户当前没有选中图形。");
+      if (isInline() || !app.getHostCapabilities()?.updateModelContext) return;
       void app.updateModelContext({
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: {
@@ -817,7 +833,12 @@ function Board() {
         const c = app.getHostContext();
         setCtx(c);
         if (c?.styles?.variables) applyHostStyleVariables(c.styles.variables);
-        if ((c?.displayMode ?? "inline") === "inline") void app.sendSizeChanged({ height: INLINE_HEIGHT });
+        if (isReadOnlyPreview(c)) {
+          void app.sendSizeChanged({ height: INLINE_HEIGHT });
+        } else if ((c?.displayMode ?? "inline") === "inline") {
+          // 仅内联尺寸且可编辑的标准宿主（如 Antigravity aux_pane/inline）：汇报充足高度，侧栏则会忽略并占满全高。
+          void app.sendSizeChanged({ height: 640 });
+        }
         setConnected(true);
         const scene = loaded as Scene;
         latestScene.current = scene;
@@ -866,14 +887,28 @@ function Board() {
       .catch((e) => setError(String(e?.message ?? e)));
   }, [refresh, save]);
 
-  // 轮询：别的会话、终端里的 Agent 改了也看得到。页面藏起来时不拉。
+  // 轮询：别的会话、终端里的 Agent 改了也看得到。页面隐藏或关闭前及时把未落盘修改刷到服务端。
   useEffect(() => {
     if (!connected) return;
     const t = window.setInterval(() => {
       if (document.visibilityState === "visible") void refresh().catch(() => {});
     }, POLL_MS);
-    return () => window.clearInterval(t);
-  }, [connected, refresh]);
+    const flushOnHide = () => {
+      if (document.visibilityState === "hidden" && !isInline() && playModeRef.current === "idle") {
+        void save().catch(() => {});
+      }
+    };
+    const flushOnClose = () => {
+      if (!isInline() && playModeRef.current === "idle") void save().catch(() => {});
+    };
+    document.addEventListener("visibilitychange", flushOnHide);
+    window.addEventListener("pagehide", flushOnClose);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener("visibilitychange", flushOnHide);
+      window.removeEventListener("pagehide", flushOnClose);
+    };
+  }, [connected, refresh, save]);
 
   const onChange = (all: readonly El[], appState: Record<string, any>) => {
     const sidebarOpen = Boolean(appState.openSidebar?.name);
@@ -1049,7 +1084,7 @@ function Board() {
         }}
         onFinish={() => void finishPlayback()}
       />
-      {inline && (
+      {inline && Boolean(ctx?.availableDisplayModes?.includes("fullscreen")) && (
         <button className="open" onClick={() => void app.requestDisplayMode({ mode: "fullscreen" })}>
           在面板中编辑
         </button>
