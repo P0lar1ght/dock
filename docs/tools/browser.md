@@ -19,23 +19,21 @@
 
 ## 工具
 
-- 公名 `mcp_browser__browser_*`，22 颗，本名与以前的进程内工具一致（`browser_js` 是新加的）：
+- 公名 `mcp_browser__browser_*`，精简后 14 颗（`browser_js` + 13 颗常用原子/只读诊断工具；`browser_resize` 仅保留作网关视图缩放内部调用，不在模型 `tools/list` 暴露）：
   - `browser_js`（一次跑一段 Playwright 脚本，见下）
-  - `browser_open` `browser_navigate` `browser_navigate_back`
-  - `browser_snapshot` `browser_click` `browser_hover` `browser_type`
-  - `browser_press_key` `browser_select_option` `browser_fill_form`
-  - `browser_wait_for` `browser_drag` `browser_handle_dialog`
-  - `browser_file_upload` `browser_resize` `browser_evaluate`
-  - `browser_console_messages` `browser_network_requests`
+  - `browser_open` `browser_snapshot` `browser_click` `browser_type`
+  - `browser_press_key` `browser_fill_form`（同时支持 `<select>` 与 checkbox/radio） `browser_handle_dialog`
+  - `browser_file_upload` `browser_console_messages` `browser_network_requests`
   - `browser_screenshot` `browser_tabs` `browser_close`
+- 内置完整 MCP Server 握手与发现：返回 `instructions`、MCP Resources（`skill://browser-mcp/SKILL.md` 与 `skill://browser-mcp/references/atomic-tools.md`）以及 MCP Prompts（`browse-task` / `read-pages`）。
 - 和其它 MCP 一样：默认不进 sampler，经 `search_tool` / `use_tool`。
 - 想让某个预设直接看见：`resident_tools: [mcp_browser__*]`（见 [agent-presets](agent-presets.md)）。
 - MCP 工具绕过预设允许名单；预设 yml 里不再列 `browser_*`。
-- `tools/list` 带 `annotations.readOnlyHint`（snapshot / screenshot / console / network / wait_for）。
+- `tools/list` 带 `annotations.readOnlyHint`（`browser_snapshot` / `browser_screenshot` / `browser_console_messages` / `browser_network_requests`）。
 - 失败回 `isError: true`；Dock 客户端据此标 `ToolResult.is_error`，不靠猜文本。
 - `browser_screenshot` 存到 `$DOCK_HOME/browser/screenshots/`，同时回 MCP `image` 内容。
 
-## 跳转（`browser_open` / `browser_navigate`）
+## 跳转（`browser_open`）
 
 - 到 DOMContentLoaded 就返回，`load` 最多再等 1 秒（`LOAD_GRACE`）。
   - 图片、广告、统计脚本常把 `load` 拖上好几秒，页面早就能读能点。本地测：一张 4 秒的图，以前等 4 秒，现在 1 秒。
@@ -57,7 +55,7 @@
 - 对话框没关之前，除了 `browser_handle_dialog`（和 `browser_close`），本组别的调用立刻报错指路，不去碰被挡住的页。
 - 人在面板里把对话框点掉也算关了（`Page.javascriptDialogClosed`）。
 - `browser_handle_dialog` 处理对话框所在的那一页，不一定是活动页。
-- 每次调用最多等 90 秒（`browser_wait_for` 是它自己的超时再加 15 秒），到点报错说清是哪一步卡住。
+- 每次调用最多等 90 秒，到点报错说清是哪一步卡住。
 
 ## browser_js（Playwright 脚本）
 
@@ -106,7 +104,7 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
   - 提前返回后脚本还卡在 CDP 上，对话框关掉后**接着跑完剩下的部分**；跑完之前同一会话的新脚本直接报错（「上一段脚本还在跑」），不让两段同时动一页。
 - 超时：脚本取消不了，执行器回完话整个退出，下一次调用重起；所有会话的 `state` 随之清空（报错里写明）。执行器连话都没回时，Rust 侧同样杀掉它。
 - 执行器起不来时，报错里带它 stderr 的最后几行；`npm install` 带 `--ignore-scripts`。
-- 权限：和 `browser_evaluate`、bash 同级（询问）。
+- 权限：和 bash 同级（询问）。
 - 测试：`cargo test -p dock-browser --test real_chrome -- --ignored browser_js`（要 Chrome、Node、npm）。
 - 本机实测能用的（2026-11，Chrome + playwright-core 1.64，`connectOverCDP`）：下载（`waitForEvent('download')` + `saveAs`）、
   `setInputFiles` 与 `filechooser`、`ControlOrMeta+A` 这类快捷键、跨域 iframe（`frameLocator`）、剪贴板（先 `grantPermissions`）、
@@ -128,24 +126,23 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
   - 没有用户能接手（非交互会话）：回「不要自己尝试登录或绕过验证」，不用提问那句「按你的判断继续」。
 - 不过权限门（只是问用户）；能力档位算元工具。`code` / `cordis` 预设里按需。
 
-## 单步工具为什么留着（2026-10 审查）
+## 单步工具为什么留着（2026-12 精简后）
 
-模型拿到 `browser_js` 后大多用它；审查过「单步工具是不是冗余」，结论是除 open / navigate 外都留着：
+模型拿到 `browser_js` 后大多用它；裁剪掉 8 颗高度重复或低频工具（`browser_navigate`、`browser_navigate_back`、`browser_hover`、`browser_select_option`、`browser_wait_for`、`browser_drag`、`browser_evaluate`，以及仅保留作网关内部缩放的 `browser_resize`），只保留高频且无法被 `browser_js` 完全取代的 13 颗单步/只读工具：
 
-| 维度 | `browser_js` | 单步工具（click / type / hover / drag / select / press_key / fill_form / resize / navigate_back / wait_for…） |
+| 维度 | `browser_js` | 保留的 13 颗单步 / 只读工具（open / snapshot / click / type / press_key / fill_form / console / network / screenshot / tabs / close…） |
 |---|---|---|
 | 权限门 | 和 bash 同级（默认「询问」模式下每次都问） | 不过门（`file_upload` 除外：它把本机文件发给网站，过门） |
-| 子代理能力档位 | 执行 | wait_for / snapshot / console 等是检索，档位低的子代理也能用 |
-| 没装 Node | 用不了 | 照样能用（chromiumoxide 直连） |
+| 子代理能力档位 | 执行 | `snapshot` / `console` / `network` / `screenshot` 等是检索，只读子代理也能用 |
+| 没装 Node / 简单查询 | 用不了 | 照样能用（chromiumoxide 直连）；`<select>` 与勾选合并进 `browser_fill_form` |
 
-- `browser_evaluate` 和 `browser_js` 同门同档，但不要 Node：没装 Node 时是唯一跑 JS 的路。
 - `console_messages` / `network_requests` 读的是开页以来 Rust 侧一直在收的记录，Playwright 中途连上看不到之前的。
-- 真正重叠的只有 `browser_open` / `browser_navigate`：现在是同一件事（没页先开页，所以 `navigate` 也会懒启动 Chromium；以前它不启动、直接报错）。都不删：网关调 open，模型最常用 navigate（Playwright MCP 的名字）。
+- `browser_open` 已统一承担「新建或跳转标签页」职责，无需再与 `browser_navigate` 并存；`browser_fill_form` 支持文本、`checkbox`/`radio` 及 `<select>`（匹配 value 或可见 label）。
 - `press_key` 认常见别名（`Return` → `Enter`、`Esc`、`Del`、`Up/Down/Left/Right`、`PgUp/PgDn`）。
 
 ## 权限
 
-- `mcp_browser__browser_evaluate`、`mcp_browser__browser_js`、`mcp_browser__browser_file_upload` 与 bash 同级：`needs_permission`。
+- `mcp_browser__browser_js`、`mcp_browser__browser_file_upload` 与 bash 同级：`needs_permission`（`acp.rs` 中保留 `BROWSER_EVALUATE_MCP` 常量兼容性）。
   - 上传是把本机文件发给网站，弹窗摘要里列出要传的文件（`paths`，最多三个，多的写「等 N 个」）。
 - 其余 `mcp_browser__*` 不过门（和以前进程内的划分一致）。
 - 子代理能力档位按本名归类：看页面的算检索，动页面 / 跑 JS 的算执行。

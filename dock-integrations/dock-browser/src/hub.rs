@@ -16,19 +16,19 @@ use crate::js::{self, JsRunner};
 use crate::registry::{self, SessionTabs};
 use crate::session::{Chromium, ConnectedSession, DialogWatch, PendingDialog};
 use crate::tools::{
-    arg_bool, arg_f64, arg_i64, arg_str, arg_u64, arg_usize, parse_fill_fields, parse_paths,
+    arg_bool, arg_i64, arg_str, arg_u64, arg_usize, parse_fill_fields, parse_paths,
 };
 use crate::TabInfo;
 
 const NEED_OPEN: &str = "Error: this session has no browser tab yet. Call browser_open first.";
 
-/// 一次调用最多等这么久（`browser_wait_for` 另算：它自己的超时再加这一段余量）。
+/// 一次调用最多等这么久。
 /// 页面卡死（死循环脚本、渲染进程挂住）时报错说清楚，而不是让调用一直挂着。
 const CALL_LIMIT: Duration = Duration::from_secs(90);
-const WAIT_FOR_MARGIN: Duration = Duration::from_secs(15);
-/// `browser_js` 的默认 / 最长运行时间。
+/// `browser_js` 的默认 / 最长运行时间，以及留给执行器回话的安全余量。
 const JS_DEFAULT_MS: u64 = 60_000;
 const JS_MAX_MS: u64 = 300_000;
+const JS_GUARD_MARGIN: Duration = Duration::from_secs(15);
 
 /// 对话框开着时还能调的：处理它本身。别的命令会排在被挡住的页后面一直等。
 const DIALOG_SAFE: &[&str] = &["browser_handle_dialog"];
@@ -81,7 +81,7 @@ pub struct BrowserHub {
     chromium: Mutex<Option<Chromium>>,
     groups: Mutex<HashMap<String, Group>>,
     /// 各会话的 target id，镜像到运行时名册（[`registry`]）给网关推画面用。单独一把
-    /// 同步锁：不能去锁各组——别的会话可能正攥着自己的组跑一个 30 秒的 wait_for。
+    /// 同步锁：不能去锁各组——别的会话可能正攥着自己的组跑耗时操作。
     index: std::sync::Mutex<BTreeMap<String, SessionTabs>>,
     /// 测试把名册写到临时目录；`None` 用 `$DOCK_HOME/browser/sessions`。
     registry_dir: Option<std::path::PathBuf>,
@@ -189,9 +189,7 @@ impl BrowserHub {
 
     pub async fn call(&self, session: &str, name: &str, args: &Value) -> CallOutput {
         let result = match name {
-            // navigate 和 open 是同一件事：有页就在活动页跳转，没页就先开一页（以前
-            // navigate 在没页时直接报错，模型要再调一次 open）。
-            "browser_open" | "browser_navigate" => match arg_str(args, "url") {
+            "browser_open" => match arg_str(args, "url") {
                 Some(url) if !url.is_empty() => self.open(session, &url).await,
                 _ => Err("url is required".into()),
             },
@@ -200,7 +198,7 @@ impl BrowserHub {
                 Ok("closed this session's tabs".into())
             }
             "browser_js" => return self.run_js(session, args).await,
-            _ if crate::tools::TOOLS.iter().any(|t| t.name == name) => {
+            _ if crate::tools::TOOLS.iter().any(|t| t.name == name) || name == "browser_resize" => {
                 match self.live_group(session).await {
                     Some(group) => {
                         let mut g = group.lock().await;
@@ -210,7 +208,7 @@ impl BrowserHub {
                         }
                         let out = guarded(
                             name,
-                            call_limit(name, args),
+                            CALL_LIMIT,
                             Some(watch),
                             dispatch_connected(&mut g, name, args),
                         )
@@ -299,7 +297,7 @@ impl BrowserHub {
         let dialogs = watch.clone();
         let run = async {
             // 执行器自己按 limit 收手；这里多等一会儿给它回话的时间。
-            match runner.call(req, limit + WAIT_FOR_MARGIN).await {
+            match runner.call(req, limit + JS_GUARD_MARGIN).await {
                 Ok(reply) => {
                     answered.store(true, std::sync::atomic::Ordering::SeqCst);
                     let ids = |v: &Value| -> Vec<String> {
@@ -345,7 +343,7 @@ impl BrowserHub {
                 Err(e) => CallOutput::err(e),
             }
         };
-        let out = guarded("browser_js", limit + WAIT_FOR_MARGIN * 2, None, run).await;
+        let out = guarded("browser_js", limit + JS_GUARD_MARGIN * 2, None, run).await;
         // 执行器没回话就返回了：要么是对话框（脚本卡在 CDP 上，对话框关掉后接着跑完，执行器
         // 拦着同一会话的新脚本），要么是执行器自己都没在时限里回话——那就杀掉它，脚本才真的停。
         if !answered.load(std::sync::atomic::Ordering::SeqCst) && dialogs.pending().is_none() {
@@ -668,7 +666,6 @@ async fn dispatch_text(
     args: &Value,
 ) -> Result<String, String> {
     match name {
-        "browser_navigate_back" => session.navigate_back().await,
         "browser_snapshot" => {
             let interactive = arg_bool(args, "interactive").unwrap_or(true);
             let frame = arg_str(args, "frame").or_else(|| arg_str(args, "frame_selector"));
@@ -693,50 +690,14 @@ async fn dispatch_text(
             let url = arg_str(args, "url");
             session.tabs(&action, index, url.as_deref()).await
         }
-        "browser_hover" => {
-            let r = arg_str(args, "ref").ok_or_else(|| "ref is required".to_string())?;
-            session.hover_ref(&r).await
-        }
         "browser_press_key" => {
             let key = arg_str(args, "key").ok_or_else(|| "key is required".to_string())?;
             let ref_id = arg_str(args, "ref");
             session.press_key(&key, ref_id.as_deref()).await
         }
-        "browser_select_option" => {
-            let r = arg_str(args, "ref").ok_or_else(|| "ref is required".to_string())?;
-            let value = arg_str(args, "value");
-            let label = arg_str(args, "label");
-            session
-                .select_option(&r, value.as_deref(), label.as_deref())
-                .await
-        }
         "browser_fill_form" => {
             let fields = parse_fill_fields(args)?;
             session.fill_form(&fields).await
-        }
-        "browser_wait_for" => {
-            let text = arg_str(args, "text");
-            let selector = arg_str(args, "selector");
-            let timeout_ms = arg_u64(args, "timeout_ms");
-            session
-                .wait_for(text.as_deref(), selector.as_deref(), timeout_ms)
-                .await
-        }
-        "browser_drag" => {
-            let source_ref = arg_str(args, "source_ref");
-            let target_ref = arg_str(args, "target_ref");
-            let steps = arg_u64(args, "steps").map(|n| n as u32);
-            session
-                .drag(
-                    source_ref.as_deref(),
-                    target_ref.as_deref(),
-                    arg_f64(args, "start_x"),
-                    arg_f64(args, "start_y"),
-                    arg_f64(args, "end_x"),
-                    arg_f64(args, "end_y"),
-                    steps,
-                )
-                .await
         }
         "browser_handle_dialog" => {
             let accept = arg_bool(args, "accept").ok_or_else(|| {
@@ -750,17 +711,11 @@ async fn dispatch_text(
             let paths = parse_paths(args)?;
             session.file_upload(&r, &paths).await
         }
+        // 供 dock-gateway 视图缩放内部调用，不对模型暴露在 TOOLS 清单中。
         "browser_resize" => {
             let width = arg_i64(args, "width").ok_or_else(|| "width is required".to_string())?;
             let height = arg_i64(args, "height").ok_or_else(|| "height is required".to_string())?;
             session.resize(width, height).await
-        }
-        "browser_evaluate" => {
-            let expression = arg_str(args, "expression")
-                .or_else(|| arg_str(args, "code"))
-                .ok_or_else(|| "expression is required".to_string())?;
-            let frame = arg_str(args, "frame").or_else(|| arg_str(args, "frame_selector"));
-            session.evaluate(&expression, frame.as_deref()).await
         }
         "browser_console_messages" => session.console_messages().await,
         "browser_network_requests" => session.network_requests().await,
@@ -773,15 +728,6 @@ fn js_code(args: &Value) -> Option<String> {
     ["code", "script", "expression", "js", "source"]
         .iter()
         .find_map(|k| arg_str(args, k).filter(|c| !c.trim().is_empty()))
-}
-
-/// 这次调用最多等多久。
-fn call_limit(name: &str, args: &Value) -> Duration {
-    if name == "browser_wait_for" {
-        let wait = Duration::from_millis(arg_u64(args, "timeout_ms").unwrap_or(30_000).max(1));
-        return wait + WAIT_FOR_MARGIN;
-    }
-    CALL_LIMIT
 }
 
 /// 本组有对话框开着、这次又不是去处理它：直接报错指路。开着对话框的页不响应别的

@@ -4555,8 +4555,8 @@ async fn browser_view_concurrent_opens_and_inputs_keep_order() {
     let value = hub
         .call(
             &key,
-            "browser_evaluate",
-            &json!({ "expression": "document.getElementById('i').value" }),
+            "browser_js",
+            &json!({ "code": "return await page.locator('#i').inputValue()" }),
         )
         .await;
     assert!(

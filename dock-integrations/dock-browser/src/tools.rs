@@ -24,74 +24,38 @@ pub const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "browser_open",
-        description: "Open a URL in this session's own tab in Dock's Chromium (chromiumoxide CDP). Lazily launches Chromium under $DOCK_HOME/browser/user-data, or attaches to the one already running. Logins/cookies are shared across sessions; tabs are not. If this session already has a tab, navigates it (same as browser_navigate). Returns once the DOM is ready (DOMContentLoaded + up to 1s for load), not after every image and ad has loaded.",
-        schema: r#"{"type":"object","properties":{"url":{"type":"string","description":"URL to open."}},"required":["url"]}"#,
-        read_only: false,
-    },
-    ToolDef {
-        name: "browser_navigate",
-        description: "Navigate this session's active tab to a URL (same as browser_open: opens a tab first if this session has none). Returns once the DOM is ready (DOMContentLoaded + up to 1s for load); network errors come back right away.",
-        schema: r#"{"type":"object","properties":{"url":{"type":"string","description":"URL to navigate to."}},"required":["url"]}"#,
-        read_only: false,
-    },
-    ToolDef {
-        name: "browser_navigate_back",
-        description: "Go back in history for the active tab (existing session only; errors if Closed).",
-        schema: r#"{"type":"object","properties":{}}"#,
+        description: "Open or navigate this session's tab to a URL in Dock's Chromium (chromiumoxide CDP). Lazily launches Chromium under $DOCK_HOME/browser/user-data, or attaches to the one already running. Logins/cookies are shared across sessions; tabs are not. Returns once the DOM is ready (DOMContentLoaded + up to 1s for load), not after every image and ad has loaded.",
+        schema: r#"{"type":"object","properties":{"url":{"type":"string","description":"URL to open or navigate to."}},"required":["url"]}"#,
         read_only: false,
     },
     ToolDef {
         name: "browser_snapshot",
-        description: "Lean accessibility snapshot of the current page (or same-origin iframe via frame/frame_selector) with refs (@eN) for click/type/hover/select/fill. Refs stay valid across actions until the page navigates, the tab changes or you take another snapshot. Prefer interactive=true. Cross-origin iframes fail clearly.",
+        description: "Lean accessibility snapshot of the current page (or same-origin iframe via frame/frame_selector) with refs ([ref=eN]; pass eN or @eN) for click/type/press_key/fill_form. Refs stay valid across actions until the page navigates, the tab changes or you take another snapshot. Prefer interactive=true for actions; pass interactive=false to read headings/status/alert text. Cross-origin iframes fail clearly.",
         schema: r#"{"type":"object","properties":{"interactive":{"type":"boolean","description":"If true (default), only interactive element refs."},"frame":{"type":"string","description":"Optional CSS selector for a same-origin iframe/frame."},"frame_selector":{"type":"string","description":"Alias of frame."}}}"#,
         read_only: true,
     },
     ToolDef {
         name: "browser_click",
-        description: "Click an element from browser_snapshot by ref (@eN). If the ref came from a framed snapshot, pass the same frame/frame_selector for clarity (refs already target that frame).",
+        description: "Click an element from browser_snapshot by ref (eN or @eN). If the ref came from a framed snapshot, pass the same frame/frame_selector for clarity (refs already target that frame).",
         schema: r#"{"type":"object","properties":{"ref":{"type":"string","description":"Element ref from browser_snapshot."},"frame":{"type":"string","description":"Optional CSS selector matching the iframe used for snapshot."},"frame_selector":{"type":"string","description":"Alias of frame."}},"required":["ref"]}"#,
         read_only: false,
     },
     ToolDef {
-        name: "browser_hover",
-        description: "Hover an element from browser_snapshot by ref (@eN).",
-        schema: r#"{"type":"object","properties":{"ref":{"type":"string","description":"Element ref from browser_snapshot."}},"required":["ref"]}"#,
-        read_only: false,
-    },
-    ToolDef {
         name: "browser_type",
-        description: "Type text into an element from browser_snapshot (optional ref focuses first).",
+        description: "Type text into an element from browser_snapshot (optional ref eN or @eN focuses first).",
         schema: r#"{"type":"object","properties":{"ref":{"type":"string","description":"Element ref from browser_snapshot."},"text":{"type":"string","description":"Text to type."},"submit":{"type":"boolean","description":"Press Enter after typing."}},"required":["text"]}"#,
         read_only: false,
     },
     ToolDef {
         name: "browser_press_key",
-        description: "Press a key or shortcut (Enter/Tab/Escape/ArrowDown or Control+a, Meta+Shift+t). Optional ref focuses that element first.",
+        description: "Press a key or shortcut (Enter/Tab/Escape/ArrowDown or Control+a, Meta+Shift+t). Optional ref (eN or @eN) focuses that element first.",
         schema: r#"{"type":"object","properties":{"key":{"type":"string","description":"Key or chord (e.g. Enter, Tab, Control+a)."},"ref":{"type":"string","description":"Optional snapshot ref to focus before pressing."}},"required":["key"]}"#,
         read_only: false,
     },
     ToolDef {
-        name: "browser_select_option",
-        description: "Select an option on a <select> (or similar) by snapshot ref plus value and/or label.",
-        schema: r#"{"type":"object","properties":{"ref":{"type":"string","description":"Element ref from browser_snapshot."},"value":{"type":"string","description":"Option value attribute."},"label":{"type":"string","description":"Option visible label/text."}},"required":["ref"]}"#,
-        read_only: false,
-    },
-    ToolDef {
         name: "browser_fill_form",
-        description: "Fill multiple form fields in one call. Pass fields: [{ref, value}, ...].",
+        description: "Fill multiple form fields, <select> dropdowns (matches value or visible label), and checkboxes/radios (\"true\"/\"false\") in one call. Pass fields: [{ref, value}, ...].",
         schema: r#"{"type":"object","properties":{"fields":{"type":"array","description":"Array of {ref, value} objects.","items":{"type":"object","properties":{"ref":{"type":"string"},"value":{}},"required":["ref"]}}},"required":["fields"]}"#,
-        read_only: false,
-    },
-    ToolDef {
-        name: "browser_wait_for",
-        description: "Wait for visible text and/or a CSS selector, or just sleep for timeout_ms when neither is set.",
-        schema: r#"{"type":"object","properties":{"text":{"type":"string","description":"Substring to wait for in document body text."},"selector":{"type":"string","description":"CSS selector to wait for."},"timeout_ms":{"type":"integer","description":"Max wait in milliseconds (default 30000)."}}}"#,
-        read_only: true,
-    },
-    ToolDef {
-        name: "browser_drag",
-        description: "Drag from a source snapshot ref (or start_x/start_y) to a target ref (or end_x/end_y) via CDP mouse events.",
-        schema: r#"{"type":"object","properties":{"source_ref":{"type":"string","description":"Snapshot ref to drag from."},"target_ref":{"type":"string","description":"Snapshot ref to drop on."},"start_x":{"type":"number"},"start_y":{"type":"number"},"end_x":{"type":"number"},"end_y":{"type":"number"},"steps":{"type":"integer","description":"Intermediate mouseMoved steps (default 10)."}}}"#,
         read_only: false,
     },
     ToolDef {
@@ -104,18 +68,6 @@ pub const TOOLS: &[ToolDef] = &[
         name: "browser_file_upload",
         description: "Set files on a file input from browser_snapshot ref via DOM.setFileInputFiles. Pass paths: [\"/abs/path\", ...] or path for one file.",
         schema: r#"{"type":"object","properties":{"ref":{"type":"string","description":"File input ref from browser_snapshot."},"paths":{"type":"array","items":{"type":"string"},"description":"Absolute or relative file paths."},"path":{"type":"string","description":"Single file path (alternative to paths)."}},"required":["ref"]}"#,
-        read_only: false,
-    },
-    ToolDef {
-        name: "browser_resize",
-        description: "Set the page viewport width/height via Emulation.setDeviceMetricsOverride.",
-        schema: r#"{"type":"object","properties":{"width":{"type":"integer","description":"Viewport width in CSS pixels."},"height":{"type":"integer","description":"Viewport height in CSS pixels."}},"required":["width","height"]}"#,
-        read_only: false,
-    },
-    ToolDef {
-        name: "browser_evaluate",
-        description: "Run JavaScript in the page (or same-origin iframe via frame/frame_selector) via CDP Runtime.evaluate. Returns a truncated string/JSON result. The host gates this like a shell command.",
-        schema: r#"{"type":"object","properties":{"expression":{"type":"string","description":"JS expression or function to evaluate."},"code":{"type":"string","description":"Alias of expression."},"frame":{"type":"string","description":"Optional CSS selector for a same-origin iframe/frame."},"frame_selector":{"type":"string","description":"Alias of frame."}},"required":["expression"]}"#,
         read_only: false,
     },
     ToolDef {
@@ -210,14 +162,6 @@ pub(crate) fn arg_i64(args: &Value, key: &str) -> Option<i64> {
     })
 }
 
-pub(crate) fn arg_f64(args: &Value, key: &str) -> Option<f64> {
-    args.get(key).and_then(|x| {
-        x.as_f64()
-            .or_else(|| x.as_i64().map(|n| n as f64))
-            .or_else(|| x.as_u64().map(|n| n as f64))
-    })
-}
-
 pub(crate) fn parse_paths(args: &Value) -> Result<Vec<String>, String> {
     if let Some(arr) = args.get("paths").and_then(|x| x.as_array()) {
         let mut out = Vec::with_capacity(arr.len());
@@ -278,7 +222,7 @@ mod tests {
             assert_eq!(schema["type"], "object", "{}", t.name);
             assert!(!t.description.contains("use_tool"), "{}", t.name);
         }
-        assert_eq!(TOOLS.len(), 22);
+        assert_eq!(TOOLS.len(), 14);
     }
 
     #[test]

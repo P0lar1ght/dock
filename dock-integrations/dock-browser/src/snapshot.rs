@@ -50,6 +50,7 @@ const INTERACTIVE_ROLES: &[&str] = &[
 
 const STRUCTURAL_KEEP: &[&str] = &[
     "heading",
+    "paragraph",
     "img",
     "image",
     "navigation",
@@ -61,6 +62,7 @@ const STRUCTURAL_KEEP: &[&str] = &[
     "alertdialog",
     "alert",
     "status",
+    "log",
     "table",
     "row",
     "cell",
@@ -76,7 +78,6 @@ const NOISE_ROLES: &[&str] = &[
     "InlineTextBox",
     "generic",
     "LineBreak",
-    "paragraph",
     "StaticText",
     "RootWebArea",
     "WebArea",
@@ -110,6 +111,60 @@ fn role_key(role: &str) -> String {
 fn is_interactive(role: &str) -> bool {
     let k = role_key(role);
     INTERACTIVE_ROLES.iter().any(|r| *r == k)
+}
+
+fn collect_direct_text(node: &AxNode, by_id: &HashMap<&str, &AxNode>) -> String {
+    fn gather(
+        cur: &AxNode,
+        by_id: &HashMap<&str, &AxNode>,
+        parts: &mut Vec<String>,
+        budget: &mut usize,
+    ) {
+        if *budget == 0 {
+            return;
+        }
+        let Some(children) = &cur.child_ids else {
+            return;
+        };
+        for cid in children {
+            if *budget == 0 {
+                break;
+            }
+            let Some(child) = by_id.get(cid.inner().as_str()) else {
+                continue;
+            };
+            if child.ignored {
+                gather(child, by_id, parts, budget);
+                continue;
+            }
+            let r = role_key(&normalize_role(&ax_string(&child.role)));
+            match r.as_str() {
+                "statictext" | "inlinetextbox" => {
+                    let t = ax_string(&child.name);
+                    let trimmed = t.trim();
+                    if !trimmed.is_empty() {
+                        let clipped: String = trimmed.chars().take(*budget).collect();
+                        *budget = budget.saturating_sub(clipped.chars().count());
+                        parts.push(clipped);
+                    }
+                }
+                // 仅穿透无语义包裹层，不把下层独立的 heading/paragraph/button/link 文字吸上来重复输出。
+                "generic" | "none" | "presentation" => {
+                    gather(child, by_id, parts, budget);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut parts = Vec::new();
+    let mut budget = 240usize;
+    gather(node, by_id, &mut parts, &mut budget);
+    parts
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn is_noise(role: &str, name: &str, interactive_only: bool) -> bool {
@@ -190,11 +245,17 @@ pub fn build_lean_snapshot(nodes: &[AxNode], interactive_only: bool) -> LeanSnap
         }
 
         let role = normalize_role(&ax_string(&node.role));
-        let name = ax_string(&node.name);
+        let mut name = ax_string(&node.name);
         let value = ax_string(&node.value);
         let emit = !is_noise(&role, &name, interactive_only);
 
         if emit {
+            if !interactive_only && name.is_empty() && !is_interactive(&role) {
+                let inline = collect_direct_text(node, by_id);
+                if !inline.is_empty() {
+                    name = inline;
+                }
+            }
             let indent = "  ".repeat(depth);
             let mut line = format!("{indent}- {role}");
             if !name.is_empty() {
@@ -357,5 +418,44 @@ mod tests {
         assert!(!snap.text.contains("StaticText"), "{}", snap.text);
         assert_eq!(snap.refs["e1"].backend_dom_node_id, Some(10));
         assert_eq!(snap.refs["e2"].name, "Email");
+    }
+
+    #[test]
+    fn lean_full_preserves_status_inline_text_without_stealing_child_controls() {
+        let nodes = vec![
+            node("1", "RootWebArea", "", &["2", "3", "4"], None),
+            node("2", "main", "", &["3", "4"], None),
+            node("3", "button", "Deploy", &[], Some(10)),
+            node("4", "status", "", &["5"], None),
+            node("5", "StaticText", "Deployed dock-gw to prod", &[], None),
+        ];
+        let snap = build_lean_snapshot(&nodes, false);
+        assert!(
+            snap.text.contains("status \"Deployed dock-gw to prod\""),
+            "{}",
+            snap.text
+        );
+        assert!(!snap.text.contains("main \"Deploy"), "{}", snap.text);
+    }
+
+    #[test]
+    fn lean_full_does_not_duplicate_paragraph_text_onto_main() {
+        let nodes = vec![
+            node("1", "RootWebArea", "", &["2"], None),
+            node("2", "main", "", &["3"], None),
+            node("3", "paragraph", "", &["4"], None),
+            node("4", "StaticText", "Hello world", &[], None),
+        ];
+        let snap = build_lean_snapshot(&nodes, false);
+        assert!(
+            snap.text.contains("paragraph \"Hello world\""),
+            "{}",
+            snap.text
+        );
+        assert!(
+            !snap.text.contains("main \"Hello world\""),
+            "不应在 main 上重复打印子节点 paragraph 的文本：\n{}",
+            snap.text
+        );
     }
 }

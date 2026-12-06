@@ -182,14 +182,11 @@ fn class_of(tool: &str) -> Class {
 
         // 浏览器分两半：看页面的算检索，动页面 / 跑 JS 的算执行。
         "browser_open"
-        | "browser_navigate"
-        | "browser_navigate_back"
         | "browser_snapshot"
         | "browser_screenshot"
         | "browser_tabs"
         | "browser_console_messages"
         | "browser_network_requests"
-        | "browser_wait_for"
         | "browser_close" => Class::Search,
         name if name.starts_with("browser_") => Class::Execute,
 
@@ -321,7 +318,7 @@ mod tests {
             "interrupt_agent",
             "monitor",
             "kill_task",
-            "mcp_browser__browser_evaluate",
+            "mcp_browser__browser_js",
             "mcp_browser__browser_click",
             "mcp_other__browser_snapshot",
             "use_tool",

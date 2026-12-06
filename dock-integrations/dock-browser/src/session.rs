@@ -17,8 +17,7 @@ use chromiumoxide::cdp::browser_protocol::dom::{
 };
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::cdp::browser_protocol::input::{
-    DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
-    InsertTextParams, MouseButton,
+    DispatchKeyEventParams, DispatchKeyEventType, InsertTextParams,
 };
 use chromiumoxide::cdp::browser_protocol::network::{
     BlockPattern, EventLoadingFailed, EventLoadingFinished, EventRequestWillBeSent,
@@ -29,18 +28,16 @@ use chromiumoxide::cdp::browser_protocol::network::{
 };
 use chromiumoxide::cdp::browser_protocol::page::{
     EventFrameNavigated, EventJavascriptDialogClosed, EventJavascriptDialogOpening,
-    EventLifecycleEvent, FrameId, FrameTree, GetFrameTreeParams, GetNavigationHistoryParams,
-    HandleJavaScriptDialogParams, NavigateToHistoryEntryParams,
+    EventLifecycleEvent, FrameId, FrameTree, GetFrameTreeParams, HandleJavaScriptDialogParams,
 };
 use chromiumoxide::cdp::browser_protocol::system_info::GetProcessInfoParams;
 use chromiumoxide::cdp::browser_protocol::target::{
     ActivateTargetParams, CloseTargetParams, GetTargetsParams, TargetId,
 };
 use chromiumoxide::cdp::js_protocol::runtime::{
-    CallArgument, CallFunctionOnParams, EvaluateParams, EventConsoleApiCalled, RemoteObject,
+    CallArgument, CallFunctionOnParams, EventConsoleApiCalled, RemoteObject,
 };
 use chromiumoxide::keys;
-use chromiumoxide::layout::Point;
 use chromiumoxide::page::{Page, ScreenshotParams};
 use futures_util::StreamExt;
 use tokio::sync::Mutex as AsyncMutex;
@@ -90,7 +87,6 @@ impl DialogWatch {
 }
 
 const CAPTURE_CAP: usize = 100;
-const EVAL_RESULT_MAX: usize = 8_192;
 const LINE_MAX: usize = 512;
 
 #[derive(Clone, Debug)]
@@ -1448,42 +1444,6 @@ impl ConnectedSession {
         Ok(resp.result.result.value)
     }
 
-    pub async fn hover_ref(&mut self, ref_id: &str) -> Result<String, String> {
-        let (key, entry) = self.lookup_ref(ref_id)?;
-        let backend = snapshot::backend_id(&entry)
-            .ok_or_else(|| format!("ref `{key}` has no backend DOM node"))?;
-        let page = self.active_page()?.clone();
-        retry_async(3, Duration::from_millis(150), || {
-            let page = page.clone();
-            async move {
-                page.execute(
-                    ScrollIntoViewIfNeededParams::builder()
-                        .backend_node_id(backend)
-                        .build(),
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-                let model = page
-                    .execute(
-                        GetBoxModelParams::builder()
-                            .backend_node_id(backend)
-                            .build(),
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .result
-                    .model;
-                let point =
-                    chromiumoxide::layout::ElementQuad::from_quad(&model.content).quad_center();
-                page.move_mouse(point).await.map_err(|e| e.to_string())?;
-                Ok::<_, String>(())
-            }
-        })
-        .await
-        .map_err(|e| ref_gone(&key, e))?;
-        Ok(format!("hovered @{key} ({})", entry.role))
-    }
-
     /// Press a key or chord (`Enter`, `Tab`, `Control+a`, `Meta+Shift+t`).
     pub async fn press_key(&mut self, key: &str, ref_id: Option<&str>) -> Result<String, String> {
         let page = self.active_page()?.clone();
@@ -1507,71 +1467,6 @@ impl ConnectedSession {
         Ok(format!("pressed {key}"))
     }
 
-    pub async fn select_option(
-        &mut self,
-        ref_id: &str,
-        value: Option<&str>,
-        label: Option<&str>,
-    ) -> Result<String, String> {
-        if value.is_none() && label.is_none() {
-            return Err("select_option requires value and/or label".into());
-        }
-        let (key, entry) = self.lookup_ref(ref_id)?;
-        let backend = snapshot::backend_id(&entry)
-            .ok_or_else(|| format!("ref `{key}` has no backend DOM node"))?;
-        let page = self.active_page()?.clone();
-        Self::focus_backend(&page, backend)
-            .await
-            .map_err(|e| ref_gone(&key, e))?;
-        let js = r#"function(value, label) {
-  const el = this;
-  const opts = el.options ? Array.from(el.options) : [];
-  let opt = null;
-  if (value != null && value !== '') {
-    opt = opts.find(o => String(o.value) === String(value));
-  }
-  if (!opt && label != null && label !== '') {
-    const want = String(label);
-    opt = opts.find(o => String(o.label) === want || String(o.textContent).trim() === want);
-  }
-  if (!opt) {
-    return { ok: false, error: 'option not found' };
-  }
-  el.value = opt.value;
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-  el.dispatchEvent(new Event('change', { bubbles: true }));
-  return { ok: true, value: String(opt.value), label: String(opt.label || opt.textContent || '').trim() };
-}"#;
-        let args = vec![
-            value
-                .map(|s| serde_json::Value::String(s.to_string()))
-                .unwrap_or(serde_json::Value::Null),
-            label
-                .map(|s| serde_json::Value::String(s.to_string()))
-                .unwrap_or(serde_json::Value::Null),
-        ];
-        let out = Self::call_js_on_backend(&page, backend, js, args).await?;
-        let ok = out
-            .as_ref()
-            .and_then(|v| v.get("ok"))
-            .and_then(|x| x.as_bool())
-            .unwrap_or(false);
-        if !ok {
-            let err = out
-                .as_ref()
-                .and_then(|v| v.get("error"))
-                .and_then(|x| x.as_str())
-                .unwrap_or("select failed");
-            return Err(format!("{err} for @{key}"));
-        }
-        let selected = out
-            .as_ref()
-            .and_then(|v| v.get("value"))
-            .and_then(|x| x.as_str())
-            .unwrap_or("");
-        Ok(format!("selected `{selected}` on @{key}"))
-    }
-
     pub async fn fill_form(&mut self, fields: &[(String, String)]) -> Result<String, String> {
         if fields.is_empty() {
             return Err("fields must be a non-empty array of {ref, value}".into());
@@ -1581,7 +1476,17 @@ impl ConnectedSession {
         let js = r#"function(value) {
   const el = this;
   const v = value == null ? '' : String(value);
-  if (el.isContentEditable) {
+  if (el.tagName === 'SELECT') {
+    const opts = el.options ? Array.from(el.options) : [];
+    const opt = opts.find(o => String(o.value) === v)
+      || opts.find(o => String(o.label) === v || String(o.textContent).trim() === v);
+    if (!opt) {
+      return { ok: false, error: 'option not found: ' + v };
+    }
+    el.value = opt.value;
+  } else if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
+    el.checked = v === 'true' || v === '1' || v === 'on';
+  } else if (el.isContentEditable) {
     el.textContent = v;
   } else if ('value' in el) {
     el.value = v;
@@ -1629,120 +1534,6 @@ impl ConnectedSession {
         ))
     }
 
-    pub async fn wait_for(
-        &mut self,
-        text: Option<&str>,
-        selector: Option<&str>,
-        timeout_ms: Option<u64>,
-    ) -> Result<String, String> {
-        let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000).max(1));
-        let page = self.active_page()?.clone();
-        let text = text.map(|s| s.to_string()).filter(|s| !s.is_empty());
-        let selector = selector.map(|s| s.to_string()).filter(|s| !s.is_empty());
-
-        if text.is_none() && selector.is_none() {
-            tokio::time::sleep(timeout).await;
-            return Ok(format!("waited {}ms", timeout.as_millis()));
-        }
-
-        let text_c = text.clone();
-        let sel_c = selector.clone();
-        poll_until(timeout, Duration::from_millis(100), || {
-            let page = page.clone();
-            let text_c = text_c.clone();
-            let sel_c = sel_c.clone();
-            async move {
-                if let Some(sel) = sel_c.as_ref() {
-                    let expr = format!(
-                        "!!document.querySelector({})",
-                        serde_json::to_string(sel).unwrap_or_else(|_| "null".into())
-                    );
-                    let found: bool = page
-                        .evaluate(expr.as_str())
-                        .await
-                        .map_err(|e| format!("selector eval: {e}"))?
-                        .into_value()
-                        .map_err(|e| format!("selector value: {e}"))?;
-                    if !found {
-                        return Ok(false);
-                    }
-                }
-                if let Some(t) = text_c.as_ref() {
-                    let body: String = page
-                        .evaluate(
-                            "(() => (document.body && (document.body.innerText || document.body.textContent)) || '')()",
-                        )
-                        .await
-                        .map_err(|e| format!("text eval: {e}"))?
-                        .into_value()
-                        .map_err(|e| format!("text value: {e}"))?;
-                    if !body.contains(t) {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            }
-        })
-        .await
-        .map_err(|e| {
-            let mut parts = Vec::new();
-            if let Some(t) = &text {
-                parts.push(format!("text={t:?}"));
-            }
-            if let Some(s) = &selector {
-                parts.push(format!("selector={s:?}"));
-            }
-            format!("{e} ({})", parts.join(", "))
-        })?;
-
-        let mut msg = String::from("wait satisfied");
-        if let Some(t) = text {
-            msg.push_str(&format!(" text={t:?}"));
-        }
-        if let Some(s) = selector {
-            msg.push_str(&format!(" selector={s:?}"));
-        }
-        Ok(msg)
-    }
-
-    pub async fn navigate_back(&mut self) -> Result<String, String> {
-        let page = self.active_page()?.clone();
-        let hist = page
-            .execute(GetNavigationHistoryParams {})
-            .await
-            .map_err(|e| format!("getNavigationHistory: {e}"))?
-            .result;
-        let idx = hist.current_index;
-        if idx <= 0 {
-            return Err("no previous history entry".into());
-        }
-        let entry = hist
-            .entries
-            .get(idx as usize - 1)
-            .ok_or_else(|| "no previous history entry".to_string())?;
-        with_timeout(
-            NAV_TIMEOUT,
-            async {
-                page.execute(NavigateToHistoryEntryParams::new(entry.id))
-                    .await
-                    .map_err(|e| format!("navigateToHistoryEntry: {e}"))?;
-                Ok::<_, String>(())
-            },
-            || "navigate_back timeout".into(),
-        )
-        .await?;
-        self.refs.clear();
-        // Give the page a moment; URL may still be settling.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let cur = page
-            .url()
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| entry.url.clone());
-        Ok(format!("navigated back to {cur}"))
-    }
-
     /// 关掉本组自己的标签页；Chromium 进程归 [`Chromium`] 管。
     pub async fn shutdown(mut self) {
         self.refs.clear();
@@ -1756,121 +1547,6 @@ impl ConnectedSession {
             let tid = page.target_id().clone();
             let _ = self.browser.execute(CloseTargetParams::new(tid)).await;
         }
-    }
-
-    async fn point_for_backend(
-        page: &Page,
-        backend: chromiumoxide::cdp::browser_protocol::dom::BackendNodeId,
-    ) -> Result<Point, String> {
-        page.execute(
-            ScrollIntoViewIfNeededParams::builder()
-                .backend_node_id(backend)
-                .build(),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        let model = page
-            .execute(
-                GetBoxModelParams::builder()
-                    .backend_node_id(backend)
-                    .build(),
-            )
-            .await
-            .map_err(|e| e.to_string())?
-            .result
-            .model;
-        Ok(chromiumoxide::layout::ElementQuad::from_quad(&model.content).quad_center())
-    }
-
-    async fn resolve_point(
-        &mut self,
-        page: &Page,
-        ref_id: Option<&str>,
-        x: Option<f64>,
-        y: Option<f64>,
-        which: &str,
-    ) -> Result<(Point, String), String> {
-        if let (Some(x), Some(y)) = (x, y) {
-            return Ok((Point { x, y }, format!("coords ({x},{y})")));
-        }
-        let raw = ref_id.ok_or_else(|| format!("{which} requires ref or x/y coordinates"))?;
-        let (key, entry) = self.lookup_ref(raw)?;
-        let backend = snapshot::backend_id(&entry)
-            .ok_or_else(|| format!("ref `{key}` has no backend DOM node"))?;
-        let point = Self::point_for_backend(page, backend)
-            .await
-            .map_err(|e| ref_gone(&key, e))?;
-        Ok((point, format!("@{key}")))
-    }
-
-    /// Drag from source ref/coords to target ref/coords via CDP mouse events.
-    #[allow(clippy::too_many_arguments)] // 绘制 / 布局 / 注册参数天然多，抽结构体只是把参数搬个家，留给需要时再拆
-    pub async fn drag(
-        &mut self,
-        source_ref: Option<&str>,
-        target_ref: Option<&str>,
-        start_x: Option<f64>,
-        start_y: Option<f64>,
-        end_x: Option<f64>,
-        end_y: Option<f64>,
-        steps: Option<u32>,
-    ) -> Result<String, String> {
-        let page = self.active_page()?.clone();
-        let (start, start_label) = self
-            .resolve_point(&page, source_ref, start_x, start_y, "drag source")
-            .await?;
-        let (end, end_label) = self
-            .resolve_point(&page, target_ref, end_x, end_y, "drag target")
-            .await?;
-        let steps = steps.unwrap_or(10).max(1) as i64;
-
-        // Move to start, press, move with button held, release.
-        page.move_mouse(start)
-            .await
-            .map_err(|e| format!("drag move start: {e}"))?;
-        let press = DispatchMouseEventParams::builder()
-            .r#type(DispatchMouseEventType::MousePressed)
-            .x(start.x)
-            .y(start.y)
-            .button(MouseButton::Left)
-            .buttons(1)
-            .click_count(1)
-            .build()
-            .map_err(|e| e.to_string())?;
-        page.execute(press)
-            .await
-            .map_err(|e| format!("drag press: {e}"))?;
-
-        for i in 1..=steps {
-            let t = i as f64 / steps as f64;
-            let x = start.x + (end.x - start.x) * t;
-            let y = start.y + (end.y - start.y) * t;
-            let mv = DispatchMouseEventParams::builder()
-                .r#type(DispatchMouseEventType::MouseMoved)
-                .x(x)
-                .y(y)
-                .button(MouseButton::Left)
-                .buttons(1)
-                .build()
-                .map_err(|e| e.to_string())?;
-            page.execute(mv)
-                .await
-                .map_err(|e| format!("drag move: {e}"))?;
-        }
-
-        let release = DispatchMouseEventParams::builder()
-            .r#type(DispatchMouseEventType::MouseReleased)
-            .x(end.x)
-            .y(end.y)
-            .button(MouseButton::Left)
-            .buttons(0)
-            .click_count(1)
-            .build()
-            .map_err(|e| e.to_string())?;
-        page.execute(release)
-            .await
-            .map_err(|e| format!("drag release: {e}"))?;
-        Ok(format!("dragged from {start_label} to {end_label}"))
     }
 
     /// Accept or dismiss a pending JS dialog (alert/confirm/prompt/beforeunload).
@@ -1953,7 +1629,7 @@ impl ConnectedSession {
         ))
     }
 
-    /// Override viewport size via Emulation.setDeviceMetricsOverride.
+    /// Override viewport size via Emulation.setDeviceMetricsOverride (用于 dock-gateway 视图同步).
     pub async fn resize(&mut self, width: i64, height: i64) -> Result<String, String> {
         if width <= 0 || height <= 0 {
             return Err("width and height must be positive integers".into());
@@ -1968,59 +1644,6 @@ impl ConnectedSession {
         .await
         .map_err(|e| format!("setDeviceMetricsOverride: {e}"))?;
         Ok(format!("resized viewport to {width}x{height}"))
-    }
-
-    /// Run JS in the page (or optional same-origin iframe) and return a truncated string/JSON.
-    pub async fn evaluate(
-        &mut self,
-        expression: &str,
-        frame_selector: Option<&str>,
-    ) -> Result<String, String> {
-        if expression.trim().is_empty() {
-            return Err("expression is required".into());
-        }
-        let page = self.active_page()?.clone();
-        let frame_id = self.resolve_frame_id(&page, frame_selector).await?;
-        let mut builder = EvaluateParams::builder()
-            .expression(expression)
-            .return_by_value(true)
-            .await_promise(true)
-            .user_gesture(true);
-        if let Some(fid) = frame_id {
-            let ctx = page
-                .frame_execution_context(fid.clone())
-                .await
-                .map_err(|e| format!("frame execution context: {e}"))?
-                .ok_or_else(|| {
-                    "no execution context for frame (cross-origin or not ready)".to_string()
-                })?;
-            builder = builder.context_id(ctx);
-        }
-        let params = builder.build().map_err(|e| e.to_string())?;
-        let result = with_timeout(
-            ACTION_TIMEOUT,
-            async {
-                page.evaluate(params)
-                    .await
-                    .map_err(|e| format!("evaluate: {e}"))
-            },
-            || "evaluate timeout".into(),
-        )
-        .await
-        .map_err(|e| format!("browser_evaluate: {e}"))?;
-
-        let obj = result.object();
-        let rendered = if let Some(v) = obj.value.as_ref() {
-            match v {
-                serde_json::Value::String(s) => s.clone(),
-                other => serde_json::to_string(other).unwrap_or_else(|_| other.to_string()),
-            }
-        } else if let Some(d) = obj.description.as_ref() {
-            d.clone()
-        } else {
-            "undefined".into()
-        };
-        Ok(truncate_str(&rendered, EVAL_RESULT_MAX))
     }
 
     pub async fn console_messages(&self) -> Result<String, String> {

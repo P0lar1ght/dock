@@ -61,12 +61,17 @@ async fn modern_discover_then_list() {
     let versions = v["result"]["supportedVersions"].as_array().unwrap();
     assert_eq!(versions[0], "2026-07-28");
     assert_eq!(v["result"]["serverInfo"]["name"], "dock-browser");
+    assert!(v["result"]["instructions"]
+        .as_str()
+        .is_some_and(|s| s.contains("browser_js") && s.contains("skill://browser-mcp/SKILL.md")));
+    assert!(v["result"]["capabilities"]["resources"].is_object());
+    assert!(v["result"]["capabilities"]["prompts"].is_object());
 
     c.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}))
         .await;
     let v = c.recv().await;
     let tools = v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 22);
+    assert_eq!(tools.len(), 14);
     assert!(tools.iter().any(|t| t["name"] == "browser_open"));
     assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
     c.close().await;
@@ -84,6 +89,11 @@ async fn legacy_initialize_echoes_version() {
     assert_eq!(v["id"], "a");
     assert_eq!(v["result"]["protocolVersion"], "2025-06-18");
     assert!(v["result"]["capabilities"]["tools"].is_object());
+    assert!(v["result"]["capabilities"]["resources"].is_object());
+    assert!(v["result"]["capabilities"]["prompts"].is_object());
+    assert!(v["result"]["instructions"]
+        .as_str()
+        .is_some_and(|s| s.contains("browser_snapshot")));
     // initialized 是通知：不该有回复。紧跟一个 ping 验证下一条就是 ping 的结果。
     c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
         .await;
@@ -119,7 +129,7 @@ async fn unknown_method_and_bad_line() {
     assert_eq!(v["error"]["code"], -32700);
     assert_eq!(v["id"], Value::Null);
 
-    c.send(json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}))
+    c.send(json!({"jsonrpc":"2.0","id":3,"method":"no_such/method"}))
         .await;
     let v = c.recv().await;
     assert_eq!(v["id"], 3);
@@ -129,5 +139,73 @@ async fn unknown_method_and_bad_line() {
         .await;
     let v = c.recv().await;
     assert_eq!(v["error"]["code"], -32602);
+    c.close().await;
+}
+
+#[tokio::test]
+async fn resources_and_prompts_serve_skill_and_workflows() {
+    let mut c = Client::start();
+
+    c.send(json!({"jsonrpc":"2.0","id":10,"method":"resources/list"}))
+        .await;
+    let list = c.recv().await;
+    let resources = list["result"]["resources"].as_array().unwrap();
+    assert!(resources
+        .iter()
+        .any(|r| r["uri"] == dock_browser::server::SKILL_URI));
+    assert!(resources
+        .iter()
+        .any(|r| r["uri"] == dock_browser::server::SKILL_ATOMIC_URI));
+
+    c.send(json!({"jsonrpc":"2.0","id":11,"method":"resources/templates/list"}))
+        .await;
+    let tmpl = c.recv().await;
+    assert_eq!(tmpl["result"]["resourceTemplates"], json!([]));
+
+    c.send(json!({
+        "jsonrpc":"2.0","id":12,"method":"resources/read",
+        "params":{"uri": dock_browser::server::SKILL_URI}
+    }))
+    .await;
+    let skill = c.recv().await;
+    let skill_text = skill["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(skill_text.contains("name: browser-mcp"));
+    assert!(skill_text.contains("# browser_js guide"));
+
+    c.send(json!({
+        "jsonrpc":"2.0","id":13,"method":"resources/read",
+        "params":{"uri":"skill://missing"}
+    }))
+    .await;
+    let missing_res = c.recv().await;
+    assert_eq!(missing_res["error"]["code"], -32602);
+
+    c.send(json!({"jsonrpc":"2.0","id":14,"method":"prompts/list"}))
+        .await;
+    let prompts = c.recv().await;
+    let p_list = prompts["result"]["prompts"].as_array().unwrap();
+    assert!(p_list.iter().any(|p| p["name"] == "browse-task"));
+    assert!(p_list.iter().any(|p| p["name"] == "read-pages"));
+
+    c.send(json!({
+        "jsonrpc":"2.0","id":15,"method":"prompts/get",
+        "params":{"name":"browse-task","arguments":{"goal":"Inspect deploy status","url":"https://example.com"}}
+    }))
+    .await;
+    let got = c.recv().await;
+    let msg = got["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(msg.contains("Inspect deploy status"));
+    assert!(msg.contains("https://example.com"));
+
+    c.send(json!({
+        "jsonrpc":"2.0","id":16,"method":"prompts/get",
+        "params":{"name":"browse-task","arguments":{}}
+    }))
+    .await;
+    let missing_arg = c.recv().await;
+    assert_eq!(missing_arg["error"]["code"], -32602);
+
     c.close().await;
 }
