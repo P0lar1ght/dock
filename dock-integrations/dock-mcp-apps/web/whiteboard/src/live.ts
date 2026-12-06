@@ -13,6 +13,15 @@ import type { El } from "./geometry";
 export const LIVE_PREFIX = "dock-live:";
 export const isLive = (e: { id: string }) => e.id.startsWith(LIVE_PREFIX);
 
+/** 判断工具参数里的 `page` 查询（可为 id 或标题）是否指向当前激活页；未传则视为当前页。 */
+export function matchesPageQuery(query: unknown, currentId: string, pages: readonly { id: string; title: string }[]): boolean {
+  if (typeof query !== "string" || !query.trim()) return true;
+  const q = query.trim();
+  if (q === currentId) return true;
+  const cur = pages.find((p) => p.id === currentId);
+  return !!cur && cur.title === q;
+}
+
 // 与 dock-integrations/dock-mcp-apps/src/whiteboard/scene.rs 同步。
 const GAP = 60;
 const DEFAULT_W = 180;
@@ -21,8 +30,40 @@ const GRAPH_W = 200;
 const GRAPH_H = 80;
 const GRAPH_GAP_X = 60;
 const GRAPH_GAP_Y = 80;
-const SHAPES = ["rectangle", "ellipse", "diamond", "text", "arrow", "line"];
-const NODE_SHAPES = ["rectangle", "ellipse", "diamond", "text"];
+const SHAPES = ["rectangle", "ellipse", "diamond", "text", "arrow", "line", "stamp"];
+const NODE_SHAPES = ["rectangle", "ellipse", "diamond", "text", "stamp"];
+
+// 与 assets/stamps.json 中的默认尺寸保持一致，用于流式草稿排版和光标落点预测。
+const STAMP_SIZES: Record<string, [number, number]> = {
+  "sys/app-server": [120.0, 117.7], "sys/multi-server": [130.0, 127.6], "sys/gateway-bar": [160.0, 33.6], "sys/multi-bar": [165.0, 44.0],
+  "sys/db-empty": [80.5, 105.0], "sys/relational-db": [115.4, 120.0], "sys/object-storage": [120.0, 109.1], "sys/cold-storage": [107.2, 120.0],
+  "sys/document-db": [113.1, 120.0], "sys/columnar-db": [108.5, 120.0], "sys/graph-db": [83.9, 120.0], "sys/stack-storage": [89.1, 120.0],
+  "sys/cache": [140.0, 102.5], "sys/auth": [120.0, 119.7], "sys/dns": [130.0, 76.6], "sys/load-balancer": [51.8, 150.0],
+  "sys/message-queue": [125.0, 150.0], "sys/pipeline": [145.0, 38.7], "sys/cloud": [145.0, 85.4], "sys/cdn": [145.0, 71.9],
+  "sys/archive": [115.0, 97.7], "sys/mobile": [80.8, 145.0], "sys/web-app": [145.0, 112.9], "logo/terminal": [110.0, 88.6],
+  "logo/database": [85.0, 110.0], "logo/docker": [125.0, 87.0], "logo/json": [100.0, 115.0], "logo/kubernetes": [110.0, 107.7],
+  "logo/redis": [110.0, 86.9], "logo/nginx": [96.1, 110.0], "logo/rabbitmq": [107.7, 110.0], "logo/cpu": [88.7, 110.0],
+  "logo/lock": [105.0, 105.0], "logo/router": [110.0, 110.0], "logo/code": [110.0, 78.0], "logo/postgres": [109.6, 110.0],
+  "logo/github": [110.0, 110.0], "logo/server-rack": [115.0, 56.2], "logo/python": [105.1, 110.0], "logo/browser": [120.0, 80.2],
+  "logo/dns-globe": [110.0, 110.0], "arch/hex-service": [105.0, 93.5], "arch/blue-db": [91.4, 115.0], "arch/layer-stack": [110.0, 69.1],
+  "arch/green-pipe": [111.3, 120.0], "arch/docs": [75.1, 105.0], "arch/web-globe": [120.0, 71.2], "arch/mobile-cards": [75.2, 115.0],
+  "person/user": [49.0, 115.0], "person/gentleman": [47.9, 120.0], "person/girl": [52.8, 115.0], "person/guy": [57.9, 115.0],
+  "person/elder": [55.9, 125.0], "person/child": [43.7, 95.0], "person/shrug": [59.7, 115.0], "person/happy": [49.0, 115.0],
+  "person/sad": [49.0, 115.0],
+};
+
+function resolveStampBox(stampName: string | null, wArg: number | null, hArg: number | null): [number, number] {
+  const base: [number, number] = (stampName ? STAMP_SIZES[stampName] : undefined) ?? [115, 110];
+  if (wArg !== null && hArg !== null) return [wArg, hArg];
+  if (wArg !== null) return [wArg, Math.max(20, Math.round((wArg * (base[1] / Math.max(base[0], 1))) * 10) / 10)];
+  if (hArg !== null) return [Math.max(20, Math.round((hArg * (base[0] / Math.max(base[1], 1))) * 10) / 10), hArg];
+  return base;
+}
+
+export interface LiveStepItem {
+  say: string;
+  active: boolean;
+}
 
 export interface LivePlan {
   /** 草稿骨架（`convertToExcalidrawElements` 的输入），id 带 LIVE_PREFIX。 */
@@ -33,6 +74,8 @@ export interface LivePlan {
   pointer: { x: number; y: number } | null;
   /** 一句话：Agent 在干什么。 */
   status: string;
+  /** `whiteboard_run_steps` 流式解析出的步骤列表。 */
+  steps?: LiveStepItem[];
 }
 
 interface Frame {
@@ -111,8 +154,42 @@ function connect(a: Frame, b: Frame): { x: number; y: number; width: number; hei
 
 const COLOR = /^(#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|transparent|[A-Za-z]{1,20})$/;
 
+const PALETTE: Record<string, [string, string]> = {
+  blue: ["#1971c2", "#a5d8ff"],
+  violet: ["#7048e8", "#d0bfff"],
+  purple: ["#7048e8", "#d0bfff"],
+  green: ["#2f9e44", "#b2f2bb"],
+  teal: ["#0c8599", "#c3fae8"],
+  cyan: ["#0c8599", "#c3fae8"],
+  orange: ["#f08c00", "#ffd8a8"],
+  yellow: ["#f59f00", "#fff3bf"],
+  amber: ["#f59f00", "#fff3bf"],
+  red: ["#e03131", "#ffc9c9"],
+  pink: ["#c2255c", "#fcc2d7"],
+  gray: ["#495057", "#e9ecef"],
+  grey: ["#495057", "#e9ecef"],
+  black: ["#1e1e1e", "transparent"],
+};
+
+export function resolveColorHex(raw: unknown): string | null {
+  const s = str(raw);
+  if (!s) return null;
+  const hit = PALETTE[s.toLowerCase()];
+  if (hit) return hit[0];
+  return COLOR.test(s) ? s : null;
+}
+
 /** 服务器 `style_into`：Agent 的叫法 → Excalidraw 字段。认不出的颜色不画（服务器会报错）。 */
 function style(s: Record<string, any>, shape: Record<string, any>) {
+  const sem = str(shape.color);
+  if (sem) {
+    const pair = PALETTE[sem.toLowerCase()];
+    if (pair) {
+      s.strokeColor = pair[0];
+      s.backgroundColor = pair[1];
+      if (pair[1] !== "transparent") s.fillStyle = "solid";
+    }
+  }
   const stroke = str(shape.stroke);
   if (stroke && COLOR.test(stroke)) s.strokeColor = stroke;
   const fill = str(shape.fill);
@@ -122,12 +199,40 @@ function style(s: Record<string, any>, shape: Record<string, any>) {
   }
   const line = str(shape.strokeStyle);
   if (line && ["solid", "dashed", "dotted"].includes(line)) s.strokeStyle = line;
+  const sw = num(shape.strokeWidth);
+  if (sw !== null && sw >= 0 && sw <= 20) s.strokeWidth = sw;
+  const op = num(shape.opacity);
+  if (op !== null && op >= 0 && op <= 100) s.opacity = op;
+  if (shape.roundness !== undefined) {
+    const r = shape.roundness;
+    if (r === true || (typeof r === "string" && ["round", "rounded", "adaptive"].includes(r.trim().toLowerCase()))) {
+      s.roundness = { type: 3 };
+    } else if (typeof r === "string" && r.trim().toLowerCase() === "proportional") {
+      s.roundness = { type: 2 };
+    } else if (r === false || r === null || (typeof r === "string" && ["sharp", "none"].includes(r.trim().toLowerCase()))) {
+      s.roundness = null;
+    } else if (r && typeof r === "object" && typeof (r as any).type === "number") {
+      s.roundness = r;
+    }
+  }
+  for (const key of ["startArrowhead", "endArrowhead"] as const) {
+    const v = shape[key];
+    if (v === null) s[key] = null;
+    else if (typeof v === "string") {
+      const t = v.trim().toLowerCase();
+      if (t === "none" || t === "null") s[key] = null;
+      else if (["arrow", "bar", "dot", "triangle"].includes(t)) s[key] = t;
+    }
+  }
 }
 
 /** 一个要加的图形 → 草稿骨架（服务器 `add_one`）。认不出的类型回 null。 */
 function addShape(shape: Record<string, any>, index: number, frames: Frame[], byId: Map<string, Frame>): Record<string, any> | null {
-  const kind = str(shape.type);
+  const stampId = str(shape.stamp);
+  const rawKind = str(shape.type);
+  const kind = stampId && (!rawKind || rawKind === "stamp") ? "stamp" : rawKind;
   if (!kind || !SHAPES.includes(kind)) return null;
+  const isStamp = kind === "stamp";
   const linear = kind === "arrow" || kind === "line";
   // 端点还没写到（流程图常先写 edges 再写 nodes）：先不画，不然会在空地上摆一排悬空的箭头。
   // 服务器也拒端点不存在的箭头，写完了还认不出的本来就画不出来。
@@ -137,8 +242,9 @@ function addShape(shape: Record<string, any>, index: number, frames: Frame[], by
       if (target && !byId.has(target)) return null;
     }
   }
-  const w = kind === "text" ? 120 : (num(shape.width) ?? (linear ? 160 : DEFAULT_W));
-  const h = kind === "text" ? 30 : (num(shape.height) ?? (linear ? 0 : DEFAULT_H));
+  const [stampW, stampH] = isStamp ? resolveStampBox(stampId, num(shape.width), num(shape.height)) : [0, 0];
+  const w = kind === "text" ? 120 : isStamp ? stampW : (num(shape.width) ?? (linear ? 160 : DEFAULT_W));
+  const h = kind === "text" ? 30 : isStamp ? stampH : (num(shape.height) ?? (linear ? 0 : DEFAULT_H));
   const b = bounds(frames);
   const sx = num(shape.x);
   const sy = num(shape.y);
@@ -151,11 +257,22 @@ function addShape(shape: Record<string, any>, index: number, frames: Frame[], by
           ? [b ? b.right + GAP * 2 : 100, sy]
           : freeSlot(frames, w, h);
   const own = str(shape.id) ?? `#${index}`;
-  const s: Record<string, any> = { type: kind, id: `${LIVE_PREFIX}${own}`, x, y };
+  const s: Record<string, any> = { type: isStamp ? "rectangle" : kind, id: `${LIVE_PREFIX}${own}`, x, y };
   if (kind !== "text") Object.assign(s, { width: w, height: h });
-  style(s, shape);
+  if (isStamp) {
+    s.strokeColor = "#868e96";
+    s.backgroundColor = "#f1f3f5";
+    s.fillStyle = "solid";
+    s.strokeStyle = "dashed";
+    s.roundness = { type: 3 };
+  } else {
+    style(s, shape);
+  }
   const text = typeof shape.text === "string" ? shape.text : null;
-  if (text !== null) {
+  if (isStamp) {
+    const tag = stampId ?? "stamp";
+    s.label = { text: text && text.trim() ? `${text.trim()}\n[${tag}]` : `[${tag}]`, fontSize: 13 };
+  } else if (text !== null) {
     if (kind === "text") s.text = text;
     else if (text) s.label = { text };
   }
@@ -282,6 +399,108 @@ export function graphPositions(
 
 const center = (f: Frame) => ({ x: f.x + f.w / 2, y: f.y + f.h / 2 });
 
+function applyGraphArgs(
+  args: Record<string, unknown>,
+  stepFinal: boolean,
+  frames: Frame[],
+  byId: Map<string, Frame>,
+  plan: LivePlan,
+): { nodeCount: number; edgeCount: number } {
+  const settled = <T>(items: T[]) => (stepFinal ? items : items.slice(0, -1));
+  const rawNodes = settled(list(args.nodes).map(obj)).filter((n) => str(n.id));
+  const rawEdges = settled(list(args.edges).map(obj)).filter((e) => str(e.from) && str(e.to));
+  const nodes = rawNodes.map((n) => {
+    const stampId = str(n.stamp);
+    const kind = stampId && (!str(n.type) || str(n.type) === "stamp") ? "stamp" : NODE_SHAPES.includes(str(n.type) ?? "") ? str(n.type)! : "rectangle";
+    const [sw, sh] = kind === "stamp" ? resolveStampBox(stampId, num(n.width), num(n.height)) : [Math.max(1, num(n.width) ?? GRAPH_W), Math.max(1, num(n.height) ?? GRAPH_H)];
+    return {
+      id: str(n.id)!,
+      kind,
+      stamp: stampId,
+      text: typeof n.text === "string" ? n.text : "",
+      w: Math.max(1, sw),
+      h: Math.max(1, sh),
+    };
+  });
+  const hasEdgeLabels = rawEdges.some((e) => typeof e.text === "string" && e.text.trim().length > 0);
+  const b = bounds(frames);
+  const layout = ["row", "column", "grid", "layered"].includes(str(args.layout) ?? "") ? str(args.layout)! : "layered";
+  const columns = num(args.columns);
+  const positions = graphPositions(
+    nodes,
+    rawEdges.map((e) => ({ from: str(e.from)!, to: str(e.to)! })),
+    {
+      kind: layout,
+      columns: columns !== null && columns >= 1 ? Math.floor(columns) : layout === "grid" ? 3 : 1,
+      gapX: num(args.gap_x) ?? (hasEdgeLabels ? 88 : GRAPH_GAP_X),
+      gapY: num(args.gap_y) ?? (hasEdgeLabels ? 108 : GRAPH_GAP_Y),
+      originX: b ? b.right + GAP * 2 : 100,
+      originY: b ? b.top : 100,
+    },
+  );
+  nodes.forEach((n, i) => {
+    const [x, y] = positions[i];
+    const rawNode = rawNodes[i] ?? {};
+    const extra: Record<string, any> = {};
+    for (const k of ["color", "stroke", "fill", "strokeStyle", "strokeWidth", "opacity", "roundness", "fontSize", "stamp"]) {
+      if (rawNode[k] !== undefined) extra[k] = rawNode[k];
+    }
+    const s = addShape({ type: n.kind, id: n.id, x, y, width: n.w, height: n.h, ...(n.text ? { text: n.text } : {}), ...extra }, i, frames, byId);
+    if (s) plan.skeletons.push(s);
+  });
+  rawEdges.forEach((e, i) => {
+    const extra: Record<string, any> = {};
+    for (const k of ["color", "stroke", "strokeStyle", "strokeWidth", "opacity", "startArrowhead", "endArrowhead"]) {
+      if (e[k] !== undefined) extra[k] = e[k];
+    }
+    const s = addShape({ type: "arrow", from: e.from, to: e.to, id: str(e.id) ?? `e-${str(e.from)}-${str(e.to)}#${i}`, ...(typeof e.text === "string" ? { text: e.text } : {}), ...extra }, i, frames, byId);
+    if (s) plan.skeletons.push(s);
+  });
+  const last = plan.skeletons.filter((s) => s.type !== "arrow").at(-1);
+  if (last) plan.pointer = { x: last.x + (last.width ?? 0) / 2, y: last.y + (last.height ?? 0) / 2 };
+  return { nodeCount: nodes.length, edgeCount: rawEdges.length };
+}
+
+function applyEditArgs(
+  args: Record<string, unknown>,
+  stepFinal: boolean,
+  frames: Frame[],
+  byId: Map<string, Frame>,
+  plan: LivePlan,
+): { clear: boolean; deletes: string[]; updates: string[]; added: number } {
+  const settled = <T>(items: T[]) => (stepFinal ? items : items.slice(0, -1));
+  const point = (ids: string[]) => {
+    const hit = ids.map((id) => byId.get(id)).filter((f): f is Frame => !!f);
+    if (hit.length) plan.pointer = center(hit[hit.length - 1]);
+  };
+  if (args.clear === true) {
+    const b = bounds(frames);
+    if (b) plan.pointer = { x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 };
+    frames.length = 0;
+    byId.clear();
+    plan.skeletons.length = 0;
+  }
+  const deletes = settled(list(args.delete))
+    .map(str)
+    .filter((id): id is string => !!id && byId.has(id));
+  const updates = settled(list(args.update).map(obj))
+    .map((u) => str(u.id))
+    .filter((id): id is string => !!id);
+  for (const id of [...deletes, ...updates]) {
+    if (byId.has(id) && !plan.targets.includes(id)) plan.targets.push(id);
+  }
+  point(plan.targets);
+  let added = 0;
+  settled(list(args.add).map(obj)).forEach((a, i) => {
+    const s = addShape(a, plan.skeletons.length + i, frames, byId);
+    if (!s) return;
+    plan.skeletons.push(s);
+    added += 1;
+    plan.pointer = { x: s.x + (s.width ?? 0) / 2, y: s.y + (s.height ?? 0) / 2 };
+  });
+  return { clear: args.clear === true, deletes, updates, added };
+}
+
 /**
  * 一次调用（补全过的参数）的预览。`final` = 参数已经写完（tool-input）：数组最后一项也画。
  * `scene` 是画布上现有的元素（草稿会被跳过）。
@@ -297,76 +516,61 @@ export function livePlan(args: Record<string, unknown>, final: boolean, scene: r
     if (hit.length) plan.pointer = center(hit[hit.length - 1]);
   };
 
+  // whiteboard_run_steps：实时展开步骤清单，并按前几步完整动作 + 当前步增量动作构建草稿。
+  if (Array.isArray(args.steps)) {
+    const rawSteps = args.steps.map(obj);
+    const items: LiveStepItem[] = [];
+    rawSteps.forEach((step, idx) => {
+      const isLast = idx === rawSteps.length - 1;
+      const stepFinal = final || !isLast;
+      const say = str(step.say) ?? `步骤 ${idx + 1}`;
+      items.push({ say, active: !final && isLast });
+      const rawActions = Array.isArray(step.do) ? step.do.map(obj) : [];
+      rawActions.forEach((act, ai) => {
+        const actFinal = stepFinal || ai < rawActions.length - 1;
+        const payload = act.args && typeof act.args === "object" && !Array.isArray(act.args) ? (act.args as Record<string, unknown>) : act;
+        const opRaw = str(act.op) ?? str(act.tool) ?? str(act.action);
+        const op = opRaw ? opRaw.replace(/^whiteboard_/, "").toLowerCase() : null;
+        if (op === "graph" || (!op && ("nodes" in payload))) {
+          applyGraphArgs(payload, actFinal, frames, byId, plan);
+        } else if (op === "edit" || (!op && ["add", "update", "delete", "clear"].some((k) => k in payload))) {
+          applyEditArgs(payload, actFinal, frames, byId, plan);
+        } else if (op === "focus" || op === "pulse" || op === "point" || "pulse" in act || "focus" in act || "point" in act) {
+          const ids = [
+            ...list(payload.ids ?? payload.focus).map(str),
+            str(payload.id),
+            str(payload.pulse),
+            str(obj(payload.point).id ?? payload.point),
+          ].filter((id): id is string => !!id);
+          point(ids);
+        } else if (Array.isArray(payload.ids) || str(payload.id)) {
+          const ids = [...list(payload.ids).map(str), str(payload.id)].filter((id): id is string => !!id);
+          point(ids);
+        }
+      });
+    });
+    plan.steps = items;
+    const current = items.find((s) => s.active) ?? items[items.length - 1];
+    plan.status = current ? `正在规划步骤（${items.length} 步）：${current.say}` : "Agent 正在按步骤构思…";
+    return plan;
+  }
+
   // whiteboard_graph：节点照服务器排好，边从节点的边连到边。
   if (Array.isArray(args.nodes) || (args.nodes && typeof args.nodes === "object")) {
-    const rawNodes = settled(list(args.nodes).map(obj)).filter((n) => str(n.id));
-    const rawEdges = settled(list(args.edges).map(obj)).filter((e) => str(e.from) && str(e.to));
-    const nodes = rawNodes.map((n) => ({
-      id: str(n.id)!,
-      kind: NODE_SHAPES.includes(str(n.type) ?? "") ? str(n.type)! : "rectangle",
-      text: typeof n.text === "string" ? n.text : "",
-      w: Math.max(1, num(n.width) ?? GRAPH_W),
-      h: Math.max(1, num(n.height) ?? GRAPH_H),
-    }));
-    const b = bounds(frames);
-    const layout = ["row", "column", "grid", "layered"].includes(str(args.layout) ?? "") ? str(args.layout)! : "layered";
-    const columns = num(args.columns);
-    const positions = graphPositions(
-      nodes,
-      rawEdges.map((e) => ({ from: str(e.from)!, to: str(e.to)! })),
-      {
-        kind: layout,
-        columns: columns !== null && columns >= 1 ? Math.floor(columns) : layout === "grid" ? 3 : 1,
-        gapX: num(args.gap_x) ?? GRAPH_GAP_X,
-        gapY: num(args.gap_y) ?? GRAPH_GAP_Y,
-        originX: b ? b.right + GAP * 2 : 100,
-        originY: b ? b.top : 100,
-      },
-    );
-    nodes.forEach((n, i) => {
-      const [x, y] = positions[i];
-      const s = addShape({ type: n.kind, id: n.id, x, y, width: n.w, height: n.h, ...(n.text ? { text: n.text } : {}) }, i, frames, byId);
-      if (s) plan.skeletons.push(s);
-    });
-    rawEdges.forEach((e, i) => {
-      const s = addShape({ type: "arrow", from: e.from, to: e.to, id: str(e.id) ?? `e-${str(e.from)}-${str(e.to)}#${i}`, ...(typeof e.text === "string" ? { text: e.text } : {}) }, i, frames, byId);
-      if (s) plan.skeletons.push(s);
-    });
-    const last = plan.skeletons.filter((s) => s.type !== "arrow").at(-1);
-    if (last) plan.pointer = { x: last.x + (last.width ?? 0) / 2, y: last.y + (last.height ?? 0) / 2 };
-    plan.status = `Agent 正在画流程图：${nodes.length} 个节点、${rawEdges.length} 条边`;
+    const { nodeCount, edgeCount } = applyGraphArgs(args, final, frames, byId, plan);
+    plan.status = `Agent 正在画流程图：${nodeCount} 个节点、${edgeCount} 条边`;
     return plan;
   }
 
   // whiteboard_edit：先删、再改、再加（服务器的顺序）。
   const isEdit = ["add", "update", "delete", "clear"].some((k) => k in args);
   if (isEdit) {
-    if (args.clear === true) {
-      const b = bounds(frames);
-      if (b) plan.pointer = { x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 };
-      frames.length = 0;
-      byId.clear();
-    }
-    // 只算白板上真有的：不存在的 id 服务器会拒，算进「删 N 个」不准。
-    const deletes = settled(list(args.delete))
-      .map(str)
-      .filter((id): id is string => !!id && byId.has(id));
-    const updates = settled(list(args.update).map(obj))
-      .map((u) => str(u.id))
-      .filter((id): id is string => !!id);
-    plan.targets = [...deletes, ...updates].filter((id) => byId.has(id));
-    point(plan.targets);
-    settled(list(args.add).map(obj)).forEach((a, i) => {
-      const s = addShape(a, i, frames, byId);
-      if (!s) return;
-      plan.skeletons.push(s);
-      plan.pointer = { x: s.x + (s.width ?? 0) / 2, y: s.y + (s.height ?? 0) / 2 };
-    });
+    const { clear, deletes, updates, added } = applyEditArgs(args, final, frames, byId, plan);
     const parts = [
-      args.clear === true ? "清空" : "",
+      clear ? "清空" : "",
       deletes.length ? `删 ${deletes.length} 个` : "",
       updates.length ? `改 ${updates.length} 个` : "",
-      plan.skeletons.length ? `画 ${plan.skeletons.length} 个` : "",
+      added ? `画 ${added} 个` : "",
     ].filter(Boolean);
     if (parts.length) plan.status = `Agent 正在${parts.join("、")}图形…`;
     return plan;
