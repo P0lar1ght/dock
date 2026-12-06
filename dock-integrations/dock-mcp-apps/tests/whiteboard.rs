@@ -664,3 +664,61 @@ async fn whiteboard_library_returns_catalog_and_stamps_work_end_to_end() {
     assert!(u_patch.get("fill").is_none());
     assert_eq!(u_patch["stamp"], "person/user");
 }
+
+#[tokio::test]
+async fn whiteboard_duplicate_stamp_and_graph_layered_lr_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = start(dir.path().to_path_buf());
+    let cwd = "/tmp/stamp-dup-e2e";
+
+    let gr = c
+        .tool(
+            "whiteboard_graph",
+            json!({
+                "nodes": [
+                    { "id": "gw", "stamp": "sys/gateway-bar", "text": "API 网关" },
+                    { "id": "w1", "stamp": "logo/kubernetes", "text": "Worker #1" }
+                ],
+                "edges": [{ "id": "e1", "from": "gw", "to": "w1", "text": "dispatch" }],
+                "layout": "layered_lr"
+            }),
+            cwd,
+        )
+        .await;
+    assert_eq!(gr["isError"], false, "{gr}");
+
+    let dup = c
+        .tool(
+            "whiteboard_duplicate",
+            json!({
+                "ids": ["w1"],
+                "count": 2,
+                "place": "below",
+                "texts": ["Worker #2", "Worker #3"]
+            }),
+            cwd,
+        )
+        .await;
+    assert_eq!(dup["isError"], false, "{dup}");
+    let dup_ids = dup["structuredContent"]["touched"].as_array().unwrap();
+    assert_eq!(dup_ids.len(), 2, "{dup}");
+
+    let read = c.tool("whiteboard_read", json!({}), cwd).await;
+    let shapes = read["structuredContent"]["shapes"].as_array().unwrap();
+    // gw + w1 + e1 + 2 个复制出来的 worker = 5 个逻辑实体
+    assert_eq!(shapes.len(), 5, "{read}");
+    let summary_text = read["content"][0]["text"].as_str().unwrap();
+    assert!(summary_text.contains("Worker #2"), "{summary_text}");
+    assert!(summary_text.contains("Worker #3"), "{summary_text}");
+
+    let patches = read["structuredContent"]["patches"].as_array().unwrap();
+    let gw_p = patches.iter().find(|p| p["id"] == "gw").unwrap();
+    let w1_p = patches.iter().find(|p| p["id"] == "w1").unwrap();
+    let gw_x = gw_p["x"].as_f64().unwrap();
+    let gw_w = gw_p["width"].as_f64().unwrap();
+    let w1_x = w1_p["x"].as_f64().unwrap();
+    assert!(
+        w1_x - (gw_x + gw_w) >= 120.0,
+        "layered_lr 列距过窄: {gw_x}+{gw_w} -> {w1_x}"
+    );
+}

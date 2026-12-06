@@ -31,8 +31,8 @@
 | `whiteboard_layout { ids, columns, gap_x?, gap_y?, page? }` | 按网格重排现有图形（保留各自身高宽；默认间距 60/80） |
 | `whiteboard_place { id, ref, where, gap?, page? }` | 把已有图形放到参照旁；`where` ∈ `left` / `right` / `above` / `below`（默认 gap 40） |
 | `whiteboard_find { queries, limit?, page? }` | 按文字（整段相等、前缀、包含）、类型（含 `stamp`）、颜色、距离排序，不是向量语义。`near` 必须是板上已有的 id，参照自己不算；找不到就整次失败。每个查询先收齐再排序截断 |
-| `whiteboard_duplicate { ids, count?, texts?, place?, dx?, dy?, page? }` | 复制给出的图形；两端都在这批 id 里的箭头一并复制（只连一端的留在原件上）。`place` 按选区真实外框平移。副本用新的 z 序键。`texts` 第 k 份用第 k 条（循环），只改请求里的图形，自动带上的箭头保留原标签；副本不再挂着没复制的外连箭头。回新 id：先是请求的，再是自动带上的箭头（标签不在里面） |
-| `whiteboard_graph { nodes, edges?, layout?, page?, … }` | 用 nodes+edges 画流程图，自动算坐标；节点支持 `type` 或 `stamp` 混合排布；`layout` ∈ `layered` / `row` / `column` / `grid`（默认 layered，带标签边默认行距 108/列距 88）；新图排在现有内容右边 |
+| `whiteboard_duplicate { ids, count?, texts?, place?, dx?, dy?, page? }` | 复制给出的图形（含 `stamp` 全套手绘子元素、组及内嵌/外挂字幕）；两端都在这批 id 里的箭头一并复制（只连一端的留在原件上）。`place` 按选区真实外框平移。副本用新的 z 序键。`texts` 第 k 份用第 k 条（循环），只改请求里的图形（会自动居中并按框宽自适应字号；无字纯图标也会自动补挂底部字幕），自动带上的箭头保留原标签；副本不再挂着没复制的外连箭头。回新 id：先是请求的，再是自动带上的箭头（标签不在里面） |
+| `whiteboard_graph { nodes, edges?, layout?, page?, … }` | 用 nodes+edges 画流程图，自动算坐标；节点支持 `type` 或 `stamp` 混合排布；`layout` ∈ `layered`（自上而下）/ `layered_lr`（自左向右）/ `row` / `column` / `grid`（默认 layered，带标签边默认行距 108/列距 88，`layered_lr` 默认列距 128）；新图排在现有内容右边 |
 
 - 图形 `type`：`rectangle` `ellipse` `diamond` `text` `arrow` `line` `stamp`。
 - 字段（写在工具 description 里；schema 的 `items` 只声明 `object` + `additionalProperties: true`，避免嵌套 properties 触发模型把数组包成 `{"item":...}`）：

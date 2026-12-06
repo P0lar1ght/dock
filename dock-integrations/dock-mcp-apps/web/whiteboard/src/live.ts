@@ -387,11 +387,25 @@ export function graphPositions(
     }
     const perLevel: number[][] = Array.from({ length: Math.max(...level) + 1 }, () => []);
     level.forEach((l, i) => perLevel[l].push(i));
-    let y = cfg.originY;
-    for (const row of perLevel) {
-      if (row.length === 0) continue;
-      packRow(row, y);
-      y += Math.max(0, ...row.map((i) => nodes[i].h)) + cfg.gapY;
+    if (cfg.kind === "layered_lr") {
+      let x = cfg.originX;
+      for (const col of perLevel) {
+        if (col.length === 0) continue;
+        const colW = Math.max(0, ...col.map((i) => nodes[i].w));
+        let y = cfg.originY;
+        for (const i of col) {
+          pos[i] = [x + (colW - nodes[i].w) / 2, y];
+          y += nodes[i].h + cfg.gapY;
+        }
+        x += colW + cfg.gapX;
+      }
+    } else {
+      let y = cfg.originY;
+      for (const row of perLevel) {
+        if (row.length === 0) continue;
+        packRow(row, y);
+        y += Math.max(0, ...row.map((i) => nodes[i].h)) + cfg.gapY;
+      }
     }
   }
   return pos;
@@ -424,7 +438,7 @@ function applyGraphArgs(
   });
   const hasEdgeLabels = rawEdges.some((e) => typeof e.text === "string" && e.text.trim().length > 0);
   const b = bounds(frames);
-  const layout = ["row", "column", "grid", "layered"].includes(str(args.layout) ?? "") ? str(args.layout)! : "layered";
+  const layout = ["row", "column", "grid", "layered", "layered_lr"].includes(str(args.layout) ?? "") ? str(args.layout)! : "layered";
   const columns = num(args.columns);
   const positions = graphPositions(
     nodes,
@@ -432,7 +446,7 @@ function applyGraphArgs(
     {
       kind: layout,
       columns: columns !== null && columns >= 1 ? Math.floor(columns) : layout === "grid" ? 3 : 1,
-      gapX: num(args.gap_x) ?? (hasEdgeLabels ? 88 : GRAPH_GAP_X),
+      gapX: num(args.gap_x) ?? (hasEdgeLabels ? (layout === "layered_lr" ? 128 : 88) : GRAPH_GAP_X),
       gapY: num(args.gap_y) ?? (hasEdgeLabels ? 108 : GRAPH_GAP_Y),
       originX: b ? b.right + GAP * 2 : 100,
       originY: b ? b.top : 100,
