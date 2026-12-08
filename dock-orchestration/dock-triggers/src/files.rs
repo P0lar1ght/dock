@@ -422,7 +422,7 @@ fn attach(cwd: &Path, paths: &[String]) -> Result<Attached, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::cron::{Cron, CronOwner, NewCronTask};
+    use crate::{Cron, CronOwner, NewCronTask};
 
     fn files_job(cron: &Cron, cwd: &Path, paths: &[&str]) -> String {
         cron.create(NewCronTask {
@@ -562,7 +562,7 @@ mod tests {
         cron.patch(
             &id,
             None,
-            crate::tools::cron::CronPatch {
+            crate::CronPatch {
                 paused: Some(true),
                 ..Default::default()
             },

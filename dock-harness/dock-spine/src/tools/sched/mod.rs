@@ -1,6 +1,5 @@
 //! Scheduler tools over `"cron"` — Grok `scheduler_*` names, DSH register.
 
-mod interval;
 mod loop_cmd;
 
 use std::time::Duration;
@@ -19,19 +18,13 @@ use crate::tools::cron::{
 use crate::tools::registry::{exec_ctx, own_registered, tool_result, ToolBody, Tools};
 use dock_base::types::{ToolCall, ToolResult, ToolSpec};
 
-pub use interval::{interval_to_human, parse_interval};
+pub use dock_triggers::{interval_to_human, parse_interval};
 pub use loop_cmd::{
     expired_task_notice, format_fire_note, format_scheduled_fire_reminder,
     format_scheduled_task_prompt, format_scheduled_task_reminder, loop_command, loop_composer_fill,
     loop_schedule_instruction, loop_usage_message, missed_task_notice, FireNote, LoopFireMode,
     SCHEDULER_CREATE_TOOL_NAME,
 };
-
-#[derive(Debug, thiserror::Error)]
-pub enum SchedulerError {
-    #[error("invalid interval: {0}")]
-    InvalidInterval(String),
-}
 
 const CREATE_PARAMS: &str = r#"{"type":"object","properties":{"interval":{"type":"string","description":"Recurring interval for polling loops, e.g. 5m, 2h, 1d (min 60s). Phase is kept from creation."},"cron":{"type":"string","description":"Recurring calendar schedule: a 5-field cron expression (minute hour day-of-month month day-of-week) in the user's local time, e.g. \"0 9 * * 1-5\" = weekdays at 09:00, \"0 10 * * 1\" = Mondays at 10:00, \"0 9 1 * *\" = the 1st of each month."},"at":{"type":"string","description":"Run once: a delay such as 30m or 2h, or a local date-time such as 2026-11-23 09:00 (RFC 3339 also accepted)."},"watch":{"type":"string","description":"Watch: a shell command run in this session's directory every watch_every; the prompt fires only when its result meets fire_when (checking costs no tokens). E.g. \"gh pr checks 123\", \"curl -s https://example.com/status\"."},"watch_every":{"type":"string","description":"How often to run the watch command, e.g. 2m, 1h (at least 1m, default 5m; shorter is an error)."},"fire_when":{"type":"string","enum":["changed","succeeds","fails","matches"],"description":"When a watch fires: changed = output differs from the last check (default; the first check only sets the baseline); succeeds / fails = exit code becomes 0 / non-zero; matches = output starts matching `match`. Except changed, it fires once when the condition becomes true, not on every check while it stays true; if it already holds at the first check, that first check fires."},"match":{"type":"string","description":"Regex for fire_when: matches."},"files":{"type":"array","items":{"type":"string"},"description":"Fire when files change: paths relative to this session's directory (directories, files, or globs like docs/**/*.md; ~/ for home). Directories are watched recursively, so / and the home directory itself are rejected; paths outside this project need the user's separate approval. Changes inside .git, node_modules, target, and changes made while this task's own run is going are ignored."},"debounce":{"type":"string","description":"For files: wait this long without further changes before firing, e.g. 10s (default), 2m."},"manual":{"type":"boolean","description":"Only run when started by hand (the desktop app's Run now, or `dock schedule run <id>` from a script, git hook, or CI)."},"prompt":{"type":"string","description":"Prompt to run on each fire. Watch output, changed files, or text passed to a manual run are attached to it."},"task_id":{"type":"string","description":"Existing id to update in place. Omitted fields stay unchanged; an interval change keeps the phase."},"fire_immediately":{"type":"boolean","description":"If true, also fire once right away (an extra run, not counted in max_runs). Default false. Ignored when updating."},"new_session":{"type":"boolean","description":"Run each fire in a fresh session in this project (clean context, good for daily reports) instead of as a new turn here. Default false."},"paused":{"type":"boolean","description":"Pause (true) or resume (false). A resumed task skips the slots it missed while paused."},"expires_in":{"type":"string","description":"Stop the task after this long, e.g. 30d, or \"never\". Default: 7d for schedules that fire or check more often than daily, otherwise never."},"max_runs":{"type":"integer","minimum":1,"description":"Stop after this many automatic runs (e.g. 1 for \"tell me once when CI passes\")."},"catch_up":{"type":"boolean","description":"If a run is missed because Dock was closed or the computer was asleep, run once when Dock is back (missed runs are never replayed one by one). Default: true for cron and at, false for interval."},"approval":{"type":"string","enum":["smart","ask"],"description":"How tool calls that need permission are approved during this task's runs, which usually happen with nobody at the computer. smart (default) = read-only commands and edits inside the project run, high-risk actions ask the user, others are judged by a model; ask = always ask the user. Either way a request nobody answers within 15 minutes is refused and the run continues. Only the user can set always-allow, in the desktop app."}}}"#;
 const LIST_PARAMS: &str = r#"{"type":"object","properties":{}}"#;

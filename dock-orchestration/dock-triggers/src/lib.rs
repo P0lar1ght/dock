@@ -1,4 +1,7 @@
-//! Scheduled tasks. Grok's scheduler is ACP/workspace-heavy; this keeps the
+//! Scheduled tasks（定时任务与触发器的引擎）。只是库：不含插件。Dock 把它挂成 named service
+//! `"cron"` 的是 dock-spine 的 `tools/cron.rs`；`/loop` 与 `scheduler_*` 工具在 spine 的 `tools/sched`。
+//!
+//! Grok's scheduler is ACP/workspace-heavy; this keeps the
 //! prompt surface (`/loop` → `scheduler_create`) and leaves firing to the app's
 //! ticker (`dock-cli` `cron_driver`).
 //!
@@ -37,6 +40,7 @@
 //! kept on the task. [`Cron::new`] is the in-memory variant for tests and harnesses.
 
 mod files;
+pub mod interval;
 mod schedule;
 mod watch;
 
@@ -46,13 +50,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cordis::{plugin, Inject, Plugin};
 use serde::{Deserialize, Serialize};
 
-use crate::names::CRON;
-
-pub(crate) use files::outside_project;
+pub use files::outside_project;
 pub use files::{FileWatches, FilesReady};
+pub use interval::{interval_to_human, parse_interval, SchedulerError};
 use schedule::{cron_next_after, DAY_MS};
 pub use schedule::{
     parse_at, CronSchedule, FilesSpec, WatchSpec, WatchWhen, DEFAULT_CHECK_EVERY,
@@ -768,7 +770,7 @@ impl std::fmt::Debug for Cron {
     }
 }
 
-pub(crate) fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -1651,14 +1653,6 @@ impl Default for Cron {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// 挂在 `$DOCK_HOME/schedules.json` 上的 `"cron"`。
-pub fn cron() -> Plugin {
-    plugin("cron", Inject::new(), |ctx, _: &()| {
-        let path = dock_base::config::dock_home().join(SCHEDULES_FILE);
-        Ok(Some(ctx.provide(CRON, Cron::at(path))?))
-    })
 }
 
 #[cfg(test)]
