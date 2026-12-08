@@ -15,26 +15,26 @@ Dock 是 Grok 外形的本地 Agent TUI，跑在 Cordis 插件树（crate `cordi
 ## Layout + Stack
 
 Rust workspace（`resolver = "2"`，edition 2021，`Cargo.toml` 定成员与版本）。二进制 `dock` 的入口 crate 是 `dock-cli`。
-crate 按架构分五组放在根目录（对应 Harness / Orchestration / Integrations / Surfaces，见 `docs/ARCHITECTURE.md`「分层」）：
+crate 按架构分五层放在根目录（Bus / Infrastructure / Harness / Orchestration / Surfaces，见 `docs/ARCHITECTURE.md`「分层」）：
 
 ```
-dock-kernel/
-  cordis/          内核 crate `cordis`：Context、inject、named services、fiber 生命周期
-dock-harness/      单 agent 执行框架：模型、工具、提示词、上下文
+dock-bus/          Guardrail & Protocol Bus：插件钩子、named service、线上协议
+  cordis/          内核 crate `cordis`：Context、inject、named services、waterfall、fiber 生命周期
   dock-base/       wire 类型、config.toml、纯引擎。**不含插件**，也不依赖内核 `cordis`
+dock-infra/        基础设施：隔离、存储、观测、模型网关；不含插件，由 spine 接成插件
+  dock-sandbox/    沙箱引擎：系统沙箱（Seatbelt / Landlock + seccomp）、策略规则、审计（出口代理含 HTTPS 解密、哈希链日志、链路图）；接进 Dock 的是 spine 的 `sandbox` / `audit` 插件，见 docs/SANDBOX.md
+  dock-memory/     记忆（黑板、FTS、向量）
+  dock-auth/       订阅鉴权：AuthManager、ChatGPT / Grok provider、凭据、OAuth 原语；spine 的 auth/ 挂成 `"auth"` 并注册 provider
+dock-harness/      Harness：agent 循环 + 提示词 / 上下文工程 + 工具包；具体有哪几个 harness 由预设 YAML 决定
   dock-spine/      Agent 循环、工具、MCP、会话、预设；install_app 挂整棵产品树
                    src 按 agent / session / llm / prompt / tools / host 分层
-  dock-memory/     记忆（上下文工程）；不含插件
-  dock-auth/       订阅鉴权：AuthManager、ChatGPT / Grok provider、凭据、OAuth 原语；不含插件，spine 的 auth/ 挂成 `"auth"` 并注册 provider
   dock-scripting/  Rhai 脚本分析：读语法树抽工作流流程图、插件登记的工具，不执行脚本；不含插件
-dock-orchestration/  编排：多 agent 协作、触发
+  dock-lsp/        LSP 客户端引擎（按项目根起 language server、诊断、请求）；接成 `lsp` 工具的是 spine 的 tools/lsp.rs
+  dock-browser/    浏览器 MCP 服务（chromiumoxide CDP，按会话分标签页）；不含插件
+  dock-mcp-apps/   内置 MCP Apps 服务（白板：`dock mcp whiteboard`，Excalidraw 界面在 web/ 构建进 assets/）；不含插件
+dock-orchestration/  Orchestrator + Triggers：多 agent 协作、触发
   dock-workflow/   Rhai 工作流引擎（派生自 grok-build xai-workflow，Apache-2.0，见其 README）；不含插件，宿主在 spine 的 tools/workflow
   dock-triggers/   定时任务引擎：interval / cron / at / watch / 文件变化 / 手动触发，落盘 schedules.json；不含插件，spine 的 tools/cron.rs 挂成 `"cron"`，`/loop` 与 scheduler 工具在 tools/sched
-dock-integrations/ 外部集成：只提供能力、不含插件，由 spine 接成插件
-  dock-sandbox/    沙箱引擎：系统沙箱（Seatbelt / Landlock + seccomp）、策略规则、审计（出口代理含 HTTPS 解密、哈希链日志、链路图）；接进 Dock 的是 spine 的 `sandbox` / `audit` 插件，见 docs/SANDBOX.md
-  dock-browser/    浏览器 MCP 服务（chromiumoxide CDP，按会话分标签页）
-  dock-mcp-apps/   内置 MCP Apps 服务（白板：`dock mcp whiteboard`，Excalidraw 界面在 web/ 构建进 assets/）
-  dock-lsp/        LSP 客户端引擎（按项目根起 language server、诊断、请求）；接成 `lsp` 工具的是 spine 的 tools/lsp.rs
 dock-surfaces/     接入：人和外部系统从这里进来
   dock-gateway/    回环 HTTP/WS 插件：Origin 配对、dock.1 投影、slash list|execute
   dock-tui/        全屏终端 UI 插件（theme / scrollback / prompt / overlay / 快捷键）
@@ -63,7 +63,7 @@ cargo run -p dock-cli -- --resume          # 恢复本 cwd 最近一次会话（
 # 默认回归集合（改行为的常规验证）。推荐 nextest：快得多、挂住的用例 2 分钟就杀掉报名（docs/DEVELOPMENT.md「构建速度」）
 cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers
 cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers   # 没装 nextest 时
-cargo test -p cordis                         # 内核单独跑（包名是 cordis，目录是 dock-kernel/cordis）
+cargo test -p cordis                         # 内核单独跑（包名是 cordis，目录是 dock-bus/cordis）
 # 单文件 / 单测
 cargo test -p dock-tui --test dispatch
 cargo test -p dock-spine --test round -- install_app_registers

@@ -34,7 +34,7 @@ body:
       label: 影响面（可多选，用文字补充）
       multiple: true
       options:
-        - dock-kernel/cordis（内核）
+        - dock-bus/cordis（内核）
         - dock-spine（循环 / 工具 / MCP）
         - dock-tui（终端 UI）
         - dock-gateway（回环网关）

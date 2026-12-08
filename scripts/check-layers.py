@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """检查 workspace 的依赖方向（docs/ARCHITECTURE.md「分层」）。
 
-目录分组（dock-kernel / dock-harness / dock-orchestration / dock-integrations / dock-surfaces）
+目录分组（dock-bus / dock-infra / dock-harness / dock-orchestration / dock-surfaces）
 表达 crate 在架构里属于哪一块；这里守的是插件边界：
 
 1. 库 crate（下面 PLUGIN 以外的全部，内核 cordis 除外）不含插件：不依赖内核 `cordis`，

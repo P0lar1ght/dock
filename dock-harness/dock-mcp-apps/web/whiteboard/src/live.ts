@@ -13,7 +13,7 @@ import type { El } from "./geometry";
 export const LIVE_PREFIX = "dock-live:";
 export const isLive = (e: { id: string }) => e.id.startsWith(LIVE_PREFIX);
 
-// 与 dock-integrations/dock-mcp-apps/src/whiteboard/scene.rs 同步。
+// 与 dock-harness/dock-mcp-apps/src/whiteboard/scene.rs 同步。
 const GAP = 60;
 const DEFAULT_W = 180;
 const DEFAULT_H = 80;

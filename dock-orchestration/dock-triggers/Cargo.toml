@@ -7,7 +7,7 @@ description = "Dock scheduled tasks: interval / cron / at / watch / file-change 
 license = "Apache-2.0"
 
 [dependencies]
-dock-base = { path = "../../dock-harness/dock-base" }
+dock-base = { path = "../../dock-bus/dock-base" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 croner = "4"
 globset = "0.4"

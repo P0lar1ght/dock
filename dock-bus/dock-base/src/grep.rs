@@ -908,7 +908,7 @@ mod tests {
             out.contains("src/a.rs"),
             "应在会话 cwd 下的 src/ 里找到：{out}"
         );
-        // 按进程 cwd 展开的话搜的是 dock-harness/dock-base/src，本文件自己就含 "beta"。
+        // 按进程 cwd 展开的话搜的是 dock-bus/dock-base/src，本文件自己就含 "beta"。
         assert!(!out.contains("grep.rs"), "搜到了进程 cwd 下的仓库：{out}");
     }
 

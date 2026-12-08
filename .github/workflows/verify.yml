@@ -127,7 +127,7 @@ jobs:
       # 只编一部分会换一套 feature、对不上 main 的缓存，反而更慢。
       # nextest：每条测试一个进程、各测试二进制并行；超过 2 分钟没完的杀掉并报出用例名，
       # 不重试（.config/nextest.toml 的 ci profile）。这几个 crate 没有文档测试。
-      # 需要真实 Chrome 的浏览器冒烟（dock-integrations/dock-browser/tests/real_chrome.rs）已标 #[ignore]。
+      # 需要真实 Chrome 的浏览器冒烟（dock-harness/dock-browser/tests/real_chrome.rs）已标 #[ignore]。
       - name: Test
         env:
           # 沙箱后端（Linux 上是 Landlock + seccomp）不可用时端到端用例会自己跳过、照样绿；

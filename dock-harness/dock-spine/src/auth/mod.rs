@@ -10,7 +10,7 @@
 //! OAuth 的共用原语（PKCE、回环回调、私有文件原子写、跨进程锁）在 [`oauth`]，
 //! MCP 的 OAuth 也用它。
 //!
-//! 鉴权本身（[`AuthManager`]、provider、凭据、OAuth 原语）在 `dock-harness/dock-auth`；
+//! 鉴权本身（[`AuthManager`]、provider、凭据、OAuth 原语）在 `dock-infra/dock-auth`；
 //! 这里是插件接线：挂 `"auth"`、注册 provider、`/auth` 斜杠命令、浏览器登录界面。
 
 mod commands;

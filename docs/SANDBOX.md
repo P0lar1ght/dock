@@ -179,7 +179,7 @@ Linux 的会话总线（`$XDG_RUNTIME_DIR/bus`）。
 第一次用到时真起一个沙箱里的 `true` 探测一次，结果在进程内缓存。
 
 **macOS**：底子是 Codex 的 `seatbelt_base_policy.sbpl`（默认全拒），
-原样拷在 `dock-integrations/dock-sandbox/src/seatbelt/`。
+原样拷在 `dock-infra/dock-sandbox/src/seatbelt/`。
 放开读、按可写根放开写、按需放开网络，
 受保护 / 拒读 / socket 的拒绝规则排在**最后**——
 Seatbelt 以最后一条匹配为准（本机实测过）。
@@ -192,11 +192,11 @@ Seatbelt 以最后一条匹配为准（本机实测过）。
 Landlock 只能「放行」，所以：
 
 - 拒读靠展开：沿着每个拒读路径的祖先往下，把兄弟一个个放行
-  （`dock-integrations/dock-sandbox/src/tree.rs`）。处处能列目录名，读不到内容。
+  （`dock-infra/dock-sandbox/src/tree.rs`）。处处能列目录名，读不到内容。
 - `.git/hooks` 这类可写目录里的只读路径内核挡不住
   （放行工作区就放行了下面的一切，收回整个 `.git` 又会让 `git add` 写不了锁文件）。
   改为命令前拍快照、跑完（含后台任务跑完）比对，被改了就还原并在结果里报告
-  （`dock-integrations/dock-sandbox/src/guard.rs`）。
+  （`dock-infra/dock-sandbox/src/guard.rs`）。
 
 ### 已知限制
 

@@ -8,7 +8,7 @@
   `DOCK_WHITEBOARD_MCP=off` 不注入。配置文件里同名行整条盖掉内置行。
 - **模型工具**（按需，经 `search_tool` / `use_tool`）：`mcp_whiteboard__whiteboard_read`、`mcp_whiteboard__whiteboard_edit`
 - **界面**：`ui://whiteboard/board.html`（Excalidraw），挂在 `whiteboard_edit` 上；规范见 [mcp](mcp.md)「MCP Apps」。
-- **源码**：服务 `dock-integrations/dock-mcp-apps/src/whiteboard/`；界面 `dock-integrations/dock-mcp-apps/web/whiteboard/`，构建产物 `dock-integrations/dock-mcp-apps/assets/whiteboard.html`
+- **源码**：服务 `dock-harness/dock-mcp-apps/src/whiteboard/`；界面 `dock-harness/dock-mcp-apps/web/whiteboard/`，构建产物 `dock-harness/dock-mcp-apps/assets/whiteboard.html`
 
 项目白板：同一个项目（工作目录）的会话共用一张，Agent 和用户在同一张上改。
 桌面端里 Agent 一开始写白板工具的参数，右侧常驻面板就打开（或切过去），边写边画草稿；
@@ -51,7 +51,7 @@
 ### 界面工具（面板开着时）
 
 白板界面自己登记的工具（规范 `appCapabilities.tools`），只在右侧面板那份里给（内联那份是只读快照）。
-面板开着时打开它的会话经 `use_tool` 调；面板关了就没了。源码 `dock-integrations/dock-mcp-apps/web/whiteboard/src/viewTools.ts`。
+面板开着时打开它的会话经 `use_tool` 调；面板关了就没了。源码 `dock-harness/dock-mcp-apps/web/whiteboard/src/viewTools.ts`。
 
 | 工具 | 作用 |
 |---|---|
@@ -96,5 +96,5 @@ $DOCK_HOME/apps/whiteboard/<项目目录名>-<哈希>/scene.json   （旁边一�
   - 草稿 id 带 `dock-live:`，不存回服务器、不交给模型。
 - 资源 CSP 只在 `resourceDomains` 放开 `https://esm.sh`（字体走 `@font-face`，不开 `connect-src`）：
   Excalidraw 的手写字体从那里取，离线退回系统字体。
-- 改界面：`cd dock-integrations/dock-mcp-apps/web/whiteboard && npm ci && npm run build`（产物拷进 `dock-integrations/dock-mcp-apps/assets/`，随源码提交）。
+- 改界面：`cd dock-harness/dock-mcp-apps/web/whiteboard && npm ci && npm run build`（产物拷进 `dock-harness/dock-mcp-apps/assets/`，随源码提交）。
   单文件打包时 mermaid（文字转图表）和多语言换成空模块，只留简体中文。
