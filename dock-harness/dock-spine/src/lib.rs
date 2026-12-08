@@ -231,7 +231,7 @@ pub use tools::skills::{
     scan_all_with_shadowed, skills, tool_skills, SkillInfo, SkillScope, Skills,
 };
 pub use tools::task::admission::SubagentLimits;
-pub use tools::task::detach::spawn_independent;
+pub use tools::task::detach::{promote as promote_subagent, spawn_independent};
 pub use tools::task::types::ForkSeed;
 pub use tools::task::{
     preview_role_request, tool_task, SubagentChanged, SubagentSnap, Subagents, TaskConfig,

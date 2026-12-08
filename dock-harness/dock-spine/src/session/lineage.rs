@@ -62,6 +62,13 @@ pub struct Lineage {
     pub task: Option<String>,
     /// 出生时刻（unix 毫秒）。
     pub time: u64,
+    /// 升格（docs/SUBAGENT-FORK.md 第 3 节）：这个会话是从哪个子代理（agent id）接着来的。
+    /// 来源的其余字段是那个子代理出生时的，原样保留。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// 升格的时刻（unix 毫秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted: Option<u64>,
 }
 
 impl Lineage {
@@ -121,6 +128,8 @@ mod tests {
             by: Origin::User,
             task: None,
             time: 1_700_000_000_000,
+            from: None,
+            promoted: None,
         };
         let json = serde_json::to_value(&l).unwrap();
         assert_eq!(

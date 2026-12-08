@@ -234,8 +234,11 @@ test('子代理的来源 / 主从 / 回流：网关带了就解出来，老 Dock
     by: 'model',
     task: 't0',
     time: 42,
+    from: null,
+    promoted: null,
   });
   assert.equal(info?.owner, 'p1');
+  assert.equal(info?.promotedTo, null);
   assert.deepEqual(info?.merges, [{ session: 'p1', events: 9, time: 43, kind: 'result' }], '没有 session 的那条丢掉');
 
   const old = parseSubagent({ agentId: 'a2' });

@@ -1728,3 +1728,85 @@ async fn an_independent_session_forks_off_with_its_lineage_and_starts_working() 
     }
     assert_eq!(main.events().len(), 1, "父会话不动");
 }
+
+/// 升格（docs/SUBAGENT-FORK.md 第 3 节）：一个跑完的子代理转成独立会话——新开一页、带着它的对话、
+/// 来源保留并记 `from` / `promoted`；子代理那边记 `promoted_to`、`owner` 清掉；在跑的不让转。
+#[tokio::test]
+async fn promoting_a_subagent_turns_it_into_an_independent_session() {
+    let root = boot().await;
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    root.provide(AGENT_PRESETS, AgentPresets::load(home.join("presets")))
+        .unwrap();
+    root.plugin(tool_task(), TaskConfig::default())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let main = root.get::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.append(LogEvent::User("派个孩子".into()));
+    let parent = main.live_session_id();
+    let tools = root.get::<Tools>(TOOLS).unwrap();
+    let started = tools
+        .execute(ToolCall {
+            id: "t-promote".into(),
+            name: "task".into(),
+            arguments: serde_json::json!({
+                "prompt": "查点东西",
+                "description": "要转的孩子",
+                "subagent_type": "explore",
+                "run_in_background": false,
+            })
+            .to_string(),
+        })
+        .await;
+    let id = started
+        .content
+        .split("id=")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .map(str::to_string)
+        .unwrap_or_else(|| panic!("拿不到 agent id：{}", started.content));
+    let sub = root.get::<Subagents>(SUBAGENTS).unwrap();
+    let child_events = sub.events(&id);
+    assert!(!child_events.is_empty(), "{}", started.content);
+
+    let pages = tabs_count(&root);
+    let page = dock_spine::promote_subagent(&root, &id).await.unwrap();
+    assert_eq!(tabs_count(&root), pages + 1, "开了一页");
+    let new = page.get::<Sessions>(SESSIONS).unwrap();
+    let lineage = new.lineage().expect("来源保留");
+    assert_eq!(lineage.parent, parent);
+    assert_eq!(lineage.agent, "explore");
+    assert_eq!(lineage.from.as_deref(), Some(id.as_str()));
+    assert!(lineage.promoted.is_some());
+    assert_eq!(new.live_title().as_deref(), Some("要转的孩子"));
+    let events = new.events();
+    assert_eq!(
+        events[..child_events.len()],
+        child_events[..],
+        "带着子代理的对话"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("Role overlay"))),
+        "原来是角色：叠加角色说明"
+    );
+
+    let dir = main.existing_session_dir().unwrap();
+    let meta = dock_spine::load_subagents(&dir)
+        .into_iter()
+        .find(|m| m.id == id)
+        .unwrap();
+    assert_eq!(meta.promoted_to, Some(new.live_session_id()));
+    assert_eq!(meta.owner, None, "不再归父会话管");
+    assert!(
+        dock_spine::promote_subagent(&root, &id).await.is_err(),
+        "转过的不能再转"
+    );
+}
+
+fn tabs_count(root: &Context) -> usize {
+    root.get::<Tabs>(TABS).unwrap().contexts().len()
+}

@@ -114,6 +114,8 @@ pub struct SubagentSnap {
     pub lineage: Option<crate::session::lineage::Lineage>,
     /// 回流：每次把结果交回父会话。
     pub merges: Vec<crate::session::lineage::Merge>,
+    /// 升格成了哪个独立会话（之后不再归父会话管）。
+    pub promoted_to: Option<String>,
 }
 
 impl SubagentSnap {
@@ -282,6 +284,7 @@ impl Subagents {
                             effort: None,
                             lineage: None,
                             merges: Vec::new(),
+                            promoted_to: None,
                             output: format!(
                                 "Task or subagent {id} not found. No background tasks or subagents exist in this session."
                             ),

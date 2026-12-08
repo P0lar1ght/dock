@@ -299,6 +299,9 @@ pub struct SubagentMeta {
     /// 回流：每次把结果交回父会话。旧文件没有。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merges: Vec<crate::session::lineage::Merge>,
+    /// 升格成了哪个独立会话（会话 id）。升格之后 `owner` 没有了。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted_to: Option<String>,
 }
 
 /// `chat_history.jsonl` 的位置（不想自己拼文件名的调用方用）。
@@ -1228,6 +1231,8 @@ mod tests {
             by: Origin::User,
             task: None,
             time: 42,
+            from: None,
+            promoted: None,
         };
         let item = ArchivedSession {
             id: "forked".into(),

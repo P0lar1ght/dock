@@ -349,6 +349,8 @@ async fn run_dock_child(
                     },
                     task: None,
                     time: now_ms(),
+                    from: None,
+                    promoted: None,
                 },
             );
         }

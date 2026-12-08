@@ -321,7 +321,9 @@ Rhai 插件宿主已有的能力够用：
 | P1 ✅ | **血缘落盘**：`meta.json` / `subagent.json` 加 `lineage`，子代理另有 `owner` / `merges`；现有子代理和 `thread/fork` 补记来源；dock.1 投影 | Harness | 无 |
 | P2 ✅ | **fork**：复用父会话实际发出的请求头、复制历史、锁前缀、权限门收窄、预设叠加（2.1）；`task` 的 `self` / `context`；前缀一致的回归测试。**`SpawnPort` 接口留到 P5 和多会话原语一起抽**（现在只有 `task` 一个调用方） | Harness | P1 |
 | P2b ✅ | **中途换预设走叠加**：冻结上一次发出的请求头、追加 `Preset overlay`；新预设工具集外照样执行时挡；压缩时并回（`replace_compacted` 清掉冻结与叠加）。限制：新预设有、旧工具表里没有的工具，模型在并回前看不到 | Harness | P2 |
-| P3 | **独立会话与升格**：`detach` 过权限门、升格（界面 + 模型提议）、删除规则；`thread/fork` 改走 `spawn`；`session/spawn` waterfall + **内置 Rhai 插件来源**（随 Dock 分发、不用首次确认，像内置技能）+ 内置工作区策略插件（git 建临时 worktree、非 git 提醒） | Harness（机制）+ 内置 Rhai（策略） | P2 |
+| P3a ✅ | **独立会话**：`task` 的 `detach`（只对 self，过权限门）分出平级新会话、记来源、送第一条任务；`/tab fork` 补记来源 | Harness | P2 |
+| P3b ✅ | **升格**：`task` 的 `promote`（过权限门）/ 网关 `subagent/promote`；来源加 `from` / `promoted`，子代理记 `promoted_to`、owner 清掉；角色叠加 | Harness | P3a |
+| P3c | **工作区策略**：`session/spawn` waterfall + **内置 Rhai 插件来源**（随 Dock 分发、不用首次确认，像内置技能）+ 内置工作区策略插件（git 建临时 worktree、非 git 提醒） | Harness（机制）+ 内置 Rhai（策略） | P3a |
 | P4 | **护栏**：子代理绝对止损（步数 / token / 墙钟）；压缩阈值退化；嵌套深度可配置 | Harness | P2 |
 | P5 | **多会话原语**：起会话、给会话发消息、列 / 停会话树、排队与预算，开放给工作流和 Rhai 插件 | Orchestration | P1、P2 |
 | P6 | **插件 goal 验证**：测试用 Rhai goal 插件（假模型 + 假平台）走完整流程；内部 / 插件 goal 互斥；补插件 API 缺口 | Orchestration | P5 |

@@ -347,6 +347,7 @@ mod tests {
             effort: Some("high".into()),
             lineage: None,
             merges: Vec::new(),
+            promoted_to: None,
         };
         let live = CardLive {
             snap: Some(&snap),
@@ -381,6 +382,7 @@ mod tests {
             effort: None,
             lineage: None,
             merges: Vec::new(),
+            promoted_to: None,
         };
         let live = CardLive {
             snap: Some(&snap),

@@ -335,6 +335,8 @@ impl Tabs {
                     by: Origin::User,
                     task: None,
                     time: now_ms(),
+                    from: None,
+                    promoted: None,
                 }
             });
             (sessions.model_history(), lineage)
@@ -569,6 +571,8 @@ impl Tabs {
             by: Origin::User,
             task: None,
             time: now_ms(),
+            from: None,
+            promoted: None,
         };
         if snapshot.lineage.is_none() {
             snapshot.lineage = Some(user_fork);
@@ -644,6 +648,17 @@ impl Tabs {
     /// 在 `cwd` 开一个**全新的**会话页，不切过去；`preset` 给了就切到它。定时任务
     /// 「每次新开会话」到点用。和 [`Self::open_session`] 一样发 [`TABS_PAGE_OPENED`]，
     /// 网关据此把它纳入投影。
+    /// 告诉网关这一页是新开的（发 [`TABS_PAGE_OPENED`]，它据此纳入投影、装项目插件）。
+    /// `fork_session` 不自己发：网关的 `thread/fork` 自己登记；模型分出的独立会话、升格由
+    /// 调用方补发。
+    pub fn announce_opened(&self, page: &Context) {
+        let identity = page
+            .get::<Sessions>(SESSIONS)
+            .map(|s| s.identity().to_string())
+            .unwrap_or_default();
+        self.inner.root.emit(TABS_PAGE_OPENED, identity);
+    }
+
     pub async fn open_new_session(
         &self,
         cwd: &Path,

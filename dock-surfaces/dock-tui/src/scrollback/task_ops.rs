@@ -416,6 +416,7 @@ mod tests {
             effort: None,
             lineage: None,
             merges: Vec::new(),
+            promoted_to: None,
         }
     }
 

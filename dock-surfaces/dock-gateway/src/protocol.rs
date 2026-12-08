@@ -110,6 +110,7 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     // `thread/fork { threadId, turnId? }`：把一个会话分叉成一份新会话（截到 `turnId` 那一轮
     // 结束，不给就是整份），来源不动；回新会话的摘要（开着的页）。
     ("threadFork", true),
+    ("subagentPromote", true),
     // `turn/steer` 是插话（下一个步骤边界并进正在跑的一轮，不打断）而不是停止并发送；
     // 另有 `turn/queue/steer`，`turn/queue/list` 列出等着送达的插话（`kind: "steer"`），
     // `item/user_message` / 被它收尾的 `turn/completed` 带 `steered`。
@@ -360,6 +361,8 @@ pub const SUBAGENT_SEND: &str = "subagent/send";
 pub const SUBAGENT_INTERRUPT: &str = "subagent/interrupt";
 /// 收掉子代理（不能再接着聊）。
 pub const SUBAGENT_STOP: &str = "subagent/stop";
+/// 把一个停下的子代理转成独立会话（docs/SUBAGENT-FORK.md 第 3 节）。
+pub const SUBAGENT_PROMOTE: &str = "subagent/promote";
 /// 单独给一个子代理设审批档位（inherit / ask / auto）。
 pub const SUBAGENT_APPROVAL_SET: &str = "subagent/approval/set";
 

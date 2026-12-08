@@ -12,6 +12,8 @@ Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"session
 **出生方式（fork，docs/SUBAGENT-FORK.md 第 2 节）**：`subagent_type` 的 enum 第一项是 `self`（分出自己：沿用这一页的预设、系统提示、工具表、模型），名册空着也有；`context` 是 `fork`（带上这一页到此刻的整段对话）或 `empty`（空白起步，只有 `prompt`），不写时 `self` 是 fork、角色是 empty（就是原来的派发）。
 - **前缀不动**：`self` 或角色 + fork 时，派活那一刻从发起调用的那一页拍下它**最近一次请求实际发出**的系统提示、工具表和历史（`Sessions::fork_head`，后台排队稍后才跑也不变）；子代理一生都用这份系统提示和工具表（`Sessions::set_fixed_head`，不再自己拼），fork 时历史就是那次请求带的那几条，后面才是分支任务——请求前缀和父会话逐字节一致，上游前缀缓存才命中。前缀锁住（`Sessions::lock_prefix`）后前导提醒只追加在尾部，不往抄来的前缀中间插。
 - **预设叠加**（角色 + `context: fork`）：系统提示和工具表照抄父会话，角色的人设与可用工具以 `Role overlay` 系统提醒追加在历史后面；角色工具集外的工具 schema 里看得见，执行时由角色那份预设挡掉（`Tools::outside_allowlist`），硬约束不靠模型自觉。
+- **独立会话**（`detach: true`，只对 `self`）：先过权限门（`request_strict`，自动批准不算数）让用户点头，再分出一个平级的新会话（`tools/task/detach.rs` 的 `spawn_independent`）：fork 带这一页最近一次请求的历史、empty 空白起步，用这一页此刻的预设和工作目录，来源记成模型分的、没有 owner，第一条消息说明不用交回再接任务。不交回结果，用户在它的页面里接着推进。
+- **升格**（`promote: "<agent_id>"`）：把这一页派的一个停下的子代理转成独立会话（`detach::promote`），模型提议的先过权限门；用户在界面上点走网关 `subagent/promote`。新会话带它的对话，原来是角色的叠加角色说明；来源另记 `from` / `promoted`，子代理那边记 `promoted_to`、`owner` 清掉、收掉；在跑的、转过的不让转。
 - **限制**：fork 不能和 `resume_from` 一起用；这一页还没发出过请求（没有可抄的头）时 fork 回错，换角色 + `context: empty`。`self` 分支复活时用这一页此刻的请求头，对话从它自己的记录接上。界面上 `self` 的角色名显示「分支」。来源记成 `context: fork|empty`、`agent: self|<角色>`（见 [P1 血缘](../SUBAGENT-FORK.md)）。
 
 **子代理不是作业**：`kill_task` 只看后台命令，列不出、处置不了子代理。子代理只走 `send_message` / `list_agents` / `interrupt_agent`，结果靠回合结束通知送达，不轮询。整个撤掉一个子代理是用户的事（TUI `/tasks` 里 `x`，走 `Subagents::kill`），或随会话 Stop / 结束。

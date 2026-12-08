@@ -122,6 +122,10 @@ export interface Lineage {
   task: string | null;
   /** 出生时刻（unix 毫秒）。 */
   time: number;
+  /** 升格：这个会话是从哪个子代理（agent id）接着来的；不是升格来的是 `null`。 */
+  from: string | null;
+  /** 升格的时刻（unix 毫秒）。 */
+  promoted: number | null;
 }
 
 /** 一次回流：结果 / 笔记并进了哪个会话的哪里。 */
@@ -147,6 +151,8 @@ export function parseLineage(raw: unknown): Lineage | null {
     by: oneOf(l.by, ['model', 'user', 'workflow'] as const, 'model'),
     task: str(l.task) || null,
     time: num(l.time),
+    from: str(l.from) || null,
+    promoted: typeof l.promoted === 'number' ? l.promoted : null,
   };
 }
 
@@ -196,6 +202,8 @@ export interface SubagentInfo {
   owner: string | null;
   /** 回流：每次把结果交回父会话。 */
   merges: LineageMerge[];
+  /** 升格成了哪个独立会话（之后不再归父会话管）。 */
+  promotedTo: string | null;
 }
 
 /** 一个子代理的上下文占用。算法跟主会话同一套。 */
@@ -248,6 +256,7 @@ export function parseSubagent(raw: Record<string, unknown>): SubagentInfo | null
     lineage: parseLineage(raw.lineage),
     owner: str(raw.owner) || null,
     merges: parseMerges(raw.merges),
+    promotedTo: str(raw.promotedTo) || null,
   };
 }
 

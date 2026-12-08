@@ -97,6 +97,8 @@ pub(super) struct ChildSlot {
     pub lineage: Mutex<Option<crate::session::lineage::Lineage>>,
     /// 回流：结果交回父会话的每一次。
     pub merges: Mutex<Vec<crate::session::lineage::Merge>>,
+    /// 升格成了哪个独立会话。升格之后不再归父会话管。
+    pub promoted_to: Mutex<Option<String>>,
 }
 
 impl ChildSlot {
@@ -459,6 +461,7 @@ impl ChildStore {
             }
             l
         });
+        let promoted_to = slot.promoted_to.lock().unwrap().clone();
         let meta = crate::session::persist::SubagentMeta {
             id: id.to_string(),
             description: snap.description.clone(),
@@ -475,10 +478,15 @@ impl ChildStore {
                 .count() as u64,
             output: cap_chars(snap.output.trim(), META_OUTPUT_CHARS),
             team: slot.team.lock().unwrap().clone(),
-            // 子代理归派它的会话管（升格成独立会话之后才会没有）。
-            owner: lineage.as_ref().map(|l| l.parent.clone()),
+            // 子代理归派它的会话管；升格成独立会话之后没有。
+            owner: if promoted_to.is_some() {
+                None
+            } else {
+                lineage.as_ref().map(|l| l.parent.clone())
+            },
             lineage,
             merges: slot.merges.lock().unwrap().clone(),
+            promoted_to,
         };
         if let Err(e) = crate::session::persist::save_subagent_meta(&dir, &meta) {
             tracing::warn!(agent = id, error = %e, "subagent: failed to write subagent.json");
@@ -498,6 +506,15 @@ impl ChildStore {
             *cur = Some(lineage);
         }
         self.write_meta(id);
+    }
+
+    /// 记下升格成了哪个独立会话（之后不再归父会话管），写进落盘抬头。
+    pub fn set_promoted(&self, id: &str, session: &str) {
+        let Some(slot) = self.get(id) else {
+            return;
+        };
+        *slot.promoted_to.lock().unwrap() = Some(session.to_string());
+        self.changed(id);
     }
 
     /// 记一次回流（结果交回父会话），写进落盘抬头。
@@ -643,6 +660,7 @@ impl ChildStore {
             detached: AtomicBool::new(false),
             lineage: Mutex::new(None),
             merges: Mutex::new(Vec::new()),
+            promoted_to: Mutex::new(None),
         });
         map.insert(id.to_owned(), slot.clone());
         drop(map);
@@ -1512,6 +1530,7 @@ pub(super) fn snap(id: &str, s: &ChildSlot) -> SubagentSnap {
         effort: s.effort.lock().unwrap().clone(),
         lineage: s.lineage.lock().unwrap().clone(),
         merges: s.merges.lock().unwrap().clone(),
+        promoted_to: s.promoted_to.lock().unwrap().clone(),
     }
 }
 

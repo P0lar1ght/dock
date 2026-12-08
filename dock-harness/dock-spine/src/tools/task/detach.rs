@@ -48,6 +48,8 @@ pub async fn spawn_independent(
         by: Origin::Model,
         task,
         time: now_ms(),
+        from: None,
+        promoted: None,
     };
     let page = match seed.context {
         Seed::Fork => {
@@ -68,7 +70,8 @@ pub async fn spawn_independent(
                     lineage: Some(lineage),
                 },
             )
-            .await?
+            .await
+            .inspect(|page| tabs.announce_opened(page))?
         }
         Seed::Empty => {
             let preset = caller
@@ -99,4 +102,145 @@ fn first_message(context: Seed, prompt: &str) -> String {
         Seed::Empty => "This session was split off from another one and starts blank. Work on the task below on your own; you do not report back, the user follows up here.",
     };
     format!("{note}\n\n{prompt}")
+}
+
+/// 升格（docs/SUBAGENT-FORK.md 第 3 节）：把 `caller` 这一页派的一个停下的子代理，转成平级的
+/// 独立会话。新会话带着子代理自己的对话、用这一页此刻的预设；子代理原来是某个角色的话，
+/// 历史后面叠加那个角色的说明（不丢它的分工）。来源保留子代理出生时的，另记 `from`（哪个子代理）
+/// 和 `promoted`（何时）；子代理那边记下 `promoted_to`、不再归父会话管，然后收掉。
+///
+/// 谁来点头由调用方管：用户在界面上点的直接调；模型提议的先过权限门。回新会话那一页。
+pub async fn promote(caller: &Context, agent_id: &str) -> Result<Context, String> {
+    use crate::names::SUBAGENTS;
+    use crate::tools::task::Subagents;
+
+    let subs = caller.get::<Subagents>(SUBAGENTS).ok_or("没有子代理服务")?;
+    let sessions = caller.get::<Sessions>(SESSIONS).ok_or("这一页没有会话")?;
+    let source = sessions.live_session_id();
+    if source.is_empty() {
+        return Err("这个会话还没落盘，升格不了".into());
+    }
+    let identity = sessions.identity().to_string();
+    // 在内存里的（在跑 / 空闲 / 刚结束）先看；收掉了的从这一页的落盘目录读。
+    let (subagent_type, description, events, lineage) = match subs.snapshot(agent_id) {
+        Some(snap) => {
+            if snap.parent != identity {
+                return Err(format!("子代理 {agent_id} 不是这一页派的"));
+            }
+            if snap.running() {
+                return Err(format!("子代理 {agent_id} 还在跑，等它停下再转成独立会话"));
+            }
+            let already = subs
+                .store
+                .get(agent_id)
+                .and_then(|slot| slot.promoted_to.lock().unwrap().clone());
+            if already.is_some() {
+                return Err(format!("子代理 {agent_id} 已经转成独立会话了"));
+            }
+            if snap.subagent_type.is_empty() {
+                return Err(format!("子代理 {agent_id} 没有角色记录"));
+            }
+            (
+                snap.subagent_type.clone(),
+                snap.description.clone(),
+                subs.events(agent_id),
+                snap.lineage.clone(),
+            )
+        }
+        None => {
+            let dir = sessions
+                .existing_session_dir()
+                .ok_or("这个会话没有落盘，找不到子代理")?;
+            let (meta, events, _) = crate::session::persist::load_subagent(&dir, agent_id)
+                .ok_or_else(|| format!("这个会话没有子代理 {agent_id}"))?;
+            if meta.promoted_to.is_some() {
+                return Err(format!("子代理 {agent_id} 已经转成独立会话了"));
+            }
+            (meta.subagent_type, meta.description, events, meta.lineage)
+        }
+    };
+    if events.is_empty() {
+        return Err(format!("子代理 {agent_id} 还没有对话，转不成独立会话"));
+    }
+    let lineage = Lineage {
+        from: Some(agent_id.to_string()),
+        promoted: Some(now_ms()),
+        ..lineage.unwrap_or_else(|| Lineage {
+            root: Lineage::root_of(&source, sessions.lineage().as_ref()),
+            parent: source.clone(),
+            at: ForkPoint::default(),
+            context: Seed::Empty,
+            agent: subagent_type.clone(),
+            by: Origin::Model,
+            task: None,
+            time: now_ms(),
+            from: None,
+            promoted: None,
+        })
+    };
+    let tabs = caller
+        .get::<Tabs>(TABS)
+        .ok_or("没有分页服务，转不成独立会话")?;
+    let cwd = crate::session::cwd::session_cwd(caller);
+    let cut = events.len();
+    let page = tabs
+        .fork_session(
+            &source,
+            &cwd,
+            ForkSnapshot {
+                events,
+                times: Vec::new(),
+                compact_prefix: None,
+                compact_from: 0,
+                whole: true,
+                title: Some(description.clone()),
+                cut,
+                through_user: None,
+                source_lineage: sessions.lineage(),
+                lineage: Some(lineage),
+            },
+        )
+        .await?;
+    tabs.announce_opened(&page);
+    let new = page.get::<Sessions>(SESSIONS).ok_or("新会话没有会话服务")?;
+    new.set_live_title(description);
+    if subagent_type != super::types::SELF_AGENT {
+        let role = caller
+            .get::<AgentPresets>(AGENT_PRESETS)
+            .and_then(|p| p.current().agents.get(&subagent_type).cloned())
+            .map(|def| {
+                super::runner::role_preset(
+                    &def,
+                    &subagent_type,
+                    caller.get::<AgentPresets>(AGENT_PRESETS).as_deref(),
+                )
+            });
+        if let Some(role) = role {
+            new.append(dock_base::types::LogEvent::SystemReminder(
+                crate::agent::presets::overlay_text(
+                    &format!(
+                        "Role overlay: this session continues the {subagent_type} subagent ({}) as an independent session; keep working in that role.",
+                        role.name
+                    ),
+                    &role,
+                ),
+            ));
+        }
+    }
+    let id = new.live_session_id();
+    // 子代理那边：记下转去了哪、不再归父会话管；还在内存里的收掉。
+    if subs.snapshot(agent_id).is_some() {
+        subs.store.set_promoted(agent_id, &id);
+        subs.kill(agent_id);
+    } else if let Some(dir) = sessions.existing_session_dir() {
+        if let Some((mut meta, _, _)) = crate::session::persist::load_subagent(&dir, agent_id) {
+            meta.promoted_to = Some(id.clone());
+            meta.owner = None;
+            let _ = crate::session::persist::save_subagent_meta(
+                &crate::session::persist::subagent_dir(&dir, agent_id),
+                &meta,
+            );
+        }
+    }
+    Ok(page)
 }
