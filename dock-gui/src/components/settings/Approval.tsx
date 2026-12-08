@@ -19,7 +19,6 @@ import {
   Segmented,
   Select,
   TextInput,
-  secondaryButton,
   smallButton,
   useLoad,
 } from "./ui";
@@ -90,7 +89,7 @@ export function ApprovalPane() {
   const hasKey = c.get<boolean>("approval.api_key") === true;
   const envKey = c.get<string>("approval.env_key") ?? "";
   const [keyMode, setKeyMode] = useState<KeyMode>("env");
-  const [keyDraft, setKeyDraft] = useState("");
+  const [keySaves, setKeySaves] = useState(0);
   // 文件里写了行内密钥就显示「直接填写」。
   useEffect(() => {
     if (hasKey) setKeyMode("inline");
@@ -192,26 +191,24 @@ export function ApprovalPane() {
                 <Row
                   label="密钥"
                   keyHint="approval.api_key"
-                  desc={<span className="text-[#c93400]">会以明文写进 config.toml，建议用环境变量</span>}
+                  desc={
+                    <span>
+                      回车或点别处就保存。<span className="text-[#c93400]">会以明文写进 config.toml，建议用环境变量</span>
+                    </span>
+                  }
                 >
+                  {/* 存完换个 key 重挂，清掉框里的明文；留空不改。 */}
                   <TextInput
-                    value={keyDraft}
-                    onChange={setKeyDraft}
+                    key={keySaves}
+                    value=""
+                    onCommit={async (v) => {
+                      if (v.trim() && (await c.write("approval.api_key", v.trim()))) setKeySaves((n) => n + 1);
+                    }}
                     type="password"
                     mono
-                    width={220}
-                    placeholder={hasKey ? "已保存（留空 = 不改）" : "sk-…"}
+                    width={300}
+                    placeholder={hasKey ? "已保存（留空 = 不改）" : "粘贴密钥后回车"}
                   />
-                  <button
-                    type="button"
-                    disabled={!keyDraft.trim()}
-                    onClick={async () => {
-                      if (await c.write("approval.api_key", keyDraft.trim())) setKeyDraft("");
-                    }}
-                    className={secondaryButton}
-                  >
-                    保存
-                  </button>
                 </Row>
               )}
             </>
