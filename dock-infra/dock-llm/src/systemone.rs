@@ -69,6 +69,12 @@ pub async fn ask(
         .text()
         .await
         .map_err(|e| format!("SystemOne 响应读取失败：{}", transport_detail(&e)))?;
+    if matches!(status.as_u16(), 401 | 403) {
+        return Err(format!(
+            "SystemOne 鉴权失败（HTTP {}）：密钥不对或没配",
+            status.as_u16()
+        ));
+    }
     if !status.is_success() {
         let detail: String = text.chars().take(200).collect();
         return Err(format!("SystemOne HTTP {}：{detail}", status.as_u16()));
@@ -80,6 +86,35 @@ pub async fn ask(
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// 回归：没配密钥时服务端回 401，以前审批框里只看到截断的「SystemOne HTTP 401：{…}」。
+    #[tokio::test]
+    async fn an_auth_failure_says_the_key_is_wrong_or_missing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 16 * 1024];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"error":{"message":"invalid API key","code":"invalid_api_key"}}"#;
+            let reply = format!(
+                "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let err = ask(
+            &format!("http://{addr}"),
+            None,
+            "m",
+            "{}",
+            &json!({}),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, "SystemOne 鉴权失败（HTTP 401）：密钥不对或没配");
+    }
 
     #[test]
     fn endpoints_are_completed() {
