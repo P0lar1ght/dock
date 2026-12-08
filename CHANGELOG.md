@@ -8,6 +8,17 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **智能授权四维评估**：规则拿不准的操作，先由 Canonicalizer 抽出确定性信号（碰项目外、编码执行、
+  注入标记、丢未提交改动……），判断模型给四个维度（操作风险、影响范围、授权匹配、判断可靠性）和风险归因，
+  最后由策略引擎按阈值裁；注入、编码执行、没让丢却丢改动直接问人。「继续」「提交吧」这类短指令会补上
+  前两句用户消息和当前目标再判。可配 `[approval] protocol = "systemone"` 走结构化决策端点
+  （如本机 vLLM 跑 `intern-decision-4b`），阈值可在 `[approval]` 调。见 `docs/SMART-APPROVAL.md`。
+- **智能授权规则补全**：`gh run` / `gh release` / `gh workflow` 查询、`docker ps` 一类、`pgrep` 算只读直接放行；
+  改 shell 启动文件、`git config --global` 写、解码或下载后直接交给 shell 进硬清单。
+  - 升级注意：判断模型的提示词换成了四维 JSON；旧的 `{"decision"}` 回答仍认，但会先过硬熔断。
+
 ### 变更
 
 - **crate 改名、按架构分组**（不改行为）：`cordis-*` 改成 `dock-*`（`cordis-app` → `dock-cli`、

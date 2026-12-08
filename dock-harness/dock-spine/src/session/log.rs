@@ -1252,6 +1252,24 @@ impl Sessions {
     }
 
     /// 最近一条用户消息的正文（智能授权拿它当「用户要做什么」）。不整份拷日志。
+    /// 最近 `n` 条用户消息（旧的在前，含最后一条）。
+    pub fn recent_user_texts(&self, n: usize) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter_map(|e| match e {
+                LogEvent::User(m) => Some(m.text.clone()),
+                _ => None,
+            })
+            .take(n)
+            .collect();
+        out.reverse();
+        out
+    }
+
     pub fn last_user_text(&self) -> Option<String> {
         self.events
             .lock()

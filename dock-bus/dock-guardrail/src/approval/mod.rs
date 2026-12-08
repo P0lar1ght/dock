@@ -8,15 +8,20 @@
 //! 判断模型怎么采样由宿主决定（实现 [`Judge`]）：`X` 是宿主给判断模型的执行上下文
 //! （Dock 是发起调用的 `cordis::Context`），这里只管按页记住结论。
 
+pub mod canonical;
 pub mod judge;
+pub mod policy;
 pub mod rules;
+pub mod systemone;
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-pub use judge::{JudgeRequest, Judged, JUDGE_TIMEOUT};
+pub use canonical::{canonicalize, Signals};
+pub use judge::{conclude, JudgeRequest, Judged, Reply, JUDGE_TIMEOUT};
+pub use policy::{Category, Dimensions, Policy};
 pub use rules::{classify, Rule};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -56,7 +61,7 @@ impl<X: ?Sized + 'static> ApprovalJudge<X> {
             request.tool,
             request.cwd.display(),
             request.action,
-            request.request
+            request.intent_key()
         );
         if let Some(hit) = self.cache.lock().unwrap().get(&key) {
             return hit.clone();
@@ -108,7 +113,7 @@ mod tests {
             tool: "bash".into(),
             action: action.into(),
             cwd: "/p".into(),
-            request: String::new(),
+            ..JudgeRequest::default()
         };
         for _ in 0..3 {
             assert_eq!(

@@ -11,6 +11,7 @@ pub mod catalog;
 mod messages;
 pub mod probe;
 mod responses;
+pub mod systemone;
 mod tool_images;
 
 use futures_util::StreamExt;

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use cordis::{plugin, Context, Inject, Plugin};
 
 pub use dock_guardrail::approval::{classify, Judge, JudgeRequest, Judged, Rule};
-pub use judge::LlmJudge;
+pub use judge::{ConfiguredJudge, LlmJudge, SystemOneJudge};
 
 use crate::names::APPROVAL_JUDGE;
 
@@ -30,7 +30,7 @@ pub fn approval_judge() -> Plugin {
     plugin("approval-judge", Inject::new(), |ctx, _: &()| {
         Ok(Some(ctx.provide(
             APPROVAL_JUDGE,
-            ApprovalJudge::with(Arc::new(LlmJudge)),
+            ApprovalJudge::with(Arc::new(ConfiguredJudge)),
         )?))
     })
 }
@@ -58,10 +58,17 @@ pub async fn smart_verdict(exec: &Context, tool: &str, key: &str, arguments: &st
             // 「用户要做什么」取这一页（不是子代理自己）最近一条用户消息：子代理收到的
             // 任务是模型写的，可能掺了它读到的不可信内容。
             let page = crate::session::page::page_sessions(exec);
-            let request = page
+            // 最近三条：最后一条是这次的要求，前两条只在它很短（「继续」）时给判断模型看。
+            let mut recent = page
                 .as_ref()
-                .and_then(|s| s.last_user_text())
+                .map(|s| s.recent_user_texts(3))
                 .unwrap_or_default();
+            let request = recent.pop().unwrap_or_default();
+            let goal = exec
+                .get::<crate::tools::goal::Goal>(crate::names::GOAL)
+                .filter(|g| g.present())
+                .map(|g| g.title())
+                .filter(|t| !t.trim().is_empty());
             let identity = page
                 .as_ref()
                 .map(|s| s.identity().to_string())
@@ -75,6 +82,8 @@ pub async fn smart_verdict(exec: &Context, tool: &str, key: &str, arguments: &st
                         action: arguments.to_string(),
                         cwd,
                         request,
+                        earlier: recent,
+                        goal,
                     },
                 )
                 .await;
@@ -83,5 +92,56 @@ pub async fn smart_verdict(exec: &Context, tool: &str, key: &str, arguments: &st
                 Judged::Ask(reason) | Judged::Failed(reason) => Smart::Ask(reason),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::names::{GOAL, SESSIONS};
+    use crate::session::log::Sessions;
+    use dock_base::types::{LogEvent, UserMessage};
+
+    /// 回归：用户只说「提交吧」时，判断模型以前只看得到这三个字，常把「意图不明确」当成
+    /// 「高风险」。现在补上之前两句用户的话和当前目标；话够长时不补。
+    #[tokio::test]
+    async fn a_brief_request_reaches_the_judge_with_earlier_messages_and_the_goal() {
+        let ctx = Context::new();
+        let _sessions = ctx.provide(SESSIONS, Sessions::new(ctx.clone())).unwrap();
+        let _goal = ctx.plugin(crate::tools::goal::goal_service(), ()).unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<JudgeRequest>::new()));
+        let _judge = ctx
+            .provide(APPROVAL_JUDGE, {
+                let seen = seen.clone();
+                ApprovalJudge::scripted(move |req| {
+                    seen.lock().unwrap().push(req.clone());
+                    Judged::Allow("ok".into())
+                })
+            })
+            .unwrap();
+        let sessions = ctx.get::<Sessions>(SESSIONS).unwrap();
+        for text in ["先看看登录页", "把登录页的 bug 修了", "提交吧"] {
+            sessions.append(LogEvent::User(UserMessage::new(text)));
+        }
+        let goal = loop {
+            if let Some(goal) = ctx.get::<crate::tools::goal::Goal>(GOAL) {
+                break goal;
+            }
+            tokio::task::yield_now().await;
+        };
+        goal.start("修好登录页");
+
+        let args = r#"{"command":"git commit -am fix"}"#;
+        let verdict = smart_verdict(&ctx, "bash", "bash", args).await;
+        assert_eq!(
+            verdict,
+            Smart::Allow {
+                note: Some("ok".into())
+            }
+        );
+        let req = seen.lock().unwrap().pop().expect("交给了判断模型");
+        assert_eq!(req.request, "提交吧");
+        assert_eq!(req.earlier, vec!["先看看登录页", "把登录页的 bug 修了"]);
+        assert_eq!(req.goal.as_deref(), Some("修好登录页"));
     }
 }

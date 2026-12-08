@@ -69,8 +69,8 @@ pub use dock_base::usage::{
 };
 pub use error::{Error, Result};
 pub use host::approval::{
-    approval_judge, classify as classify_approval, smart_verdict, ApprovalJudge, Judge,
-    JudgeRequest, Judged, Rule as ApprovalRule, Smart,
+    approval_judge, classify as classify_approval, smart_verdict, ApprovalJudge, ConfiguredJudge,
+    Judge, JudgeRequest, Judged, LlmJudge, Rule as ApprovalRule, Smart, SystemOneJudge,
 };
 pub use host::audit::{sandbox_flow, sandbox_http, sandbox_status, sandbox_trace};
 pub use host::gateway_port::{

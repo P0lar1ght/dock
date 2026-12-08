@@ -119,7 +119,7 @@ headed = true   # 缺省 false（无头）
 ## 其它常用节
 
 ```toml
-[approval]            # 智能授权的判断模型（只认用户级配置）；不写用当前会话的模型
+[approval]            # 智能授权（只认用户级配置）：model 判断模型（不写用当前会话的）、protocol = llm_json | systemone、endpoint / env_key、四个放行阈值
 model = "deepseek/deepseek-chat"
 
 [toolset.web_fetch]   # web_fetch 的超时、域名白名单、代理；项目级逐字段覆盖用户级

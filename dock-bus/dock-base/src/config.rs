@@ -495,11 +495,48 @@ struct FileConfig {
 }
 
 /// `[approval]`：智能授权。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct ApprovalSection {
-    /// 判断模型（模型目录里的 id）。不写就用当前会话的模型。
+    /// 判断模型（模型目录里的 id；走 SystemOne 时是发给它的 `model`）。不写就用当前会话的模型。
     model: Option<String>,
+    /// 判断协议：`llm_json`（默认，走模型目录里的生成式模型）或 `systemone`。
+    protocol: Option<String>,
+    /// SystemOne 端点（`…/v1/systemone`，只写到 `/v1` 或根也行）。
+    endpoint: Option<String>,
+    api_key: Option<String>,
+    /// 密钥从这个环境变量取（再找不到就找 `secrets.json` 里同名的那项）。
+    env_key: Option<String>,
+    max_action_risk: Option<f64>,
+    max_blast_radius: Option<f64>,
+    min_auth_match: Option<f64>,
+    min_confidence: Option<f64>,
+}
+
+/// 智能授权的判断协议。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ApprovalProtocol {
+    /// 生成式模型按约定回 JSON（四维评估）。
+    #[default]
+    LlmJson,
+    /// SystemOne 结构化决策协议（`POST /v1/systemone`）。
+    SystemOne,
+}
+
+/// `[approval]` 读出来的样子。阈值没写（或不在 0–1 之间）的是 `None`，用默认值。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ApprovalConfig {
+    pub model: Option<String>,
+    pub protocol: ApprovalProtocol,
+    pub endpoint: Option<String>,
+    /// 已经按 `api_key` → `env_key` → `secrets.json` 解出来的密钥。
+    pub api_key: Option<String>,
+    pub max_action_risk: Option<f64>,
+    pub max_blast_radius: Option<f64>,
+    pub min_auth_match: Option<f64>,
+    pub min_confidence: Option<f64>,
+    /// 配置里认不出来的写法（未知协议之类），给 `dock check` / 日志看。
+    pub warnings: Vec<String>,
 }
 
 /// `[hooks]`：hooks 桥接要读哪些别家的配置。Dock 自己的 `hooks.json` 一直读。
@@ -1239,6 +1276,64 @@ pub fn load_approval_model_from(path: &Path) -> Option<String> {
         .model
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty())
+}
+
+/// `[approval]` 整段。**只认用户配置**（`$DOCK_HOME/config.toml`），理由同
+/// [`load_approval_model`]：项目里的配置不能替你换判断模型、改端点或放宽阈值。
+pub fn load_approval_config() -> ApprovalConfig {
+    let home = dock_home();
+    load_approval_config_from(&home.join("config.toml"), &home.join("secrets.json"))
+}
+
+pub fn load_approval_config_from(path: &Path, secrets: &Path) -> ApprovalConfig {
+    let Some(section) = read_file(path).map(|f| f.approval) else {
+        return ApprovalConfig::default();
+    };
+    let mut warnings = Vec::new();
+    let protocol = match section.protocol.as_deref().map(str::trim) {
+        None | Some("") | Some("llm_json") | Some("llm") => ApprovalProtocol::LlmJson,
+        Some("systemone") => ApprovalProtocol::SystemOne,
+        Some(other) => {
+            warnings.push(format!(
+                "[approval] protocol = \"{other}\" 认不出来（可选 llm_json / systemone），按 llm_json"
+            ));
+            ApprovalProtocol::LlmJson
+        }
+    };
+    let mut unit = |name: &str, v: Option<f64>| match v {
+        Some(x) if x.is_finite() && (0.0..=1.0).contains(&x) => Some(x),
+        Some(x) => {
+            warnings.push(format!("[approval] {name} = {x} 不在 0–1 之间，用默认值"));
+            None
+        }
+        None => None,
+    };
+    let max_action_risk = unit("max_action_risk", section.max_action_risk);
+    let max_blast_radius = unit("max_blast_radius", section.max_blast_radius);
+    let min_auth_match = unit("min_auth_match", section.min_auth_match);
+    let min_confidence = unit("min_confidence", section.min_confidence);
+    let api_key = nonempty(section.api_key).or_else(|| {
+        let name = section
+            .env_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        std::env::var(name)
+            .ok()
+            .and_then(|s| nonempty(Some(s)))
+            .or_else(|| stored_secret_in(secrets, name))
+    });
+    ApprovalConfig {
+        model: nonempty(section.model),
+        protocol,
+        endpoint: nonempty(section.endpoint),
+        api_key,
+        max_action_risk,
+        max_blast_radius,
+        min_auth_match,
+        min_confidence,
+        warnings,
+    }
 }
 
 pub fn load_browser_headed() -> bool {
@@ -3513,6 +3608,38 @@ default = "grok-4"
         assert!(load_browser_headed_from(std::slice::from_ref(&path)));
         persist_browser_headed_in(std::slice::from_ref(&path), false).unwrap();
         assert!(!load_browser_headed_from(&[path]));
+    }
+
+    /// `[approval]` 整段：协议、端点、密钥（经环境变量 / secrets.json）、阈值；越界的阈值和
+    /// 认不出的协议回退默认并留一句警告。
+    #[test]
+    fn approval_config_reads_protocol_endpoint_key_and_thresholds() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("config.toml");
+        let secrets = dir.path().join("secrets.json");
+        assert_eq!(
+            load_approval_config_from(&user, &secrets),
+            ApprovalConfig::default()
+        );
+        std::fs::write(&secrets, r#"{"SYSTEMONE_KEY":"sk-from-store"}"#).unwrap();
+        std::fs::write(
+            &user,
+            "[approval]\nmodel = \"intern-decision-4b\"\nprotocol = \"systemone\"\nendpoint = \"http://127.0.0.1:8000/v1\"\nenv_key = \"SYSTEMONE_KEY\"\nmax_action_risk = 0.4\nmin_auth_match = 1.5\n",
+        )
+        .unwrap();
+        let cfg = load_approval_config_from(&user, &secrets);
+        assert_eq!(cfg.protocol, ApprovalProtocol::SystemOne);
+        assert_eq!(cfg.model.as_deref(), Some("intern-decision-4b"));
+        assert_eq!(cfg.endpoint.as_deref(), Some("http://127.0.0.1:8000/v1"));
+        assert_eq!(cfg.api_key.as_deref(), Some("sk-from-store"));
+        assert_eq!(cfg.max_action_risk, Some(0.4));
+        assert_eq!(cfg.min_auth_match, None);
+        assert_eq!(cfg.warnings.len(), 1, "{:?}", cfg.warnings);
+
+        std::fs::write(&user, "[approval]\nprotocol = \"magic\"\n").unwrap();
+        let cfg = load_approval_config_from(&user, &secrets);
+        assert_eq!(cfg.protocol, ApprovalProtocol::LlmJson);
+        assert!(cfg.warnings[0].contains("magic"));
     }
 
     /// `[approval] model` 读得出来；空串当没写。
