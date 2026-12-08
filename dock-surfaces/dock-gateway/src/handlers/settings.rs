@@ -210,8 +210,14 @@ pub fn model_delete(gateway: &GatewayHandle, params: Value) -> Result<Value, Rpc
 /// `model/default { id }`：设成 `[models].default`，之后新开的对话用它。
 pub fn model_default(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let id = text(&params, "id")?;
-    if !config::load_catalog().iter().any(|m| m.id == id) {
-        return Err(RpcError::invalid_params(format!("目录里没有模型 {id}")));
+    match config::load_catalog().into_iter().find(|m| m.id == id) {
+        None => return Err(RpcError::invalid_params(format!("目录里没有模型 {id}"))),
+        Some(m) if m.decision => {
+            return Err(RpcError::invalid_params(format!(
+                "{id} 是决策模型（SystemOne），只给智能授权用，不能当对话的默认模型"
+            )))
+        }
+        Some(_) => {}
     }
     edit::set_default_model(id).map_err(write_failed)?;
     apply_default(gateway, id);
@@ -238,11 +244,14 @@ pub async fn model_test(params: Value) -> Result<Value, RpcError> {
                 .ok_or_else(|| RpcError::invalid_params(format!("目录里没有模型 {id}")))?
         }
     };
+    let backend = if choice.decision {
+        config::SYSTEMONE_BACKEND
+    } else {
+        choice.default_backend().name()
+    };
     Ok(match dock_spine::probe_model(&choice).await {
-        Ok(ms) => json!({ "ok": true, "ms": ms, "backend": choice.default_backend().name() }),
-        Err(error) => {
-            json!({ "ok": false, "error": error, "backend": choice.default_backend().name() })
-        }
+        Ok(ms) => json!({ "ok": true, "ms": ms, "backend": backend }),
+        Err(error) => json!({ "ok": false, "error": error, "backend": backend }),
     })
 }
 

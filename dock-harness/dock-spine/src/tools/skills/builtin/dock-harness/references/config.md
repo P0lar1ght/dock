@@ -119,7 +119,7 @@ headed = true   # 缺省 false（无头）
 ## 其它常用节
 
 ```toml
-[approval]            # 智能授权（只认用户级配置）：优先 protocol = "systemone"（决策模型，稳定快）；llm_json 用 model（不写用当前会话的，带思考的 LLM 不稳定、只作兜底）；endpoint / env_key、四个放行阈值
+[approval]            # 智能授权（只认用户级配置）：model 选判断模型——优先决策模型（[model.X] api_backends = ["systemone"]，稳定快）；对话模型 / 不写 = 生成式兜底（带思考的不稳定）；四个放行阈值
 model = "deepseek/deepseek-chat"
 
 [toolset.web_fetch]   # web_fetch 的超时、域名白名单、代理；项目级逐字段覆盖用户级

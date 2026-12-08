@@ -17,6 +17,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 用模型的默认协议发一次最小请求。成功回耗时（毫秒）。
 pub async fn probe_model(choice: &ModelChoice) -> Result<u64, String> {
+    if choice.decision {
+        return probe_systemone(choice).await;
+    }
     let backend = choice.default_backend();
     let base = choice
         .base_url_for(backend)
@@ -161,6 +164,45 @@ fn http_error(status: u16, body: &str) -> String {
     }
 }
 
+/// 决策模型（SystemOne）：问一道最简单的 noul 题，回得出概率就算通。
+async fn probe_systemone(choice: &ModelChoice) -> Result<u64, String> {
+    let base = choice
+        .api_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("没有接口地址")?;
+    let key = choice.resolved_api_key().filter(|k| !k.is_empty());
+    if key.is_none() {
+        if let Some(var) = choice.env_key.as_deref().filter(|v| !v.trim().is_empty()) {
+            return Err(format!(
+                "没有密钥：环境变量 {var} 没设，secrets.json 里也没有"
+            ));
+        }
+    }
+    let questions = json!({
+        "ok": {
+            "type": "noul",
+            "instructions": "Is this a connectivity check?",
+            "criteria": { "true": "yes, a connectivity check", "false": "no" },
+        }
+    });
+    let started = std::time::Instant::now();
+    let body = crate::systemone::ask(
+        base,
+        key.as_deref(),
+        choice.wire_model(),
+        "Connectivity check from Dock settings.",
+        &questions,
+        std::time::Duration::from_secs(20),
+    )
+    .await?;
+    if body.get("answers").is_none() {
+        return Err("SystemOne 回答里没有 answers".into());
+    }
+    Ok(started.elapsed().as_millis() as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +241,7 @@ mod tests {
             env_key: Some("DOCK_TEST_PROBE_KEY_THAT_IS_NOT_SET".into()),
             context_window: None,
             api_backends: vec![ApiBackend::ChatCompletions],
+            decision: false,
             backend_overrides: Default::default(),
             auth_scheme: None,
             api_model: None,

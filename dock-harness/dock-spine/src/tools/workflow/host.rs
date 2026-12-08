@@ -577,7 +577,7 @@ impl WorkflowHost {
     /// 就退回父会话的模型，并记一条 warn 说清楚是哪一个。
     fn llm_override(&self, opts: &AgentOpts) -> ModelOverride {
         llm_override_from(opts, &self.params.run_id, |m| {
-            dock_base::config::lookup_model(m).is_some()
+            dock_base::config::lookup_model(m).is_some_and(|c| !c.decision)
         })
     }
 

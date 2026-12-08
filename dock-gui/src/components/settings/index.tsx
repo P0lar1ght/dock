@@ -8,6 +8,7 @@ import {
   Cpu,
   Globe,
   Info,
+  KeyRound,
   Keyboard,
   Monitor,
   Palette,
@@ -37,6 +38,7 @@ import { CuaPane } from "./Cua";
 import { BrowserPane } from "./Browser";
 import { SandboxPane } from "./Sandbox";
 import { ApprovalPane } from "./Approval";
+import { AccountsPane } from "./Accounts";
 import { GatewayPane } from "./Gateway";
 import { AboutPane } from "./About";
 import { PersonalizationPane } from "./Personalization";
@@ -49,6 +51,7 @@ export type SettingsSection =
   | "shortcuts"
   | "personalization"
   | "models"
+  | "accounts"
   | "memory"
   | "mcp"
   | "plugins"
@@ -85,7 +88,8 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: "模型与智能体",
     items: [
-      { id: "models", label: "模型与密钥", icon: Cpu, keys: ["供应商", "API Key", "models.dev", "默认模型", "接口地址", "密钥", "协议", "上下文窗口", "推理", "单价", "测试连接"] },
+      { id: "models", label: "模型与密钥", icon: Cpu, keys: ["供应商", "API Key", "models.dev", "默认模型", "接口地址", "密钥", "协议", "上下文窗口", "推理", "单价", "测试连接", "决策模型", "SystemOne"] },
+      { id: "accounts", label: "订阅账号", icon: KeyRound, keys: ["订阅", "OAuth", "ChatGPT", "Grok", "登录", "账号", "额度", "套餐"] },
       { id: "memory", label: "记忆", icon: Sparkles, keys: ["跨会话记忆", "自动整理", "定期归纳", "向量检索", "嵌入模型"] },
     ],
   },
@@ -187,6 +191,8 @@ export function Settings({
         return <PersonalizationPane onOpenMemory={() => onSection("memory")} />;
       case "models":
         return <ModelsPane />;
+      case "accounts":
+        return <AccountsPane />;
       case "memory":
         return <MemoryPane />;
       case "mcp":

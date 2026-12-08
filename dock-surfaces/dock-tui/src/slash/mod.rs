@@ -703,7 +703,9 @@ pub fn theme_args() -> Vec<ArgItem> {
 }
 
 fn catalog_items(settings: Option<&AppSettings>) -> Vec<ModelChoice> {
-    settings.map(|s| s.catalog()).unwrap_or_else(load_catalog)
+    settings
+        .map(|s| s.catalog())
+        .unwrap_or_else(|| load_catalog().into_iter().filter(|m| !m.decision).collect())
 }
 
 pub fn model_args(settings: Option<&AppSettings>) -> Vec<ArgItem> {

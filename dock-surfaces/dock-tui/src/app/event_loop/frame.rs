@@ -1033,6 +1033,7 @@ mod tests {
             env_key: None,
             context_window: None,
             api_backends: vec![dock_spine::ApiBackend::ChatCompletions],
+            decision: false,
             backend_overrides: Default::default(),
             pricing: None,
             provider: None,
