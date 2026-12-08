@@ -204,6 +204,7 @@ const PLAIN: &[&str] = &[
     "id",
     "hostname",
     "ps",
+    "pgrep",
     "true",
     "false",
     "test",
@@ -281,6 +282,15 @@ fn segment_is_read_only(segment: &str) -> bool {
         }
         "git" => git_is_read_only(args),
         "gh" => gh_is_read_only(args),
+        // 看容器 / 镜像 / 守护进程状态；`run` / `exec` / `rm` / `system prune` 这些都不在里面。
+        "docker" | "podman" => {
+            matches!(
+                args.iter()
+                    .find(|a| !a.starts_with('-'))
+                    .map(String::as_str),
+                Some("ps" | "images" | "info" | "version" | "inspect" | "logs" | "stats")
+            ) && !args.iter().any(|a| a == "--rm")
+        }
         "cargo" => matches!(
             args.first().map(String::as_str),
             Some("metadata" | "tree" | "--version" | "-V" | "version")
@@ -317,6 +327,9 @@ fn gh_is_read_only(args: &[String]) -> bool {
         ["pr", "view" | "diff" | "list" | "checks" | "status"]
             | ["repo", "view"]
             | ["issue", "view" | "list"]
+            | ["run", "list" | "view"]
+            | ["release", "list" | "view"]
+            | ["workflow", "list" | "view"]
     ) || matches!(args.first().map(String::as_str), Some("--version"))
 }
 
@@ -394,6 +407,36 @@ mod tests {
             "sed -n '10,20p' README.md",
         ] {
             assert!(is_read_only_command(cmd), "{cmd}");
+        }
+    }
+
+    /// 看 CI、容器、进程的常见只读命令放行；会改东西的同族命令照旧不放。
+    #[test]
+    fn ci_container_and_process_lookups_pass() {
+        for cmd in [
+            "gh run list --limit 5",
+            "gh run view 123 --log-failed",
+            "gh pr checks 42",
+            "gh release list",
+            "gh workflow view ci.yml",
+            "docker ps -a",
+            "docker images",
+            "docker info",
+            "docker logs --tail 50 web",
+            "pgrep -fl node",
+        ] {
+            assert!(is_read_only_command(cmd), "{cmd}");
+        }
+        for cmd in [
+            "gh run rerun 123",
+            "gh release create v1",
+            "gh workflow run ci.yml",
+            "docker run --rm alpine ls",
+            "docker rm -f web",
+            "docker system prune -f",
+            "docker exec web ls",
+        ] {
+            assert!(!is_read_only_command(cmd), "{cmd}");
         }
     }
 
