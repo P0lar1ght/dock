@@ -171,6 +171,128 @@ pub fn create_worktree(home: &Path, store: &Path, id: &str) -> Result<Space, Str
     })
 }
 
+/// 给分出来的 agent 隔离出的工作树（docs/SUBAGENT-FORK.md 7.4）：从 `home` 的仓库建一棵，
+/// **带上 `home` 现在没提交的改动**（已跟踪的经 `git stash create` 拍下应用进去，不动原工作区；
+/// 没跟踪的文件原样拷过去），再把它们提交成一个基线提交。之后这棵树里的提交就只是 agent
+/// 自己的改动，[`isolated_report`] 按基线算 diff。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Isolated {
+    pub space: Space,
+    /// 基线提交：agent 开工时这棵树的样子（父会话的 HEAD + 当时没提交的改动）。
+    pub base: String,
+}
+
+pub fn create_isolated(home: &Path, store: &Path, id: &str) -> Result<Isolated, String> {
+    let space = create_worktree(home, store, id)?;
+    let Mode::Worktree { .. } = &space.mode else {
+        return Err("没建出工作树".into());
+    };
+    let top = git(&space.home, &["rev-parse", "--show-toplevel"])?;
+    let top = PathBuf::from(top);
+    let tree_top = git(&space.root, &["rev-parse", "--show-toplevel"])?;
+    let tree_top = PathBuf::from(tree_top);
+    // 已跟踪文件的改动：`stash create` 只造一个提交、不碰工作区。
+    let stash = git(&top, &["stash", "create"]).unwrap_or_default();
+    if !stash.is_empty() {
+        git(&tree_top, &["stash", "apply", "--quiet", &stash])
+            .map_err(|e| format!("把没提交的改动带进工作树失败：{e}"))?;
+    }
+    // 没跟踪的文件（不在 .gitignore 里的）原样拷过去。
+    let untracked =
+        git(&top, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
+    for rel in untracked.split('\0').filter(|r| !r.is_empty()) {
+        let from = top.join(rel);
+        let to = tree_top.join(rel);
+        if let Some(parent) = to.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::copy(&from, &to);
+    }
+    commit_all(&tree_top, "dock: 开工时父会话没提交的改动（基线）")?;
+    let base = git(&tree_top, &["rev-parse", "HEAD"])?;
+    Ok(Isolated { space, base })
+}
+
+/// 这棵树里 agent 做过什么：先把没提交的改动提交进它的分支，再按基线算。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsolatedReport {
+    pub branch: String,
+    /// 工作树目录。
+    pub tree: PathBuf,
+    /// 相对基线改了东西没有。
+    pub changed: bool,
+    /// `git diff --stat` 的结果（没改动是空串）。
+    pub stat: String,
+}
+
+pub fn isolated_report(iso: &Isolated, message: &str) -> Result<IsolatedReport, String> {
+    let Mode::Worktree { branch, .. } = &iso.space.mode else {
+        return Err("不是工作树".into());
+    };
+    let tree_top = PathBuf::from(git(&iso.space.root, &["rev-parse", "--show-toplevel"])?);
+    commit_all(&tree_top, message)?;
+    let stat = git(&tree_top, &["diff", "--stat", &iso.base, "HEAD"])?;
+    Ok(IsolatedReport {
+        branch: branch.clone(),
+        tree: tree_top,
+        changed: !stat.trim().is_empty(),
+        stat,
+    })
+}
+
+/// 收掉隔离出的工作树：删目录（`git worktree remove --force`），分支相对基线没有提交时一并删掉；
+/// 有提交的分支留着（还没合回去的改动在那上面）。
+pub fn remove_isolated(iso: &Isolated) -> Result<(), String> {
+    let Mode::Worktree { branch, .. } = &iso.space.mode else {
+        return Ok(());
+    };
+    let tree_top = PathBuf::from(git(&iso.space.root, &["rev-parse", "--show-toplevel"])?);
+    let empty = git(
+        &tree_top,
+        &["rev-list", "--count", &format!("{}..HEAD", iso.base)],
+    )
+    .map(|n| n.trim() == "0")
+    .unwrap_or(false);
+    let home_top = git(&iso.space.home, &["rev-parse", "--show-toplevel"])?;
+    git(
+        Path::new(&home_top),
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            &tree_top.display().to_string(),
+        ],
+    )?;
+    if empty {
+        let _ = git(Path::new(&home_top), &["branch", "-D", branch]);
+    }
+    Ok(())
+}
+
+/// 把工作区里所有改动（含新文件、删除）提交掉；没东西可提交就什么也不做。没配 git 身份的机器
+/// 用一个固定的身份，免得提交失败。
+fn commit_all(top: &Path, message: &str) -> Result<(), String> {
+    git(top, &["add", "-A"])?;
+    if git(top, &["diff", "--cached", "--quiet"]).is_ok() {
+        return Ok(());
+    }
+    git(
+        top,
+        &[
+            "-c",
+            "user.name=Dock",
+            "-c",
+            "user.email=dock@localhost",
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "-m",
+            message,
+        ],
+    )
+    .map(|_| ())
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .arg("-C")
@@ -213,6 +335,64 @@ mod tests {
         run(&repo, &["add", "."]);
         run(&repo, &["commit", "--quiet", "-m", "init"]);
         (dir, repo)
+    }
+
+    /// 隔离出的工作树带上父会话没提交的改动（已跟踪的、新文件）作基线；agent 的改动按基线算 diff；
+    /// 没改动的收掉时连分支一起删，有改动的分支留着。原工作区一个字节不动。
+    #[test]
+    fn an_isolated_tree_carries_uncommitted_changes_and_reports_only_the_agents_own() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let (dir, repo) = repo();
+        std::fs::write(repo.join("sub/a.txt"), "dirty").unwrap();
+        std::fs::write(repo.join("new.txt"), "untracked").unwrap();
+        let store = dir.path().join("trees");
+
+        let iso = create_isolated(&repo, &store, "agent-1").unwrap();
+        let tree = iso.space.root.clone();
+        assert_eq!(
+            std::fs::read_to_string(tree.join("sub/a.txt")).unwrap(),
+            "dirty"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tree.join("new.txt")).unwrap(),
+            "untracked"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("sub/a.txt")).unwrap(),
+            "dirty",
+            "原工作区不动"
+        );
+
+        let quiet = isolated_report(&iso, "nothing").unwrap();
+        assert!(!quiet.changed, "基线之后没改：{}", quiet.stat);
+
+        std::fs::write(tree.join("sub/b.txt"), "by agent").unwrap();
+        let report = isolated_report(&iso, "agent work").unwrap();
+        assert!(report.changed);
+        assert!(report.stat.contains("sub/b.txt"), "{}", report.stat);
+        assert!(
+            !report.stat.contains("a.txt"),
+            "父会话原有的改动不算 agent 的：{}",
+            report.stat
+        );
+        assert!(report.branch.starts_with("dock/"));
+
+        remove_isolated(&iso).unwrap();
+        assert!(!tree.exists(), "工作树删了");
+        let branches = git(&repo, &["branch", "--list", &report.branch]).unwrap();
+        assert!(!branches.is_empty(), "有改动的分支留着");
+
+        // 没改动的：收掉时分支也删。
+        let idle = create_isolated(&repo, &store, "agent-2").unwrap();
+        let Mode::Worktree { branch, .. } = idle.space.mode.clone() else {
+            unreachable!()
+        };
+        remove_isolated(&idle).unwrap();
+        assert!(git(&repo, &["branch", "--list", &branch])
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
