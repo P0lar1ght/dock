@@ -1002,11 +1002,25 @@ pub enum KeyKind {
     SandboxRules,
     /// 读的时候只说有没有，不回值。
     Secret,
+    /// 0–1 之间的小数（智能授权的阈值）。
+    Unit,
 }
 
 /// 设置页能直接改的键（点分路径）。不在这里的一律拒绝。
 pub const SETTING_KEYS: &[(&str, KeyKind)] = &[
     ("approval.model", KeyKind::Str),
+    // `[approval]` 其余各键（docs/SMART-APPROVAL.md）：只认用户级配置，正好是这里写的那份。
+    (
+        "approval.protocol",
+        KeyKind::Choice(&["llm_json", "systemone"]),
+    ),
+    ("approval.endpoint", KeyKind::Str),
+    ("approval.api_key", KeyKind::Secret),
+    ("approval.env_key", KeyKind::Str),
+    ("approval.max_action_risk", KeyKind::Unit),
+    ("approval.max_blast_radius", KeyKind::Unit),
+    ("approval.min_auth_match", KeyKind::Unit),
+    ("approval.min_confidence", KeyKind::Unit),
     ("browser.headed", KeyKind::Bool),
     ("toolset.web_fetch.timeout_secs", KeyKind::Int),
     ("toolset.web_fetch.max_content_length", KeyKind::Int),
@@ -1074,6 +1088,11 @@ pub fn read_settings_in(path: &Path) -> Value {
                 i.as_integer().map(Value::from).unwrap_or(Value::Null)
             }
             (KeyKind::Str, Some(i)) => i.as_str().map(Value::from).unwrap_or(Value::Null),
+            (KeyKind::Unit, Some(i)) => i
+                .as_float()
+                .or_else(|| i.as_integer().map(|n| n as f64))
+                .map(Value::from)
+                .unwrap_or(Value::Null),
             (KeyKind::StrList | KeyKind::PathList, Some(i)) => i
                 .as_array()
                 .map(|a| json!(a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>()))
@@ -1214,6 +1233,13 @@ fn to_toml(kind: KeyKind, key: &str, value: &Value) -> Result<toml_edit::Item, S
             toml_edit::Value::from(s)
         }
         KeyKind::SandboxRules => return rules_to_toml(key, value),
+        KeyKind::Unit => {
+            let x = value.as_f64().ok_or_else(bad)?;
+            if !(x.is_finite() && (0.0..=1.0).contains(&x)) {
+                return Err(format!("{key} 要在 0 到 1 之间"));
+            }
+            toml_edit::Value::from(x)
+        }
     }))
 }
 
@@ -1807,6 +1833,43 @@ mod tests {
         );
         assert!(write_setting_in(&path, "models.default", &json!("x")).is_err());
         assert!(write_setting_in(&path, "memory.enabled", &json!("yes")).is_err());
+    }
+
+    /// 设置页写的 `[approval]`，智能授权读出来是同一个意思：协议、端点、密钥（读回只说有没有）、
+    /// 0–1 的阈值；越界的阈值和认不出的协议写不进去。
+    #[test]
+    fn approval_settings_round_trip() {
+        let (dir, path) = tmp("");
+        write_setting_in(&path, "approval.protocol", &json!("systemone")).unwrap();
+        write_setting_in(&path, "approval.model", &json!("intern-decision-4b")).unwrap();
+        write_setting_in(
+            &path,
+            "approval.endpoint",
+            &json!("https://discovery-api.intern-ai.org.cn/v1"),
+        )
+        .unwrap();
+        write_setting_in(&path, "approval.api_key", &json!("sk-approval")).unwrap();
+        write_setting_in(&path, "approval.min_auth_match", &json!(0.7)).unwrap();
+        let values = read_settings_in(&path);
+        assert_eq!(values["approval.protocol"], json!("systemone"));
+        assert_eq!(values["approval.api_key"], json!(true), "密钥只说有没有");
+        assert_eq!(values["approval.min_auth_match"], json!(0.7));
+        assert_eq!(values["approval.max_action_risk"], Value::Null);
+
+        let cfg = super::super::load_approval_config_from(&path, &dir.path().join("secrets.json"));
+        assert_eq!(cfg.protocol, super::super::ApprovalProtocol::SystemOne);
+        assert_eq!(cfg.api_key.as_deref(), Some("sk-approval"));
+        assert_eq!(cfg.min_auth_match, Some(0.7));
+        assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
+
+        assert!(write_setting_in(&path, "approval.min_auth_match", &json!(1.5)).is_err());
+        assert!(write_setting_in(&path, "approval.max_blast_radius", &json!("high")).is_err());
+        assert!(write_setting_in(&path, "approval.protocol", &json!("magic")).is_err());
+        write_setting_in(&path, "approval.min_auth_match", &Value::Null).unwrap();
+        assert_eq!(
+            read_settings_in(&path)["approval.min_auth_match"],
+            Value::Null
+        );
     }
 
     /// 设置页写的 `[sandbox]`，沙箱自己读出来是同一个意思（规则按顺序、路径和档位校验过）。
