@@ -1740,6 +1740,7 @@ mod tests {
 #[cfg(test)]
 mod pre_execute_tests {
     use super::*;
+    use crate::host::permissions::permissions_on;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     fn echo_body() -> ToolBody {
@@ -2069,9 +2070,7 @@ mod pre_execute_tests {
         let settings = AppSettings::new("x");
         settings.set_permission_mode(PermissionMode::Ask);
         let _s = ctx.provide(SETTINGS, settings).unwrap();
-        let _perm = ctx
-            .provide(PERMISSIONS, Permissions::new(ctx.clone()))
-            .unwrap();
+        let _perm = ctx.provide(PERMISSIONS, permissions_on(&ctx)).unwrap();
         let perms = ctx.get::<Permissions>(PERMISSIONS).unwrap();
 
         let tools = Tools::workspace(ctx.clone());
@@ -2126,9 +2125,7 @@ mod pre_execute_tests {
         let settings = AppSettings::new("x");
         settings.set_permission_mode(PermissionMode::Allow);
         let _s = ctx.provide(SETTINGS, settings).unwrap();
-        let _perm = ctx
-            .provide(PERMISSIONS, Permissions::new(ctx.clone()))
-            .unwrap();
+        let _perm = ctx.provide(PERMISSIONS, permissions_on(&ctx)).unwrap();
         // workspace 表自带真的 bash：只读那条真跑；要问的那条换成无害的写
         // （关卡坏了也只是在 /tmp 落一个文件），拒掉以后确认它没跑。
         let tools = Tools::workspace(ctx.clone());
@@ -2172,9 +2169,7 @@ mod pre_execute_tests {
         let settings = AppSettings::new("x");
         settings.set_permission_mode(PermissionMode::Ask);
         let _s = ctx.provide(SETTINGS, settings).unwrap();
-        let _perm = ctx
-            .provide(PERMISSIONS, Permissions::new(ctx.clone()))
-            .unwrap();
+        let _perm = ctx.provide(PERMISSIONS, permissions_on(&ctx)).unwrap();
         let tools = Tools::workspace(ctx.clone());
         let perms = ctx.get::<Permissions>(PERMISSIONS).unwrap();
 
@@ -2234,9 +2229,7 @@ mod pre_execute_tests {
         let settings = AppSettings::new("x");
         settings.set_permission_mode(PermissionMode::Smart);
         let _s = ctx.provide(SETTINGS, settings).unwrap();
-        let _perm = ctx
-            .provide(PERMISSIONS, Permissions::new(ctx.clone()))
-            .unwrap();
+        let _perm = ctx.provide(PERMISSIONS, permissions_on(&ctx)).unwrap();
         let _sessions = ctx.provide(SESSIONS, Sessions::new(ctx.clone())).unwrap();
         let _judge = ctx
             .provide(
@@ -2330,9 +2323,7 @@ mod pre_execute_tests {
         let settings = AppSettings::new("x");
         settings.set_permission_mode(PermissionMode::Ask);
         let _s = ctx.provide(SETTINGS, settings).unwrap();
-        let _perm = ctx
-            .provide(PERMISSIONS, Permissions::new(ctx.clone()))
-            .unwrap();
+        let _perm = ctx.provide(PERMISSIONS, permissions_on(&ctx)).unwrap();
         let _sessions = ctx.provide(SESSIONS, Sessions::new(ctx.clone())).unwrap();
         let judged = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = judged.clone();
@@ -2417,9 +2408,7 @@ mod pre_execute_tests {
         let settings = AppSettings::new("x");
         settings.set_permission_mode(PermissionMode::Allow);
         let _s = ctx.provide(SETTINGS, settings).unwrap();
-        let _perm = ctx
-            .provide(PERMISSIONS, Permissions::new(ctx.clone()))
-            .unwrap();
+        let _perm = ctx.provide(PERMISSIONS, permissions_on(&ctx)).unwrap();
         let _sessions = ctx.provide(SESSIONS, Sessions::new(ctx.clone())).unwrap();
         let _cron = ctx.provide(CRON, Cron::new()).unwrap();
         let cron = ctx.get::<Cron>(CRON).unwrap();
@@ -2495,9 +2484,7 @@ mod pre_execute_tests {
         use dock_base::acp::PermissionOptionKind;
 
         let ctx = Context::new();
-        let _perm = ctx
-            .provide(PERMISSIONS, Permissions::new(ctx.clone()))
-            .unwrap();
+        let _perm = ctx.provide(PERMISSIONS, permissions_on(&ctx)).unwrap();
         let _main = ctx.provide(SESSIONS, Sessions::new(ctx.clone())).unwrap();
         let child = ctx.isolate(SESSIONS);
         let _kid = child

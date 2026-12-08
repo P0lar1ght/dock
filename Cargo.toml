@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "dock-bus/cordis",
     "dock-bus/dock-base",
+    "dock-bus/dock-guardrail",
     "dock-infra/dock-sandbox",
     "dock-infra/dock-memory",
     "dock-infra/dock-auth",

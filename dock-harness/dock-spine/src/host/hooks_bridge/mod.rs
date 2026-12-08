@@ -16,9 +16,7 @@
 //! hook 在回合里同步跑，会卡住这一步直到它返回（和 Claude Code 一样）；命令按配置顺序
 //! 一条条跑，超时（默认 10 分钟，`timeout` 改）连同它起的子进程一起杀掉。
 
-pub mod config;
-pub mod run;
-pub mod trust;
+pub use dock_guardrail::hooks::{config, run, trust};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

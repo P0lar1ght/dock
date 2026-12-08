@@ -14,7 +14,7 @@
   `cordis-apps` → `dock-mcp-apps`），按 agent 平台的分层放进 `dock-bus/`（插件钩子与协议）、
   `dock-infra/`（隔离、记忆、鉴权）、`dock-harness/`（agent 循环与工具包）、`dock-orchestration/`
   （编排与触发）、`dock-surfaces/`（接入）；插件树内核仍叫 `cordis`。又从 `dock-spine` 拆出
-  `dock-scripting`、`dock-lsp`、`dock-triggers`、`dock-auth`、`dock-mcp` 五个库。工作流引擎从 `vendor/xai/workflow` 收回成第一方 crate `dock-workflow`
+  `dock-scripting`、`dock-lsp`、`dock-triggers`、`dock-auth`、`dock-mcp`、`dock-guardrail` 六个库。工作流引擎从 `vendor/xai/workflow` 收回成第一方 crate `dock-workflow`
   （仍是 Apache-2.0，来源见它的 README）。CI 新增依赖方向检查（`scripts/check-layers.py`）。
   - 升级注意：日志的模块名跟着变了，写过 `RUST_LOG=cordis_spine=debug` 这类的要改成 `dock_spine`；
     从源码构建的命令改成 `cargo build -p dock-cli`。

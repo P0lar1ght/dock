@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use cordis::{plugin, plugin_async, Inject, Plugin};
 use dock_spine::{
-    agent_loop, goal_service, todo_service, turn, AgentPresets, AppSettings, Ask, Permissions,
+    agent_loop, goal_service, permissions_on, todo_service, turn, AgentPresets, AppSettings, Ask,
     Sessions, SubagentDef, AGENT_PRESETS, ASK, PERMISSIONS, SESSIONS, SETTINGS,
 };
 use dock_spine::{TabKind, Tabs, TabsConfig, TABS};
@@ -113,9 +113,7 @@ fn tab_settings(index: usize) -> Plugin {
 
 fn tab_permissions() -> Plugin {
     plugin("tab.permissions", Inject::new(), |ctx, _: &()| {
-        Ok(Some(
-            ctx.provide(PERMISSIONS, Permissions::new(ctx.clone()))?,
-        ))
+        Ok(Some(ctx.provide(PERMISSIONS, permissions_on(ctx))?))
     })
 }
 

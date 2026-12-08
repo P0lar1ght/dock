@@ -1,8 +1,8 @@
 # hooks 桥接（Claude Code / Codex 格式）
 
 已经写好的 Claude Code / Codex command hook 拿来就能在 Dock 里跑，不用学 Rhai。
-实现在 `dock-harness/dock-spine/src/host/hooks_bridge/`（插件 `hooks-bridge` + `/hooks` 命令
-`command-hooks`），语义照 DSH 的 `hooks-claude-code` / `hooks-codex` 对齐。要 Dock
+引擎（配置、执行、信任记录）在 `dock-bus/dock-guardrail/src/hooks/`，插件在
+`dock-harness/dock-spine/src/host/hooks_bridge/`（`hooks-bridge` + `/hooks` 命令 `command-hooks`），语义照 DSH 的 `hooks-claude-code` / `hooks-codex` 对齐。要 Dock
 独有的东西（卡片、定时器、叫醒 agent、问模型）就写 Rhai 插件，见技能
 `dock-harness`（`references/plugins.md`）。
 

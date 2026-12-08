@@ -5,29 +5,7 @@ use cordis::{plugin, Inject, Plugin};
 use crate::names::SETTINGS;
 use dock_base::config::{self, ApiBackend, ModelChoice};
 
-/// 权限档位：要过权限门的工具调用怎么批。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PermissionMode {
-    /// 每次都问人（「始终允许」过的除外）。
-    Ask,
-    /// 智能授权：只读命令、项目里的编辑直接放行；硬清单上的（sudo、rm -rf、碰密钥、
-    /// 往外传文件、桌面操作……）一定问人；其余交给判断模型，它说安全才放行，拿不准就问人。
-    /// 见 `host::approval`。
-    Smart,
-    /// 都不问。
-    Allow,
-}
-
-impl PermissionMode {
-    /// 给人看的名字。
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Ask => "询问",
-            Self::Smart => "智能授权",
-            Self::Allow => "始终允许",
-        }
-    }
-}
+pub use dock_guardrail::PermissionMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MermaidEngineKind {

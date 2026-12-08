@@ -84,7 +84,9 @@ pub use host::mcp_app_views::{
     mcp_app_views, McpAppViews, ViewCall, ViewExpose, ViewTool, APP_VIEW_TOOL_PREFIX,
     VIEW_CALL_TIMEOUT,
 };
-pub use host::permissions::{permissions, Decision, PermissionPrompt, Permissions, RunApproval};
+pub use host::permissions::{
+    permissions, permissions_on, Decision, GateHost, PermissionPrompt, Permissions, RunApproval,
+};
 pub use host::plugin_settings::{plugin_settings, FieldErrors, PluginSettings};
 pub use host::sandbox::sandbox as sandbox_plugin;
 pub use host::session_port::{QueuedItem, SessionPort, SessionRef};

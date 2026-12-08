@@ -1319,6 +1319,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dock-guardrail"
+version = "0.3.1"
+dependencies = [
+ "dock-base",
+ "libc",
+ "regex",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "dock-lsp"
 version = "0.3.1"
 dependencies = [
@@ -1465,6 +1478,7 @@ dependencies = [
  "croner",
  "dock-auth",
  "dock-base",
+ "dock-guardrail",
  "dock-lsp",
  "dock-mcp",
  "dock-memory",
