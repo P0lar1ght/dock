@@ -88,6 +88,9 @@ pub const TOOLS_PRE_EXECUTE: &str = "tools/pre-execute";
 /// After the tool body. Payload [`dock_base::types::ToolResult`] — inspect or
 /// replace what already happened.
 pub const TOOLS_EXECUTE: &str = "tools/execute";
+/// 分出一个 agent（子代理 / 独立会话）之前问策略：要不要隔离工作树、给什么提醒。
+/// 载荷 [`crate::session::spawn_plan::SpawnPlan`]（docs/SUBAGENT-FORK.md 7.4）。
+pub const SESSION_SPAWN: &str = "session/spawn";
 pub const SESSION_EVENT: &str = "session/event";
 /// 同一条会话事件，再带上发出它的**页**（`main` / `main#N`，载荷
 /// [`crate::PageLogEvent`]）。`session/event` 不分 realm、载荷也不带身份，任何一页

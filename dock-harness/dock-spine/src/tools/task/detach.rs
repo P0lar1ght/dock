@@ -12,6 +12,7 @@ use crate::host::tabs::Tabs;
 use crate::names::{AGENT_PRESETS, SESSIONS, SESSION_PORT, TABS};
 use crate::session::lineage::{now_ms, ForkPoint, Lineage, Origin, Seed};
 use crate::session::log::{ForkSnapshot, Sessions};
+use crate::session::spawn_plan::{self, Isolation, SpawnKind, SpawnPlan};
 
 use super::types::ForkSeed;
 
@@ -36,6 +37,7 @@ pub async fn spawn_independent(
     }
     let cwd = crate::session::cwd::session_cwd(caller);
     let source_lineage = sessions.lineage();
+    let (isolation, mut notes) = plan_workspace(caller, &source, seed.context, &cwd);
     let lineage = Lineage {
         root: Lineage::root_of(&source, source_lineage.as_ref()),
         parent: source.clone(),
@@ -50,6 +52,7 @@ pub async fn spawn_independent(
         time: now_ms(),
         from: None,
         promoted: None,
+        base: isolation.as_ref().map(|i| i.iso.base.clone()),
     };
     let page = match seed.context {
         Seed::Fork => {
@@ -88,11 +91,62 @@ pub async fn spawn_independent(
     };
     let new = page.get::<Sessions>(SESSIONS).ok_or("新会话没有会话服务")?;
     new.set_live_title(description.to_string());
+    if let Some(done) = isolation {
+        new.pin_space(done.iso.space.clone());
+        new.pin_workspace_cwd(done.cwd.clone());
+        new.persist_place();
+        notes.insert(0, done.reminder);
+    }
+    if !notes.is_empty() {
+        new.append(dock_base::types::LogEvent::SystemReminder(
+            notes.join("\n\n"),
+        ));
+    }
     let port = page
         .get::<SessionRef>(SESSION_PORT)
         .ok_or("新会话没有会话入口")?;
     port.submit(first_message(seed.context, prompt), true);
     Ok(new.live_session_id())
+}
+
+/// 独立会话的工作区（docs/SUBAGENT-FORK.md 7.4）：问 `session/spawn` 策略，要隔离就建好工作树。
+/// 回建好的隔离（没有就是 `None`）和要追加的提醒。建不出来不拦着：共用工作区，提醒里说清楚。
+fn plan_workspace(
+    caller: &Context,
+    source: &str,
+    context: Seed,
+    cwd: &std::path::Path,
+) -> (Option<Isolation>, Vec<String>) {
+    let space = crate::session::cwd::session_space(caller);
+    let git = spawn_plan::in_git_repo(&space.root);
+    let decided = spawn_plan::plan(
+        caller,
+        SpawnPlan {
+            kind: SpawnKind::Independent,
+            parent: source.to_string(),
+            identity: String::new(),
+            agent: "self".into(),
+            context,
+            read_only: false,
+            cwd: cwd.to_path_buf(),
+            git,
+            isolate: false,
+            reminder: None,
+        },
+    );
+    let mut notes = Vec::new();
+    let mut isolation = None;
+    if decided.isolate && git {
+        match spawn_plan::isolate(&space, cwd, "session") {
+            Ok(done) => isolation = Some(done),
+            Err(e) => notes.push(format!(
+                "Workspace: an isolated worktree could not be created ({e}); this session shares {} with the session it was split from.",
+                cwd.display()
+            )),
+        }
+    }
+    notes.extend(decided.reminder.filter(|r| !r.trim().is_empty()));
+    (isolation, notes)
 }
 
 /// 独立会话收到的第一条消息：说明它从哪来、不用交回，再接任务。
@@ -162,9 +216,15 @@ pub async fn promote(caller: &Context, agent_id: &str) -> Result<Context, String
     if events.is_empty() {
         return Err(format!("子代理 {agent_id} 还没有对话，转不成独立会话"));
     }
+    // 子代理隔离在工作树里的：独立会话接着在那棵树里干，基线记进来源（会话删掉时据此收尾）。
+    let isolated = subs
+        .store
+        .get(agent_id)
+        .and_then(|slot| slot.isolated.lock().unwrap().take());
     let lineage = Lineage {
         from: Some(agent_id.to_string()),
         promoted: Some(now_ms()),
+        base: isolated.as_ref().map(|i| i.base.clone()),
         ..lineage.unwrap_or_else(|| Lineage {
             root: Lineage::root_of(&source, sessions.lineage().as_ref()),
             parent: source.clone(),
@@ -176,6 +236,7 @@ pub async fn promote(caller: &Context, agent_id: &str) -> Result<Context, String
             time: now_ms(),
             from: None,
             promoted: None,
+            base: None,
         })
     };
     let tabs = caller
@@ -204,6 +265,11 @@ pub async fn promote(caller: &Context, agent_id: &str) -> Result<Context, String
     tabs.announce_opened(&page);
     let new = page.get::<Sessions>(SESSIONS).ok_or("新会话没有会话服务")?;
     new.set_live_title(description);
+    if let Some(iso) = &isolated {
+        new.pin_space(iso.space.clone());
+        new.pin_workspace_cwd(iso.space.root.clone());
+        new.persist_place();
+    }
     if subagent_type != super::types::SELF_AGENT {
         let role = caller
             .get::<AgentPresets>(AGENT_PRESETS)

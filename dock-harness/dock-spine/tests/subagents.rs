@@ -2668,3 +2668,209 @@ async fn detach_is_only_for_self() {
         .await;
     assert!(out.content.contains("只能分出自己"), "{}", out.content);
 }
+
+// —— 工作区隔离（docs/SUBAGENT-FORK.md 7.4）————————————————————————————————————
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// 一个有提交、还有没提交改动的 git 项目。
+fn dirty_repo(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q"]);
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-qm", "init"]);
+    std::fs::write(dir.join("a.txt"), "one\ndirty\n").unwrap();
+}
+
+/// 在当前 agent 的工作目录下写 `new.txt`（内容取参数 `text`）——看它到底在哪个目录干活。
+fn touch_tool(tools: &Tools) -> cordis::Disposable {
+    let body: dock_spine::ToolBody = Arc::new(|call: ToolCall| {
+        Box::pin(async move {
+            let v: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+            let text = v["text"].as_str().unwrap_or_default().to_string();
+            let path = dock_spine::current_cwd().join("new.txt");
+            std::fs::write(&path, text).unwrap();
+            dock_spine::ToolResult {
+                call_id: call.id,
+                name: call.name,
+                content: format!("wrote {}", path.display()),
+                ..Default::default()
+            }
+        })
+    });
+    tools
+        .register_dynamic(
+            dock_spine::ToolSpec {
+                name: "touch".into(),
+                description: "write new.txt".into(),
+                parameters_json: r#"{"type":"object","properties":{"text":{"type":"string"}}}"#
+                    .into(),
+            },
+            body,
+        )
+        .unwrap()
+}
+
+/// 策略说隔离：git 项目里能写的分支在自己的工作树里干活（带着父会话没提交的改动），原项目不动；
+/// 结果里带分支和改动统计、合回命令；收掉时还有没合的改动，工作树和分支留着。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writing_fork_works_in_its_own_worktree() {
+    use dock_spine::spawn_plan::{SpawnPlan, SESSION_SPAWN};
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("proj");
+    dirty_repo(&repo);
+    let _env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", home.path().join("dock-home"))
+        .cwd(&repo);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h = boot(Arc::new(ForkScript {
+        seen: seen.clone(),
+        task_args: serde_json::json!({
+            "subagent_type": "self",
+            "prompt": "加个文件",
+            "description": "writer",
+            "run_in_background": false,
+        }),
+        child_call: Some((
+            "touch".into(),
+            serde_json::json!({ "text": "from the branch\n" }).to_string(),
+        )),
+    }))
+    .await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let _touch = touch_tool(&h.root.require::<Tools>(TOOLS).unwrap());
+    let _d = h
+        .root
+        .on_waterfall(SESSION_SPAWN, |p: SpawnPlan, args| {
+            let mut next = args.next::<SpawnPlan>().unwrap_or(p);
+            next.isolate = next.git && !next.read_only;
+            next
+        })
+        .unwrap();
+    let page = h
+        .root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap();
+    page.run("帮我看看这个项目").await.unwrap();
+
+    assert!(!repo.join("new.txt").exists(), "原项目不动");
+    let events = h.root.require::<Sessions>(SESSIONS).unwrap().events();
+    let result = events
+        .iter()
+        .find_map(|e| match e {
+            LogEvent::ToolExecute { name, content, .. } if name == "task" => Some(content.clone()),
+            _ => None,
+        })
+        .expect("task 交回了结果");
+    assert!(result.contains("[worktree]"), "{result}");
+    assert!(result.contains("new.txt"), "改动统计：{result}");
+    assert!(result.contains("apply --3way"), "合回命令：{result}");
+    let branch = result
+        .split_whitespace()
+        .find(|w| w.starts_with("dock/"))
+        .expect("报了分支")
+        .to_string();
+    assert_eq!(
+        git(&repo, &["show", &format!("{branch}:new.txt")]),
+        "from the branch"
+    );
+    assert_eq!(
+        git(&repo, &["show", &format!("{branch}:a.txt")]),
+        "one\ndirty",
+        "带着父会话没提交的改动"
+    );
+    let child = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| is_child(r))
+        .cloned()
+        .unwrap();
+    assert!(
+        child.history.iter().any(
+            |e| matches!(e, LogEvent::SystemReminder(t) if t.contains("isolated git worktree"))
+        ),
+        "告诉了它在工作树里"
+    );
+
+    // 收掉：改动还没合回去，留着。
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let id = sub
+        .list()
+        .into_iter()
+        .find(|s| s.subagent_type == "self")
+        .unwrap()
+        .id;
+    sub.kill(&id);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while sub.snapshot(&id).is_some_and(|s| s.running()) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        git(&repo, &["branch", "--list", &branch]).contains(&branch),
+        "没合的分支留着"
+    );
+}
+
+/// 没人说隔离（没装策略）：共用父会话的目录，结果里没有工作树报告。
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_policy_a_fork_shares_the_workspace() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("proj");
+    dirty_repo(&repo);
+    let _env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", home.path().join("dock-home"))
+        .cwd(&repo);
+    let h = boot(Arc::new(ForkScript {
+        seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        task_args: serde_json::json!({
+            "subagent_type": "self",
+            "prompt": "加个文件",
+            "description": "writer",
+            "run_in_background": false,
+        }),
+        child_call: Some((
+            "touch".into(),
+            serde_json::json!({ "text": "shared\n" }).to_string(),
+        )),
+    }))
+    .await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let _touch = touch_tool(&h.root.require::<Tools>(TOOLS).unwrap());
+    let page = h
+        .root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap();
+    page.run("帮我看看这个项目").await.unwrap();
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let id = sub
+        .list()
+        .into_iter()
+        .find(|s| s.subagent_type == "self")
+        .unwrap()
+        .id;
+    assert!(
+        repo.join("new.txt").exists(),
+        "写进了共用目录：{:?}",
+        sub.events(&id)
+    );
+    let events = h.root.require::<Sessions>(SESSIONS).unwrap().events();
+    assert!(!events.iter().any(
+        |e| matches!(e, LogEvent::ToolExecute { name, content, .. } if name == "task" && content.contains("[worktree]"))
+    ));
+}

@@ -126,6 +126,8 @@ export interface Lineage {
   from: string | null;
   /** 升格的时刻（unix 毫秒）。 */
   promoted: number | null;
+  /** 分出来时隔离进了工作树：那棵树的基线提交；共用工作区的是 `null`。 */
+  base: string | null;
 }
 
 /** 一次回流：结果 / 笔记并进了哪个会话的哪里。 */
@@ -153,6 +155,7 @@ export function parseLineage(raw: unknown): Lineage | null {
     time: num(l.time),
     from: str(l.from) || null,
     promoted: typeof l.promoted === 'number' ? l.promoted : null,
+    base: str(l.base) || null,
   };
 }
 

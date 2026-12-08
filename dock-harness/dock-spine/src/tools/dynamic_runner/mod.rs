@@ -66,7 +66,7 @@ pub use factories::{
     DynEcho, DynNote, FactoryInfo, DYN_ECHO, DYN_ECHO_TOOL, DYN_NOTE, RHAI_FACTORY,
 };
 pub use persist::{
-    find_disk, persist_root, plugin_roots, project_root, DisableReceipt, DiskGrants,
+    bundled_root, find_disk, persist_root, plugin_roots, project_root, DisableReceipt, DiskGrants,
     DiskPluginView, DiskSpec, ReloadReceipt, ReloadStatus, PERSIST_SESSION,
 };
 pub(crate) use persist::{load_dir, valid_disk_id};

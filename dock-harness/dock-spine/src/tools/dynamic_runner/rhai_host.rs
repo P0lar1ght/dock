@@ -17,9 +17,9 @@ use crate::host::status_items::{StatusItem, StatusItems, StatusToken};
 use crate::host::tool_views::{ToolViewFn, ToolViewInput, ToolViews};
 use crate::host::tui_slots::{SlotAction, SlotHandler, SlotKeyResult, TuiSlots};
 use crate::names::{
-    LLM_STREAM, PLUGIN_SETTINGS, PRE_STEP, PROMPT_ASSEMBLE, RHAI_BAGS, SESSION_EVENT, SLASH,
-    STATUS_ITEMS, STEP_START, TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TOOL_VIEWS, TUI_SLOTS,
-    TURN_END,
+    LLM_STREAM, PLUGIN_SETTINGS, PRE_STEP, PROMPT_ASSEMBLE, RHAI_BAGS, SESSION_EVENT,
+    SESSION_SPAWN, SLASH, STATUS_ITEMS, STEP_START, TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE,
+    TOOL_VIEWS, TUI_SLOTS, TURN_END,
 };
 use crate::prompt::assemble::{PromptAssembly, ORDER_HOOKS};
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
@@ -156,7 +156,7 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "host.on",
-        "Observe \"session/event\" (a short line: user\\t… / assistant\\t… / tool\\tname / reminder\\t…) or \"session/entry\" (structured: #{ kind: user|assistant|tool|reminder|notice|turn-end, identity, main, replay, … }; assistant entries carry the final text, tool_calls, model, usage #{ prompt_tokens, completion_tokens, cached_prompt_tokens, … }, cache_hit, elapsed_ms, cost_usd; tool entries carry name, arguments, args, content, is_error), both handled after emit returns, one at a time in emit order; or intercept the scriptable waterfalls. \"agent/step-start\" (#{ step, identity, main }) runs before every sample and \"agent/turn-end\" (#{ text, rounds, ended_with_text, queued_followups, identity, main }) runs when the turn wants to end; return a <system-reminder> string to inject / keep working, or () for no opinion. Five more hooks are for plugins loaded from a plugins directory (.dock/plugins/<id>/ via cordis_plugin reload or autoload; a package defined programmatically cannot register them): \"agent/pre-step\" (#{ user, identity, main }) — return #{ deny: \"reason\" } to refuse the turn; \"system-prompt/assemble\" (#{ tools }) — return a string to add one section to the system prompt; \"tools/pre-execute\" (#{ called, name, arguments, args, identity, main }) — return #{ deny: \"reason\" } to refuse the call, #{ ask: \"reason\" } to require the user's go-ahead even under auto-approve, or #{ rewrite: #{ name, arguments } } to redirect it; \"tools/execute\" (#{ name, call_id, arguments, args, content, is_error, identity, main }) — return a string to replace the content; \"llm/stream\" (#{ text, tool_calls }) — return a string to replace the assistant text. Hooks run inline and block the turn, bounded by max_operations; a throw is treated as no opinion. Built-in slots outrank a script. Stop unregisters the listener.",
+        "Observe \"session/event\" (a short line: user\\t… / assistant\\t… / tool\\tname / reminder\\t…) or \"session/entry\" (structured: #{ kind: user|assistant|tool|reminder|notice|turn-end, identity, main, replay, … }; assistant entries carry the final text, tool_calls, model, usage #{ prompt_tokens, completion_tokens, cached_prompt_tokens, … }, cache_hit, elapsed_ms, cost_usd; tool entries carry name, arguments, args, content, is_error), both handled after emit returns, one at a time in emit order; or intercept the scriptable waterfalls. \"agent/step-start\" (#{ step, identity, main }) runs before every sample and \"agent/turn-end\" (#{ text, rounds, ended_with_text, queued_followups, identity, main }) runs when the turn wants to end; return a <system-reminder> string to inject / keep working, or () for no opinion. Six more hooks are for plugins loaded from a plugins directory (.dock/plugins/<id>/ via cordis_plugin reload or autoload; a package defined programmatically cannot register them): \"agent/pre-step\" (#{ user, identity, main }) — return #{ deny: \"reason\" } to refuse the turn; \"system-prompt/assemble\" (#{ tools }) — return a string to add one section to the system prompt; \"tools/pre-execute\" (#{ called, name, arguments, args, identity, main }) — return #{ deny: \"reason\" } to refuse the call, #{ ask: \"reason\" } to require the user's go-ahead even under auto-approve, or #{ rewrite: #{ name, arguments } } to redirect it; \"tools/execute\" (#{ name, call_id, arguments, args, content, is_error, identity, main }) — return a string to replace the content; \"llm/stream\" (#{ text, tool_calls }) — return a string to replace the assistant text; \"session/spawn\" (#{ kind, parent, identity, agent, context, read_only, cwd, git, isolate, reminder }) — before a subagent / independent session starts, return #{ isolate: bool, reminder: \"…\" } to give it its own git worktree and / or a reminder. Hooks run inline and block the turn, bounded by max_operations; a throw is treated as no opinion. Built-in slots outrank a script. Stop unregisters the listener.",
         &[
             "host.on(\"session/event\", |line| { ... })",
             "host.on(\"agent/step-start\", |step| { ... })",
@@ -1284,8 +1284,9 @@ impl Host {
             SESSION_ENTRY => self.on_session_entry(handler),
             STEP_START => self.on_step_start(handler),
             TURN_END => self.on_turn_end(handler),
-            PRE_STEP | PROMPT_ASSEMBLE | TOOLS_PRE_EXECUTE | TOOLS_EXECUTE | LLM_STREAM => {
-                // 这五个钩子能**否决**一次工具调用、能改系统提示、能拒掉一整轮 ——
+            PRE_STEP | PROMPT_ASSEMBLE | TOOLS_PRE_EXECUTE | TOOLS_EXECUTE | LLM_STREAM
+            | SESSION_SPAWN => {
+                // 这几个钩子能**否决**一次工具调用、能改系统提示、能拒掉一整轮 ——
                 // 只给从插件目录装载的插件（启动 / 开项目时自动装、设置里启用、
                 // 用户批准过的 `cordis_plugin reload`）。程序侧 define 的会话包打不开。
                 if !self.inner.disk_backed {
@@ -1300,12 +1301,13 @@ impl Host {
                     PROMPT_ASSEMBLE => self.on_prompt(handler),
                     TOOLS_PRE_EXECUTE => self.on_tool_call(handler),
                     TOOLS_EXECUTE => self.on_tool_result(handler),
+                    SESSION_SPAWN => self.on_spawn(handler),
                     _ => self.on_llm_output(handler),
                 }
             }
             _ => err(format!(
                 "host.on supports {SESSION_EVENT:?}, {SESSION_ENTRY:?}, {STEP_START:?}, {TURN_END:?}, {PRE_STEP:?}, \
-                 {PROMPT_ASSEMBLE:?}, {TOOLS_PRE_EXECUTE:?}, {TOOLS_EXECUTE:?} and \
+                 {PROMPT_ASSEMBLE:?}, {TOOLS_PRE_EXECUTE:?}, {TOOLS_EXECUTE:?}, {SESSION_SPAWN:?} and \
                  {LLM_STREAM:?} (got {name:?})"
             )),
         }
@@ -1463,6 +1465,63 @@ impl Host {
                             "[cordis:{plugin_id}] host.on(tools/pre-execute): handler must return () | \
                              #{{ deny }} | #{{ ask }} | #{{ rewrite }}"
                         );
+                    }
+                }
+                next
+            })
+            .map_err(|e| eval_err(e.to_string()))?;
+        self.own(d)?;
+        Ok(())
+    }
+
+    /// `session/spawn`（docs/SUBAGENT-FORK.md 7.4）：分出一个 agent 之前，按事实给决定。
+    /// 载荷 `#{ kind, parent, identity, agent, context, read_only, cwd, git, isolate, reminder }`
+    /// （`isolate` / `reminder` 是前面的监听者已经给的决定）；回 `#{ isolate?, reminder? }`
+    /// 改决定，`()` 不表态。
+    fn on_spawn(&mut self, handler: FnPtr) -> Result<(), Box<rhai::EvalAltResult>> {
+        use crate::session::spawn_plan::SpawnPlan;
+        let script = self.script_hook_raw(handler);
+        let plugin_id = self.inner.plugin_id.clone();
+        let d = self
+            .inner
+            .ctx
+            .on_waterfall(SESSION_SPAWN, move |plan: SpawnPlan, args| {
+                let mut next = args.next::<SpawnPlan>().unwrap_or(plan);
+                let mut payload = Map::new();
+                payload.insert("kind".into(), next.kind.as_str().into());
+                payload.insert("parent".into(), next.parent.clone().into());
+                payload.insert("identity".into(), next.identity.clone().into());
+                payload.insert("agent".into(), next.agent.clone().into());
+                payload.insert(
+                    "context".into(),
+                    match next.context {
+                        crate::session::lineage::Seed::Fork => "fork",
+                        crate::session::lineage::Seed::Empty => "empty",
+                    }
+                    .into(),
+                );
+                payload.insert("read_only".into(), next.read_only.into());
+                payload.insert("cwd".into(), next.cwd.display().to_string().into());
+                payload.insert("git".into(), next.git.into());
+                payload.insert("isolate".into(), next.isolate.into());
+                payload.insert(
+                    "reminder".into(),
+                    next.reminder.clone().map_or(Dynamic::UNIT, Into::into),
+                );
+                if let Some(v) = script(payload) {
+                    match v.try_cast::<Map>() {
+                        Some(map) => {
+                            if let Some(b) = map.get("isolate").and_then(|v| v.as_bool().ok()) {
+                                next.isolate = b;
+                            }
+                            if let Some(r) = map.get("reminder") {
+                                next.reminder = r.clone().into_string().ok();
+                            }
+                        }
+                        None => eprintln!(
+                            "[cordis:{plugin_id}] host.on(session/spawn): handler must return () | \
+                             #{{ isolate, reminder }}"
+                        ),
                     }
                 }
                 next

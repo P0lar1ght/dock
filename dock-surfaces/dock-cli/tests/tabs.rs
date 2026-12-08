@@ -1810,3 +1810,101 @@ async fn promoting_a_subagent_turns_it_into_an_independent_session() {
 fn tabs_count(root: &Context) -> usize {
     root.get::<Tabs>(TABS).unwrap().contexts().len()
 }
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// 策略说隔离（docs/SUBAGENT-FORK.md 7.4）：独立会话在自己的工作树里干活、带着父会话没提交的
+/// 改动，基线记进来源、落盘；会话删掉时工作树跟着收（没改动就删）。
+#[tokio::test]
+async fn an_isolated_independent_session_gets_its_own_worktree_and_drops_it_on_delete() {
+    use dock_spine::spawn_plan::{SpawnPlan, SESSION_SPAWN};
+    let root = boot().await;
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    let repo = home.join("proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git_in(&repo, &["add", "-A"]);
+    git_in(&repo, &["commit", "-qm", "init"]);
+    std::fs::write(repo.join("a.txt"), "one\ndirty\n").unwrap();
+    dock_spine::enter_workspace(&root, &repo).unwrap();
+    let _d = root
+        .on_waterfall(SESSION_SPAWN, |p: SpawnPlan, args| {
+            let mut next = args.next::<SpawnPlan>().unwrap_or(p);
+            next.isolate = next.git;
+            next
+        })
+        .unwrap();
+
+    let main = root.get::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.append(LogEvent::User("这个项目要重构".into()));
+    main.remember_head("SYS", &[], main.model_history().len());
+    let head = main.fork_head().unwrap();
+    let id = dock_spine::spawn_independent(
+        &root,
+        dock_spine::ForkSeed {
+            system: head.system,
+            tools: head.tools,
+            history: head.history,
+            context: dock_spine::lineage::Seed::Fork,
+            self_identity: true,
+        },
+        "拆模块",
+        "把 config 拆出去",
+        None,
+    )
+    .await
+    .unwrap();
+    let tabs = root.get::<Tabs>(TABS).unwrap();
+    let page = tabs
+        .contexts()
+        .into_iter()
+        .find(|c| {
+            c.get::<Sessions>(SESSIONS)
+                .is_some_and(|s| s.live_session_id() == id)
+        })
+        .expect("新会话开着");
+    let new = page.get::<Sessions>(SESSIONS).unwrap();
+    let space = new.space();
+    let branch = space.branch().expect("在工作树里").to_string();
+    let tree = space.root.clone();
+    assert_ne!(tree, repo.canonicalize().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(tree.join("a.txt")).unwrap(),
+        "one\ndirty\n",
+        "带着父会话没提交的改动"
+    );
+    let base = new.lineage().and_then(|l| l.base).expect("基线记进来源");
+    assert_eq!(git_in(&tree, &["rev-parse", "HEAD"]), base);
+    assert!(
+        new.events().iter().any(
+            |e| matches!(e, LogEvent::SystemReminder(t) if t.contains("isolated git worktree"))
+        ),
+        "告诉了它在工作树里"
+    );
+
+    // 删会话：工作树里没改动，一起删掉，分支也删掉。
+    let cwd = dock_spine::session_home(&page);
+    tabs.close_session(&id).await.unwrap();
+    dock_spine::Roster::new().remove(&id, &cwd).unwrap();
+    assert!(!tree.exists(), "工作树删了");
+    assert!(
+        git_in(&repo, &["branch", "--list", &branch]).is_empty(),
+        "没改动的分支删了"
+    );
+}

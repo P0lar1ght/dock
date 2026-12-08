@@ -171,6 +171,7 @@ pub use session::search::{
     self as session_search, ensure_index as ensure_session_search,
     rebuild_all as rebuild_session_search, SessionHit,
 };
+pub use session::spawn_plan;
 pub use tools::ask_user::handoff::HANDOFF_QUESTION_ID;
 pub use tools::ask_user::{tool_ask_user, Ask, AskPrompt, Question, QuestionOption};
 pub use tools::browser::{tool_browser, Browser, BrowserState, BROWSER_MCP_PREFIX};
@@ -186,11 +187,11 @@ pub use tools::cron::{
     MISSED_GRACE, RECURRING_TASK_TTL_DAYS, SCHEDULES_FILE,
 };
 pub use tools::dynamic_runner::{
-    builtins_lines, delete_secret, dynamic_runner, find_disk, persist_root, plugin_roots,
-    project_root, secret_names, set_secret, DisableReceipt, DiskPluginView, DiskSpec, DynEcho,
-    DynNote, DynamicRunner, PersistScope, PluginOrigin, PluginReference, PluginSel, ReloadReceipt,
-    ReloadStatus, RhaiBag, RhaiBags, RunMode, SourceInput, Surface, DYN_ECHO, DYN_ECHO_TOOL,
-    DYN_NOTE, RHAI_FACTORY,
+    builtins_lines, bundled_root, delete_secret, dynamic_runner, find_disk, persist_root,
+    plugin_roots, project_root, secret_names, set_secret, DisableReceipt, DiskPluginView, DiskSpec,
+    DynEcho, DynNote, DynamicRunner, PersistScope, PluginOrigin, PluginReference, PluginSel,
+    ReloadReceipt, ReloadStatus, RhaiBag, RhaiBags, RunMode, SourceInput, Surface, DYN_ECHO,
+    DYN_ECHO_TOOL, DYN_NOTE, RHAI_FACTORY,
 };
 pub use tools::goal::{
     goal_command, goal_composer_fill, goal_continuation_directive, goal_instruction,

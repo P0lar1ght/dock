@@ -192,6 +192,72 @@ pub(super) fn role_ceiling(preset: &AgentPreset) -> CapabilityMode {
     }
 }
 
+/// 问策略、照决定隔离（或只追加提醒）。建不出工作树不拦着它起：留在共用工作区，提醒里说清楚。
+#[allow(clippy::too_many_arguments)]
+fn isolate_child(
+    parent: &Context,
+    store: &ChildStore,
+    id: &str,
+    sessions: &Sessions,
+    typ: &str,
+    self_identity: bool,
+    fork: &Option<super::types::ForkSeed>,
+    preset: &AgentPreset,
+) {
+    use crate::session::spawn_plan::{self, SpawnKind, SpawnPlan};
+    let space = crate::session::cwd::session_space(parent);
+    let cwd = crate::session::cwd::session_cwd(parent);
+    let git = spawn_plan::in_git_repo(&space.root);
+    let decided = spawn_plan::plan(
+        parent,
+        SpawnPlan {
+            kind: SpawnKind::Subagent,
+            parent: parent
+                .get::<Sessions>(SESSIONS)
+                .map(|s| s.live_session_id())
+                .unwrap_or_default(),
+            identity: id.to_string(),
+            agent: if self_identity {
+                "self".into()
+            } else {
+                typ.to_string()
+            },
+            context: fork
+                .as_ref()
+                .map_or(crate::session::lineage::Seed::Empty, |f| f.context),
+            read_only: preset.read_only,
+            cwd: cwd.clone(),
+            git,
+            isolate: false,
+            reminder: None,
+        },
+    );
+    let mut notes = Vec::new();
+    if decided.isolate && git {
+        match spawn_plan::isolate(&space, &cwd, id) {
+            Ok(done) => {
+                sessions.pin_space(done.iso.space.clone());
+                sessions.pin_workspace_cwd(done.cwd.clone());
+                store.set_isolated(id, done.iso);
+                notes.push(done.reminder);
+            }
+            Err(e) => {
+                tracing::warn!(target: "dock::task", agent = %id, "隔离工作树没建出来：{e}");
+                notes.push(format!(
+                    "Workspace: an isolated worktree could not be created ({e}); you share the parent's working directory {}. Other agents may edit the same files.",
+                    cwd.display()
+                ));
+            }
+        }
+    }
+    notes.extend(decided.reminder.filter(|r| !r.trim().is_empty()));
+    if !notes.is_empty() {
+        sessions.append(dock_base::types::LogEvent::SystemReminder(
+            notes.join("\n\n"),
+        ));
+    }
+}
+
 async fn run_dock_child(
     parent: Context,
     store: ChildStore,
@@ -351,6 +417,7 @@ async fn run_dock_child(
                     time: now_ms(),
                     from: None,
                     promoted: None,
+                    base: None,
                 },
             );
         }
@@ -447,6 +514,20 @@ async fn run_dock_child(
                 overlay_reminder(&typ, &preset),
             ));
         }
+    }
+    // 工作区（docs/SUBAGENT-FORK.md 7.4）：问 `session/spawn` 策略要不要隔离、给什么提醒。
+    // 复活接着聊的沿用原来那棵（还在槽位上），不再新建。
+    if !run.request.revive && run.request.resume_from.is_none() && store.isolated(&id).is_none() {
+        isolate_child(
+            &parent,
+            &store,
+            &id,
+            &sessions,
+            &typ,
+            self_identity,
+            &fork,
+            &preset,
+        );
     }
     // 它能做到哪一档：只读角色就是只读，否则按工具集算，再压上这次委派的收窄。它叫醒
     // 组员时，组员那一轮不会超过这一档。
@@ -694,6 +775,13 @@ async fn drive_child(
         let (success, output) = match (&outcome, &sample_error) {
             (Err(e), _) | (Ok(_), Some(e)) => (false, format!("failed: {e}")),
             (Ok(text), None) => (true, text.clone()),
+        };
+        // 隔离在工作树里的：把这一轮的改动提交进它的分支，报告交给父会话（结果和回合结束通知都带上）。
+        let output = match store.isolated(&id).and_then(|iso| {
+            crate::session::spawn_plan::report(&iso, &format!("dock: {id} 这一轮的改动"))
+        }) {
+            Some(note) => format!("{output}\n\n{note}"),
+            None => output,
         };
         store.set_failed(&id, !was_cancelled && !success);
         // One parent notice per finished turn. The child's text rides it when

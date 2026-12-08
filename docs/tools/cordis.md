@@ -39,6 +39,10 @@ define 和 run 校验的路径也不一样。历史会话里的这些调用照�
 - **程序侧 API**：`define` / `run` / `stop` / `undefine` 还在（测试、设置页用），按
   `Sessions::identity()` 分会话；没有模型工具调它们。
 
+**Dock 自带的插件**编译进二进制，启动时物化到 `$DOCK_HOME/bundled/plugins/<id>/`（源码跟着二进制重写，
+`plugin.toml` 只在没有时写，所以设置里停用留得住），按用户级信任、不问，优先级最低：同 id 的用户级 / 项目级
+插件盖住它。目前只有 `workspace`（分出 agent 时的工作区策略，挂 `session/spawn`，见 `docs/SUBAGENT-FORK.md` 7.4）。
+
 `plugin.toml` 每个键都可选：`name`（默认目录名）、`purpose`、`enabled`（默认 true）、
 `factory`（默认 `rhai`；`slash` 时另写 `command` / `kind` / `text`）、
 `[permissions] http = ["api.example.com", "*.example.com"]`。认不得的键不挡加载，
@@ -63,7 +67,7 @@ reload 回执会提醒。
   不回源码（就在目录里，用 `read_file`）。
 - `what`：`plugins` / `services`（脚本够得着的 `tools` / `slash` / `tui.slots` + 活着的
   bag，与只是挂着的名字分两段）/ `tools` / `builtins`（Rhai host API 签名）/ `events`
-  （八个钩子的载荷与返回值）/ `slots`。
+  （九个钩子的载荷与返回值）/ `slots`。
 
 ### `cordis_plugin`（过权限门）
 
@@ -86,6 +90,7 @@ MCP 要等模型来调；插件包在模型外面，每一次调用、每一轮�
 | 能力 | API | 说明 |
 | --- | --- | --- |
 | 拦 / 要确认一次调用 | `host.on("tools/pre-execute")` 返回 `#{ deny }` / `#{ ask }` / `#{ rewrite }` | `ask`：自动批准、「始终允许」都不算数（`PreExecute::ask`，单调，deny 优先）；载荷带解析好的 `args` |
+| 分出 agent 时定工作区 | `host.on("session/spawn")` | 载荷 `kind` / `parent` / `identity` / `agent` / `context` / `read_only` / `cwd` / `git` 和前面给的 `isolate` / `reminder`；回 `#{ isolate, reminder }`。只给磁盘插件；建树、报告、收尾由 Dock 做 |
 | 事后改结果 | `host.on("tools/execute")` | 载荷带这次调用的 `arguments` / `args`（注册表把参数经 task-local 交给同步跑的监听器）和 `identity` / `main` |
 | 结构化会话事件 | `host.on("session/entry")` | `user` / `assistant` / `tool` / `reminder` / `notice` / `turn-end`，带页身份；`assistant` 来自采样收尾事件 `llm/finished`（`LlmFinished`：最终输出 + 用量 + 缓存命中 + 费用） |
 | 调工具拿结论 | `host.call_tool_result(name, args)` | 同 `call_tool`（工具表里每一颗，含 MCP；权限门照走），回 `#{ name, text, json, is_error, images }`：`is_error` 是注册表给的成败，`json` 是文本整段是 JSON 时解析好的值。要新能力优先接工具 / MCP，而不是加 host 函数 |

@@ -269,6 +269,59 @@ pub fn remove_isolated(iso: &Isolated) -> Result<(), String> {
     Ok(())
 }
 
+/// 收尾时怎么处理的（[`settle_isolated`]）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settled {
+    /// 工作树删掉了（没改动，或改动已经在原工作区里了）。
+    pub removed: bool,
+    pub changed: bool,
+    pub branch: String,
+}
+
+/// agent 收掉时：没改动、或它的改动已经进了原工作区（照合回命令 `git diff 基线 分支 | git apply`
+/// 合进去的，分支不会是 HEAD 的祖先，所以看这份改动能不能从原工作区反向打回去）→ 删工作树；
+/// 还有没合进去的改动就留着（分支和工作树都在）。
+pub fn settle_isolated(iso: &Isolated) -> Result<Settled, String> {
+    let Mode::Worktree { branch, .. } = &iso.space.mode else {
+        return Err("不是工作树".into());
+    };
+    let report = isolated_report(iso, "dock: agent 收尾时还没提交的改动")?;
+    let merged = report.changed && {
+        let patch = git(&report.tree, &["diff", "--binary", &iso.base, "HEAD"])?;
+        let home_top = git(&iso.space.home, &["rev-parse", "--show-toplevel"])?;
+        apply_check_reverse(Path::new(&home_top), &patch)
+    };
+    let removed = !report.changed || merged;
+    if removed {
+        remove_isolated(iso)?;
+    }
+    Ok(Settled {
+        removed,
+        changed: report.changed,
+        branch: branch.clone(),
+    })
+}
+
+/// 这份补丁能不能从 `top` 的工作区反向打回去（= 改动已经在里面了）。
+fn apply_check_reverse(top: &Path, patch: &str) -> bool {
+    use std::io::Write;
+    let Ok(mut child) = Command::new("git")
+        .arg("-C")
+        .arg(top)
+        .args(["apply", "--check", "-R", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(patch.as_bytes());
+    }
+    child.wait().is_ok_and(|s| s.success())
+}
+
 /// 把工作区里所有改动（含新文件、删除）提交掉；没东西可提交就什么也不做。没配 git 身份的机器
 /// 用一个固定的身份，免得提交失败。
 fn commit_all(top: &Path, message: &str) -> Result<(), String> {
@@ -383,6 +436,35 @@ mod tests {
         assert!(!tree.exists(), "工作树删了");
         let branches = git(&repo, &["branch", "--list", &report.branch]).unwrap();
         assert!(!branches.is_empty(), "有改动的分支留着");
+
+        // 有改动但还没合：收尾时留着；照合回命令合进原工作区之后再收尾：删工作树。
+        let kept = create_isolated(&repo, &store, "agent-3").unwrap();
+        std::fs::write(kept.space.root.join("c.txt"), "agent").unwrap();
+        let settled = settle_isolated(&kept).unwrap();
+        assert!(settled.changed && !settled.removed, "{settled:?}");
+        assert!(kept.space.root.exists());
+        let tree_top =
+            PathBuf::from(git(&kept.space.root, &["rev-parse", "--show-toplevel"]).unwrap());
+        let patch = git(&tree_top, &["diff", "--binary", &kept.base, "HEAD"]).unwrap();
+        let mut apply = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["apply", "-"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            apply
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(patch.as_bytes())
+                .unwrap();
+        }
+        assert!(apply.wait().unwrap().success());
+        let settled = settle_isolated(&kept).unwrap();
+        assert!(settled.removed, "合进去之后删：{settled:?}");
 
         // 没改动的：收掉时分支也删。
         let idle = create_isolated(&repo, &store, "agent-2").unwrap();

@@ -69,6 +69,10 @@ pub struct Lineage {
     /// 升格的时刻（unix 毫秒）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promoted: Option<u64>,
+    /// 分出来时给它隔离了工作树（docs/SUBAGENT-FORK.md 7.4）：那棵树的基线提交（父会话当时的
+    /// HEAD + 没提交的改动）。会话删掉时按它判断改动合回去了没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 impl Lineage {
@@ -130,6 +134,7 @@ mod tests {
             time: 1_700_000_000_000,
             from: None,
             promoted: None,
+            base: None,
         };
         let json = serde_json::to_value(&l).unwrap();
         assert_eq!(

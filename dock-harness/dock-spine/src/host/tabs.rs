@@ -337,6 +337,7 @@ impl Tabs {
                     time: now_ms(),
                     from: None,
                     promoted: None,
+                    base: None,
                 }
             });
             (sessions.model_history(), lineage)
@@ -573,6 +574,7 @@ impl Tabs {
             time: now_ms(),
             from: None,
             promoted: None,
+            base: None,
         };
         if snapshot.lineage.is_none() {
             snapshot.lineage = Some(user_fork);

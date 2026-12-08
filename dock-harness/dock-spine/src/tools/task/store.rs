@@ -99,6 +99,8 @@ pub(super) struct ChildSlot {
     pub merges: Mutex<Vec<crate::session::lineage::Merge>>,
     /// 升格成了哪个独立会话。升格之后不再归父会话管。
     pub promoted_to: Mutex<Option<String>>,
+    /// 给它隔离出的工作树（docs/SUBAGENT-FORK.md 7.4）；收掉时 [`ChildStore::dispose`] 收尾。
+    pub isolated: Mutex<Option<dock_sandbox::space::Isolated>>,
 }
 
 impl ChildSlot {
@@ -508,6 +510,18 @@ impl ChildStore {
         self.write_meta(id);
     }
 
+    /// 记下给它隔离出的工作树（收掉时收尾）。
+    pub fn set_isolated(&self, id: &str, iso: dock_sandbox::space::Isolated) {
+        if let Some(slot) = self.get(id) {
+            *slot.isolated.lock().unwrap() = Some(iso);
+        }
+    }
+
+    /// 它的隔离工作树（没有就是 `None`）。
+    pub fn isolated(&self, id: &str) -> Option<dock_sandbox::space::Isolated> {
+        self.get(id)?.isolated.lock().unwrap().clone()
+    }
+
     /// 记下升格成了哪个独立会话（之后不再归父会话管），写进落盘抬头。
     pub fn set_promoted(&self, id: &str, session: &str) {
         let Some(slot) = self.get(id) else {
@@ -661,6 +675,7 @@ impl ChildStore {
             lineage: Mutex::new(None),
             merges: Mutex::new(Vec::new()),
             promoted_to: Mutex::new(None),
+            isolated: Mutex::new(None),
         });
         map.insert(id.to_owned(), slot.clone());
         drop(map);
@@ -787,6 +802,19 @@ impl ChildStore {
             turn.cancel();
         }
         slot.hold.lock().unwrap().clear();
+        // 隔离的工作树收尾：没改动或已经合回去就删，还有没合的改动就留着（分支在）。只收一次。
+        if let Some(iso) = slot.isolated.lock().unwrap().take() {
+            match dock_sandbox::space::settle_isolated(&iso) {
+                Ok(s) if !s.removed => tracing::info!(
+                    target: "dock::task", agent = %id, branch = %s.branch,
+                    "隔离工作树还有没合回去的改动，留着"
+                ),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(target: "dock::task", agent = %id, "隔离工作树收尾失败：{e}")
+                }
+            }
+        }
         slot.wake.notify_waiters();
         // 发给它自己的通知（它起的后台任务跑完了）没人取了，一起丢掉。
         self.inbox.lock().unwrap().notices.retain(|q| q.to != id);

@@ -247,9 +247,8 @@ pub trait SpawnPort {
 **已定**：fork 出来的子代理 / 独立会话**默认都在当前工作区**干活。怎么防止多个 agent 改同一个文件，
 **不写死在应用里**，交给一个**内置 Rhai 插件**（策略），Harness 只提供机制：
 
-- 机制（Harness）：`spawn` 出生前过一个 waterfall（暂名 `session/spawn`），插件能读到出生方式、父会话、
-  工作区，能改子会话的工作区、往子会话的系统提醒里追加一段话；Rhai 宿主补一个建 / 收 worktree 的能力
-  （复用沙箱已有的 worktree 模式）。
+- 机制（Harness）：`spawn` 出生前过 `session/spawn` waterfall，插件能读到出生方式、父会话、
+  工作区，回「隔离不隔离」和一段系统提醒；建 / 收 worktree 由 Harness 照决定去做（复用沙箱的 worktree 模式）。
 - 内置策略插件（默认挂上，用户可关、可换成自己写的）：
   - **git 项目**：在临时目录给子会话建一个 worktree，子会话在里面改，不和别的 agent 抢同一个文件；
     结束 / 升格 / 合回时按规则收尾；
@@ -262,6 +261,28 @@ pub trait SpawnPort {
   fork 出来的子代理看到的和父会话一致。
 - **不自动合回**：子代理结束时把 worktree 里的改动提交到一个分支，结果里带上分支名和 diff 摘要，由主代理（或用户）决定合不合。
 - **清理**：没改动、或分支已经合进父会话 → 删 worktree；还有没合的分支就留着，在结果里说明。独立会话的 worktree 跟着会话删除。
+
+**实现（P3c）**：
+
+- **`session/spawn`**（`dock_spine::spawn_plan`，载荷 `SpawnPlan`）：子代理在角色解析完之后、独立会话在开页之前跑一遍。
+  事实：`kind`（`subagent` / `independent`）、`parent`、`identity`、`agent`、`context`、`read_only`、`cwd`、`git`；
+  决定：`isolate`、`reminder`。没有监听者 = 共用当前目录、不提醒。复活 / `resume_from` 接着聊的不再问。
+- **建树**（`spawn_plan::isolate` → `dock_sandbox::space::create_isolated`）：从父会话**此刻所在的那棵树**建
+  （父会话自己在工作树里就从那棵建），放在 `$DOCK_HOME/worktrees/<agent id 或 session>-<随机>/`，
+  分支 `dock/<同名>`；没提交的改动和没跟踪的文件提交成**基线提交**。新 agent 的工作区 / 当前目录钉到树里，
+  提醒里写明树、分支、路径对应关系、别改原目录。建不出来不拦着它起：共用目录，提醒里说清楚。
+- **报告**：子代理每一轮结束把树里的改动提交进分支，结果（和回合结束通知）后面追加 `[worktree]` 一段：
+  分支、树、`git diff --stat`、合回命令 `git -C <父目录> diff <基线> <分支> | git -C <父目录> apply --3way`。
+- **收尾**（`settle_isolated`）：子代理收掉时（`ChildStore::dispose`）、独立会话删掉时（`persist::remove`，
+  按来源里的 `base` 和 `meta.json` 的工作区认）——没改动，或改动已经在父目录里（补丁能从父目录反向打回去），
+  删树（分支没提交的一并删）；还有没合的改动留着。升格时子代理的树交给新会话，基线记进来源。
+- **来源** `Lineage.base`：隔离出来的会话 / 升格接过树的会话记基线提交（dock.1 `lineage.base`）。
+- **内置插件来源**：编译期嵌入，启动时物化到 `$DOCK_HOME/bundled/plugins/<id>/`（`source.rhai` 跟着二进制重写，
+  `plugin.toml` 只在没有时写，停用留得住），按用户级信任、不问；`plugin_roots()` 里排第一，
+  同 id 的用户级（`~/.dock/plugins/<id>/`）/ 项目级盖住它。
+- **内置策略 `workspace`**：只读 → 不表态；git → `isolate: true`；非 git 能写 → 提醒共用目录。
+  想换策略：同名插件盖住，或设置里停用。
+- 已知缺口：Dock 退出时还闲着的子代理不会收尾（树留在 `$DOCK_HOME/worktrees/` 下）；`/sandbox` 列不出这些树。
 
 ### 7.5 dock.1 投影
 
@@ -330,7 +351,7 @@ Rhai 插件宿主已有的能力够用：
 | P2b ✅ | **中途换预设走叠加**：冻结上一次发出的请求头、追加 `Preset overlay`；新预设工具集外照样执行时挡；压缩时并回（`replace_compacted` 清掉冻结与叠加）。限制：新预设有、旧工具表里没有的工具，模型在并回前看不到 | Harness | P2 |
 | P3a ✅ | **独立会话**：`task` 的 `detach`（只对 self，过权限门）分出平级新会话、记来源、送第一条任务；`/tab fork` 补记来源 | Harness | P2 |
 | P3b ✅ | **升格**：`task` 的 `promote`（过权限门）/ 网关 `subagent/promote`；来源加 `from` / `promoted`，子代理记 `promoted_to`、owner 清掉；角色叠加 | Harness | P3a |
-| P3c | **工作区策略**：`session/spawn` waterfall + **内置 Rhai 插件来源**（随 Dock 分发、不用首次确认，像内置技能）+ 内置工作区策略插件（git 建临时 worktree、非 git 提醒） | Harness（机制）+ 内置 Rhai（策略） | P3a |
+| P3c ✅ | **工作区策略**：`session/spawn` waterfall + **内置 Rhai 插件来源**（随 Dock 分发、不用首次确认，像内置技能）+ 内置工作区策略插件（git 建临时 worktree、非 git 提醒） | Harness（机制）+ 内置 Rhai（策略） | P3a |
 | P4 | **护栏**：子代理绝对止损（步数 / token / 墙钟）；压缩阈值退化；嵌套深度可配置 | Harness | P2 |
 | P5 | **多会话原语**：起会话、给会话发消息、列 / 停会话树、排队与预算，开放给工作流和 Rhai 插件 | Orchestration | P1、P2 |
 | P6 | **插件 goal 验证**：测试用 Rhai goal 插件（假模型 + 假平台）走完整流程；内部 / 插件 goal 互斥；补插件 API 缺口 | Orchestration | P5 |
