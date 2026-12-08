@@ -111,7 +111,7 @@ SIWC 那条通道比普通 OpenAI 兼容端点严，多一个字段就是 400：
 - 托管工具只剩 `web_search`。
 
 这些写成 `WirePolicy` 数据（`dock-infra/dock-auth/src/lib.rs`），由
-`dock-harness/dock-spine/src/llm/http/responses.rs::apply_policy` 统一改写。
+`dock-infra/dock-llm/src/responses.rs::apply_policy` 统一改写。
 **没写 `auth` 的模型请求体与以前逐字节相同。**
 
 另外带 `prompt_cache_key`，取会话 id（同一会话同一个键，还没落盘的会话不带）。
@@ -273,7 +273,7 @@ PKCE 只支持 S256 / ID token 只用 RS256 / 支持 refresh_token / 公开客�
 | 带套餐 scope 的凭据给出 lease | 给的正是落盘那个 access token |
 
 「没走订阅通道的模型请求体逐字节不变」这条还有一条更早的回归：
-`dock-harness/dock-spine/src/llm/http/responses.rs` 里的 `default_policy_leaves_the_body_untouched`。
+`dock-infra/dock-llm/src/responses.rs` 里的 `default_policy_leaves_the_body_untouched`。
 
 ## 界面与入口
 

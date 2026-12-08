@@ -21,9 +21,7 @@ pub use dock_auth::{
     GrokProvider, LoginState,
 };
 #[cfg(test)]
-pub(crate) use dock_auth::{
-    classify_grok_error, classify_upstream_error, credentials_now, grok_token_rejected,
-};
+pub(crate) use dock_auth::{classify_grok_error, classify_upstream_error, grok_token_rejected};
 
 use std::sync::Arc;
 
