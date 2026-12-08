@@ -1,5 +1,5 @@
 // 插件给界面的东西：视图树 dock.view.1、插件面板、状态项、工具卡视图。
-// 契约见 `docs/PLUGIN-VIEWS.md`；视图树的规范化与 `dock-harness/dock-base/src/view.rs` 一一对应，
+// 契约见 `docs/PLUGIN-VIEWS.md`；视图树的规范化与 `dock-bus/dock-base/src/view.rs` 一一对应，
 // 面板 / 状态项 / 工具卡的外形来自 `dock-surfaces/dock-gateway/src/handlers/{surface,status,tool_view}.rs`。
 // 网关给的已经是规范化过的树，这里再过一遍：类型落地，旧网关或手写数据也不会把界面画坏。
 

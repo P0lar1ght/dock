@@ -1,5 +1,5 @@
 // 插件设置卡 `plugin/settings/*`（`docs/PLUGIN-VIEWS.md` 设置卡）。schema 外形与校验文案
-// 和 `dock-harness/dock-base/src/plugin_settings.rs` 一一对应：界面先按它标错、禁用保存，
+// 和 `dock-bus/dock-base/src/plugin_settings.rs` 一一对应：界面先按它标错、禁用保存，
 // 最终以 Dock 回的 `errors` 为准。
 
 export type SettingsFieldType = 'string' | 'text' | 'number' | 'boolean' | 'select' | 'secret';

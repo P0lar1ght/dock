@@ -34,7 +34,7 @@ dock.1 协议核心：线程事件的类型化契约 + 线程状态 reducer。�
     `subagent/history` 再接上。
   - `taskPrompt` 去掉 Dock 给任务加的开头和回报说明。
 - 插件给界面的东西（`src/plugins.ts`，契约见 `docs/PLUGIN-VIEWS.md`）：
-  - `parseView`：视图树 dock.view.1，规范化与 `dock-harness/dock-base/src/view.rs` 一一对应
+  - `parseView`：视图树 dock.view.1，规范化与 `dock-bus/dock-base/src/view.rs` 一一对应
     （深度 8、节点含条目 500、文字 20000，超出截掉补一行说明；链接只放行 http / https / mailto）。
   - `viewActions`：能点的动作，默认跳过折叠的 `section`。
   - `splitPanelFooter`：根 `stack` 最后一行全是按钮 → 固定在面板底部。
@@ -42,7 +42,7 @@ dock.1 协议核心：线程事件的类型化契约 + 线程状态 reducer。�
     `viewToolName` 透过 `use_tool` 找视图（同 spine 的 `effective_call`）。
   - `parsePluginPush`：`surface/changed`、`status/changed`、`tool/views/changed`（连接级，不用订阅）。
 - 插件设置卡（`src/pluginSettings.ts`）：`plugin/settings/*` 的结果解析；
-  `checkSettingsField` / `settingsErrors` 与 `dock-harness/dock-base/src/plugin_settings.rs` 同一套校验与文案，
+  `checkSettingsField` / `settingsErrors` 与 `dock-bus/dock-base/src/plugin_settings.rs` 同一套校验与文案，
   界面先标错、禁用保存，最终以 Dock 回的 `errors` 为准。
 - MCP Apps（`src/mcpApps.ts`，契约见 `dock-surfaces/dock-gateway/README.md`「MCP Apps」）：
   - `mcp/app/tools|resource|result` 的结果解析；`appToolFor` 认工具卡挂哪个界面（透过 `use_tool`）；
