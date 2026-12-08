@@ -16,6 +16,8 @@
   前两句用户消息和当前目标再判。可配 `[approval] protocol = "systemone"` 走结构化决策端点
   （如 `intern-decision-4b`），阈值可在 `[approval]` 调。**推荐用 SystemOne**：真实用例 72 条错放行 0、
   准确 95.8%、P50 约 0.4s；带思考的生成式 LLM 很难稳定使用，只作保守兜底。见 `docs/SMART-APPROVAL.md`。
+- **GUI 设置 › 智能授权**：判断方式选 SystemOne（推荐，填端点 / 模型 / 密钥）或生成式模型，四个放行阈值滑块；
+  改了马上生效。`config/set` 白名单加上 `[approval]` 各键（阈值只收 0–1）。
 - **智能授权规则补全**：`gh run` / `gh release` / `gh workflow` 查询、`docker ps` 一类、`pgrep` 算只读直接放行；
   改 shell 启动文件、`git config --global` 写、解码或下载后直接交给 shell 进硬清单。
   - 升级注意：判断模型的提示词换成了四维 JSON；旧的 `{"decision"}` 回答仍认，但会先过硬熔断。

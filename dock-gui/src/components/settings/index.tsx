@@ -12,6 +12,7 @@ import {
   Monitor,
   Palette,
   Plug,
+  Scale,
   Puzzle,
   Search,
   Server,
@@ -35,6 +36,7 @@ import { PluginsPane } from "./Plugins";
 import { CuaPane } from "./Cua";
 import { BrowserPane } from "./Browser";
 import { SandboxPane } from "./Sandbox";
+import { ApprovalPane } from "./Approval";
 import { GatewayPane } from "./Gateway";
 import { AboutPane } from "./About";
 import { PersonalizationPane } from "./Personalization";
@@ -53,6 +55,7 @@ export type SettingsSection =
   | "cua"
   | "browser"
   | "sandbox"
+  | "approval"
   | "gateway"
   | "about";
 
@@ -98,6 +101,12 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
         label: "沙箱",
         icon: ShieldCheck,
         keys: ["审计", "解密", "HTTPS", "凭据", "系统沙箱", "限制", "网络", "可写目录", "读不到", "环境变量", "策略规则", "放行", "阻断", "依赖缓存"],
+      },
+      {
+        id: "approval",
+        label: "智能授权",
+        icon: Scale,
+        keys: ["智能授权", "判断模型", "SystemOne", "决策模型", "intern-decision-4b", "端点", "放行阈值", "操作风险", "影响范围", "授权匹配", "判断可靠性"],
       },
     ],
   },
@@ -190,6 +199,8 @@ export function Settings({
         return <BrowserPane />;
       case "sandbox":
         return <SandboxPane />;
+      case "approval":
+        return <ApprovalPane />;
       case "gateway":
         return <GatewayPane />;
       case "about":
