@@ -21,6 +21,7 @@ crate 按架构分五层放在根目录（Bus / Infrastructure / Harness / Orche
 dock-bus/          Guardrail & Protocol Bus：插件钩子、named service、线上协议
   cordis/          内核 crate `cordis`：Context、inject、named services、waterfall、fiber 生命周期
   dock-base/       wire 类型、config.toml、纯引擎。**不含插件**，也不依赖内核 `cordis`
+  dock-guardrail/  权限门（按页审批队列）、智能授权（规则 + 判断模型）、hooks 配置 / 执行 / 信任；不含插件，spine 的 host/permissions、host/approval、host/hooks_bridge 接成插件
 dock-infra/        基础设施：隔离、存储、观测、模型网关；不含插件，由 spine 接成插件
   dock-sandbox/    沙箱引擎：系统沙箱（Seatbelt / Landlock + seccomp）、策略规则、审计（出口代理含 HTTPS 解密、哈希链日志、链路图）；接进 Dock 的是 spine 的 `sandbox` / `audit` 插件，见 docs/SANDBOX.md
   dock-memory/     记忆（黑板、FTS、向量）
@@ -62,15 +63,15 @@ cargo run -p dock-cli                      # 起 TUI
 cargo run -p dock-cli -- --resume          # 恢复本 cwd 最近一次会话（--resume <id> 指定）
 
 # 默认回归集合（改行为的常规验证）。推荐 nextest：快得多、挂住的用例 2 分钟就杀掉报名（docs/DEVELOPMENT.md「构建速度」）
-cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers
-cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers   # 没装 nextest 时
+cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-guardrail -p dock-scripting -p dock-workflow -p dock-triggers
+cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-guardrail -p dock-scripting -p dock-workflow -p dock-triggers   # 没装 nextest 时
 cargo test -p cordis                         # 内核单独跑（包名是 cordis，目录是 dock-bus/cordis）
 # 单文件 / 单测
 cargo test -p dock-tui --test dispatch
 cargo test -p dock-spine --test round -- install_app_registers
 cargo test -p dock-spine --test dynamic -- <test_name>   # 动态插件相关
 
-cargo fmt --check -p cordis -p dock-base -p dock-auth -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox   # 格式门禁（CI 同款，第一方 crate）
+cargo fmt --check -p cordis -p dock-base -p dock-auth -p dock-guardrail -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox   # 格式门禁（CI 同款，第一方 crate）
 cargo clippy -p dock-spine --all-targets --no-deps -- -D warnings   # lint（按改动的 crate 跑，CI 同款）
 ```
 

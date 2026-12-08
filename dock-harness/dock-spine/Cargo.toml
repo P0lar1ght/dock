@@ -16,6 +16,7 @@ webbrowser = "1"
 cordis = { path = "../../dock-bus/cordis" }
 dock-base = { path = "../../dock-bus/dock-base" }
 dock-auth = { path = "../../dock-infra/dock-auth" }
+dock-guardrail = { path = "../../dock-bus/dock-guardrail" }
 dock-lsp = { path = "../dock-lsp" }
 dock-mcp = { path = "../dock-mcp" }
 dock-triggers = { path = "../../dock-orchestration/dock-triggers" }

@@ -16,6 +16,8 @@ dock-bus/                    Guardrail & Protocol Bus：插件钩子、named ser
     src/grep.rs              进程内 ripgrep 引擎            src/tool_output.rs 工具输出预算
     src/cua.rs               cua-driver 发现与授权          src/acp.rs     ACP 权限选项种类
     src/view.rs              插件视图 dock.view.1 的数据模型（契约见 docs/PLUGIN-VIEWS.md；TUI / GUI 各自画）
+  dock-guardrail/            权限门（按页的审批队列）、智能授权（规则 + 判断模型）、hooks 配置 / 执行 / 信任；
+                             不含插件，spine 的 host/permissions、host/approval、host/hooks_bridge 接成插件
 dock-infra/                  基础设施：隔离、存储、观测、模型网关；不含插件
   dock-sandbox/              按命令的系统沙箱（Seatbelt / Landlock + seccomp）与审计，见 docs/SANDBOX.md
   dock-memory/               跨会话 topics/observations + FTS（默认关）
@@ -72,7 +74,7 @@ crate 按 agent 平台的常见分层放，目录名就是层名：
 
 | 层 | 对应 | 放什么 |
 |---|---|---|
-| `dock-bus/` | Guardrail & Protocol Bus：插件钩子、权限门、上下文路由、审计的总线 | `cordis`（插件树内核：waterfall、named service）、`dock-base`（线上类型与配置） |
+| `dock-bus/` | Guardrail & Protocol Bus：插件钩子、权限门、上下文路由、审计的总线 | `cordis`（插件树内核：waterfall、named service）、`dock-base`（线上类型与配置）、`dock-guardrail`（权限门、智能授权、hooks） |
 | `dock-infra/` | Infrastructure：隔离、存储、观测、模型网关 | `dock-sandbox`（隔离 + 审计）、`dock-memory`（记忆）、`dock-auth`（订阅鉴权） |
 | `dock-harness/` | Harness：Model + Prompt Engineering + Tools & MCP | `dock-spine`（agent 循环、会话、提示词、上下文）、`dock-scripting`、工具包 `dock-mcp` / `dock-lsp` / `dock-browser` / `dock-mcp-apps` |
 | `dock-orchestration/` | Orchestrator（Controller：派单、审批、熔断、调度）+ Triggers（Scheduler / Queue / Listener） | `dock-workflow`、`dock-triggers` |
@@ -84,7 +86,6 @@ crate 按 agent 平台的常见分层放，目录名就是层名：
 
 还在 `dock-spine` 里、后续拆出去的：
 
-- Bus：权限门、智能授权、hooks 桥（`host/permissions`、`host/approval`、`host/hooks_bridge`）→ `dock-guardrail`。
 - Infrastructure：模型调用（`llm/`）→ `dock-llm`。
 - Orchestrator：子代理与团队 `tools/task`、工作流宿主 `tools/workflow`、目标 `tools/goal` → `dock-orchestrator`
   （插件 crate，依赖 spine；先在 spine 里定义子代理接口、把 `install_app` 移出 spine）。

@@ -1,100 +1,37 @@
 //! 智能授权：权限的第三档（询问 / **智能授权** / 始终允许）。
 //!
-//! 要过权限门的调用在这一档下分三层：
-//! 1. [`rules`]：固定规则。只读命令、项目里的编辑直接放行；硬清单上的一定问人。
-//! 2. [`judge`]：规则拿不准的交给判断模型（`[approval] model`，没配用这一页的模型），
-//!    它说安全才放行，理由挂在那次工具调用上（[`dock_base::types::approval_notice`]）；
-//!    它说有风险、或者没判成，就问人。
+//! 引擎（规则、判断模型的请求与解读、按页记住的结论）在 `dock-guardrail` 的
+//! `approval`；这里是 Dock 的接法：
+//! 1. 规则：只读命令、项目里的编辑直接放行；硬清单上的一定问人。
+//! 2. 判断模型（[`LlmJudge`]，走 `"llm"`；`[approval] model`，没配用这一页的模型）：
+//!    规则拿不准的交给它，它说安全才放行，理由挂在那次工具调用上
+//!    （[`dock_base::types::approval_notice`]）；它说有风险、或者没判成，就问人。
 //! 3. 人。「始终允许 / 始终拒绝」过的照旧算数。
 //!
 //! 判断模型是一颗插件（[`approval_judge`]，named `"approvalJudge"`）：没挂它时第二层
 //! 一律交给人。权限门在 `tools::registry` 里 live-lookup 它。
 
 pub mod judge;
-pub mod rules;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use cordis::{plugin, Context, Inject, Plugin};
 
-pub use judge::{Judge, JudgeRequest, Judged, LlmJudge};
-pub use rules::{classify, Rule};
+pub use dock_guardrail::approval::{classify, Judge, JudgeRequest, Judged, Rule};
+pub use judge::LlmJudge;
 
 use crate::names::APPROVAL_JUDGE;
 
-/// 同一页记住的结论最多这么多条，满了整个清掉重来。
-const CACHE_MAX: usize = 512;
-
-/// Named `"approvalJudge"`：判断模型 + 按页记住的结论（同一页里一模一样的操作不再判）。
-pub struct ApprovalJudge {
-    judge: Arc<dyn Judge>,
-    cache: Mutex<HashMap<String, Judged>>,
-}
-
-impl ApprovalJudge {
-    /// 走 `"llm"` 的判断模型。
-    pub fn llm() -> Self {
-        Self::with(Arc::new(LlmJudge))
-    }
-
-    pub fn with(judge: Arc<dyn Judge>) -> Self {
-        Self {
-            judge,
-            cache: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// 按脚本判（测试、嵌入方）。
-    pub fn scripted(f: impl Fn(&JudgeRequest) -> Judged + Send + Sync + 'static) -> Self {
-        Self::with(Arc::new(Scripted(f)))
-    }
-
-    /// 判一次。`page` 是会话身份：结论按页记，别的页同样的操作照样再判。
-    pub async fn judge(&self, exec: &Context, page: &str, request: JudgeRequest) -> Judged {
-        // 用户的要求也在键里：同一页换了提问，同样的操作要按新的要求再判。
-        let key = format!(
-            "{page}\u{0}{}\u{0}{}\u{0}{}\u{0}{}",
-            request.tool,
-            request.cwd.display(),
-            request.action,
-            request.request
-        );
-        if let Some(hit) = self.cache.lock().unwrap().get(&key) {
-            return hit.clone();
-        }
-        let verdict = self.judge.judge(exec, &request).await;
-        if !matches!(verdict, Judged::Failed(_)) {
-            let mut cache = self.cache.lock().unwrap();
-            if cache.len() >= CACHE_MAX {
-                cache.clear();
-            }
-            cache.insert(key, verdict.clone());
-        }
-        verdict
-    }
-}
-
-struct Scripted<F>(F);
-
-impl<F> Judge for Scripted<F>
-where
-    F: Fn(&JudgeRequest) -> Judged + Send + Sync,
-{
-    fn judge<'a>(
-        &'a self,
-        _exec: &'a Context,
-        request: &'a JudgeRequest,
-    ) -> crate::agent::runtime::BoxFuture<'a, Judged> {
-        let verdict = (self.0)(request);
-        Box::pin(async move { verdict })
-    }
-}
+/// Named `"approvalJudge"`：判断模型 + 按页记住的结论。执行上下文是发起调用的 ctx。
+pub type ApprovalJudge = dock_guardrail::approval::ApprovalJudge<Context>;
 
 /// 挂判断模型。没挂时智能授权的第二层一律交给人。
 pub fn approval_judge() -> Plugin {
     plugin("approval-judge", Inject::new(), |ctx, _: &()| {
-        Ok(Some(ctx.provide(APPROVAL_JUDGE, ApprovalJudge::llm())?))
+        Ok(Some(ctx.provide(
+            APPROVAL_JUDGE,
+            ApprovalJudge::with(Arc::new(LlmJudge)),
+        )?))
     })
 }
 
@@ -146,51 +83,5 @@ pub async fn smart_verdict(exec: &Context, tool: &str, key: &str, arguments: &st
                 Judged::Ask(reason) | Judged::Failed(reason) => Smart::Ask(reason),
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// 同一页里一模一样的操作只判一次；没判成的不记，下次再判；别的页另判。
-    #[tokio::test]
-    async fn verdicts_are_remembered_per_page_and_failures_are_not() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let seen = calls.clone();
-        let judge = ApprovalJudge::scripted(move |req| {
-            seen.fetch_add(1, Ordering::SeqCst);
-            if req.action.contains("flaky") {
-                Judged::Failed("超时".into())
-            } else {
-                Judged::Allow("跑测试".into())
-            }
-        });
-        let ctx = Context::new();
-        let req = |action: &str| JudgeRequest {
-            tool: "bash".into(),
-            action: action.into(),
-            cwd: "/p".into(),
-            request: String::new(),
-        };
-        for _ in 0..3 {
-            assert_eq!(
-                judge.judge(&ctx, "main", req("cargo test")).await,
-                Judged::Allow("跑测试".into())
-            );
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        judge.judge(&ctx, "main#2", req("cargo test")).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "别的页另判");
-        judge.judge(&ctx, "main", req("flaky")).await;
-        judge.judge(&ctx, "main", req("flaky")).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 4, "没判成的不记");
-        let asked_again = JudgeRequest {
-            request: "这次只看看，别改东西".into(),
-            ..req("cargo test")
-        };
-        judge.judge(&ctx, "main", asked_again).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 5, "换了提问另判");
     }
 }

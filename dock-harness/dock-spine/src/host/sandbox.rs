@@ -1185,7 +1185,7 @@ action = "deny"
         assert!(!escapes(&serde_json::json!({})));
     }
 
-    use crate::host::permissions::Permissions;
+    use crate::host::permissions::{permissions_on, Permissions};
     use crate::host::settings::PermissionMode;
     use crate::names::{PERMISSIONS, SESSIONS};
     use crate::session::log::Sessions;
@@ -1225,10 +1225,7 @@ action = "deny"
         settings.set_permission_mode(PermissionMode::Ask);
         settings.set_sandbox(true);
         std::mem::forget(ctx.provide(SETTINGS, settings).unwrap());
-        std::mem::forget(
-            ctx.provide(PERMISSIONS, Permissions::new(ctx.clone()))
-                .unwrap(),
-        );
+        std::mem::forget(ctx.provide(PERMISSIONS, permissions_on(&ctx)).unwrap());
         let tools = Tools::workspace(ctx.clone());
         Page {
             _env: env,

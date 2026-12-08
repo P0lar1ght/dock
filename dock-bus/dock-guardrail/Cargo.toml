@@ -1,0 +1,19 @@
+[package]
+name = "dock-guardrail"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "Dock guardrail engine: permission gate, smart approval (rules + judge model), hooks config / runner / trust (no plugins)"
+license = "Apache-2.0"
+
+[dependencies]
+dock-base = { path = "../dock-base" }
+libc = "0.2"
+regex = "1"
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }

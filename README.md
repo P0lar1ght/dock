@@ -352,7 +352,7 @@ npm run build
 
 ```
 dock/
-├── dock-bus/             # 插件钩子与协议：cordis（插件树内核）、dock-base（线上类型与配置）
+├── dock-bus/             # 插件钩子与协议：cordis（插件树内核）、dock-base（线上类型与配置）、dock-guardrail（权限门、智能授权、hooks）
 ├── dock-infra/           # 基础设施：dock-sandbox（隔离与审计）、dock-memory（记忆）、dock-auth（订阅鉴权）
 ├── dock-harness/         # agent 循环与工具包：dock-spine（Agent 循环、工具、MCP、会话、预设）、dock-scripting（Rhai 脚本分析）、dock-mcp（MCP 客户端）、dock-lsp、dock-browser、dock-mcp-apps
 ├── dock-orchestration/   # 编排与触发：dock-workflow（Rhai 工作流引擎）、dock-triggers（定时任务与触发器）
