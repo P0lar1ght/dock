@@ -148,6 +148,9 @@ pub fn role_label_at(
     preset_id: Option<&str>,
     subagent_type: &str,
 ) -> Option<String> {
+    if subagent_type == "self" {
+        return Some("分支".into());
+    }
     let presets = ctx.get::<AgentPresets>(AGENT_PRESETS)?;
     let from_session = preset_id
         .and_then(|id| presets.get_at(cwd, id))

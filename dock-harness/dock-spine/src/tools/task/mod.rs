@@ -552,6 +552,7 @@ impl Subagents {
             owner,
             cancel_token: spawn.cancel_token,
             revive: false,
+            fork: None,
         };
         match self.backend.spawn(request).await {
             Ok(result) => (id, Ok(result)),
@@ -942,6 +943,7 @@ mod coordinator_spawn_tests {
                 owner: SubagentOwner::Task,
                 cancel_token: tokio_util::sync::CancellationToken::new(),
                 revive: false,
+                fork: None,
             })
             .await
             .expect("spawn");
@@ -1018,6 +1020,7 @@ mod coordinator_spawn_tests {
             owner: SubagentOwner::workflow(run_id),
             cancel_token: tokio_util::sync::CancellationToken::new(),
             revive: false,
+            fork: None,
         }
     }
 

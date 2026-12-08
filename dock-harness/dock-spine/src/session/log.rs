@@ -99,6 +99,26 @@ pub struct ArchivedSession {
     pub lineage: Option<crate::session::lineage::Lineage>,
 }
 
+/// 一次采样**实际发出去**的请求头：系统提示、工具表，和带了多少条历史（`model_history` 的前几条）。
+/// fork 出来的子代理照抄它，请求前缀才和父会话逐字节一致（docs/SUBAGENT-FORK.md 7.2）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestHead {
+    pub system: String,
+    pub tools: Vec<dock_base::types::ToolSpec>,
+    pub history: usize,
+}
+
+/// 固定请求头：系统提示 + 工具表（fork 出来的子代理一生都用父会话的这一份）。
+pub type FixedHead = (String, Vec<dock_base::types::ToolSpec>);
+
+/// fork 的种子：父会话最近一次请求的头，和那次请求带的历史本身。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkHead {
+    pub system: String,
+    pub tools: Vec<dock_base::types::ToolSpec>,
+    pub history: Vec<LogEvent>,
+}
+
 /// 会话的位置：沙箱工作区，和工作区里的当前目录。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -250,6 +270,12 @@ pub struct Sessions {
     live_preset_id: Arc<Mutex<Option<String>>>,
     /// 这个会话的来源（docs/SUBAGENT-FORK.md 第 4 节）。`None` = 根会话。
     lineage: Arc<Mutex<Option<crate::session::lineage::Lineage>>>,
+    /// 最近一次采样实际发出的请求头（fork 的种子）。
+    last_head: Arc<Mutex<Option<RequestHead>>>,
+    /// fork 出来的子代理一生都用这份系统提示和工具表（父会话的），不自己拼：前缀不动，缓存才中。
+    fixed_head: Arc<Mutex<Option<FixedHead>>>,
+    /// 历史前缀是抄来的（fork）：前导提醒不再往首条用户消息之前插，只追加在尾部。
+    prefix_locked: Arc<AtomicBool>,
     /// Compacted prefix sent to the sampler. `None` = display log is the model history.
     compact_prefix: Arc<Mutex<Option<Vec<LogEvent>>>>,
     compact_from: Arc<Mutex<usize>>,
@@ -464,6 +490,9 @@ impl Sessions {
             live_id: Arc::new(Mutex::new(String::new())),
             live_preset_id: Arc::new(Mutex::new(None)),
             lineage: Arc::new(Mutex::new(None)),
+            last_head: Arc::new(Mutex::new(None)),
+            fixed_head: Arc::new(Mutex::new(None)),
+            prefix_locked: Arc::new(AtomicBool::new(false)),
             compact_prefix: Arc::new(Mutex::new(None)),
             compact_from: Arc::new(Mutex::new(0)),
             compact_images: Arc::new(Mutex::new(Vec::new())),
@@ -659,6 +688,61 @@ impl Sessions {
             .iter()
             .find(|s| s.id == id)
             .and_then(|s| s.preset_id.clone())
+    }
+
+    /// 记下这一步实际发出的请求头（`history` = 带了多少条 `model_history`）。
+    pub fn remember_head(
+        &self,
+        system: &str,
+        tools: &[dock_base::types::ToolSpec],
+        history: usize,
+    ) {
+        let mut head = self.last_head.lock().unwrap();
+        if let Some(h) = head.as_mut() {
+            if h.system == system && h.tools == tools {
+                h.history = history;
+                return;
+            }
+        }
+        *head = Some(RequestHead {
+            system: system.to_string(),
+            tools: tools.to_vec(),
+            history,
+        });
+    }
+
+    /// 最近一次采样实际发出的请求头。
+    pub fn last_head(&self) -> Option<RequestHead> {
+        self.last_head.lock().unwrap().clone()
+    }
+
+    /// fork 的种子：最近一次请求的头 + 那次请求带的那几条历史。还没采样过、或历史被改短了
+    /// （压缩、撤回）回 `None`。
+    pub fn fork_head(&self) -> Option<ForkHead> {
+        let head = self.last_head()?;
+        let history = self.model_history();
+        if history.len() < head.history {
+            return None;
+        }
+        Some(ForkHead {
+            system: head.system,
+            tools: head.tools,
+            history: history[..head.history].to_vec(),
+        })
+    }
+
+    /// 固定请求头：之后每一步都用它，不再拼系统提示和工具表。
+    pub fn set_fixed_head(&self, system: String, tools: Vec<dock_base::types::ToolSpec>) {
+        *self.fixed_head.lock().unwrap() = Some((system, tools));
+    }
+
+    pub fn fixed_head(&self) -> Option<FixedHead> {
+        self.fixed_head.lock().unwrap().clone()
+    }
+
+    /// 历史前缀是抄来的：前导提醒只追加在尾部（见 [`Self::insert_preamble`]）。
+    pub fn lock_prefix(&self) {
+        self.prefix_locked.store(true, Ordering::Relaxed);
     }
 
     /// 这个会话的来源；根会话（用户新开的对话）没有。
@@ -1099,7 +1183,9 @@ impl Sessions {
         // 判出的是同一个结论，刷新前后不变。
         let at = {
             let mut events = self.events.lock().unwrap();
-            let sent = compacted || events.iter().any(|e| matches!(e, LogEvent::LlmStream(_)));
+            let sent = compacted
+                || self.prefix_locked.load(Ordering::Relaxed)
+                || events.iter().any(|e| matches!(e, LogEvent::LlmStream(_)));
             let at = if sent {
                 None
             } else {
@@ -1938,6 +2024,9 @@ impl Sessions {
         self.compacting.store(false, Ordering::Relaxed);
         *self.display_title.lock().unwrap() = None;
         *self.lineage.lock().unwrap() = None;
+        *self.last_head.lock().unwrap() = None;
+        *self.fixed_head.lock().unwrap() = None;
+        self.prefix_locked.store(false, Ordering::Relaxed);
         self.reset_compact();
         self.bump_events_rev();
         *self.ledger.lock().unwrap() = UsageLedger::default();
@@ -2616,6 +2705,43 @@ pub fn sessions() -> Plugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// fork 的种子：最近一次请求带的那几条历史（不含之后追加的）；前缀锁住后，前导提醒
+    /// 不再插到首条用户消息之前，只追加在尾部——抄来的前缀一个字节都不动。
+    #[tokio::test]
+    async fn fork_head_and_a_locked_prefix_keep_the_copied_history_intact() {
+        let ctx = Context::new();
+        let parent = Sessions::new(ctx.clone());
+        assert!(parent.fork_head().is_none(), "还没采样过");
+        parent.append(LogEvent::User("hi".into()));
+        let sent = parent.model_history();
+        parent.remember_head("SYS", &[], sent.len());
+        parent.append(LogEvent::SystemReminder("之后才追加的".into()));
+        let head = parent.fork_head().unwrap();
+        assert_eq!(head.system, "SYS");
+        assert_eq!(head.history, sent, "只带那次请求的历史");
+
+        let child = Sessions::new(Context::new());
+        child.seed_with_times(head.history.clone(), Vec::new());
+        child.lock_prefix();
+        child.insert_preamble(LogEvent::SystemReminder("规约".into()));
+        let events = child.events();
+        assert_eq!(
+            events[..head.history.len()],
+            head.history[..],
+            "前缀没被插入打乱"
+        );
+        assert!(
+            matches!(events.last(), Some(LogEvent::SystemReminder(t)) if t == "规约"),
+            "追加在尾部：{events:?}"
+        );
+
+        // 没锁的会话（同样还没有助手消息）：前导提醒照旧插到首条用户消息之前。
+        let unlocked = Sessions::new(Context::new());
+        unlocked.seed_with_times(head.history.clone(), Vec::new());
+        unlocked.insert_preamble(LogEvent::SystemReminder("规约".into()));
+        assert!(matches!(&unlocked.events()[0], LogEvent::SystemReminder(t) if t == "规约"));
+    }
     use dock_base::types::LogEvent;
 
     /// Responses 的 reasoning item 只在流收尾时才有，必须由 `finish_llm` 落进

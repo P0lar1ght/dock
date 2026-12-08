@@ -205,13 +205,20 @@ async fn grok_sample_loop(
                 cache_key = key;
                 system = system_prompt.assemble_on(ctx);
             }
+            // fork 出来的子代理用父会话的请求头（固定，前缀不动）；别的照常拼。
+            let (sys, specs) = match sessions.fixed_head() {
+                Some(head) => head,
+                None => (system.clone(), tools.specs_for_model_on(ctx)),
+            };
+            let history = sessions.model_history();
+            sessions.remember_head(&sys, &specs, history.len());
             let output = llm
                 .stream_on(
                     ctx,
                     PromptRequest {
-                        system: system.clone(),
-                        history: sessions.model_history(),
-                        tools: tools.specs_for_model_on(ctx),
+                        system: sys,
+                        history,
+                        tools: specs,
                     },
                 )
                 .await;

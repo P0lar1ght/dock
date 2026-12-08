@@ -77,7 +77,26 @@ pub struct SubagentRequest {
     /// 用户在界面上接着跟一个已经收掉的子代理聊：**同一个 id** 重新起。协调器放行
     /// 已结束的同名 id（排队 / 在跑的照旧拒绝），任务原文不加 `[type] 描述` 开头。
     pub revive: bool,
+    /// fork 出生（docs/SUBAGENT-FORK.md 第 2 节）：用父会话的请求头，可能带着父会话的历史。
+    /// `None` = 照旧派发（换角色、空白起步、自己拼系统提示）。
+    pub fork: Option<ForkSeed>,
 }
+
+/// fork 的种子：派活那一刻从父会话拍下来（后台排队稍后才跑也不会变）。
+#[derive(Debug, Clone)]
+pub struct ForkSeed {
+    /// 父会话最近一次请求实际发出的系统提示和工具表：子代理一生都用它，前缀才和父会话一致。
+    pub system: String,
+    pub tools: Vec<dock_base::types::ToolSpec>,
+    /// `context: fork` 时是父会话那次请求带的历史；`empty` 时为空。
+    pub history: Vec<dock_base::types::LogEvent>,
+    pub context: crate::session::lineage::Seed,
+    /// 沿用父会话自己的身份（`subagent_type: self`）；否则是角色叠加在父会话的请求头之后。
+    pub self_identity: bool,
+}
+
+/// `subagent_type` 写这个 = 分出自己（沿用父会话的预设、系统提示、工具表）。
+pub const SELF_AGENT: &str = "self";
 
 impl SubagentRequest {
     pub fn is_scheduler_loop(&self) -> bool {

@@ -1215,6 +1215,10 @@ impl AgentPresets {
 
     /// Display name for a roster role (`agents/<id>.yml` `name:`).
     pub fn role_label(&self, type_id: &str) -> Option<String> {
+        // `task` 的 `subagent_type: self`：分出来的自己，不在名册上（docs/SUBAGENT-FORK.md 第 2 节）。
+        if type_id == "self" {
+            return Some("分支".into());
+        }
         let preset = self.current();
         let def = preset.agents.get(type_id)?;
         let name = def.name.trim();
@@ -1341,10 +1345,10 @@ impl AgentPresets {
             return;
         }
         let roster = self.current_roster();
-        if roster.is_empty() {
-            return;
-        }
-        let ids: Vec<String> = roster.keys().cloned().collect();
+        // `self`（分出自己）总能用，名册空着也一样。
+        let ids: Vec<String> = std::iter::once("self".to_string())
+            .chain(roster.keys().cloned())
+            .collect();
         if let Some(json) = inject_subagent_type_enum(&spec.parameters_json, &ids) {
             spec.parameters_json = json;
         }

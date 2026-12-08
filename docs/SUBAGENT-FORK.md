@@ -150,14 +150,14 @@ promoted: { time, by: user | model }   # 升格过才有
 
 ## 6. 工具接口
 
-对外仍是一个 `task` 工具，向后兼容：
+对外仍是一个 `task` 工具，向后兼容（实现时没有另加 `agent`：`self` 直接进 `subagent_type` 的 enum，schema 改动最小）：
 
 ```jsonc
 {
   "prompt": "要做什么",
   "description": "三五个字的标题",
-  "agent": "self",              // 新：self | <预设角色>；旧参数 subagent_type 等同于它
-  "context": "fork",            // 新：fork | empty；agent 是角色且 context = fork 时走预设叠加（2.1）
+  "subagent_type": "self",      // self | <预设角色>（enum 第一项是 self）
+  "context": "fork",            // 新：fork | empty；角色 + fork 时走预设叠加（2.1）
   "detach": false,              // 新：true = 分成独立会话（要用户确认，见 5）
   "run_in_background": true,
   "team": null
@@ -319,7 +319,7 @@ Rhai 插件宿主已有的能力够用：
 | 阶段 | 内容 | 层 | 依赖 |
 |---|---|---|---|
 | P1 ✅ | **血缘落盘**：`meta.json` / `subagent.json` 加 `lineage`，子代理另有 `owner` / `merges`；现有子代理和 `thread/fork` 补记来源；dock.1 投影 | Harness | 无 |
-| P2 | **`SpawnPort` + fork**：复用系统提示、复制历史、权限门收窄、预设叠加（2.1）；`task` 加 `agent` / `context`；缓存命中回归 | Harness | P1 |
+| P2 ✅ | **fork**：复用父会话实际发出的请求头、复制历史、锁前缀、权限门收窄、预设叠加（2.1）；`task` 的 `self` / `context`；前缀一致的回归测试。**`SpawnPort` 接口留到 P5 和多会话原语一起抽**（现在只有 `task` 一个调用方） | Harness | P1 |
 | P3 | **独立会话与升格**：`detach` 过权限门、升格（界面 + 模型提议）、删除规则；`thread/fork` 改走 `spawn`；`session/spawn` waterfall + **内置 Rhai 插件来源**（随 Dock 分发、不用首次确认，像内置技能）+ 内置工作区策略插件（git 建临时 worktree、非 git 提醒） | Harness（机制）+ 内置 Rhai（策略） | P2 |
 | P4 | **护栏**：子代理绝对止损（步数 / token / 墙钟）；压缩阈值退化；嵌套深度可配置 | Harness | P2 |
 | P5 | **多会话原语**：起会话、给会话发消息、列 / 停会话树、排队与预算，开放给工作流和 Rhai 插件 | Orchestration | P1、P2 |

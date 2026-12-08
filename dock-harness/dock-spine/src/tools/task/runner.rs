@@ -133,6 +133,47 @@ pub(super) fn child_prompt(subagent_type: &str, description: &str, prompt: &str)
     format!("[{subagent_type}] {description}\n\n{prompt}")
 }
 
+/// fork 出生的子代理收到的第一条消息：说明它是分出来的分支、上下文是什么，再接任务。
+pub(super) fn fork_prompt(
+    seed: &super::types::ForkSeed,
+    description: &str,
+    prompt: &str,
+) -> String {
+    use crate::session::lineage::Seed;
+    let note = match (seed.self_identity, seed.context) {
+        (true, Seed::Fork) => "You are a branch forked from the main session: everything above is the main conversation so far. Do only the task below, then hand back your result.",
+        (true, Seed::Empty) => "You are a branch of the main session, started blank: you do not see the main conversation. Do only the task below, then hand back your result.",
+        (false, _) => "You are a branch forked from the main session, working under the role described in the reminder just above. Everything before it is the main conversation so far. Do only the task below, then hand back your result.",
+    };
+    format!("[fork] {description}\n\n{note}\n\n{prompt}")
+}
+
+/// 预设叠加（docs/SUBAGENT-FORK.md 2.1）：角色的人设与可用工具，追加在历史后面。
+/// 硬约束不靠它：不在角色工具集里的工具，执行时由预设挡掉。
+pub(super) fn overlay_reminder(typ: &str, preset: &AgentPreset) -> String {
+    let mut text = format!(
+        "<system-reminder>\nRole overlay: from here on you work as the {typ} role ({}).",
+        preset.name
+    );
+    if !preset.persona.trim().is_empty() {
+        text.push_str("\n\n");
+        text.push_str(preset.persona.trim());
+    }
+    match &preset.tools {
+        Some(tools) => {
+            text.push_str("\n\nTools this role may use: ");
+            text.push_str(&tools.join(", "));
+            text.push_str(". Calls to any other tool are refused.");
+        }
+        None => text.push_str("\n\nThis role may use every tool you see."),
+    }
+    if preset.read_only {
+        text.push_str(" This role is read-only: do not modify files or state.");
+    }
+    text.push_str("\n</system-reminder>");
+    text
+}
+
 /// 角色跑起来用的那份预设：角色文件 + 从所属预设继承的按需名单与范围（技能 / MCP /
 /// 插件 / hooks / 分组 / 共享状态）。派活和预览走同一份。
 pub(super) fn role_preset(
@@ -194,9 +235,17 @@ async fn run_dock_child(
     let parent_presets = parent.get::<AgentPresets>(AGENT_PRESETS);
     // `current()` 而不是 `subagent()`：后者每次都 resync()（重读用户层与项目层、
     // 重解析全部 YAML），孩子起跑这条热路径上没必要。
-    let def = parent_presets
-        .as_ref()
-        .and_then(|p| p.current().agents.get(&typ).cloned());
+    // fork 出生（docs/SUBAGENT-FORK.md 第 2 节）：`self` 不在名册上，用父会话自己的预设。
+    let fork = run.request.fork.clone();
+    let self_identity = fork.as_ref().is_some_and(|f| f.self_identity);
+    let def = if self_identity {
+        Some(None)
+    } else {
+        parent_presets
+            .as_ref()
+            .and_then(|p| p.current().agents.get(&typ).cloned())
+            .map(Some)
+    };
     let Some(def) = def else {
         return failed(
             &id,
@@ -217,7 +266,10 @@ async fn run_dock_child(
     let mut prompt = if run.request.revive {
         run.request.prompt.clone()
     } else {
-        child_prompt(&typ, &desc, &run.request.prompt)
+        match &fork {
+            Some(seed) => fork_prompt(seed, &desc, &run.request.prompt),
+            None => child_prompt(&typ, &desc, &run.request.prompt),
+        }
     };
 
     let mut child = parent
@@ -299,8 +351,12 @@ async fn run_dock_child(
                         events: events.len(),
                         turn: turns.checked_sub(1),
                     },
-                    context: Seed::Empty,
-                    agent: typ.clone(),
+                    context: fork.as_ref().map_or(Seed::Empty, |f| f.context),
+                    agent: if self_identity {
+                        "self".into()
+                    } else {
+                        typ.clone()
+                    },
                     by: if run.request.owner.is_workflow() {
                         Origin::Workflow
                     } else {
@@ -382,7 +438,29 @@ async fn run_dock_child(
         });
     store.set_model(&id, model, effort);
 
-    let preset = role_preset(&def, &typ, parent_presets.as_deref());
+    // `self`：父会话这一页的预设原样；角色：角色文件 + 继承（fork 时它叠加在父会话的请求头上，
+    // 工具 schema 照抄父会话，能不能调由这份预设在执行时卡，见 `Tools::outside_allowlist`）。
+    let preset = match (&def, parent_presets.as_deref()) {
+        (Some(def), presets) => role_preset(def, &typ, presets),
+        (None, Some(presets)) => presets.current(),
+        (None, None) => {
+            return failed(&id, &store, wall, "fork self: 父会话没有预设".into(), false);
+        }
+    };
+    if let Some(seed) = &fork {
+        sessions.set_fixed_head(seed.system.clone(), seed.tools.clone());
+        sessions.lock_prefix();
+        // 复活接着聊的（`revive`）对话从它自己的记录接上，不再抄父会话的。
+        if !seed.history.is_empty() && !run.request.revive && run.request.resume_from.is_none() {
+            sessions.seed_with_times(seed.history.clone(), Vec::new());
+        }
+        // 角色叠加：人设、规则、可用工具写在历史后面，不动前缀。
+        if !seed.self_identity {
+            sessions.append(dock_base::types::LogEvent::SystemReminder(
+                overlay_reminder(&typ, &preset),
+            ));
+        }
+    }
     // 它能做到哪一档：只读角色就是只读，否则按工具集算，再压上这次委派的收窄。它叫醒
     // 组员时，组员那一轮不会超过这一档。
     let role_ceiling = role_ceiling(&preset);

@@ -2348,3 +2348,226 @@ async fn a_foreground_result_is_recorded_as_a_merge() {
     assert_eq!(meta.merges[0].session, parent_id);
     assert_eq!(meta.lineage.map(|l| l.task), Some(Some("fg".to_string())));
 }
+
+/// fork 测试用的假模型：记下每一次请求。父会话第一次采样派一个子代理（参数照给定的），
+/// 之后回正文；子代理（历史里有 `[fork]` 那条任务）第一次按 `child_call` 调一颗工具（给了的话），
+/// 之后回正文。
+struct ForkScript {
+    seen: Arc<std::sync::Mutex<Vec<PromptRequest>>>,
+    task_args: serde_json::Value,
+    child_call: Option<(String, String)>,
+}
+
+fn is_child(request: &PromptRequest) -> bool {
+    request
+        .history
+        .iter()
+        .any(|e| matches!(e, LogEvent::User(m) if m.text.contains("[fork]")))
+}
+
+fn ran_tool(request: &PromptRequest, name: &str) -> bool {
+    request
+        .history
+        .iter()
+        .any(|e| matches!(e, LogEvent::ToolExecute { name: n, .. } if n == name))
+}
+
+impl Sampler for ForkScript {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        self.seen.lock().unwrap().push(request.clone());
+        let output = if is_child(&request) {
+            match &self.child_call {
+                Some((name, args)) if !ran_tool(&request, name) => LlmOutput {
+                    tool_calls: vec![ToolCall {
+                        id: "child-call".into(),
+                        name: name.clone(),
+                        arguments: args.clone(),
+                    }],
+                    ..LlmOutput::default()
+                },
+                _ => LlmOutput {
+                    text: "分支做完了".into(),
+                    ..LlmOutput::default()
+                },
+            }
+        } else if ran_tool(&request, "task") {
+            LlmOutput {
+                text: "主线收尾".into(),
+                ..LlmOutput::default()
+            }
+        } else {
+            LlmOutput {
+                tool_calls: vec![ToolCall {
+                    id: "fork-call".into(),
+                    name: "task".into(),
+                    arguments: self.task_args.to_string(),
+                }],
+                ..LlmOutput::default()
+            }
+        };
+        Box::pin(async move { output })
+    }
+}
+
+/// 跑一轮父会话，回 (父会话派子代理的那次请求, 子代理的第一次请求)。
+async fn fork_turn(
+    task_args: serde_json::Value,
+    child_call: Option<(String, String)>,
+) -> (
+    PromptRequest,
+    PromptRequest,
+    Harness,
+    dock_base::test_env::EnvScope,
+) {
+    // 父会话落盘才有会话 id，来源（lineage）才记得下。
+    let home = tempfile::tempdir().unwrap();
+    let env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", home.path().join("dock-home"))
+        .cwd(home.path());
+    std::mem::forget(home);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h = boot(Arc::new(ForkScript {
+        seen: seen.clone(),
+        task_args,
+        child_call,
+    }))
+    .await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let page = h
+        .root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap();
+    page.run("帮我看看这个项目").await.unwrap();
+    let seen = seen.lock().unwrap().clone();
+    let parent = seen
+        .iter()
+        .find(|r| !is_child(r))
+        .cloned()
+        .expect("父会话采样过");
+    let child = seen
+        .iter()
+        .find(|r| is_child(r))
+        .cloned()
+        .unwrap_or_else(|| panic!("子代理没采样：{} 次请求", seen.len()));
+    (parent, child, h, env)
+}
+
+/// P2 的核心（docs/SUBAGENT-FORK.md 2、7.2）：`self` + fork 出来的子代理，第一次请求的系统提示、
+/// 工具表和父会话派它的那次请求**逐字节一致**，历史是那次请求的历史原样打头、后面才是分支任务。
+/// 前缀一致，上游的前缀缓存才命中。来源记成 fork / self。
+#[tokio::test]
+async fn a_self_fork_reuses_the_parents_request_prefix() {
+    let (parent, child, h, _env) = fork_turn(
+        serde_json::json!({
+            "subagent_type": "self",
+            "prompt": "去查一下 README",
+            "description": "branch",
+            "run_in_background": false,
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(child.system, parent.system, "系统提示照抄父会话");
+    assert_eq!(child.tools, parent.tools, "工具表照抄父会话");
+    let n = parent.history.len();
+    assert!(n > 0);
+    assert_eq!(
+        child.history[..n],
+        parent.history[..],
+        "历史前缀和父会话那次请求一样"
+    );
+    let LogEvent::User(task) = &child.history[n] else {
+        panic!("前缀之后紧跟分支任务：{:?}", child.history[n]);
+    };
+    assert!(task.text.contains("去查一下 README"), "{}", task.text);
+    assert!(
+        task.text.contains("forked from the main session"),
+        "{}",
+        task.text
+    );
+
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let snap = sub
+        .list()
+        .into_iter()
+        .find(|s| s.subagent_type == "self")
+        .expect("有一个 self 分支");
+    let lineage = snap.lineage.expect("记了来源");
+    assert_eq!(lineage.context, dock_spine::lineage::Seed::Fork);
+    assert_eq!(lineage.agent, "self");
+}
+
+/// `self` + empty：不带父会话的对话，但系统提示和工具表照抄（这两段缓存照样命中）。
+#[tokio::test]
+async fn a_blank_self_fork_still_shares_the_prompt_and_tools() {
+    let (parent, child, _h, _env) = fork_turn(
+        serde_json::json!({
+            "subagent_type": "self",
+            "context": "empty",
+            "prompt": "单独查一件事",
+            "description": "blank branch",
+            "run_in_background": false,
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(child.system, parent.system);
+    assert_eq!(child.tools, parent.tools);
+    assert!(
+        !child
+            .history
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(m) if m.text == "帮我看看这个项目")),
+        "空白起步看不到父会话的对话：{:?}",
+        child.history
+    );
+}
+
+/// 角色 + fork = 预设叠加（docs/SUBAGENT-FORK.md 2.1）：前缀照抄父会话（系统提示、工具表、
+/// 历史），角色说明追加在后面；角色工具集外的工具 schema 里看得见，但执行时被挡掉。
+#[tokio::test]
+async fn a_role_fork_overlays_the_role_without_touching_the_prefix() {
+    let (parent, child, h, _env) = fork_turn(
+        serde_json::json!({
+            "subagent_type": "explore",
+            "context": "fork",
+            "prompt": "只读地看一下",
+            "description": "overlay",
+            "run_in_background": false,
+        }),
+        Some((
+            "write_file".into(),
+            serde_json::json!({ "target_file": "x.txt", "contents": "hi" }).to_string(),
+        )),
+    )
+    .await;
+    assert_eq!(child.system, parent.system, "叠加不动系统提示");
+    assert_eq!(child.tools, parent.tools, "叠加不删工具");
+    let n = parent.history.len();
+    assert_eq!(child.history[..n], parent.history[..]);
+    assert!(
+        matches!(&child.history[n], LogEvent::SystemReminder(t) if t.contains("Role overlay")),
+        "前缀之后先是角色叠加：{:?}",
+        child.history[n]
+    );
+
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let snap = sub
+        .list()
+        .into_iter()
+        .find(|s| s.subagent_type == "explore")
+        .expect("有一个 explore 分支");
+    let events = sub.events(&snap.id);
+    let refused = events.iter().any(
+        |e| matches!(e, LogEvent::ToolExecute { name, is_error: true, .. } if name == "write_file"),
+    );
+    assert!(refused, "只读角色调 write_file 被挡：{events:?}");
+    assert!(!std::path::Path::new("x.txt").exists(), "没真写出文件");
+    let lineage = snap.lineage.expect("记了来源");
+    assert_eq!(lineage.context, dock_spine::lineage::Seed::Fork);
+    assert_eq!(lineage.agent, "explore");
+}
