@@ -12,7 +12,7 @@ axum = { version = "0.8", features = ["ws", "json"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 cordis = { path = "../../dock-bus/cordis" }
 dock-base = { path = "../../dock-bus/dock-base" }
-dock-browser = { path = "../../dock-harness/dock-browser" }
+dock-browser = { path = "../../dock-integrations/dock-browser" }
 dock-spine = { path = "../../dock-harness/dock-spine" }
 dock-scripting = { path = "../../dock-harness/dock-scripting" }
 dock-memory = { path = "../../dock-infra/dock-memory" }

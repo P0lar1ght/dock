@@ -39,11 +39,12 @@ dock-harness/                Harness：agent 循环 + 提示词 / 上下文工�
   dock-scripting/            Rhai 脚本分析（语法树 → 工作流流程图、插件工具登记），不执行脚本；网关的 rhai/outline、workflow/outline 用
   dock-lsp/                  LSP 客户端引擎（按项目根的 language server、文档、诊断）；spine 的 tools/lsp.rs 接成 `lsp` 工具
   dock-mcp/                  MCP 客户端引擎（协议、三种传输、OAuth、elicitation、tools/call）；spine 的 tools/mcp 接成 `mcp-client`
-  dock-browser/              浏览器 MCP 服务（chromiumoxide CDP）
-  dock-mcp-apps/             内置 MCP Apps（白板）
 dock-orchestration/          Orchestrator + Triggers
   dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
   dock-triggers/             定时任务引擎（六种触发、schedules.json、跨进程认领）；spine 的 tools/cron.rs 挂成 "cron"
+dock-integrations/           集成：独立进程的 MCP 服务（`dock mcp <名>` 拉起，按 MCP 接进来；spine 不链接）
+  dock-browser/              浏览器 MCP 服务（chromiumoxide CDP）
+  dock-mcp-apps/             内置 MCP Apps（白板）
 dock-surfaces/               接入
   dock-gateway/              回环 HTTP/WS 插件：配对、dock.1 JSON-RPC 投影、slash list|execute
   dock-tui/                  全屏终端 UI 插件：theme、scrollback、prompt、statusBar、shortcuts…；fuzzy-file-search crate
@@ -78,9 +79,10 @@ crate 按 agent 平台的常见分层放，目录名就是层名：
 |---|---|---|
 | `dock-bus/` | Guardrail & Protocol Bus：插件钩子、权限门、上下文路由、审计的总线 | `cordis`（插件树内核：waterfall、named service）、`dock-base`（线上类型与配置）、`dock-guardrail`（权限门、智能授权、hooks） |
 | `dock-infra/` | Infrastructure：隔离、存储、观测、模型网关 | `dock-sandbox`（隔离 + 审计）、`dock-memory`（记忆）、`dock-auth`（订阅鉴权）、`dock-llm`（模型网关） |
-| `dock-harness/` | Harness：Model + Prompt Engineering + Tools & MCP | `dock-spine`（agent 循环、会话、提示词、上下文）、`dock-scripting`、工具包 `dock-mcp` / `dock-lsp` / `dock-browser` / `dock-mcp-apps` |
+| `dock-harness/` | Harness：Model + Prompt Engineering + Tools & MCP | `dock-spine`（agent 循环、会话、提示词、上下文）、`dock-scripting`、被 spine 链接的工具引擎 `dock-mcp`（MCP 客户端）/ `dock-lsp` |
 | `dock-orchestration/` | Orchestrator（Controller：派单、审批、熔断、调度）+ Triggers（Scheduler / Queue / Listener） | `dock-workflow`、`dock-triggers` |
-| `dock-surfaces/` | Integrations & Surfaces：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |
+| `dock-integrations/` | Integrations：独立进程、对外提供能力的 MCP 服务，任何 MCP 宿主都能接；Dock 经 MCP 客户端接进来，spine 不链接它们 | `dock-browser`、`dock-mcp-apps` |
+| `dock-surfaces/` | Surfaces：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |
 
 **Harness 是配置，不是 crate**：架构图里的「Harness 1 · Code & Build」「Harness 2 · Web & OS」在 Dock 里
 是 Agent 预设（`presets/*.yml`：人设 + 工具集 + 子代理），跑在同一套 agent 循环上；`dock-harness/`

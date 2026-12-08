@@ -63,16 +63,16 @@
 | `compact` | `"compact"` | — | Grok 会话压缩，85% 自动 | [compact](docs/tools/compact.md) |
 
 浏览器工具：内置 MCP `browser`（`dock mcp browser`，crate `dock-browser`）。
-公名 `mcp_browser__browser_*` 22 颗（含跑 Playwright 脚本的 `browser_js`），按会话分标签页，详见 [browser](docs/tools/browser.md)。
+公名 `mcp_browser__browser_*` 14 颗（含跑 Playwright 脚本的 `browser_js`），按会话分标签页，详见 [browser](docs/tools/browser.md)。
 
-白板：内置 MCP App `whiteboard`（`dock mcp whiteboard`，crate `dock-mcp-apps`）。
-公名 `mcp_whiteboard__whiteboard_read` / `whiteboard_edit`，以及 `whiteboard_find` / `whiteboard_duplicate` / `whiteboard_group` / `align` / `style` / `layer` / `fit_text` / `distribute` / `layout` / `place` / `graph`，按项目一份，桌面端 Excalidraw 界面里用户和 Agent 一起改，详见 [whiteboard](docs/tools/whiteboard.md)。
+白板：内置 MCP App `whiteboard`（`dock mcp whiteboard` / 独立二进制 `dock-whiteboard-mcp`，crate `dock-mcp-apps`）。
+公名 `mcp_whiteboard__whiteboard_read` / `whiteboard_edit` / `whiteboard_run_steps` / `whiteboard_pages` / `whiteboard_library` / `whiteboard_guide`，以及 `whiteboard_find` / `whiteboard_duplicate` / `whiteboard_group` / `align` / `style` / `layer` / `fit_text` / `distribute` / `layout` / `place` / `graph`，支持多页 Tab、57 个开源精选手绘素材（`stamp`）与步进施工回放，详见 [whiteboard](docs/tools/whiteboard.md)。
 
 另见 [工具结果图](docs/tools/images.md)（多模态，`ToolResult.images`）。
 
 **权限档位**：询问 / 智能授权 / 始终允许（每页一份，子代理可单独设）。智能授权下要过权限门的调用先过规则（`dock_guardrail::approval::rules`）：只读命令（含 `gh run` / `gh pr checks`、`docker ps` 这类查询）、项目里的编辑直接放行；硬清单（sudo、rm -rf、碰 `~/.ssh` / `.env`、写项目外或 `.git` / `.dock`、改 shell 启动文件或 git 全局配置、解码 / 下载后直接交给 shell、git push --force、往外传文件、桌面操作、加载插件、建条件命令 / 监听项目外文件的定时任务、派任务到别的项目）一定问人；其余先由 Canonicalizer 抽出确定性信号，再交给判断模型给四维评估（操作风险、影响范围、授权匹配、判断可靠性 + 风险归因），最后由策略引擎按阈值裁：注入标记、编码执行、没让丢却要丢改动直接问人。判断模型默认是生成式模型（`[approval] model`，没配用这一页的模型），也可以配 `protocol = "systemone"` 走结构化决策端点；它只看工具、参数、目录和用户的话（「继续」这类短指令补上前两句和当前目标），放行理由挂到工具卡上，说有风险或没判成就问人，细节见 [SMART-APPROVAL](docs/SMART-APPROVAL.md)。「始终允许 / 始终拒绝」过的照旧算数，只是定时任务那几轮（无人值守）里硬清单不吃「始终允许」；只读场景和插件要求的确认（严格请求）不吃智能授权。
 
-**权限门**（询问 overlay）：`bash`（只读命令除外，任何档位都不问，见 [workspace](docs/tools/workspace.md)） `search_replace` `write_file` `scheduler_create`（带 `watch` 时单独记作 `scheduler_create:watch`，监听项目外的文件时记作 `scheduler_create:files`） `kill_task` `monitor` `cordis_plugin`（按插件及其钩子 / HTTP host 记「始终允许」） `project_task`（按项目记，键 `project_task:<项目目录>`） `mcp_browser__browser_evaluate` `mcp_browser__browser_js` `mcp_browser__browser_file_upload`，以及全部 `mcp_cua-driver__*`。 这一页开了 `/sandbox` 时见 [SANDBOX](docs/SANDBOX.md)。
+**权限门**（询问 overlay）：`bash`（只读命令除外，任何档位都不问，见 [workspace](docs/tools/workspace.md)） `search_replace` `write_file` `scheduler_create`（带 `watch` 时单独记作 `scheduler_create:watch`，监听项目外的文件时记作 `scheduler_create:files`） `kill_task` `monitor` `cordis_plugin`（按插件及其钩子 / HTTP host 记「始终允许」） `project_task`（按项目记，键 `project_task:<项目目录>`） `mcp_browser__browser_js` `mcp_browser__browser_file_upload`，以及全部 `mcp_cua-driver__*`。 这一页开了 `/sandbox` 时见 [SANDBOX](docs/SANDBOX.md)。
 
 **计划模式已删**（2026-12）：没有计划门、计划文件和 `enter_plan_mode` / `exit_plan_mode`。
 想先看方案就直接跟模型说，或者派只读的 `plan` 子代理。

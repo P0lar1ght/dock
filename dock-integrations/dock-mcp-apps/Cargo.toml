@@ -1,0 +1,19 @@
+[package]
+name = "dock-mcp-apps"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "Standalone & built-in MCP Apps servers (Excalidraw whiteboard over MCP Apps / stdio)"
+license = "Apache-2.0"
+
+[[bin]]
+name = "dock-whiteboard-mcp"
+path = "src/bin/whiteboard_mcp.rs"
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "macros", "time", "io-std", "io-util"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util"] }

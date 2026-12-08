@@ -79,7 +79,7 @@ action = "ask"
 - 按顺序第一条命中的算；都不中就放行。
 - `host`：`*.example.com` 也管 `example.com` 本身，大小写不敏感。落在三处：
   - 命令的出网：出口代理连之前判。`deny` 回 403，`ask` 在发起命令的那一页弹确认（键 `net:<主机>`，「始终允许」就是这次任务放行了）。
-  - `web_fetch`、浏览器跳转（`browser_open` / `browser_navigate`）的网址：`tools/pre-execute` 上判。
+  - `web_fetch`、浏览器跳转（`browser_open`）的网址：`tools/pre-execute` 上判。
   - 浏览器标签页里的子请求（XHR、脚本、图片）：`Network.setBlockedURLs`，只认 `allow` / `deny`（子请求问不了人）。
 - `command`：`bash` / `monitor` 的命令，`tools/pre-execute` 上判。`deny` 拒掉这次调用，`ask` 要人点头（自动批准不算数）。
 - 这次任务临时放行：`/sandbox allow <域名通配>`、`/sandbox allow-cmd <命令通配>`。

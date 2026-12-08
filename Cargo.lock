@@ -1415,7 +1415,6 @@ dependencies = [
 name = "dock-mcp-apps"
 version = "0.3.1"
 dependencies = [
- "dock-base",
  "serde_json",
  "tempfile",
  "tokio",

@@ -267,9 +267,7 @@ fn command_arg(tool: &str, args: &Value) -> Option<String> {
 /// 带网址的工具（Dock 自己出网、浏览器跳转）和它们的网址里的主机。
 fn url_host(tool: &str, args: &Value) -> Option<String> {
     let url = match tool {
-        "web_fetch" | "mcp_browser__browser_open" | "mcp_browser__browser_navigate" => {
-            args.get("url").and_then(Value::as_str)?
-        }
+        "web_fetch" | "mcp_browser__browser_open" => args.get("url").and_then(Value::as_str)?,
         _ => return None,
     };
     // 按 URL 规范解析：百分号编码（`foo.corp%2eexample`）、大小写、IDN 都规范成主机真正的名字，
@@ -771,7 +769,7 @@ action = "deny"
         assert!(fetch.denial().is_some(), "网址也按主机规则判");
         let nav = pre(
             &ctx,
-            "mcp_browser__browser_navigate",
+            "mcp_browser__browser_open",
             serde_json::json!({"url": "https://www.example.org/"}),
         );
         assert!(nav.denial().is_none());
