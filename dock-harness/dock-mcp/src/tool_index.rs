@@ -12,7 +12,7 @@ use dock_base::types::ToolSpec;
 use super::protocol::split_mcp_public_name;
 
 /// 一条可检索的隐藏工具。
-pub(super) struct IndexedTool {
+pub struct IndexedTool {
     /// 公名（`mcp_{server}__{tool}` 或按需本地工具名）。
     pub name: String,
     /// server / 分组名。
@@ -60,12 +60,12 @@ impl IndexedTool {
     }
 }
 
-pub(super) fn index_tool(spec: &ToolSpec, group: String) -> IndexedTool {
+pub fn index_tool(spec: &ToolSpec, group: String) -> IndexedTool {
     IndexedTool::from_spec(spec, group)
 }
 
 /// 检索结果。
-pub(super) enum Ranking {
+pub enum Ranking {
     /// 完全同名：单条命中。调用方对它永远回完整 schema（重复搜索的逃生舱）。
     Exact(usize),
     /// 打分命中，已按分数降序并截到 `limit`。
@@ -79,7 +79,7 @@ pub(super) enum Ranking {
 /// 加 schema 进了历史、之后每轮重发，模型却一颗也用不上。
 const MIN_SCORE_OF_TOP: f32 = 0.5;
 
-pub(super) fn rank(docs: &[IndexedTool], query: &str, limit: usize) -> Ranking {
+pub fn rank(docs: &[IndexedTool], query: &str, limit: usize) -> Ranking {
     let q = query.trim().to_lowercase();
     if let Some(i) = docs
         .iter()

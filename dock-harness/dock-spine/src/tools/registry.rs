@@ -1172,20 +1172,6 @@ pub fn tool_result(call: ToolCall, content: impl Into<String>) -> ToolResult {
     }
 }
 
-pub fn tool_result_with_images(
-    call: ToolCall,
-    content: impl Into<String>,
-    images: Vec<dock_base::types::UserImage>,
-) -> ToolResult {
-    ToolResult {
-        call_id: call.id,
-        name: call.name,
-        content: content.into(),
-        images: crate::tools::tool_images::cap_images(images),
-        is_error: false,
-    }
-}
-
 pub fn tools() -> Plugin {
     plugin("tools", Inject::new(), |ctx, _: &()| {
         Ok(Some(ctx.provide(TOOLS, Tools::echo(ctx.clone()))?))

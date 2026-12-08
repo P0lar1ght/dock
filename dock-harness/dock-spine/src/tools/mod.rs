@@ -41,7 +41,7 @@ pub mod skills;
 pub mod task;
 pub mod todo_write;
 pub mod tool_cordis;
-pub mod tool_images;
+pub use dock_base::tool_images;
 pub mod web_fetch;
 pub mod workflow;
 pub mod workspace;

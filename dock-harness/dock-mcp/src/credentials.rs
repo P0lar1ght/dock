@@ -13,8 +13,8 @@ use url::Url;
 
 use dock_base::config::dock_home;
 
-use crate::auth::oauth::write_private;
-use crate::tools::fs_perms::ensure_owner_only;
+use dock_auth::oauth::write_private;
+use dock_base::fs_perms::ensure_owner_only;
 
 const CREDENTIALS_FILENAME: &str = "mcp_credentials.json";
 /// 改 `mcp_credentials.json` 的跨进程锁（刷新、登录落盘都要拿）。

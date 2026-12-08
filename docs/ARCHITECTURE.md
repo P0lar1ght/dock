@@ -34,6 +34,7 @@ dock-harness/                Harness：agent 循环 + 提示词 / 上下文工�
     tests/                   round.rs（install_app_registers）、dynamic.rs、subagents.rs
   dock-scripting/            Rhai 脚本分析（语法树 → 工作流流程图、插件工具登记），不执行脚本；网关的 rhai/outline、workflow/outline 用
   dock-lsp/                  LSP 客户端引擎（按项目根的 language server、文档、诊断）；spine 的 tools/lsp.rs 接成 `lsp` 工具
+  dock-mcp/                  MCP 客户端引擎（协议、三种传输、OAuth、elicitation、tools/call）；spine 的 tools/mcp 接成 `mcp-client`
   dock-browser/              浏览器 MCP 服务（chromiumoxide CDP）
   dock-mcp-apps/             内置 MCP Apps（白板）
 dock-orchestration/          Orchestrator + Triggers
@@ -73,7 +74,7 @@ crate 按 agent 平台的常见分层放，目录名就是层名：
 |---|---|---|
 | `dock-bus/` | Guardrail & Protocol Bus：插件钩子、权限门、上下文路由、审计的总线 | `cordis`（插件树内核：waterfall、named service）、`dock-base`（线上类型与配置） |
 | `dock-infra/` | Infrastructure：隔离、存储、观测、模型网关 | `dock-sandbox`（隔离 + 审计）、`dock-memory`（记忆）、`dock-auth`（订阅鉴权） |
-| `dock-harness/` | Harness：Model + Prompt Engineering + Tools & MCP | `dock-spine`（agent 循环、会话、提示词、上下文）、`dock-scripting`、工具包 `dock-lsp` / `dock-browser` / `dock-mcp-apps` |
+| `dock-harness/` | Harness：Model + Prompt Engineering + Tools & MCP | `dock-spine`（agent 循环、会话、提示词、上下文）、`dock-scripting`、工具包 `dock-mcp` / `dock-lsp` / `dock-browser` / `dock-mcp-apps` |
 | `dock-orchestration/` | Orchestrator（Controller：派单、审批、熔断、调度）+ Triggers（Scheduler / Queue / Listener） | `dock-workflow`、`dock-triggers` |
 | `dock-surfaces/` | Integrations & Surfaces：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |
 
@@ -85,7 +86,6 @@ crate 按 agent 平台的常见分层放，目录名就是层名：
 
 - Bus：权限门、智能授权、hooks 桥（`host/permissions`、`host/approval`、`host/hooks_bridge`）→ `dock-guardrail`。
 - Infrastructure：模型调用（`llm/`）→ `dock-llm`。
-- Harness：MCP 客户端（`tools/mcp`）→ `dock-mcp`。
 - Orchestrator：子代理与团队 `tools/task`、工作流宿主 `tools/workflow`、目标 `tools/goal` → `dock-orchestrator`
   （插件 crate，依赖 spine；先在 spine 里定义子代理接口、把 `install_app` 移出 spine）。
 
@@ -150,7 +150,7 @@ system 走 `instructions`、上游不收的字段）写成 `WirePolicy` 数据�
 `auth/changed`。命令、网关、界面都经 `AuthProvider` trait（`accounts` /
 `active_account` / `set_active` / `import` / `info`）读写账号，不碰哪一家的凭据文件。
 OAuth 的共用原语（PKCE、只认回调路径的回环监听、创建即 0600 的原子写、文件锁）在
-`dock-infra/dock-auth/src/oauth.rs`，MCP 的 OAuth（`tools/mcp/oauth.rs`）也用它；浏览器
+`dock-infra/dock-auth/src/oauth.rs`，MCP 的 OAuth（`dock-harness/dock-mcp/src/oauth.rs`）也用它；浏览器
 回调页（`dock-auth/src/callback_page.rs`）先发「正在连接」、换码出结果再把同一页切过去。
 登录 / 切账号 / 导入 / 登出之后，`AuthManager` 把活动账号能用的模型写进
 `$DOCK_HOME/auth_models.json`，`dock_base::config::load_catalog` 读目录时并进来

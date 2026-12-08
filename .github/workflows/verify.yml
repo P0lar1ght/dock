@@ -84,14 +84,14 @@ jobs:
 
       # 格式门禁：只覆盖第一方 crate，外部来源的副本（vendor/、third_party/、fuzzy-file-search）不格式化。
       - name: Format
-        run: "cargo fmt --check -p cordis -p dock-base -p dock-auth -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox"
+        run: "cargo fmt --check -p cordis -p dock-base -p dock-auth -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox"
 
       # lint 门禁：第一方 crate 已清零，这里挡住新增。外部来源的副本不参与。
       - name: Clippy
         # `--no-deps` 必须有：workspace 成员里还有外部来源的副本（fuzzy-file-search、
         # dock-render/third_party 的 Mermaid 布局栈），不排除会一起被 lint，被上游既有的
         # warning 打红。dock-workflow 2026-12 收回成第一方，已清零，在上面的 -p 列表里。
-        run: cargo clippy --locked -p cordis -p dock-base -p dock-auth -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox --all-targets --no-deps -- -D warnings
+        run: cargo clippy --locked -p cordis -p dock-base -p dock-auth -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox --all-targets --no-deps -- -D warnings
 
       # 依赖方向：库 crate 不含插件，插件只挂在 dock-spine 与接入层（docs/ARCHITECTURE.md「分层」）。
       - name: Layers
@@ -133,7 +133,7 @@ jobs:
           # 沙箱后端（Linux 上是 Landlock + seccomp）不可用时端到端用例会自己跳过、照样绿；
           # CI 上要它真跑，不可用就失败。只有 spine 和 dock-sandbox 的用例读这个变量。
           DOCK_SANDBOX_REQUIRE: "1"
-        run: cargo nextest run --locked --profile ci -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers
+        run: cargo nextest run --locked --profile ci -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers
 
   # 完整档：PR 不跑的那几个 crate（内核、markdown、mermaid）。
   rust-full:
@@ -185,7 +185,7 @@ jobs:
         env:
           # macOS 上的后端是 Seatbelt（sandbox-exec），不可用就失败。
           DOCK_SANDBOX_REQUIRE: "1"
-        run: cargo nextest run --locked --profile ci -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers
+        run: cargo nextest run --locked --profile ci -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers
 
   # 桌面端前端：类型检查 + 构建（`tsc && vite build`）。没有单测。
   gui:

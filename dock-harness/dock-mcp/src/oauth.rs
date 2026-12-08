@@ -15,8 +15,8 @@ use url::Url;
 use dock_base::config::McpServer;
 
 #[cfg(test)]
-use crate::auth::oauth::parse_query;
-use crate::auth::oauth::{
+use dock_auth::oauth::parse_query;
+use dock_auth::oauth::{
     accept_callback, pkce_challenge, pkce_verifier, random_urlsafe, FileLock, PageOutcome, Tone,
 };
 
@@ -458,7 +458,7 @@ fn as_well_known(issuer: &str) -> String {
 }
 
 fn probe_client() -> Result<reqwest::Client, String> {
-    crate::net::client_builder()
+    crate::client_builder()
         .timeout(DISCOVERY_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -467,7 +467,7 @@ fn probe_client() -> Result<reqwest::Client, String> {
 }
 
 async fn fetch_json(url: &str) -> Result<Value, String> {
-    let client = crate::net::client_builder()
+    let client = crate::client_builder()
         .timeout(DISCOVERY_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(5))
         .no_proxy()
@@ -805,8 +805,8 @@ mod tests {
 
 /// 测试用的最小 MCP + 授权服务器：受保护资源 / 授权服务器元数据齐全，
 /// 动态注册端点回 `register_status`。
-#[cfg(test)]
-pub(super) mod fake_auth_server {
+#[cfg(any(test, feature = "test-util"))]
+pub mod fake_auth_server {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// 起在回环随机端口上，返回 origin（`http://127.0.0.1:port`）。

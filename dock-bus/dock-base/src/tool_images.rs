@@ -6,12 +6,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use dock_base::types::UserImage;
+use crate::types::UserImage;
 
 /// Cap images attached to one tool result.
 ///
 /// Raised from Grok MCP's 5 to 20 so a single `read_file` PDF `format=image`
-/// call can return up to [`crate::tools::read_file`]'s max pages-per-call (≤20).
+/// call can return up to `read_file`（dock-spine）'s max pages-per-call (≤20).
 /// Browser / CUA screenshots rarely approach this.
 pub const MAX_TOOL_IMAGES: usize = 20;
 /// Soft max decoded bytes per image before we refuse to attach.
@@ -231,21 +231,5 @@ mod tests {
             .map(|_| one.clone())
             .collect::<Vec<_>>();
         assert_eq!(cap_images(many).len(), MAX_TOOL_IMAGES);
-    }
-
-    #[test]
-    fn tool_result_images_round_trip() {
-        use crate::tools::registry::tool_result_with_images;
-        use dock_base::types::ToolCall;
-        let img = user_image_from_bytes(tiny_png(), Some("image/png")).unwrap();
-        let call = ToolCall {
-            id: "c1".into(),
-            name: "read_file".into(),
-            arguments: "{}".into(),
-        };
-        let result = tool_result_with_images(call, IMAGE_INLINE_PLACEHOLDER, vec![img.clone()]);
-        assert_eq!(result.images.len(), 1);
-        assert_eq!(result.images[0].data, img.data);
-        assert_eq!(result.content, IMAGE_INLINE_PLACEHOLDER);
     }
 }

@@ -25,7 +25,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION,
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::tools::mcp::protocol::{
+use crate::protocol::{
     self, client_capabilities, client_info, id_matches, named_request_header, pick_version,
     unsupported_versions, with_meta, Incoming, ServerProfile, PROTOCOL_LATEST, PROTOCOL_LEGACY,
 };
@@ -35,7 +35,7 @@ use super::elicitation::Elicitation;
 use super::incoming::{self, LiveHooks};
 use super::sse::{self, SseParser};
 use super::tools_list;
-use super::{Connection, RelistFn, RpcFn};
+use crate::call::{Connection, RelistFn, RpcFn};
 
 const JSON_MIME: &str = "application/json";
 const EVENT_STREAM_MIME: &str = "text/event-stream";
@@ -46,7 +46,7 @@ const HEADER_NAME: &str = "Mcp-Name";
 
 const RESERVED_HEADERS: &[&str] = &["accept", "mcp-session-id", "last-event-id"];
 
-pub(super) async fn connect(
+pub async fn connect(
     server: &McpServer,
     hooks: LiveHooks,
     stop: watch::Receiver<bool>,
@@ -433,7 +433,7 @@ fn build_client(
         }
     }
     let _ = url;
-    crate::net::client_builder()
+    crate::client_builder()
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -486,9 +486,7 @@ async fn rpc_inner(
     // 提问若出现在这次 POST 的响应里，按这个 id 找回发出调用的那一页。
     // 守卫要活过整次等待，不能在用户填表之前丢掉。
     let _owner = (method == "tools/call").then(|| {
-        let page = crate::tools::registry::exec_ctx()
-            .as_ref()
-            .and_then(crate::session::log::Sessions::page_of);
+        let page = s.hooks.elicit.current_page();
         s.hooks.elicit.track_request(id, page)
     });
     let params = if s.modern.load(Ordering::Relaxed) && method != "initialize" {
@@ -969,19 +967,24 @@ mod tests {
     async fn connect_with(
         server: &McpServer,
         hooks: LiveHooks,
-    ) -> Result<(Vec<protocol::ListedTool>, super::super::CallFn), String> {
+    ) -> Result<(Vec<protocol::ListedTool>, crate::call::CallFn), String> {
         let (stop_tx, stop_rx) = watch::channel(false);
         let conn = connect(server, hooks.clone(), stop_rx).await?;
         std::mem::forget(stop_tx);
         Ok((
             conn.listed,
-            super::super::call_via(conn.rpc, false, hooks.elicit.clone(), server.name.clone()),
+            crate::call::call_via(
+                conn.rpc,
+                hooks.elicit.clone(),
+                server.name.clone(),
+                std::sync::Arc::new(crate::call::plain_params),
+            ),
         ))
     }
 
     async fn connect_test(
         server: &McpServer,
-    ) -> Result<(Vec<protocol::ListedTool>, super::super::CallFn), String> {
+    ) -> Result<(Vec<protocol::ListedTool>, crate::call::CallFn), String> {
         connect_with(server, incoming::dummy_hooks(&server.name)).await
     }
 
@@ -1693,7 +1696,7 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let hooks = LiveHooks {
             server: "local".into(),
-            elicit: Elicitation::new(cordis::Context::new()),
+            elicit: Elicitation::detached(),
             tools_changed: tx,
         };
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -1772,7 +1775,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let hooks = LiveHooks {
             server: "local".into(),
-            elicit: Elicitation::new(cordis::Context::new()),
+            elicit: Elicitation::detached(),
             tools_changed: tx,
         };
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -1971,7 +1974,12 @@ mod tests {
     async fn concurrent_calls_keep_elicitation_on_the_calling_page() {
         let overlap = Arc::new(CallOverlap::default());
         let (url, handle) = spawn_exclusive_server(overlap.clone()).await;
-        let hooks = incoming::dummy_hooks("local");
+        // 宿主的「当前页」：Dock 里读正在跑的工具所在的页，这里用任务局部变量模拟两页。
+        let mut hooks = incoming::dummy_hooks("local");
+        hooks.elicit = Elicitation::new(crate::elicitation::ElicitHost {
+            notify: Arc::new(|| {}),
+            current_page: Arc::new(|| CALLING_PAGE.try_with(|p| p.clone()).ok().flatten()),
+        });
         let elicit = hooks.elicit.clone();
         let (_, call) = connect_with(&http_server(url), hooks)
             .await
@@ -1979,22 +1987,23 @@ mod tests {
 
         let call_a = call.clone();
         let call_b = call;
-        let main = page_ctx("main");
-        let other = page_ctx("main#2");
+        let main = Some("main".to_string());
+        let other = Some("main#2".to_string());
 
         let a = tokio::spawn(async move {
-            crate::tools::registry::with_exec_ctx_async(main, async move {
-                call_a(
-                    "mcp_local__echo".into(),
-                    ToolCall {
-                        id: "a".into(),
-                        name: "mcp_local__echo".into(),
-                        arguments: "{}".into(),
-                    },
-                )
+            CALLING_PAGE
+                .scope(main, async move {
+                    call_a(
+                        "mcp_local__echo".into(),
+                        ToolCall {
+                            id: "a".into(),
+                            name: "mcp_local__echo".into(),
+                            arguments: "{}".into(),
+                        },
+                    )
+                    .await
+                })
                 .await
-            })
-            .await
         });
 
         tokio::time::timeout(Duration::from_secs(3), async {
@@ -2006,18 +2015,19 @@ mod tests {
         .expect("first call never reached the server");
 
         let b = tokio::spawn(async move {
-            crate::tools::registry::with_exec_ctx_async(other, async move {
-                call_b(
-                    "mcp_local__echo".into(),
-                    ToolCall {
-                        id: "b".into(),
-                        name: "mcp_local__echo".into(),
-                        arguments: "{}".into(),
-                    },
-                )
+            CALLING_PAGE
+                .scope(other, async move {
+                    call_b(
+                        "mcp_local__echo".into(),
+                        ToolCall {
+                            id: "b".into(),
+                            name: "mcp_local__echo".into(),
+                            arguments: "{}".into(),
+                        },
+                    )
+                    .await
+                })
                 .await
-            })
-            .await
         });
 
         tokio::time::timeout(Duration::from_secs(3), async {
@@ -2210,21 +2220,8 @@ mod tests {
         stream.write_all(frame.as_bytes()).await.is_ok()
     }
 
-    fn page_ctx(identity: &str) -> cordis::Context {
-        let ctx = cordis::Context::new();
-        let sessions = if identity == "main" {
-            crate::Sessions::new(ctx.clone())
-        } else {
-            let n: usize = identity
-                .strip_prefix("main#")
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(2);
-            crate::Sessions::tab(ctx.clone(), n)
-        };
-        // Drop 不会反注册，服务留在这份 ctx 上。
-        let _reg = ctx
-            .provide(crate::SESSIONS, sessions)
-            .expect("provide sessions");
-        ctx
+    tokio::task_local! {
+        /// 测试里的「当前页」（Dock 里是正在跑的工具所在的页）。
+        static CALLING_PAGE: Option<String>;
     }
 }
