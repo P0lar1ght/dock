@@ -110,7 +110,7 @@ SIWC 那条通道比普通 OpenAI 兼容端点严，多一个字段就是 400：
   `top_p` `truncation` `user`；也不能用 `previous_response_id`。
 - 托管工具只剩 `web_search`。
 
-这些写成 `WirePolicy` 数据（`dock-harness/dock-spine/src/auth/mod.rs`），由
+这些写成 `WirePolicy` 数据（`dock-harness/dock-auth/src/lib.rs`），由
 `dock-harness/dock-spine/src/llm/http/responses.rs::apply_policy` 统一改写。
 **没写 `auth` 的模型请求体与以前逐字节相同。**
 
@@ -290,7 +290,7 @@ trait 说话，不认识哪一家的凭据文件。
   `/auth import`（官方：127.0.0.1 回调落在开浏览器的那台机器上）。
 - `/auth` 也在桌面端的斜杠下拉里（命令表是同一份）。
 
-**浏览器回调页**（`dock-harness/dock-spine/src/auth/callback_page.{rs,html}`，MCP 登录共用）：
+**浏览器回调页**（`dock-harness/dock-auth/src/callback_page.{rs,html}`，MCP 登录共用）：
 收到回调先发前半页「正在连接 ChatGPT…」，连接不关；换码有了结果再补一段
 `settle(结果)` 把页面切过去——连上了（邮箱、套餐额度开没开、Manage usage）/
 还差一步（首登换码被拒，浏览器马上开第二轮）/ 没连上（一句原因 + 接下来可以

@@ -19,7 +19,7 @@ const TEMPLATE: &str = include_str!("callback_page.html");
 /// 页面最后停在哪种状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum PageState {
+pub enum PageState {
     /// 连上了。
     Ok,
     /// 这一轮完成了，但还要再授权一轮（浏览器会打开下一页）。
@@ -31,7 +31,7 @@ pub(crate) enum PageState {
 /// 小标签的语气（颜色）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Tone {
+pub enum Tone {
     Ok,
     Warn,
     Info,
@@ -51,7 +51,7 @@ struct Link {
 
 /// 浏览器那一页最后显示什么。只有纯文本：页面用 `textContent` 填，不解析 HTML。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct PageOutcome {
+pub struct PageOutcome {
     state: PageState,
     title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,7 +84,7 @@ impl PageOutcome {
     }
 
     /// 「已连接 {service}」。
-    pub(crate) fn connected(service: &str) -> Self {
+    pub fn connected(service: &str) -> Self {
         Self::new(
             PageState::Ok,
             format!("已连接 {service}"),
@@ -93,7 +93,7 @@ impl PageOutcome {
     }
 
     /// 这一轮完成、浏览器马上打开下一页授权。
-    pub(crate) fn next_step(title: &str) -> Self {
+    pub fn next_step(title: &str) -> Self {
         Self::new(
             PageState::Next,
             title.to_string(),
@@ -102,7 +102,7 @@ impl PageOutcome {
     }
 
     /// 「没有连上 {service}」，`reason` 是给人看的原因与下一步。
-    pub(crate) fn failed(service: &str, reason: impl Into<String>) -> Self {
+    pub fn failed(service: &str, reason: impl Into<String>) -> Self {
         Self::new(
             PageState::Fail,
             format!("没有连上 {service}"),
@@ -111,12 +111,12 @@ impl PageOutcome {
         .detail(reason)
     }
 
-    pub(crate) fn account(mut self, account: Option<String>) -> Self {
+    pub fn account(mut self, account: Option<String>) -> Self {
         self.account = account.filter(|a| !a.is_empty());
         self
     }
 
-    pub(crate) fn chip(mut self, text: &str, tone: Tone) -> Self {
+    pub fn chip(mut self, text: &str, tone: Tone) -> Self {
         self.chips.push(Chip {
             text: text.to_string(),
             tone,
@@ -124,19 +124,19 @@ impl PageOutcome {
         self
     }
 
-    pub(crate) fn detail(mut self, detail: impl Into<String>) -> Self {
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
         let detail = detail.into();
         self.detail = (!detail.is_empty()).then_some(detail);
         self
     }
 
-    pub(crate) fn step(mut self, step: &str) -> Self {
+    pub fn step(mut self, step: &str) -> Self {
         self.steps.push(step.to_string());
         self
     }
 
     /// 页面上的按钮链接。只收 https（页面那头也会再挡一次）。
-    pub(crate) fn link(mut self, text: &str, href: &str) -> Self {
+    pub fn link(mut self, text: &str, href: &str) -> Self {
         if href.starts_with("https://") {
             self.link = Some(Link {
                 text: text.to_string(),
@@ -163,7 +163,7 @@ fn http_head(status: &str) -> String {
 }
 
 /// 前半页：停在「正在连接 {service}…」。
-pub(crate) fn head(service: &str) -> String {
+pub fn head(service: &str) -> String {
     TEMPLATE.replace("{{SERVICE}}", &html_escape(service))
 }
 
@@ -171,7 +171,7 @@ pub(crate) fn head(service: &str) -> String {
 ///
 /// JSON 嵌在 `<script>` 里：`<` 一律转成 `\u003c`，内容里再怎么写 `</script>`
 /// 也跳不出去；U+2028 / U+2029 同样转义。
-pub(crate) fn tail(outcome: &PageOutcome) -> String {
+pub fn tail(outcome: &PageOutcome) -> String {
     let json = serde_json::to_string(outcome)
         .unwrap_or_else(|_| "{\"state\":\"fail\",\"title\":\"\",\"foot\":\"\"}".into())
         .replace('<', "\\u003c")
@@ -182,7 +182,7 @@ pub(crate) fn tail(outcome: &PageOutcome) -> String {
 
 /// 已经发出前半页、还开着的浏览器连接。
 #[derive(Debug)]
-pub(crate) struct CallbackPage {
+pub struct CallbackPage {
     stream: tokio::net::TcpStream,
 }
 
@@ -190,7 +190,7 @@ impl CallbackPage {
     /// 发前半页（200），连接留着等结果。
     ///
     /// 写失败（浏览器已经把这一页关了）不影响登录：回调参数已经拿到了，照常换码。
-    pub(crate) async fn open(mut stream: tokio::net::TcpStream, service: &str) -> Self {
+    pub async fn open(mut stream: tokio::net::TcpStream, service: &str) -> Self {
         let first = format!("{}{}", http_head("200 OK"), head(service));
         let _ = stream.write_all(first.as_bytes()).await;
         let _ = stream.flush().await;
@@ -198,11 +198,7 @@ impl CallbackPage {
     }
 
     /// 回调本身就不对（被拒、state 对不上、缺 code）：一次发完整页（400）。
-    pub(crate) async fn reject(
-        mut stream: tokio::net::TcpStream,
-        service: &str,
-        outcome: &PageOutcome,
-    ) {
+    pub async fn reject(mut stream: tokio::net::TcpStream, service: &str, outcome: &PageOutcome) {
         let page = format!(
             "{}{}{}",
             http_head("400 Bad Request"),
@@ -214,7 +210,7 @@ impl CallbackPage {
     }
 
     /// 把页面切到最后结果并关连接。浏览器已经关了这一页也无所谓。
-    pub(crate) async fn finish(mut self, outcome: &PageOutcome) {
+    pub async fn finish(mut self, outcome: &PageOutcome) {
         let _ = self.stream.write_all(tail(outcome).as_bytes()).await;
         let _ = self.stream.shutdown().await;
     }

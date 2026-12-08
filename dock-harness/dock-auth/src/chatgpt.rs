@@ -11,10 +11,8 @@
 //! 同意「用 ChatGPT 套餐」→ 回调带 code 回来 → 换 token → 落盘。
 //! 之后每次推理只取一份短期 access token（`Lease`），refresh token 不出这里。
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use cordis::{plugin, Inject, Plugin};
 use serde_json::{json, Value};
 
 use dock_base::auth::{
@@ -22,13 +20,12 @@ use dock_base::auth::{
     LoginTarget, LoginUi, LogoutOutcome, ProviderInfo, RemoteModel, Retry, ScopeMode, WirePolicy,
 };
 
-use crate::auth::credentials::{
+use crate::chatgpt_policy;
+use crate::credentials::{
     load_or_create_host_id, now_unix, Credential, CredentialError, CredentialStore,
 };
-use crate::auth::jwt::verify_id_token;
-use crate::auth::oauth::{self, FileLock};
-use crate::auth::{chatgpt_policy, manager::AuthManager};
-use crate::names::AUTH;
+use crate::jwt::verify_id_token;
+use crate::oauth::{self, FileLock};
 
 /// provider id：模型条目写 `auth = "chatgpt"`。
 pub const PROVIDER_ID: &str = "chatgpt";
@@ -46,7 +43,7 @@ pub const RESOURCE: &str = "https://api.openai.com/v1";
 /// 用量页（官方 UI 规范里的「Manage usage」）。
 pub const USAGE_URL: &str = "https://chatgpt.com/settings/usage";
 /// 启动时模型列表超过这么久才重拉（登录、切账号时总是重拉）。
-const MODELS_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+pub const MODELS_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// 首登用的动态 client（没有 secret、没有合作方 key）。
 pub const DYNAMIC_CLIENT_ID: &str = "dynamic_agent_client";
 /// 授权页上显示的名字——用 Dock 自己的名字，不冒充别家。
@@ -214,7 +211,7 @@ impl ChatGptProvider {
         Self {
             store,
             policy: chatgpt_policy(),
-            client: crate::net::client_builder()
+            client: crate::client_builder()
                 .user_agent(concat!("dock/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(20))
                 .build()
@@ -430,7 +427,7 @@ impl ChatGptProvider {
     }
 
     /// 官方公钥集（JWKS）。
-    async fn jwks(&self) -> Result<crate::auth::jwt::Jwks, String> {
+    async fn jwks(&self) -> Result<crate::jwt::Jwks, String> {
         let discovery = self.discovery().await?;
         let jwks_uri = discovery
             .get("jwks_uri")
@@ -451,7 +448,7 @@ impl ChatGptProvider {
         if !status.is_success() {
             return Err(format!("JWKS HTTP {status}"));
         }
-        crate::auth::jwt::Jwks::parse(&v)
+        crate::jwt::Jwks::parse(&v)
     }
 
     /// OIDC discovery 里的撤销端点。
@@ -751,7 +748,7 @@ impl ChatGptProvider {
             .and_then(|n| n.as_u64())
             .unwrap_or(3600);
         let cred = Credential {
-            schema_version: crate::auth::credentials::SCHEMA_VERSION,
+            schema_version: crate::credentials::SCHEMA_VERSION,
             // 同一个注册再登录，代数接着涨：手里还捏着旧 lease 的请求，401 时一比就知道它旧了。
             generation: existing.as_ref().map(|c| c.generation + 1).unwrap_or(1),
             email: claims.email.clone(),
@@ -953,11 +950,11 @@ impl AuthProvider for ChatGptProvider {
         let mut cred: Credential =
             serde_json::from_str(raw).map_err(|e| bad(format!("这不是一份凭据文件：{e}")))?;
         // 版本对不上就别导：字段含义变了，导进来的是一份看不懂的凭据。
-        if cred.schema_version != crate::auth::credentials::SCHEMA_VERSION {
+        if cred.schema_version != crate::credentials::SCHEMA_VERSION {
             return Err(bad(format!(
                 "凭据版本不对（{}，期望 {}）",
                 cred.schema_version,
-                crate::auth::credentials::SCHEMA_VERSION
+                crate::credentials::SCHEMA_VERSION
             )));
         }
         if !cred.signed_in() || cred.client_id.is_empty() {
@@ -1563,30 +1560,10 @@ pub fn subscription_disabled() -> bool {
     dock_base::auth::subscription_disabled(PROVIDER_ID)
 }
 
-/// provider 插件：把自己注册进 `"auth"`。
-///
-/// 活动账号不进内存——provider 每次都读盘（`credentials/chatgpt/active`），
-/// 另一个 Dock 进程登录 / 登出 / 切账号，这边不用重启就看得到。
-pub fn chatgpt_auth() -> Plugin {
-    plugin("chatgpt-auth", Inject::from([AUTH]), |ctx, _: &()| {
-        if subscription_disabled() {
-            tracing::info!("{SUBSCRIPTION_ENV} 已关：订阅通道不挂载，走 api_key 的模型不受影响。");
-            return Ok(None);
-        }
-        if let Some(manager) = ctx.get::<AuthManager>(AUTH) {
-            let provider = Arc::new(ChatGptProvider::new(CredentialStore::default_store()));
-            let registered = manager.register(provider);
-            // 模型列表缺了、换过账号、过了一天才在后台重拉；登出了就从目录里拿掉。
-            manager.refresh_models_if_stale(PROVIDER_ID, MODELS_MAX_AGE);
-            return Ok(Some(registered));
-        }
-        Ok(None)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn request<'a>(client_id: &'a str, dynamic: bool) -> AuthorizeRequest<'a> {
         AuthorizeRequest {
@@ -2485,7 +2462,7 @@ mod tests {
     fn credential(client_id: &str, expires_in: u64) -> Credential {
         let now = now_unix();
         Credential {
-            schema_version: crate::auth::credentials::SCHEMA_VERSION,
+            schema_version: crate::credentials::SCHEMA_VERSION,
             generation: 1,
             email: Some("a@b.c".into()),
             issuer: ISSUER.to_string(),

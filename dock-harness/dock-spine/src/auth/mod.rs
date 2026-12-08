@@ -9,30 +9,37 @@
 //!
 //! OAuth 的共用原语（PKCE、回环回调、私有文件原子写、跨进程锁）在 [`oauth`]，
 //! MCP 的 OAuth 也用它。
+//!
+//! 鉴权本身（[`AuthManager`]、provider、凭据、OAuth 原语）在 `dock-harness/dock-auth`；
+//! 这里是插件接线：挂 `"auth"`、注册 provider、`/auth` 斜杠命令、浏览器登录界面。
 
-mod callback_page;
-mod chatgpt;
 mod commands;
-mod credentials;
-mod grok;
-mod jwt;
-mod manager;
-pub(crate) mod oauth;
 
-pub use chatgpt::{chatgpt_auth, ChatGptProvider};
-pub use grok::{grok_auth, GrokProvider};
-// 上游错误 → AuthError 的分类（官方那套 `subscription_sharing_*` 错误码）。
-// 生产路径经 provider 的 `classify`；推理层的测试用真的分类逻辑配假 provider。
-#[cfg(test)]
-pub(crate) use chatgpt::classify as classify_upstream_error;
-// Grok 那条的分类与「token 失效」判定：推理层的测试配假 provider 用真的逻辑。
 pub use commands::auth_commands;
+pub(crate) use dock_auth::oauth;
+pub use dock_auth::{
+    chatgpt_policy, grok_policy, AuthManager, ChatGptProvider, Credential, CredentialStore,
+    GrokProvider, LoginState,
+};
 #[cfg(test)]
-pub(crate) use credentials::now_unix as credentials_now;
-pub use credentials::{Credential, CredentialStore};
-#[cfg(test)]
-pub(crate) use grok::{classify as classify_grok_error, token_rejected as grok_token_rejected};
-pub use manager::{auth_manager, register_provider, AuthManager, LoginState};
+pub(crate) use dock_auth::{
+    classify_grok_error, classify_upstream_error, credentials_now, grok_token_rejected,
+};
+
+use std::sync::Arc;
+
+use cordis::{plugin, Context, Disposable, Inject, Plugin};
+use dock_base::auth::AuthProvider;
+
+use crate::names::{AUTH, AUTH_CHANGED};
+
+/// 登录状态变了 → 在插件树上发 [`AUTH_CHANGED`]。
+fn changed_event(ctx: &Context) -> dock_auth::ChangeListener {
+    let ctx = ctx.clone();
+    Arc::new(move |provider: &str| {
+        ctx.emit(AUTH_CHANGED, provider.to_string());
+    })
+}
 
 /// 登录界面：打开系统浏览器 + 记一句状态。
 ///
@@ -81,126 +88,195 @@ impl dock_base::auth::LoginUi for BrowserLoginUi {
     }
 }
 
-use std::sync::Arc;
-
-use dock_base::auth::WirePolicy;
-
-/// SIWC（ChatGPT 套餐）那条通道的 wire 约束。
+/// provider 插件：把自己注册进 `"auth"`。
 ///
-/// 多发一个字段上游就是 400：system 走 `instructions`、`store: false`、
-/// `stream: true`，再把官方不收的那 15 个字段摘掉。
-///
-/// 先放在这儿（provider 插件 P1 才落地）：策略是「这条通道的规矩」，写成
-/// 数据后推理层不用知道是哪家。
-pub fn chatgpt_policy() -> WirePolicy {
-    WirePolicy {
-        force_store_false: true,
-        force_stream: true,
-        system_as_instructions: true,
-        strip_fields: &[
-            "background",
-            "conversation",
-            "max_output_tokens",
-            "max_tool_calls",
-            "metadata",
-            "moderation",
-            "multi_agent",
-            "prompt",
-            "prompt_cache_retention",
-            "safety_identifier",
-            "temperature",
-            "top_logprobs",
-            "top_p",
-            "truncation",
-            "user",
-        ],
-        allow_previous_response_id: false,
-        hosted_tools: &["web_search"],
-        // `store: false` → 服务端不留存，推理项的 id 下次就不认了：必须把
-        // 加密内容要回来（多轮回传靠它）。
-        include_fields: &["reasoning.encrypted_content"],
-        // 不在禁发的 15 个字段里，实测上游收（200）。
-        prompt_cache_key: true,
-        // 这条通道按请求头做会话路由，跟官方客户端 Codex 发的一样。2026-11-21
-        // 用 gpt-6-luna 实测（每组连发几步，后一步追加前一步的输出）：只带
-        // `prompt_cache_key`，后续 20 步 0 次命中；加上这三个头并回传
-        // turn-state，60 步里 51 步命中（每次约占输入的 95%）。实测记录见
-        // `docs/CHATGPT-SIWC.md`「前缀缓存」。
-        session_headers: &["session-id", "thread-id", "x-client-request-id"],
-        turn_state_header: Some("x-codex-turn-state"),
-    }
+/// 活动账号不进内存——provider 每次都读盘（`credentials/chatgpt/active`），
+/// 另一个 Dock 进程登录 / 登出 / 切账号，这边不用重启就看得到。
+pub fn chatgpt_auth() -> Plugin {
+    use dock_auth::{
+        chatgpt_subscription_disabled as subscription_disabled,
+        CHATGPT_MODELS_MAX_AGE as MODELS_MAX_AGE, CHATGPT_PROVIDER_ID as PROVIDER_ID,
+        CHATGPT_SUBSCRIPTION_ENV as SUBSCRIPTION_ENV,
+    };
+    plugin("chatgpt-auth", Inject::from([AUTH]), |ctx, _: &()| {
+        if subscription_disabled() {
+            tracing::info!("{SUBSCRIPTION_ENV} 已关：订阅通道不挂载，走 api_key 的模型不受影响。");
+            return Ok(None);
+        }
+        if let Some(manager) = ctx.get::<AuthManager>(AUTH) {
+            let provider = Arc::new(ChatGptProvider::new(CredentialStore::default_store()));
+            let registered = Disposable::from_fn({
+                let registration = manager.register(provider);
+                move || registration.unregister()
+            });
+            // 模型列表缺了、换过账号、过了一天才在后台重拉；登出了就从目录里拿掉。
+            manager.refresh_models_if_stale(PROVIDER_ID, MODELS_MAX_AGE);
+            return Ok(Some(registered));
+        }
+        Ok(None)
+    })
 }
 
-/// Grok 订阅（`api.x.ai` + `auth.x.ai` 的 OAuth token）那条通道的 wire 约束。
-///
-/// `api.x.ai/v1/responses` 就是公开 API 那一套 Responses，请求体**不用改**，
-/// 只多带 `prompt_cache_key`（xAI 文档：它等同于 `x-grok-conv-id` 头，把同一会话
-/// 路由到同一台机器）。2026-11-21 实测（grok-4.6，约 6.2k token 的前缀，连发 4 步、
-/// 后一步追加前一步的输出）：带了之后 3 步全中（每次 96–98%），不带只中 1 步。
-pub fn grok_policy() -> WirePolicy {
-    WirePolicy {
-        prompt_cache_key: true,
-        ..WirePolicy::default()
-    }
+/// provider 插件：把自己注册进 `"auth"`。开关关掉就不注册（写了 `auth = "grok"` 的
+/// 模型会明确报「被开关关掉了」，没写 `auth` 的配置不受影响）。
+pub fn grok_auth() -> Plugin {
+    use dock_auth::{
+        GROK_MODELS_MAX_AGE as MODELS_MAX_AGE, GROK_PROVIDER_ID as PROVIDER_ID,
+        GROK_SUBSCRIPTION_ENV as SUBSCRIPTION_ENV,
+    };
+    plugin("grok-auth", Inject::from([AUTH]), |ctx, _: &()| {
+        if dock_base::auth::subscription_disabled(PROVIDER_ID) {
+            tracing::info!("{SUBSCRIPTION_ENV} 已关：Grok 订阅通道不挂载。");
+            return Ok(None);
+        }
+        if let Some(manager) = ctx.get::<AuthManager>(AUTH) {
+            let provider = Arc::new(GrokProvider::new(CredentialStore::for_provider(
+                PROVIDER_ID,
+            )));
+            let registered = Disposable::from_fn({
+                let registration = manager.register(provider);
+                move || registration.unregister()
+            });
+            manager.refresh_models_if_stale(PROVIDER_ID, MODELS_MAX_AGE);
+            return Ok(Some(registered));
+        }
+        Ok(None)
+    })
+}
+
+/// 把 `AuthManager` 挂成 named service `"auth"`。
+pub fn auth_manager() -> Plugin {
+    plugin("auth-manager", Inject::new(), |ctx, _: &()| {
+        Ok(Some(ctx.provide(
+            AUTH,
+            AuthManager::with_listener(changed_event(ctx)),
+        )?))
+    })
+}
+
+/// provider 插件用它把自己注册进来。回的 `Disposable` 交给插件持有。
+pub fn register_provider(ctx: &Context, provider: Arc<dyn AuthProvider>) -> Option<Disposable> {
+    ctx.get::<AuthManager>(AUTH).map(|manager| {
+        let registration = manager.register(provider);
+        Disposable::from_fn(move || registration.unregister())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+    use std::time::Duration;
 
-    /// Grok 那条只加 `prompt_cache_key`，别的一概不改：多改一样就不是公开 API 的请求了。
-    #[test]
-    fn grok_policy_only_adds_the_cache_key() {
-        let policy = grok_policy();
-        assert!(policy.prompt_cache_key);
-        assert_eq!(
-            policy,
-            WirePolicy {
-                prompt_cache_key: true,
-                ..WirePolicy::default()
-            }
-        );
+    use dock_base::auth::{
+        AccountKey, AccountSummary, AuthError, AuthFuture, Lease, LoginRequest, LoginUi,
+        LogoutOutcome, ProviderInfo, RemoteModel, Retry, WirePolicy,
+    };
+
+    /// 只为看注册 / 注销与事件：测试碰不到的方法一律报错。
+    struct Fake(WirePolicy);
+
+    fn nope<T: Send + 'static>() -> AuthFuture<'static, Result<T, AuthError>> {
+        Box::pin(async {
+            Err(AuthError::Rejected {
+                code: "fake".into(),
+                detail: "fake".into(),
+            })
+        })
     }
 
-    /// 官方不收的字段一个都不能少：少一个就是 400。
-    #[test]
-    fn chatgpt_policy_strips_the_fifteen_fields() {
-        let policy = chatgpt_policy();
-        assert_eq!(policy.strip_fields.len(), 15);
-        for field in [
-            "background",
-            "conversation",
-            "max_output_tokens",
-            "max_tool_calls",
-            "metadata",
-            "moderation",
-            "multi_agent",
-            "prompt",
-            "prompt_cache_retention",
-            "safety_identifier",
-            "temperature",
-            "top_logprobs",
-            "top_p",
-            "truncation",
-            "user",
-        ] {
-            assert!(policy.strip_fields.contains(&field), "少了 {field}");
+    impl AuthProvider for Fake {
+        fn id(&self) -> &'static str {
+            "fake"
         }
-        assert!(policy.force_store_false);
-        assert!(policy.force_stream);
-        assert!(policy.system_as_instructions);
-        assert!(!policy.allow_previous_response_id);
+        fn info(&self) -> ProviderInfo {
+            ProviderInfo {
+                display_name: "Fake",
+                usage_url: None,
+            }
+        }
+        fn wire_policy(&self) -> &WirePolicy {
+            &self.0
+        }
+        fn login<'a>(
+            &'a self,
+            _ui: &'a dyn LoginUi,
+            _req: LoginRequest,
+        ) -> AuthFuture<'a, Result<AccountKey, AuthError>> {
+            nope()
+        }
+        fn accounts(&self) -> Vec<AccountSummary> {
+            Vec::new()
+        }
+        fn active_account(&self) -> Option<AccountKey> {
+            None
+        }
+        fn set_active(&self, _account_id: &str) -> Result<AccountKey, AuthError> {
+            Err(AuthError::Rejected {
+                code: "fake".into(),
+                detail: "fake".into(),
+            })
+        }
+        fn lease<'a>(
+            &'a self,
+            _acct: &'a AccountKey,
+            _min_valid: Duration,
+        ) -> AuthFuture<'a, Result<Lease, AuthError>> {
+            nope()
+        }
+        fn on_unauthorized<'a>(
+            &'a self,
+            _lease: &'a Lease,
+        ) -> AuthFuture<'a, Result<Retry, AuthError>> {
+            nope()
+        }
+        fn logout<'a>(
+            &'a self,
+            _acct: &'a AccountKey,
+            _revoke: bool,
+        ) -> AuthFuture<'a, Result<LogoutOutcome, AuthError>> {
+            nope()
+        }
+        fn models<'a>(
+            &'a self,
+            _acct: &'a AccountKey,
+        ) -> AuthFuture<'a, Result<Vec<RemoteModel>, AuthError>> {
+            nope()
+        }
+        fn classify(&self, _status: u16, _body: &[u8]) -> Option<AuthError> {
+            None
+        }
     }
 
-    /// 少了会话头 / turn-state，这条通道每次请求都落到别的机器，前缀缓存几乎不中。
-    #[test]
-    fn chatgpt_policy_routes_by_session_headers_and_turn_state() {
-        let policy = chatgpt_policy();
-        assert!(policy.prompt_cache_key);
+    /// 鉴权拆成 dock-auth 后，事件与卸载由这里的接线接回插件树：注册 / 卸下 provider
+    /// 都要在树上发 `AUTH_CHANGED`（网关靠它推「订阅通道变了」），`Disposable` 要真的卸下。
+    #[tokio::test]
+    async fn registering_and_disposing_a_provider_emits_auth_changed() {
+        let root = Context::new();
+        root.plugin(auth_manager(), ())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let _listener = root
+            .on(AUTH_CHANGED, {
+                let seen = seen.clone();
+                move |provider: &String| seen.lock().unwrap().push(provider.clone())
+            })
+            .unwrap();
+
+        let disposable = register_provider(&root, Arc::new(Fake(WirePolicy::default())))
+            .expect("auth-manager 已挂载");
+        let manager = root.get::<AuthManager>(AUTH).unwrap();
+        assert!(manager.provider("fake").is_some());
+        assert_eq!(*seen.lock().unwrap(), vec!["fake".to_string()]);
+
+        disposable.dispose_sync();
+        assert!(manager.provider("fake").is_none(), "卸载后 provider 要拿掉");
         assert_eq!(
-            policy.session_headers,
-            &["session-id", "thread-id", "x-client-request-id"]
+            *seen.lock().unwrap(),
+            vec!["fake".to_string(), "fake".to_string()]
         );
-        assert_eq!(policy.turn_state_header, Some("x-codex-turn-state"));
     }
 }

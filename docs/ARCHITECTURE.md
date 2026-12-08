@@ -29,6 +29,7 @@ dock-harness/                单 agent 执行框架
     presets/                 内置 Agent 预设 YAML（code / minimal / cordis / warden）
     tests/                   round.rs（install_app_registers）、dynamic.rs、subagents.rs
   dock-memory/               跨会话 topics/observations + FTS（默认关）
+  dock-auth/                 订阅鉴权（AuthManager、ChatGPT / Grok provider、凭据、OAuth 原语）；spine 的 auth/ 接成插件
   dock-scripting/            Rhai 脚本分析（语法树 → 工作流流程图、插件工具登记），不执行脚本；网关的 rhai/outline、workflow/outline 用
 dock-orchestration/          编排
   dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
@@ -71,14 +72,14 @@ crate 按 agent 平台的常见分法分组，目录名就是组名：
 | 组 | 对应 | 放什么 |
 |---|---|---|
 | `dock-kernel/` | 插件树内核 | `cordis` |
-| `dock-harness/` | Harness（单 agent）：Model + Tools + 提示词工程 + 上下文工程 | `dock-base`、`dock-spine`、`dock-memory`、`dock-scripting` |
+| `dock-harness/` | Harness（单 agent）：Model + Tools + 提示词工程 + 上下文工程 | `dock-base`、`dock-auth`、`dock-spine`、`dock-memory`、`dock-scripting` |
 | `dock-orchestration/` | Orchestrator：多 agent 协作（Controller）、调度与触发（Scheduler / Queue / Listener） | `dock-workflow`、`dock-triggers` |
 | `dock-integrations/` | 外部集成：沙箱、浏览器、MCP Apps、LSP | `dock-sandbox`、`dock-browser`、`dock-mcp-apps`、`dock-lsp` |
 | `dock-surfaces/` | 接入：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |
 
 编排的接线（子代理与团队 `tools/task`、工作流宿主 `tools/workflow`、目标 `tools/goal`）现在还在
 `dock-spine` 里，后续拆成 `dock-orchestrator`。定时任务引擎已拆成 `dock-triggers`，`/loop` 与
-`scheduler_*` 工具（`tools/sched`）和会话、页面耦合深，留在 spine。同样待拆：`tools/mcp` → `dock-mcp`（integrations），`auth/` → `dock-auth`（harness）。Rhai 语法树分析已拆成 `dock-scripting`；插件运行时
+`scheduler_*` 工具（`tools/sched`）和会话、页面耦合深，留在 spine。同样待拆：`tools/mcp` → `dock-mcp`（integrations）。Rhai 语法树分析已拆成 `dock-scripting`；插件运行时
 `tools/dynamic_runner` 和 spine 耦合深（用到 12 个模块），留在 spine。
 
 **依赖方向**（`scripts/check-layers.py`，CI lint 任务里跑）：
@@ -121,8 +122,9 @@ crate 按 agent 平台的常见分法分组，目录名就是组名：
 新东西往 `dock-base` 还是 `dock-spine` 放，判据是**有没有插件**：base 不 `provide` 任何 named service、不认识 ctx 键（所以 `names` 不在那儿）、也不依赖内核 crate `cordis`；它只有 wire 类型、`config.toml` 解析和纯引擎（ripgrep、cua 发现）。反过来，`settings` / `permissions` / `slash` / `cron` 虽然也不成环，但它们 provide 服务，留在 spine。这条线由编译器守着——base 反向依赖 spine 会直接编译失败，以前只能靠约定。
 
 订阅通道（`[model.<id>].auth = "chatgpt"`）走同一条线：类型与 trait 在
-`dock-harness/dock-base/src/auth.rs`（`Lease` / `WirePolicy` / `AuthProvider`），服务本体在
-`dock-harness/dock-spine/src/auth/`（named service `"auth"`）。provider 插件（`chatgpt-auth`、
+`dock-harness/dock-base/src/auth.rs`（`Lease` / `WirePolicy` / `AuthProvider`），服务本体
+（`AuthManager`、两家 provider、凭据、OAuth 原语）在库 `dock-harness/dock-auth`；
+`dock-harness/dock-spine/src/auth/` 把它挂成 named service `"auth"`，provider 插件（`chatgpt-auth`、
 `grok-auth`）把自己注册进 `"auth"`，采样侧只经它拿短期 access token——**refresh token 不出
 provider**，子代理与 workflow 也拿不到。通道对请求体的硬约束（`store: false`、
 system 走 `instructions`、上游不收的字段）写成 `WirePolicy` 数据，由
@@ -139,8 +141,8 @@ system 走 `instructions`、上游不收的字段）写成 `WirePolicy` 数据�
 `auth/changed`。命令、网关、界面都经 `AuthProvider` trait（`accounts` /
 `active_account` / `set_active` / `import` / `info`）读写账号，不碰哪一家的凭据文件。
 OAuth 的共用原语（PKCE、只认回调路径的回环监听、创建即 0600 的原子写、文件锁）在
-`dock-harness/dock-spine/src/auth/oauth.rs`，MCP 的 OAuth（`tools/mcp/oauth.rs`）也用它；浏览器
-回调页（`auth/callback_page.rs`）先发「正在连接」、换码出结果再把同一页切过去。
+`dock-harness/dock-auth/src/oauth.rs`，MCP 的 OAuth（`tools/mcp/oauth.rs`）也用它；浏览器
+回调页（`dock-auth/src/callback_page.rs`）先发「正在连接」、换码出结果再把同一页切过去。
 登录 / 切账号 / 导入 / 登出之后，`AuthManager` 把活动账号能用的模型写进
 `$DOCK_HOME/auth_models.json`，`dock_base::config::load_catalog` 读目录时并进来
 （`config/auth_models.rs`）——目录仍然只有一个入口，各宿主不用各自去问上游。

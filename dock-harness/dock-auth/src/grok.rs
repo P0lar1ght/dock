@@ -19,10 +19,8 @@
 //! client，所以文件**按账号（ID token 的 `sub`）分**：[`Credential::client_id`] 在
 //! 这一家存的是账号 id，真正发给 `auth.x.ai` 的 client id 永远是 [`CLIENT_ID`]。
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cordis::{plugin, Inject, Plugin};
 use serde_json::{json, Value};
 
 use dock_base::auth::{
@@ -31,11 +29,10 @@ use dock_base::auth::{
     UsagePeriod, WirePolicy,
 };
 
-use crate::auth::credentials::{now_unix, sanitize, Credential, CredentialError, CredentialStore};
-use crate::auth::jwt::{verify_jwt, Expected, Jwks};
-use crate::auth::oauth::FileLock;
-use crate::auth::{grok_policy, manager::AuthManager};
-use crate::names::AUTH;
+use crate::credentials::{now_unix, sanitize, Credential, CredentialError, CredentialStore};
+use crate::grok_policy;
+use crate::jwt::{verify_jwt, Expected, Jwks};
+use crate::oauth::FileLock;
 
 /// provider id：模型条目写 `auth = "grok"`，目录里的模型是 `grok/<slug>`。
 pub const PROVIDER_ID: &str = "grok";
@@ -82,7 +79,7 @@ fn scopes_for(mode: ScopeMode) -> &'static [&'static str] {
 }
 
 /// 启动时模型列表超过这么久才重拉（登录、切账号时总是重拉）。
-const MODELS_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+pub const MODELS_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// 等用户确认用户码的上限。上游给的用户码能用 30 分钟，这里只等 10 分钟——
 /// 与 ChatGPT 那条、与提示里写的「10 分钟内有效」一致。
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
@@ -129,7 +126,7 @@ impl Endpoints {
             api: API_BASE.into(),
             billing: BILLING_URL.into(),
             settings: SETTINGS_URL.into(),
-            catalog: crate::llm::http::catalog::MODELS_DEV_URL.into(),
+            catalog: dock_base::config::MODELS_DEV_URL.into(),
         }
     }
 }
@@ -227,7 +224,7 @@ impl GrokProvider {
         Self {
             store,
             policy: grok_policy(),
-            client: crate::net::client_builder()
+            client: crate::client_builder()
                 .user_agent(concat!("dock/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(20))
                 .build()
@@ -537,7 +534,7 @@ impl GrokProvider {
         let scopes = {
             let granted = scope_list(token);
             if granted.is_empty() {
-                crate::auth::jwt::parse_claims(&access)
+                crate::jwt::parse_claims(&access)
                     .ok()
                     .and_then(|c| c.scope)
                     .map(|s| s.split_whitespace().map(str::to_string).collect())
@@ -551,7 +548,7 @@ impl GrokProvider {
             .and_then(|n| n.as_u64())
             .unwrap_or(DEFAULT_EXPIRES_IN);
         let cred = Credential {
-            schema_version: crate::auth::credentials::SCHEMA_VERSION,
+            schema_version: crate::credentials::SCHEMA_VERSION,
             generation: existing.as_ref().map(|c| c.generation + 1).unwrap_or(1),
             email: claims.email.clone(),
             issuer: ISSUER.to_string(),
@@ -1248,7 +1245,7 @@ fn error_code(body: &[u8]) -> String {
 /// 这个推理响应是不是 token 失效。xAI 的 OAuth token 校验不过回的是 403
 /// `unauthenticated:bad-credentials`（实测：签名被改坏的 token），不是 401。同是
 /// 403，套餐档位不够就不是这个码——那种刷新也没用。
-pub(crate) fn token_rejected(status: u16, body: &[u8]) -> bool {
+pub fn token_rejected(status: u16, body: &[u8]) -> bool {
     status == 401 || (status == 403 && error_code(body).starts_with("unauthenticated"))
 }
 
@@ -1411,30 +1408,11 @@ pub fn classify(status: u16, body: &[u8]) -> Option<AuthError> {
 /// 把 Grok 订阅通道整个关掉的环境变量（`off` / `0` / `false` / `no`）。
 pub const SUBSCRIPTION_ENV: &str = "DOCK_GROK_SUBSCRIPTION";
 
-/// provider 插件：把自己注册进 `"auth"`。开关关掉就不注册（写了 `auth = "grok"` 的
-/// 模型会明确报「被开关关掉了」，没写 `auth` 的配置不受影响）。
-pub fn grok_auth() -> Plugin {
-    plugin("grok-auth", Inject::from([AUTH]), |ctx, _: &()| {
-        if dock_base::auth::subscription_disabled(PROVIDER_ID) {
-            tracing::info!("{SUBSCRIPTION_ENV} 已关：Grok 订阅通道不挂载。");
-            return Ok(None);
-        }
-        if let Some(manager) = ctx.get::<AuthManager>(AUTH) {
-            let provider = Arc::new(GrokProvider::new(CredentialStore::for_provider(
-                PROVIDER_ID,
-            )));
-            let registered = manager.register(provider);
-            manager.refresh_models_if_stale(PROVIDER_ID, MODELS_MAX_AGE);
-            return Ok(Some(registered));
-        }
-        Ok(None)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::sync::Arc;
     use std::sync::Mutex;
 
     /// 一次请求：路径、Authorization 头、表单（解码过的）。
@@ -1898,7 +1876,7 @@ mod tests {
 
     fn credential(account: &str, expires_in: u64) -> Credential {
         Credential {
-            schema_version: crate::auth::credentials::SCHEMA_VERSION,
+            schema_version: crate::credentials::SCHEMA_VERSION,
             generation: 1,
             email: Some("a@x.ai".into()),
             issuer: ISSUER.into(),

@@ -23,7 +23,7 @@ pub mod computer;
 pub mod cron;
 pub mod dynamic_runner;
 pub mod fs_common;
-pub mod fs_perms;
+pub use dock_base::fs_perms;
 pub mod goal;
 pub mod grep;
 pub mod jobs;

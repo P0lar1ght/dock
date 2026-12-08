@@ -18,15 +18,31 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
-use cordis::{plugin, Context, Disposable, Inject, Plugin};
-
 use dock_base::auth::{
     AccountKey, AccountSummary, AuthError, AuthProvider, Lease, LoginRequest, LoginUi,
     LogoutOutcome, PlanUsage, RemoteModel,
 };
 use dock_base::config::auth_models::{self, AuthModelCache, ProviderModels};
 
-use crate::names::{AUTH, AUTH_CHANGED};
+/// 「某个 provider 的登录状态变了」的出口。Dock 里由 dock-spine 的 `auth-manager` 插件
+/// 接成 `AUTH_CHANGED` 事件。
+pub type ChangeListener = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// [`AuthManager::register`] 的回执：[`Registration::unregister`] 卸下这一份
+/// （已经被别的同 id provider 盖掉了就不动）。丢掉回执**不会**自动卸下，和插件树的
+/// `Disposable` 一样要显式调。
+#[must_use = "丢掉回执不会卸下 provider；要卸就调 unregister()，不卸就显式丢弃"]
+pub struct Registration {
+    undo: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Registration {
+    pub fn unregister(mut self) {
+        if let Some(undo) = self.undo.take() {
+            undo();
+        }
+    }
+}
 
 /// 一次登录走到哪了。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,8 +77,8 @@ pub struct AuthManager {
     /// `(provider, 发给上游的模型名)` → 上游明确说过不收的字段（`error.param`）。
     /// 记下来，下一次请求一开始就不发，免得每轮都先撞一次 400。
     unsupported: Arc<Mutex<UnsupportedParams>>,
-    /// 发 [`AUTH_CHANGED`] 用。测试里裸建的没有。
-    ctx: Option<Context>,
+    /// 登录状态变了就调它（插件挂载时接成 `AUTH_CHANGED` 事件）。测试里裸建的没有。
+    on_change: Option<ChangeListener>,
     /// 自动发现的模型写到哪（`$DOCK_HOME/auth_models.json`）。挂载时定下，之后环境
     /// 变量变了也不跟。`None` = 不写也不拉——测试里裸建的服务不碰真实的 DOCK_HOME。
     models_cache: Option<PathBuf>,
@@ -72,9 +88,9 @@ pub struct AuthManager {
 
 impl AuthManager {
     /// 带事件出口的服务（插件挂载时用）。
-    pub fn with_events(ctx: Context) -> Self {
+    pub fn with_listener(on_change: ChangeListener) -> Self {
         Self {
-            ctx: Some(ctx),
+            on_change: Some(on_change),
             models_cache: Some(auth_models::path()),
             ..Self::default()
         }
@@ -89,23 +105,25 @@ impl AuthManager {
 
     /// 注册一个 provider。同 id 后注册的盖掉先注册的（插件重挂时用得上）。
     ///
-    /// 回的 `Disposable` 卸下这一份（已经被别的同 id provider 盖掉了就不动）。
-    pub fn register(&self, provider: Arc<dyn AuthProvider>) -> Disposable {
+    /// 回的 [`Registration`] 卸下这一份（已经被别的同 id provider 盖掉了就不动）。
+    pub fn register(&self, provider: Arc<dyn AuthProvider>) -> Registration {
         let id = provider.id().to_string();
         self.write().insert(id.clone(), provider.clone());
         self.changed(&id);
         let this = self.clone();
-        Disposable::from_fn(move || {
-            let mut providers = this.write();
-            if providers
-                .get(&id)
-                .is_some_and(|current| Arc::ptr_eq(current, &provider))
-            {
-                providers.remove(&id);
-            }
-            drop(providers);
-            this.changed(&id);
-        })
+        Registration {
+            undo: Some(Box::new(move || {
+                let mut providers = this.write();
+                if providers
+                    .get(&id)
+                    .is_some_and(|current| Arc::ptr_eq(current, &provider))
+                {
+                    providers.remove(&id);
+                }
+                drop(providers);
+                this.changed(&id);
+            })),
+        }
     }
 
     /// 按 id 找 provider。找不到 = 没装那个插件。
@@ -343,7 +361,7 @@ impl AuthManager {
                 let entry = ProviderModels {
                     display_name: name.to_string(),
                     account: a.account.client_id.clone(),
-                    fetched_at: crate::auth::credentials::now_unix(),
+                    fetched_at: crate::credentials::now_unix(),
                     models: list.clone(),
                 };
                 let provider = provider.to_string();
@@ -380,7 +398,7 @@ impl AuthManager {
         let cached = AuthModelCache::read(path).providers.remove(provider);
         match active {
             Some(a) if a.signed_in && a.plan_usage => {
-                let now = crate::auth::credentials::now_unix();
+                let now = crate::credentials::now_unix();
                 let fresh = cached.is_some_and(|c| {
                     c.account == a.account.client_id
                         && now.saturating_sub(c.fetched_at) < max_age.as_secs()
@@ -426,7 +444,7 @@ impl AuthManager {
         if !edit(&mut cache) {
             return;
         }
-        if let Err(e) = crate::auth::oauth::write_private(path, cache.to_json().as_bytes()) {
+        if let Err(e) = crate::oauth::write_private(path, cache.to_json().as_bytes()) {
             tracing::warn!(path = %path.display(), error = %e, "auth_models.json 写不了");
         }
     }
@@ -490,8 +508,8 @@ impl AuthManager {
     }
 
     fn changed(&self, provider: &str) {
-        if let Some(ctx) = &self.ctx {
-            ctx.emit(AUTH_CHANGED, provider.to_string());
+        if let Some(on_change) = &self.on_change {
+            on_change(provider);
         }
     }
 
@@ -527,21 +545,6 @@ impl LoginUi for SessionUi {
     fn status(&self, message: &str) {
         self.inner.status(message);
     }
-}
-
-/// 把 `AuthManager` 挂成 named service `"auth"`。
-pub fn auth_manager() -> Plugin {
-    plugin("auth-manager", Inject::new(), |ctx, _: &()| {
-        Ok(Some(
-            ctx.provide(AUTH, AuthManager::with_events(ctx.clone()))?,
-        ))
-    })
-}
-
-/// provider 插件用它把自己注册进来。回的 `Disposable` 交给插件持有。
-pub fn register_provider(ctx: &Context, provider: Arc<dyn AuthProvider>) -> Option<Disposable> {
-    ctx.get::<AuthManager>(AUTH)
-        .map(|manager| manager.register(provider))
 }
 
 #[cfg(test)]
@@ -785,7 +788,7 @@ mod tests {
         let manager = AuthManager::default();
         let old = manager.register(Arc::new(Fake::new("fake")));
         let _new = manager.register(Arc::new(Fake::new("fake")));
-        old.dispose_sync();
+        old.unregister();
         assert!(manager.provider("fake").is_some());
     }
 

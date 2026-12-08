@@ -22,10 +22,10 @@ use std::sync::Arc;
 
 use cordis::{plugin, Context, Inject, Plugin};
 
-use crate::auth::manager::{AuthManager, LoginState};
 use crate::auth::BrowserLoginUi;
 use crate::host::slash::{register_commands, Slash, SlashCommand, SlashOutcome};
 use crate::names::{AUTH, SLASH};
+use dock_auth::{AuthManager, LoginState};
 use dock_base::auth::{LoginRequest, LoginTarget, LogoutOutcome, ScopeMode};
 
 const SUBCOMMANDS: &str = "login / logout / cancel / status / list / use / models / usage / import";
@@ -78,7 +78,7 @@ fn default_provider(manager: &AuthManager) -> String {
     let ids = manager.provider_ids();
     match ids.as_slice() {
         [only] => only.clone(),
-        _ => crate::auth::chatgpt::PROVIDER_ID.to_string(),
+        _ => dock_auth::CHATGPT_PROVIDER_ID.to_string(),
     }
 }
 
@@ -173,7 +173,7 @@ fn status(manager: &AuthManager) -> SlashOutcome {
     if ids.is_empty() {
         return SlashOutcome::notice("鉴权", "没有装任何鉴权插件。");
     }
-    let now = crate::auth::credentials::now_unix();
+    let now = dock_auth::credentials_now();
     let mut body = String::new();
     for id in ids {
         let accounts = manager.accounts(&id);
@@ -306,7 +306,7 @@ async fn usage(manager: &AuthManager, provider: Option<&str>) -> SlashOutcome {
     if ids.is_empty() {
         return SlashOutcome::Applied("还没有登录任何订阅通道：/auth login".into());
     }
-    let now = crate::auth::credentials::now_unix();
+    let now = dock_auth::credentials_now();
     let mut lines = Vec::new();
     for id in ids {
         let name = manager

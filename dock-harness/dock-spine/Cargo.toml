@@ -15,6 +15,7 @@ hmac = "0.12"
 webbrowser = "1"
 cordis = { path = "../../dock-kernel/cordis" }
 dock-base = { path = "../dock-base" }
+dock-auth = { path = "../dock-auth" }
 dock-lsp = { path = "../../dock-integrations/dock-lsp" }
 dock-triggers = { path = "../../dock-orchestration/dock-triggers" }
 dock-memory = { path = "../dock-memory" }

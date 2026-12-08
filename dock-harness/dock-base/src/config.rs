@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 use serde::Deserialize;
 
+/// 模型目录 models.dev 的数据地址（推理层拉目录、Grok 订阅登录后补模型都用它）。
+pub const MODELS_DEV_URL: &str = "https://models.dev/api.json";
+
 /// Grok `ApiBackend`: which inference wire the `llm` plugin speaks.
 ///
 /// 默认是 Responses：coding agent 依赖推理链跨轮回放、块级工具结果、item 可寻址，
