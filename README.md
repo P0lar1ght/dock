@@ -348,14 +348,14 @@ npm run build
 
 ## 仓库
 
-第一方 crate 都用 `dock-*`，按架构分组放在 `dock-kernel` / `dock-harness` / `dock-orchestration` / `dock-integrations` / `dock-surfaces` 下（分层见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#分层)）；插件树内核保留原名 `cordis`，外部来源的副本保留上游原名。
+第一方 crate 都用 `dock-*`，按架构分层放在 `dock-bus` / `dock-infra` / `dock-harness` / `dock-orchestration` / `dock-surfaces` 下（分层见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#分层)）；插件树内核保留原名 `cordis`，外部来源的副本保留上游原名。
 
 ```
 dock/
-├── dock-kernel/          # 插件树内核 crate `cordis`：Context、inject、named services
-├── dock-harness/         # 单 agent 执行框架：dock-base（类型与配置）、dock-spine（Agent 循环、工具、MCP、会话、预设）、dock-memory（记忆）、dock-auth（订阅鉴权）、dock-scripting（Rhai 脚本分析）
-├── dock-orchestration/   # 编排：dock-workflow（Rhai 工作流引擎）、dock-triggers（定时任务与触发器）
-├── dock-integrations/    # 外部集成：dock-sandbox（沙箱与审计）、dock-browser（浏览器 MCP）、dock-mcp-apps（白板）、dock-lsp（LSP 客户端）
+├── dock-bus/             # 插件钩子与协议：cordis（插件树内核）、dock-base（线上类型与配置）
+├── dock-infra/           # 基础设施：dock-sandbox（隔离与审计）、dock-memory（记忆）、dock-auth（订阅鉴权）
+├── dock-harness/         # agent 循环与工具包：dock-spine（Agent 循环、工具、MCP、会话、预设）、dock-scripting（Rhai 脚本分析）、dock-lsp、dock-browser、dock-mcp-apps
+├── dock-orchestration/   # 编排与触发：dock-workflow（Rhai 工作流引擎）、dock-triggers（定时任务与触发器）
 ├── dock-surfaces/        # 接入：dock-gateway（回环 HTTP/WS）、dock-tui（终端界面）、dock-render（Markdown / Mermaid）、dock-cli（二进制 dock）
 ├── dock-core/            # dock.1 协议核心（TS）：类型化线程事件 + reducer，无 DOM
 ├── dock-gui/             # 桌面 GUI（Tauri 2 + React）

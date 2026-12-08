@@ -7,9 +7,8 @@ Dock 的 harness 是一棵 Cordis 插件树。内核是 crate `cordis`（`Contex
 ## 目录地图
 
 ```
-dock-kernel/
+dock-bus/                    Guardrail & Protocol Bus：插件钩子、named service、线上协议
   cordis/                    crate `cordis`：Context、inject、named service、fiber、waterfall
-dock-harness/                单 agent 执行框架
   dock-base/                 wire 类型、config.toml、纯引擎。**不含插件**
     src/types.rs             LogEvent / ToolCall / ToolResult 与会话身份原语
     src/config.rs            config.toml 解析与模型目录     src/usage.rs   token / 费用账本
@@ -17,6 +16,11 @@ dock-harness/                单 agent 执行框架
     src/grep.rs              进程内 ripgrep 引擎            src/tool_output.rs 工具输出预算
     src/cua.rs               cua-driver 发现与授权          src/acp.rs     ACP 权限选项种类
     src/view.rs              插件视图 dock.view.1 的数据模型（契约见 docs/PLUGIN-VIEWS.md；TUI / GUI 各自画）
+dock-infra/                  基础设施：隔离、存储、观测、模型网关；不含插件
+  dock-sandbox/              按命令的系统沙箱（Seatbelt / Landlock + seccomp）与审计，见 docs/SANDBOX.md
+  dock-memory/               跨会话 topics/observations + FTS（默认关）
+  dock-auth/                 订阅鉴权（AuthManager、ChatGPT / Grok provider、凭据、OAuth 原语）；spine 的 auth/ 接成插件
+dock-harness/                Harness：agent 循环 + 提示词 / 上下文工程 + 工具包
   dock-spine/                Agent 循环、工具粒、MCP、会话、预设、权限；install_app
     src/*.rs                 lib / names（ctx 键）/ error / bundle（组合根）
     src/agent/               runtime、loop_plugin、turn、agents、presets、capability（子会话委派档位）
@@ -28,17 +32,13 @@ dock-harness/                单 agent 执行框架
                              宿主之间的契约：session_port、tabs（分页）、gateway_port（配对）
     presets/                 内置 Agent 预设 YAML（code / minimal / cordis / warden）
     tests/                   round.rs（install_app_registers）、dynamic.rs、subagents.rs
-  dock-memory/               跨会话 topics/observations + FTS（默认关）
-  dock-auth/                 订阅鉴权（AuthManager、ChatGPT / Grok provider、凭据、OAuth 原语）；spine 的 auth/ 接成插件
   dock-scripting/            Rhai 脚本分析（语法树 → 工作流流程图、插件工具登记），不执行脚本；网关的 rhai/outline、workflow/outline 用
-dock-orchestration/          编排
-  dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
-  dock-triggers/             定时任务引擎（六种触发、schedules.json、跨进程认领）；spine 的 tools/cron.rs 挂成 "cron"
-dock-integrations/           外部集成：只提供能力，不含插件
-  dock-sandbox/              按命令的系统沙箱（Seatbelt / Landlock + seccomp）与审计，见 docs/SANDBOX.md
+  dock-lsp/                  LSP 客户端引擎（按项目根的 language server、文档、诊断）；spine 的 tools/lsp.rs 接成 `lsp` 工具
   dock-browser/              浏览器 MCP 服务（chromiumoxide CDP）
   dock-mcp-apps/             内置 MCP Apps（白板）
-  dock-lsp/                  LSP 客户端引擎（按项目根的 language server、文档、诊断）；spine 的 tools/lsp.rs 接成 `lsp` 工具
+dock-orchestration/          Orchestrator + Triggers
+  dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
+  dock-triggers/             定时任务引擎（六种触发、schedules.json、跨进程认领）；spine 的 tools/cron.rs 挂成 "cron"
 dock-surfaces/               接入
   dock-gateway/              回环 HTTP/WS 插件：配对、dock.1 JSON-RPC 投影、slash list|execute
   dock-tui/                  全屏终端 UI 插件：theme、scrollback、prompt、statusBar、shortcuts…；fuzzy-file-search crate
@@ -67,20 +67,29 @@ config.toml.example          用户 / 项目模型目录样例
 
 ## 分层
 
-crate 按 agent 平台的常见分法分组，目录名就是组名：
+crate 按 agent 平台的常见分层放，目录名就是层名：
 
-| 组 | 对应 | 放什么 |
+| 层 | 对应 | 放什么 |
 |---|---|---|
-| `dock-kernel/` | 插件树内核 | `cordis` |
-| `dock-harness/` | Harness（单 agent）：Model + Tools + 提示词工程 + 上下文工程 | `dock-base`、`dock-auth`、`dock-spine`、`dock-memory`、`dock-scripting` |
-| `dock-orchestration/` | Orchestrator：多 agent 协作（Controller）、调度与触发（Scheduler / Queue / Listener） | `dock-workflow`、`dock-triggers` |
-| `dock-integrations/` | 外部集成：沙箱、浏览器、MCP Apps、LSP | `dock-sandbox`、`dock-browser`、`dock-mcp-apps`、`dock-lsp` |
-| `dock-surfaces/` | 接入：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |
+| `dock-bus/` | Guardrail & Protocol Bus：插件钩子、权限门、上下文路由、审计的总线 | `cordis`（插件树内核：waterfall、named service）、`dock-base`（线上类型与配置） |
+| `dock-infra/` | Infrastructure：隔离、存储、观测、模型网关 | `dock-sandbox`（隔离 + 审计）、`dock-memory`（记忆）、`dock-auth`（订阅鉴权） |
+| `dock-harness/` | Harness：Model + Prompt Engineering + Tools & MCP | `dock-spine`（agent 循环、会话、提示词、上下文）、`dock-scripting`、工具包 `dock-lsp` / `dock-browser` / `dock-mcp-apps` |
+| `dock-orchestration/` | Orchestrator（Controller：派单、审批、熔断、调度）+ Triggers（Scheduler / Queue / Listener） | `dock-workflow`、`dock-triggers` |
+| `dock-surfaces/` | Integrations & Surfaces：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |
 
-编排的接线（子代理与团队 `tools/task`、工作流宿主 `tools/workflow`、目标 `tools/goal`）现在还在
-`dock-spine` 里，后续拆成 `dock-orchestrator`。定时任务引擎已拆成 `dock-triggers`，`/loop` 与
-`scheduler_*` 工具（`tools/sched`）和会话、页面耦合深，留在 spine。同样待拆：`tools/mcp` → `dock-mcp`（integrations）。Rhai 语法树分析已拆成 `dock-scripting`；插件运行时
-`tools/dynamic_runner` 和 spine 耦合深（用到 12 个模块），留在 spine。
+**Harness 是配置，不是 crate**：架构图里的「Harness 1 · Code & Build」「Harness 2 · Web & OS」在 Dock 里
+是 Agent 预设（`presets/*.yml`：人设 + 工具集 + 子代理），跑在同一套 agent 循环上；`dock-harness/`
+放的是循环本身和可组合的工具包，不按 harness 建 crate。
+
+还在 `dock-spine` 里、后续拆出去的：
+
+- Bus：权限门、智能授权、hooks 桥（`host/permissions`、`host/approval`、`host/hooks_bridge`）→ `dock-guardrail`。
+- Infrastructure：模型调用（`llm/`）→ `dock-llm`。
+- Harness：MCP 客户端（`tools/mcp`）→ `dock-mcp`。
+- Orchestrator：子代理与团队 `tools/task`、工作流宿主 `tools/workflow`、目标 `tools/goal` → `dock-orchestrator`
+  （插件 crate，依赖 spine；先在 spine 里定义子代理接口、把 `install_app` 移出 spine）。
+
+留在 spine 的：`/loop` 与 `scheduler_*` 工具（`tools/sched`）、插件运行时 `tools/dynamic_runner`，和会话、页面耦合深。
 
 **依赖方向**（`scripts/check-layers.py`，CI lint 任务里跑）：
 
@@ -88,8 +97,8 @@ crate 按 agent 平台的常见分法分组，目录名就是组名：
 - 插件 crate 只有 `dock-spine`、`dock-gateway`、`dock-tui`、`dock-cli`。新增插件 crate 要改脚本里的名单。
 - `dock-spine` 不依赖接入层；`dock-gateway` 与 `dock-tui` 互不依赖，由 `dock-cli` 组装；谁都不依赖 `dock-cli`。
 
-目录分组表达「属于架构图里哪一块」，依赖规则守「插件边界」，两件事分开：比如 `dock-sandbox`
-（integrations）依赖 `dock-render/third_party` 的 `mermaid-to-svg` 画审计链路图，两边都是库，合规。
+目录分层表达「属于架构图里哪一块」，依赖规则守「插件边界」，两件事分开：比如 `dock-sandbox`
+（infra）依赖 `dock-render/third_party` 的 `mermaid-to-svg` 画审计链路图，两边都是库，合规。
 
 ## 树怎么长出来
 
@@ -122,8 +131,8 @@ crate 按 agent 平台的常见分法分组，目录名就是组名：
 新东西往 `dock-base` 还是 `dock-spine` 放，判据是**有没有插件**：base 不 `provide` 任何 named service、不认识 ctx 键（所以 `names` 不在那儿）、也不依赖内核 crate `cordis`；它只有 wire 类型、`config.toml` 解析和纯引擎（ripgrep、cua 发现）。反过来，`settings` / `permissions` / `slash` / `cron` 虽然也不成环，但它们 provide 服务，留在 spine。这条线由编译器守着——base 反向依赖 spine 会直接编译失败，以前只能靠约定。
 
 订阅通道（`[model.<id>].auth = "chatgpt"`）走同一条线：类型与 trait 在
-`dock-harness/dock-base/src/auth.rs`（`Lease` / `WirePolicy` / `AuthProvider`），服务本体
-（`AuthManager`、两家 provider、凭据、OAuth 原语）在库 `dock-harness/dock-auth`；
+`dock-bus/dock-base/src/auth.rs`（`Lease` / `WirePolicy` / `AuthProvider`），服务本体
+（`AuthManager`、两家 provider、凭据、OAuth 原语）在库 `dock-infra/dock-auth`；
 `dock-harness/dock-spine/src/auth/` 把它挂成 named service `"auth"`，provider 插件（`chatgpt-auth`、
 `grok-auth`）把自己注册进 `"auth"`，采样侧只经它拿短期 access token——**refresh token 不出
 provider**，子代理与 workflow 也拿不到。通道对请求体的硬约束（`store: false`、
@@ -141,7 +150,7 @@ system 走 `instructions`、上游不收的字段）写成 `WirePolicy` 数据�
 `auth/changed`。命令、网关、界面都经 `AuthProvider` trait（`accounts` /
 `active_account` / `set_active` / `import` / `info`）读写账号，不碰哪一家的凭据文件。
 OAuth 的共用原语（PKCE、只认回调路径的回环监听、创建即 0600 的原子写、文件锁）在
-`dock-harness/dock-auth/src/oauth.rs`，MCP 的 OAuth（`tools/mcp/oauth.rs`）也用它；浏览器
+`dock-infra/dock-auth/src/oauth.rs`，MCP 的 OAuth（`tools/mcp/oauth.rs`）也用它；浏览器
 回调页（`dock-auth/src/callback_page.rs`）先发「正在连接」、换码出结果再把同一页切过去。
 登录 / 切账号 / 导入 / 登出之后，`AuthManager` 把活动账号能用的模型写进
 `$DOCK_HOME/auth_models.json`，`dock_base::config::load_catalog` 读目录时并进来

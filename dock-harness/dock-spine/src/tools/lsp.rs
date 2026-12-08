@@ -1,5 +1,5 @@
 //! `lsp` 工具：把 dock-lsp 引擎接成插件（named service `"lsp"` 挂 [`LspHub`]）。
-//! 引擎本身（client / manager / 诊断 / 配置）在 `dock-integrations/dock-lsp`。
+//! 引擎本身（client / manager / 诊断 / 配置）在 `dock-harness/dock-lsp`。
 
 pub use dock_lsp::*;
 

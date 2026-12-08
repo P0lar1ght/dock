@@ -1,5 +1,5 @@
 // 预览里把 `[[目标|显示文字]]` 画成可点的链接。
-// 规则和 Dock 的 dock-harness/dock-memory/src/links.rs 一致：围栏代码块和行内代码里的不算。
+// 规则和 Dock 的 dock-infra/dock-memory/src/links.rs 一致：围栏代码块和行内代码里的不算。
 // 这里只管把写法换成 Markdown 链接；「目标」指向哪篇笔记由 Dock 说了算（memory/note/get 的 targets）。
 
 /** 预览里笔记链接的 href 前缀（后面是 encodeURIComponent 过的目标）。 */

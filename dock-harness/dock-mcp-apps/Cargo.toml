@@ -7,7 +7,7 @@ description = "Dock 内置 MCP Apps 服务（白板……）：stdio MCP，工�
 license = "Apache-2.0"
 
 [dependencies]
-dock-base = { path = "../../dock-harness/dock-base" }
+dock-base = { path = "../../dock-bus/dock-base" }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "sync", "macros", "time", "io-std", "io-util"] }
 

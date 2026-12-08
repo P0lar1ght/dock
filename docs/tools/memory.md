@@ -82,7 +82,7 @@ Memory **启用**时两颗工具 `register` 进 sampler 工具表（模型可直
 或索引里那种相对路径（`topics/prefs.md`）；相对路径一律按笔记引用找，不看进程的当前目录。
 在全局和当前工作区里找；回包的 `**File:**` 是解析出来的真实路径。
 
-实现：`dock-harness/dock-memory/src/links.rs`（解析与改写）、`vault.rs`（对到具体文件）。
+实现：`dock-infra/dock-memory/src/links.rs`（解析与改写）、`vault.rs`（对到具体文件）。
 
 ## 记忆图谱与管理（GUI）
 
@@ -130,7 +130,7 @@ Memory **启用**时两颗工具 `register` 进 sampler 工具表（模型可直
 - 已经有链接的两篇不再建议。
 - 笔记超过 1500 篇不算（回包 `similarSkipped: true`）。
 
-实现：`dock-harness/dock-memory/src/similarity.rs`、`graph.rs`。
+实现：`dock-infra/dock-memory/src/similarity.rs`、`graph.rs`。
 
 ## Safety gates
 

@@ -101,7 +101,7 @@ Search results for "rust 1.88 release notes":
 
 ## 配置
 
-`[toolset.web_fetch]`，读 `~/.dock/config.toml` < 项目 `.dock/config.toml`，**逐字段**覆盖（项目只写 `timeout_secs` 不会把用户那份的 `proxy_endpoint` 清掉）。解析在 `dock-harness/dock-base/src/config.rs`（`load_web_fetch_config`），装配在 `bundle.rs:117` 的 `ctx.plugin(tool_web(), web_fetch_params())`——插件体不 live-read 磁盘，拿到的是已定好的 `WebFetchParams`（和 `tool-task` 收 `TaskConfig` 同一个形状）。
+`[toolset.web_fetch]`，读 `~/.dock/config.toml` < 项目 `.dock/config.toml`，**逐字段**覆盖（项目只写 `timeout_secs` 不会把用户那份的 `proxy_endpoint` 清掉）。解析在 `dock-bus/dock-base/src/config.rs`（`load_web_fetch_config`），装配在 `bundle.rs:117` 的 `ctx.plugin(tool_web(), web_fetch_params())`——插件体不 live-read 磁盘，拿到的是已定好的 `WebFetchParams`（和 `tool-task` 收 `TaskConfig` 同一个形状）。
 
 | 键 | 默认 | 作用 |
 |---|---|---|

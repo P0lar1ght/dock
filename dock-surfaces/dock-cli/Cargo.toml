@@ -12,13 +12,13 @@ name = "dock"
 path = "src/main.rs"
 
 [dependencies]
-cordis = { path = "../../dock-kernel/cordis" }
+cordis = { path = "../../dock-bus/cordis" }
 dock-spine = { path = "../../dock-harness/dock-spine" }
 dock-tui = { path = "../dock-tui" }
 dock-gateway = { path = "../dock-gateway" }
-dock-browser = { path = "../../dock-integrations/dock-browser" }
-dock-mcp-apps = { path = "../../dock-integrations/dock-mcp-apps" }
-dock-base = { path = "../../dock-harness/dock-base" }
+dock-browser = { path = "../../dock-harness/dock-browser" }
+dock-mcp-apps = { path = "../../dock-harness/dock-mcp-apps" }
+dock-base = { path = "../../dock-bus/dock-base" }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

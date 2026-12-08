@@ -9,11 +9,11 @@ readme = "README.md"
 
 [dependencies]
 anstyle = "1.0"
-cordis = { path = "../../dock-kernel/cordis" }
+cordis = { path = "../../dock-bus/cordis" }
 dock-markdown = { path = "../dock-render/markdown" }
 dock-spine = { path = "../../dock-harness/dock-spine" }
-dock-base = { path = "../../dock-harness/dock-base" }
-dock-memory = { path = "../../dock-harness/dock-memory" }
+dock-base = { path = "../../dock-bus/dock-base" }
+dock-memory = { path = "../../dock-infra/dock-memory" }
 blake3 = "1"
 crossterm = { version = "0.28", features = ["event-stream"] }
 nucleo = { git = "https://github.com/helix-editor/nucleo.git", rev = "5b74652" }

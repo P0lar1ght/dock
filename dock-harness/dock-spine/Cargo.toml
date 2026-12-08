@@ -13,13 +13,13 @@ getrandom = "0.2"
 sha2 = "0.10"
 hmac = "0.12"
 webbrowser = "1"
-cordis = { path = "../../dock-kernel/cordis" }
-dock-base = { path = "../dock-base" }
-dock-auth = { path = "../dock-auth" }
-dock-lsp = { path = "../../dock-integrations/dock-lsp" }
+cordis = { path = "../../dock-bus/cordis" }
+dock-base = { path = "../../dock-bus/dock-base" }
+dock-auth = { path = "../../dock-infra/dock-auth" }
+dock-lsp = { path = "../dock-lsp" }
 dock-triggers = { path = "../../dock-orchestration/dock-triggers" }
-dock-memory = { path = "../dock-memory" }
-dock-sandbox = { path = "../../dock-integrations/dock-sandbox" }
+dock-memory = { path = "../../dock-infra/dock-memory" }
+dock-sandbox = { path = "../../dock-infra/dock-sandbox" }
 futures-util = "0.3"
 regex = "1"
 reqwest = { version = "0.12", default-features = true, features = ["json", "stream", "gzip", "brotli", "deflate", "multipart"] }

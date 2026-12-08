@@ -11,9 +11,9 @@ license = "Apache-2.0"
 async-tungstenite = { version = "0.32", features = ["tokio-runtime"] }
 base64 = "0.22"
 chromiumoxide = { version = "0.9", default-features = true }
-dock-base = { path = "../../dock-harness/dock-base" }
+dock-base = { path = "../../dock-bus/dock-base" }
 # 审计：会话开着沙箱审计时，标签页的网络请求写进 Dock 给的审计目录（browser.jsonl）。
-dock-sandbox = { path = "../dock-sandbox" }
+dock-sandbox = { path = "../../dock-infra/dock-sandbox" }
 futures-util = "0.3"
 # 名册里别的 Dock 进程还活着吗（`kill(pid, 0)`），决定离开时关不关 Chromium；Cargo.lock 里已有。
 libc = "0.2"

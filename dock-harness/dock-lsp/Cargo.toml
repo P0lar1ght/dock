@@ -7,7 +7,7 @@ description = "Dock LSP client engine: per-project language servers, documents, 
 license = "Apache-2.0"
 
 [dependencies]
-dock-base = { path = "../../dock-harness/dock-base" }
+dock-base = { path = "../../dock-bus/dock-base" }
 async-lsp = { version = "=0.2.3", features = ["tokio", "tracing"] }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }

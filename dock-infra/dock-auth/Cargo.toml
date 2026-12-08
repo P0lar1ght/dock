@@ -7,7 +7,7 @@ description = "Dock subscription auth: AuthManager, ChatGPT / Grok providers, cr
 license = "Apache-2.0"
 
 [dependencies]
-dock-base = { path = "../dock-base" }
+dock-base = { path = "../../dock-bus/dock-base" }
 base64 = "0.22"
 getrandom = "0.2"
 rand = "0.9"

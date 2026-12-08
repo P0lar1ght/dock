@@ -91,7 +91,7 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
 - 指南参考 Codex 浏览器插件文档的主题（API 用法、截图、确认、安全），内容按实测问题自己写：
   先看（`snapshot()`）再动、语义定位、等条件不等时长、读要读的元素而不是 `body.innerText` + `indexOf`、
   一个脚本做完一段流程、付款 / 发送 / 删除先问、登录和验证码请用户在浏览器面板里接手。
-- 实现（`dock-integrations/dock-browser/src/js.rs` + `src/js/runner.mjs`）：
+- 实现（`dock-harness/dock-browser/src/js.rs` + `src/js/runner.mjs`）：
   - 每个 `dock mcp browser` 进程一个常驻 Node 执行器，stdin / stdout 一行一个 JSON；死了下一次调用重起。
   - 执行器用 `chromium.connectOverCDP` 连同一个 Chromium（和 chromiumoxide 并存），按 target id 找本会话的活动页。
   - 本会话还没有页就先开一个空白页。跑完旧快照的 refs 作废。

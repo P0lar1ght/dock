@@ -45,7 +45,7 @@ cargo run -p dock-cli
 # 测试：默认回归集合（推荐 nextest，见下「构建速度」第 4 条）
 cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers
 cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers   # 没装 nextest 时
-cargo test -p cordis                      # 内核（目录 dock-kernel/cordis/，包名 cordis）
+cargo test -p cordis                      # 内核（目录 dock-bus/cordis/，包名 cordis）
 cargo test -p dock-markdown             # markdown 渲染
 
 # 单文件 / 单测
@@ -173,7 +173,7 @@ actionlint .github/workflows/ci.yml .github/workflows/verify.yml .github/workflo
 
 CI 不跑的：
 
-- 标了 `#[ignore]` 的用例：`dock-integrations/dock-browser/tests/real_chrome.rs` 里 5 个要真实 Chrome 的冒烟。
+- 标了 `#[ignore]` 的用例：`dock-harness/dock-browser/tests/real_chrome.rs` 里 5 个要真实 Chrome 的冒烟。
   - 页面文本与快照随 Chrome 版本、界面语言变化，所以 CI 不跑。
   - 要跑就本地跑：
 
