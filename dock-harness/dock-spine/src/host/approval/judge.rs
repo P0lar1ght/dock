@@ -2,6 +2,9 @@
 //! - [`LlmJudge`]（默认 `llm_json`）：走 `"llm"` 旁路采样，模型回四维评估 JSON；
 //! - [`SystemOneJudge`]（`systemone`）：`POST /v1/systemone`，4 个 noul + 1 个归因。
 //!
+//! **优先用 SystemOne**：真实用例实测（docs/SMART-APPROVAL.md 第 5 节）它稳定、亚秒级；带思考的
+//! 生成式 LLM 慢、常判不成，只作保守兜底（判不成就问人，不会因此放行）。
+//!
 //! 两条都先由 Canonicalizer 抽信号、拼五组状态，最后由策略引擎按四维 + 信号裁
 //! （`dock_guardrail::approval`）。**它们只看操作本身和用户自己的话**；出任何岔子（没有
 //! 模型、请求失败、超时、回的不是约定的格式）都当「拿不准」，交给人。
