@@ -173,7 +173,7 @@ actionlint .github/workflows/ci.yml .github/workflows/verify.yml .github/workflo
 
 CI 不跑的：
 
-- 标了 `#[ignore]` 的用例：`dock-harness/dock-browser/tests/real_chrome.rs` 里 5 个要真实 Chrome 的冒烟。
+- 标了 `#[ignore]` 的用例：`dock-integrations/dock-browser/tests/real_chrome.rs` 里 5 个要真实 Chrome 的冒烟。
   - 页面文本与快照随 Chrome 版本、界面语言变化，所以 CI 不跑。
   - 要跑就本地跑：
 
