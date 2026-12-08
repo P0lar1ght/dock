@@ -356,7 +356,7 @@ dock/
 ├── dock-infra/           # 基础设施：dock-sandbox（隔离与审计）、dock-memory（记忆）、dock-auth（订阅鉴权）、dock-llm（模型网关）
 ├── dock-harness/         # agent 循环与工具包：dock-spine（Agent 循环、工具、MCP、会话、预设）、dock-scripting（Rhai 脚本分析）、dock-mcp（MCP 客户端）、dock-lsp
 ├── dock-integrations/    # 集成：独立进程的 MCP 服务——dock-browser（浏览器）、dock-mcp-apps（白板等 MCP Apps）
-├── dock-orchestration/   # 编排与触发：dock-workflow（Rhai 工作流引擎）、dock-triggers（定时任务与触发器）
+├── dock-orchestration/   # 多会话控制面与触发：dock-workflow（Rhai 工作流引擎）、dock-triggers（定时任务与触发器）
 ├── dock-surfaces/        # 接入：dock-gateway（回环 HTTP/WS）、dock-tui（终端界面）、dock-render（Markdown / Mermaid）、dock-cli（二进制 dock）
 ├── dock-core/            # dock.1 协议核心（TS）：类型化线程事件 + reducer，无 DOM
 ├── dock-gui/             # 桌面 GUI（Tauri 2 + React）
