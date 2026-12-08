@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use dock_mcp_apps::stdio::serve;
-use dock_mcp_apps::whiteboard::{Whiteboard, RESOURCE_URI};
+use dock_mcp_apps::whiteboard::{
+    Whiteboard, RESOURCE_URI, SKILL_LIBRARY_URI, SKILL_PALETTE_URI, SKILL_STEPS_URI, SKILL_URI,
+};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -63,10 +65,41 @@ async fn whiteboard_speaks_mcp_apps_and_keeps_one_scene_per_project() {
         .unwrap()
         .iter()
         .any(|v| v == "2026-07-28"));
+    assert!(hello["result"]["instructions"]
+        .as_str()
+        .unwrap_or("")
+        .contains("whiteboard_run_steps"));
     let init = c
         .call("initialize", json!({ "protocolVersion": "2025-06-18" }))
         .await;
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    assert!(init["result"]["instructions"]
+        .as_str()
+        .unwrap_or("")
+        .contains("skill://whiteboard-mcp/SKILL.md"));
+
+    let resources = c.call("resources/list", json!({})).await;
+    let res_uris: Vec<&str> = resources["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["uri"].as_str())
+        .collect();
+    for expected in [
+        RESOURCE_URI,
+        SKILL_URI,
+        SKILL_PALETTE_URI,
+        SKILL_STEPS_URI,
+        SKILL_LIBRARY_URI,
+    ] {
+        assert!(
+            res_uris.contains(&expected),
+            "缺资源 {expected}：{res_uris:?}"
+        );
+    }
+    let skill_doc = c.call("resources/read", json!({ "uri": SKILL_URI })).await;
+    let skill_text = skill_doc["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(skill_text.contains("whiteboard_run_steps"), "{skill_text}");
 
     let tools = c.call("tools/list", json!({})).await;
     let tools = tools["result"]["tools"].as_array().unwrap().clone();
@@ -86,6 +119,7 @@ async fn whiteboard_speaks_mcp_apps_and_keeps_one_scene_per_project() {
     assert_eq!(add_items["additionalProperties"], true);
     assert!(add_items.get("properties").is_none(), "{add_items}");
     for name in [
+        "whiteboard_run_steps",
         "whiteboard_group",
         "whiteboard_align",
         "whiteboard_style",
@@ -97,9 +131,30 @@ async fn whiteboard_speaks_mcp_apps_and_keeps_one_scene_per_project() {
         "whiteboard_graph",
         "whiteboard_find",
         "whiteboard_duplicate",
+        "whiteboard_guide",
     ] {
+        let t = by(name);
+        if name != "whiteboard_find" && name != "whiteboard_guide" {
+            assert_eq!(
+                t["_meta"]["ui"]["resourceUri"], RESOURCE_URI,
+                "{name} 必须挂 UI"
+            );
+        }
         assert!(tools.iter().any(|t| t["name"] == name), "缺工具 {name}");
     }
+    assert!(
+        by("whiteboard_guide").get("_meta").is_none(),
+        "指南不挂界面"
+    );
+    let guide = c.tool("whiteboard_guide", json!({}), "/work/a").await;
+    assert_eq!(guide["isError"], false);
+    assert!(
+        guide["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Pastel"),
+        "{guide}"
+    );
     let read_props = &by("whiteboard_read")["inputSchema"]["properties"];
     assert_eq!(read_props["overview"]["type"], "boolean");
     assert_eq!(read_props["ids"]["type"], "array");
@@ -410,4 +465,260 @@ async fn whiteboard_duplicate_retargets_pending_arrow_and_shifts_by_place() {
     let cy = a_copy["y"].as_f64().unwrap();
     assert!(cx > ax + 100.0, "a-copy.x={cx} a.x={ax}");
     assert!((cy - ay).abs() < 1e-6, "y 不变：{cy} vs {ay}");
+}
+
+/// `whiteboard_run_steps` 返回轻量摘要给模型，详细每步快照走 `whiteboard_load` 给界面回放。
+#[tokio::test]
+async fn whiteboard_run_steps_protocol_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = start(dir.path().to_path_buf());
+    let cwd = "/work/steps";
+
+    let res = c
+        .tool(
+            "whiteboard_run_steps",
+            json!({
+                "steps": [
+                    {
+                        "say": "1. 放入网关与服务",
+                        "do": [{
+                            "op": "graph",
+                            "nodes": [
+                                { "id": "gw", "text": "Gateway", "color": "blue" },
+                                { "id": "svc", "text": "Order", "color": "violet" }
+                            ],
+                            "edges": [{ "id": "e1", "from": "gw", "to": "svc", "text": "gRPC" }],
+                            "layout": "row"
+                        }]
+                    },
+                    {
+                        "say": "2. 发送脉冲",
+                        "do": [
+                            { "op": "pulse", "id": "gw" },
+                            { "op": "send", "from": "gw", "to": "svc", "color": "blue" }
+                        ]
+                    }
+                ]
+            }),
+            cwd,
+        )
+        .await;
+    assert_eq!(res["isError"], false, "{res}");
+    assert_eq!(res["structuredContent"]["steps"], 2);
+    assert!(
+        res["structuredContent"].get("trace").is_none(),
+        "trace 不进模型工具返回，避免挤占上下文：{res}"
+    );
+
+    let loaded = c.tool("whiteboard_load", json!({}), cwd).await;
+    let trace = loaded["structuredContent"]["trace"].as_array().unwrap();
+    assert_eq!(trace.len(), 2);
+    assert_eq!(trace[0]["say"], "1. 放入网关与服务");
+    assert_eq!(trace[1]["cues"][1]["arrowId"], "e1");
+    assert_eq!(trace[1]["cues"][1]["color"], "#1971c2");
+}
+
+/// 多页白板隔离与通用 `_meta["cwd"]` 支持（不依赖 Dock 专属字段）。
+#[tokio::test]
+async fn whiteboard_multi_page_isolation_and_generic_cwd() {
+    async fn call_generic(c: &mut Client, name: &str, args: Value) -> Value {
+        let r = c
+            .call(
+                "tools/call",
+                json!({ "name": name, "arguments": args, "_meta": { "cwd": "/generic/harness" } }),
+            )
+            .await;
+        r["result"].clone()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = start(dir.path().to_path_buf());
+
+    // 默认页写入一个矩形
+    let r1 = call_generic(
+        &mut c,
+        "whiteboard_edit",
+        json!({ "add": [{ "type": "rectangle", "id": "p1_box", "text": "Main Box" }] }),
+    )
+    .await;
+    assert_eq!(r1["isError"], false, "{r1}");
+
+    // 创建第 2 页并切换过去
+    let created = call_generic(
+        &mut c,
+        "whiteboard_pages",
+        json!({ "action": "create", "title": "状态机", "id": "fsm" }),
+    )
+    .await;
+    assert_eq!(created["isError"], false, "{created}");
+    assert_eq!(created["structuredContent"]["activePage"], "fsm");
+
+    // 即使携带第 1 页的 sinceRev=1，因为页面换成了 fsm 且 manifestRev 变了，不能回 unchanged=true
+    let loaded_fsm = call_generic(
+        &mut c,
+        "whiteboard_load",
+        json!({ "sinceRev": 1, "sincePage": "main", "sinceManifestRev": 0 }),
+    )
+    .await;
+    assert_ne!(loaded_fsm["structuredContent"]["unchanged"], true);
+    assert_eq!(loaded_fsm["structuredContent"]["page"], "fsm");
+    assert!(loaded_fsm["structuredContent"]["pending"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // 在第 2 页加图形，不串入第 1 页
+    let r2 = call_generic(
+        &mut c,
+        "whiteboard_edit",
+        json!({ "add": [{ "type": "diamond", "id": "p2_node", "text": "Idle" }] }),
+    )
+    .await;
+    assert_eq!(r2["isError"], false, "{r2}");
+
+    // 通过可选 `page` 参数读取第 1 页内容，仍能看到 p1_box 而不是 p2_node
+    let read_p1 = call_generic(&mut c, "whiteboard_read", json!({ "page": "main" })).await;
+    let p1_text = read_p1["content"][0]["text"].as_str().unwrap();
+    assert!(
+        p1_text.contains("p1_box") && !p1_text.contains("p2_node"),
+        "{p1_text}"
+    );
+
+    // 删掉 fsm 后自动切回 main
+    let deleted = call_generic(
+        &mut c,
+        "whiteboard_pages",
+        json!({ "action": "delete", "page": "fsm" }),
+    )
+    .await;
+    assert_eq!(deleted["structuredContent"]["activePage"], "main");
+}
+
+#[tokio::test]
+async fn whiteboard_library_returns_catalog_and_stamps_work_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = start(dir.path().to_path_buf());
+    let cwd = "/tmp/stamp-e2e";
+
+    // 1) 资源清单含 library reference
+    let res = c
+        .call("resources/read", json!({ "uri": SKILL_LIBRARY_URI }))
+        .await;
+    let md = res["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(md.contains("whiteboard_library"));
+
+    // 2) whiteboard_library 按关键词检索 + preview: true 返回真实图鉴 PNG
+    let lib = c
+        .tool(
+            "whiteboard_library",
+            json!({ "query": "redis", "category": "logos", "preview": true }),
+            cwd,
+        )
+        .await;
+    assert_eq!(lib["isError"], false, "{lib}");
+    let items = lib["structuredContent"]["items"].as_array().unwrap();
+    assert!(items.iter().any(|x| x["id"] == "logo/redis"));
+    let blocks = lib["content"].as_array().unwrap();
+    assert_eq!(blocks[0]["type"], "text");
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[1]["mimeType"], "image/png");
+    assert!(!blocks[1]["data"].as_str().unwrap().is_empty());
+
+    // 3) whiteboard_run_steps 混用 stamp 节点、连线与导演提示，并折叠返回摘要
+    let run = c
+        .tool(
+            "whiteboard_run_steps",
+            json!({
+                "steps": [
+                    {
+                        "say": "1. 放入用户与 Redis 缓存",
+                        "do": [
+                            {
+                                "op": "graph",
+                                "nodes": [
+                                    { "id": "u", "stamp": "person/user", "text": "用户" },
+                                    { "id": "r", "stamp": "logo/redis", "text": "缓存" }
+                                ],
+                                "edges": [
+                                    { "id": "e1", "from": "u", "to": "r", "text": "GET" }
+                                ],
+                                "layout": "row"
+                            },
+                            { "op": "pulse", "id": "u" },
+                            { "op": "send", "from": "u", "to": "r" }
+                        ]
+                    }
+                ]
+            }),
+            cwd,
+        )
+        .await;
+    assert_eq!(run["isError"], false, "{run}");
+    let read = c.tool("whiteboard_read", json!({}), cwd).await;
+    let shapes = read["structuredContent"]["shapes"].as_array().unwrap();
+    // 折叠为 u、r、e1 共 3 个逻辑图形（而非数十个原始线条）
+    assert_eq!(shapes.len(), 3, "{read}");
+    let patches = read["structuredContent"]["patches"].as_array().unwrap();
+    let u_patch = patches.iter().find(|p| p["id"] == "u").unwrap();
+    assert!(u_patch.get("stroke").is_none());
+    assert!(u_patch.get("fill").is_none());
+    assert_eq!(u_patch["stamp"], "person/user");
+}
+
+#[tokio::test]
+async fn whiteboard_duplicate_stamp_and_graph_layered_lr_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = start(dir.path().to_path_buf());
+    let cwd = "/tmp/stamp-dup-e2e";
+
+    let gr = c
+        .tool(
+            "whiteboard_graph",
+            json!({
+                "nodes": [
+                    { "id": "gw", "stamp": "sys/gateway-bar", "text": "API 网关" },
+                    { "id": "w1", "stamp": "logo/kubernetes", "text": "Worker #1" }
+                ],
+                "edges": [{ "id": "e1", "from": "gw", "to": "w1", "text": "dispatch" }],
+                "layout": "layered_lr"
+            }),
+            cwd,
+        )
+        .await;
+    assert_eq!(gr["isError"], false, "{gr}");
+
+    let dup = c
+        .tool(
+            "whiteboard_duplicate",
+            json!({
+                "ids": ["w1"],
+                "count": 2,
+                "place": "below",
+                "texts": ["Worker #2", "Worker #3"]
+            }),
+            cwd,
+        )
+        .await;
+    assert_eq!(dup["isError"], false, "{dup}");
+    let dup_ids = dup["structuredContent"]["touched"].as_array().unwrap();
+    assert_eq!(dup_ids.len(), 2, "{dup}");
+
+    let read = c.tool("whiteboard_read", json!({}), cwd).await;
+    let shapes = read["structuredContent"]["shapes"].as_array().unwrap();
+    // gw + w1 + e1 + 2 个复制出来的 worker = 5 个逻辑实体
+    assert_eq!(shapes.len(), 5, "{read}");
+    let summary_text = read["content"][0]["text"].as_str().unwrap();
+    assert!(summary_text.contains("Worker #2"), "{summary_text}");
+    assert!(summary_text.contains("Worker #3"), "{summary_text}");
+
+    let patches = read["structuredContent"]["patches"].as_array().unwrap();
+    let gw_p = patches.iter().find(|p| p["id"] == "gw").unwrap();
+    let w1_p = patches.iter().find(|p| p["id"] == "w1").unwrap();
+    let gw_x = gw_p["x"].as_f64().unwrap();
+    let gw_w = gw_p["width"].as_f64().unwrap();
+    let w1_x = w1_p["x"].as_f64().unwrap();
+    assert!(
+        w1_x - (gw_x + gw_w) >= 120.0,
+        "layered_lr 列距过窄: {gw_x}+{gw_w} -> {w1_x}"
+    );
 }

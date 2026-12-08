@@ -4,36 +4,39 @@
 
 ## 内置 MCP App `whiteboard`
 
-- **进程**：`dock mcp whiteboard`（crate `dock-mcp-apps`），Dock 按内置行 `[mcp_servers.whiteboard]` 自己拉起（同 `browser`）；
+- **进程**：`dock mcp whiteboard`（由 Dock 内置 `[mcp_servers.whiteboard]` 拉起）或独立二进制 `dock-whiteboard-mcp [--data-dir <DIR>] [--cwd <WORKSPACE>]`（不依赖 Dock 内核，可在任意 MCP Harness 中直接运行，crate `dock-mcp-apps`）；
   `DOCK_WHITEBOARD_MCP=off` 不注入。配置文件里同名行整条盖掉内置行。
-- **模型工具**（按需，经 `search_tool` / `use_tool`）：`mcp_whiteboard__whiteboard_read`、`mcp_whiteboard__whiteboard_edit`
-- **界面**：`ui://whiteboard/board.html`（Excalidraw），挂在 `whiteboard_edit` 上；规范见 [mcp](mcp.md)「MCP Apps」。
-- **源码**：服务 `dock-integrations/dock-mcp-apps/src/whiteboard/`；界面 `dock-integrations/dock-mcp-apps/web/whiteboard/`，构建产物 `dock-integrations/dock-mcp-apps/assets/whiteboard.html`
+- **模型工具**（按需，经 `search_tool` / `use_tool`）：`mcp_whiteboard__whiteboard_read`、`whiteboard_edit`、`whiteboard_run_steps`、`whiteboard_pages`、`whiteboard_library`、`whiteboard_guide` 等（均支持可选 `page` 参数锁定指定页）。
+- **内置资源**：`ui://whiteboard/board.html`（Excalidraw 界面）、`skill://whiteboard-mcp/SKILL.md` 及 `references/{steps,palette,library}.md`（模型可按需读取完整绘图与素材指南）。
+- **源码**：服务 `dock-integrations/dock-mcp-apps/src/whiteboard/`；界面 `dock-integrations/dock-mcp-apps/web/whiteboard/`，构建产物 `dock-integrations/dock-mcp-apps/assets/whiteboard.html`；开源素材与图鉴 `dock-integrations/dock-mcp-apps/assets/{stamps.json,catalog_*.png}`
 
-项目白板：同一个项目（工作目录）的会话共用一张，Agent 和用户在同一张上改。
+项目白板：支持**真正的多页 / Tab**（按项目目录隔离，每个页独立场景、独立撤销栈与跨页隔离的流式草稿）。
 桌面端里 Agent 一开始写白板工具的参数，右侧常驻面板就打开（或切过去），边写边画草稿；
 之后这个项目里的调用都送进那个面板，工具卡只留一行入口。终端里没有界面，工具照样能用。
 
 | 工具 | 作用 |
 |---|---|
-| `whiteboard_read {}` | 每个图形一行：id、类型、标签、位置、尺寸、颜色、箭头两端；另给 `structuredContent.shapes` 与可复用的 `patches`（可直接拷进 edit 的 update/add）。`overview` 只给总数与画板范围，`ids` 只给这几个，`related` 给某个图形和它的容器/标签/箭头两端/指向它的箭头/同组 |
-| `whiteboard_edit { clear?, delete?, update?, add? }` | 先清空，再删、改、加；任何一条不合法整次不改 |
-| `whiteboard_group { ids, ungroup? }` | 把 ≥2 个图形合成一组，或 `ungroup: true` 取消分组 |
-| `whiteboard_align { ids, align }` | 对齐：`left` / `right` / `top` / `bottom` / `center_x` / `center_y` |
-| `whiteboard_style { ids, stroke?, fill?, strokeStyle? }` | 批量改描边/填充/线型 |
-| `whiteboard_layer { ids, to }` | 调 z 序：`front` / `back` / `forward` / `backward`（只对已画成的完整元素） |
-| `whiteboard_fit_text { ids }` | 按文字估算把框调到够用的大小（菱形 height 只抬下限） |
-| `whiteboard_distribute { ids, direction }` | ≥3 个图形两端固定、中间均分；`direction` ∈ `horizontal` / `vertical` |
-| `whiteboard_layout { ids, columns, gap_x?, gap_y? }` | 按网格重排现有图形（保留各自身高宽；默认间距 60/80） |
-| `whiteboard_place { id, ref, where, gap? }` | 把已有图形放到参照旁；`where` ∈ `left` / `right` / `above` / `below`（默认 gap 40） |
-| `whiteboard_find { queries, limit? }` | 按文字（整段相等、前缀、包含）、类型、颜色、距离排序，不是向量语义。`near` 必须是板上已有的 id，参照自己不算；找不到就整次失败。每个查询先收齐再排序截断 |
-| `whiteboard_duplicate { ids, count?, texts?, place?, dx?, dy? }` | 复制给出的图形；两端都在这批 id 里的箭头一并复制（只连一端的留在原件上）。`place` 按选区真实外框平移。副本用新的 z 序键。`texts` 第 k 份用第 k 条（循环），只改请求里的图形，自动带上的箭头保留原标签；副本不再挂着没复制的外连箭头。回新 id：先是请求的，再是自动带上的箭头（标签不在里面） |
-| `whiteboard_graph { nodes, edges?, layout?, … }` | 用 nodes+edges 画流程图，自动算坐标；`layout` ∈ `layered` / `row` / `column` / `grid`（默认 layered）；新图排在现有内容右边 |
+| `whiteboard_read { page? }` | 每个图形一行：id、类型（`stamp` 折叠为 `stamp[<id>]`）、标签、位置、尺寸、颜色、箭头两端；另给 `structuredContent.shapes` 与可复用的 `patches`（可直接拷进 edit 的 update/add）。`overview` 只给总数与画板范围，`ids` 只给这几个，`related` 给某个图形和它的容器/标签/箭头两端/指向它的箭头/同组 |
+| `whiteboard_run_steps { steps, page? }` | 原生分步施工协议（`steps: [{ say, do }]`）：服务端原子执行 `edit`/`graph`/`style`/`layer`/`align`/`distribute`/`layout`/`place`/`fit_text`/`duplicate`/`group` 并记录每步快照与非破坏性导演提示（`focus`/`pulse`/`point`/`send`），界面实时高亮播报、结束后折叠胶囊可手动重播 |
+| `whiteboard_pages { action?, page?, id?, title?, switch? }` | 管理多页 Tab（`list` / `create` / `switch` / `rename` / `delete`），支持通过名称或 `id` 定位页面（至少保留 1 页） |
+| `whiteboard_library { query?, category?, preview? }` | 检索内置 57 个开源精选手绘组件（系统架构 `sys/*`、软件 Logo `logo/*`、架构图形 `arch/*`、火柴人 `person/*`）；传 `preview: true` 返回带 `id` 标注的多模态图鉴 PNG |
+| `whiteboard_guide {}` | 返回简洁的白板语义色板、暗色适配与排版指南（只读，无 UI） |
+| `whiteboard_edit { clear?, delete?, update?, add?, page? }` | 先清空，再删、改、加；任何一条不合法整次不改 |
+| `whiteboard_group { ids, ungroup?, page? }` | 把 ≥2 个图形合成一组，或 `ungroup: true` 取消分组 |
+| `whiteboard_align { ids, align, page? }` | 对齐：`left` / `right` / `top` / `bottom` / `center_x` / `center_y` |
+| `whiteboard_style { ids, color?, stroke?, fill?, strokeStyle?, strokeWidth?, opacity?, roundness?, startArrowhead?, endArrowhead?, page? }` | 批量改语义配色、描边/填充、线型、透明度与圆角 |
+| `whiteboard_layer { ids, to, page? }` | 调 z 序：`front` / `back` / `forward` / `backward`（同时支持 pending 与已绘制元素，及 `stamp` 整组联动） |
+| `whiteboard_fit_text { ids, page? }` | 按文字估算把框调到够用的大小（菱形 height 只抬下限） |
+| `whiteboard_distribute { ids, direction, page? }` | ≥3 个图形两端固定、中间均分；`direction` ∈ `horizontal` / `vertical` |
+| `whiteboard_layout { ids, columns, gap_x?, gap_y?, page? }` | 按网格重排现有图形（保留各自身高宽；默认间距 60/80） |
+| `whiteboard_place { id, ref, where, gap?, page? }` | 把已有图形放到参照旁；`where` ∈ `left` / `right` / `above` / `below`（默认 gap 40） |
+| `whiteboard_find { queries, limit?, page? }` | 按文字（整段相等、前缀、包含）、类型（含 `stamp`）、颜色、距离排序，不是向量语义。`near` 必须是板上已有的 id，参照自己不算；找不到就整次失败。每个查询先收齐再排序截断 |
+| `whiteboard_duplicate { ids, count?, texts?, place?, dx?, dy?, page? }` | 复制给出的图形（含 `stamp` 全套手绘子元素、组及内嵌/外挂字幕）；两端都在这批 id 里的箭头一并复制（只连一端的留在原件上）。`place` 按选区真实外框平移。副本用新的 z 序键。`texts` 第 k 份用第 k 条（循环），只改请求里的图形（会自动居中并按框宽自适应字号；无字纯图标也会自动补挂底部字幕），自动带上的箭头保留原标签；副本不再挂着没复制的外连箭头。回新 id：先是请求的，再是自动带上的箭头（标签不在里面） |
+| `whiteboard_graph { nodes, edges?, layout?, page?, … }` | 用 nodes+edges 画流程图，自动算坐标；节点支持 `type` 或 `stamp` 混合排布；`layout` ∈ `layered`（自上而下）/ `layered_lr`（自左向右）/ `row` / `column` / `grid`（默认 layered，带标签边默认行距 108/列距 88，`layered_lr` 默认列距 128）；新图排在现有内容右边 |
 
-- 图形 `type`：`rectangle` `ellipse` `diamond` `text` `arrow` `line`。
+- 图形 `type`：`rectangle` `ellipse` `diamond` `text` `arrow` `line` `stamp`。
 - 字段（写在工具 description 里；schema 的 `items` 只声明 `object` + `additionalProperties: true`，避免嵌套 properties 触发模型把数组包成 `{"item":...}`）：
-  `id?` `x?` `y?` `width?` `height?` `text?`（框里的标签 / 箭头上的字 / 文字内容）`stroke?` `fill?`（`#rrggbb`）
-  `strokeStyle?`（solid / dashed / dotted）`from?` `to?`（箭头两端的图形 id）`fontSize?`。
+  `stamp?`（如 `"logo/kubernetes"`，传入后自动作 `type: "stamp"`）`id?` `x?` `y?` `width?` `height?`（`stamp` 单传其一按原比例缩放）`text?`（框内标签 / 替换或外挂 `stamp` 标题 / 箭头字 / 文字内容）`color?`（语义色板：`blue|violet|green|teal|orange|yellow|red|pink|gray|black`）`stroke?` `fill?`（`#rrggbb` 或 `transparent`）`strokeStyle?`（solid / dashed / dotted）`strokeWidth?` `opacity?` `roundness?` `startArrowhead?` `endArrowhead?` `from?` `to?`（箭头两端的图形或 `stamp` id）`fontSize?`。
 - `add` / `update` / `delete` / `ids` 必须是扁平数组。若误传恰好单键 `{"item": [...]}`（甚至套多层），服务端会自动剥掉并在结果里写「已自动去掉 item 包装层」；
   单个元素被拍平成对象（`"add": {"type": "rectangle", ...}`）、单个 id 写成字符串，服务端也当数组收下。
 - 坐标（`x` / `y` / `width` / `height`）写数字或数字字符串都行；写成别的会直接报错，不会默默挪到默认位置。
@@ -62,19 +65,22 @@
 
 ### 只给界面用的工具
 
-`whiteboard_load { sinceRev? }`、`whiteboard_save { elements, consumed, appState, files }`（`visibility: ["app"]`，不进工具表）。
+`whiteboard_load { page?, sinceRev?, sincePage?, sinceManifestRev? }`、`whiteboard_save { page?, elements, consumed, appState, files, order? }`（`visibility: ["app"]`，不进模型工具表）。
 
 ### 落盘
 
 ```text
-$DOCK_HOME/apps/whiteboard/<项目目录名>-<哈希>/scene.json   （旁边一个 scene.lock）
-  { type: "dock-whiteboard", rev, elements: [Excalidraw 元素…], pending: [骨架…], appState, files }
+<DATA_ROOT>/<项目目录名>-<哈希>/
+  scene.lock                   项目级排他锁
+  pages.json                   多页索引（active、rev、pages: [{ id, title }]）
+  scene.json                   默认页 `main` 的场景（向后兼容历史单页文件）
+  pages/<page_id>.json         其余分页的场景文件
+  scene: { type: "dock-whiteboard", rev, elements: [Excalidraw 元素…], pending: [骨架…], appState, files, trace }
 ```
 
-- 项目来自调用的 `_meta["dock/cwd"]`；没带的归 `default`。
-- 目录名 = 会话目录那套名字（`dock_base::config::cwd_dirname`）+ 完整路径的 8 位哈希：那套名字把非 ASCII、`/`
-  都折成 `-`（`…/SunGods-中台` 和 `…/SunGods` 会撞），会话目录有 `meta.cwd` 分得开，白板没有。
-- 读改写整段拿 `scene.lock` 的排他锁：终端和桌面端各拉起一个白板服务时互不吞改动，`rev` 不重号。
+- 根目录优先级：`WHITEBOARD_DATA_DIR` > `$DOCK_HOME/apps/whiteboard` > `~/.dock/apps/whiteboard`。
+- 项目目录优先读 `_meta["dock/cwd"]`、兼容通用 `_meta["cwd"]`/`_meta["workspaceFolder"]`、`WHITEBOARD_CWD` 或 `--cwd`；没带的归 `default`。
+- 目录名 = 安全单段目录名 + 完整路径的 8 位哈希（不再依赖 `dock-base`），同一项目多个并发客户端共用同一把 `scene.lock`。
 - 文件坏了（解析不了）：原文件改名成 `scene.json.corrupt-<毫秒>` 留着，从空白板开始，工具结果里说一句；
   读不了（权限、IO）直接报错，不当空白板写回去。
 - `pending`：Agent 加的图形先存成 Excalidraw 骨架；界面打开时画成完整元素（箭头路径、标签排版）存回来。

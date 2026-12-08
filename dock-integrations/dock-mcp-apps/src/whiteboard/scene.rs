@@ -24,7 +24,15 @@ pub const MAX_SCENE_BYTES: usize = 24 * 1024 * 1024;
 /// 一次 `edit` 最多加 / 改 / 删这么多个。
 pub const MAX_OPS: usize = 300;
 
-const SHAPES: &[&str] = &["rectangle", "ellipse", "diamond", "text", "arrow", "line"];
+const SHAPES: &[&str] = &[
+    "rectangle",
+    "ellipse",
+    "diamond",
+    "text",
+    "arrow",
+    "line",
+    "stamp",
+];
 const DEFAULT_W: f64 = 180.0;
 const DEFAULT_H: f64 = 80.0;
 const GAP: f64 = 60.0;
@@ -36,6 +44,7 @@ pub struct Scene {
     pub pending: Vec<Value>,
     pub app_state: Value,
     pub files: Value,
+    pub trace: Vec<Value>,
 }
 
 impl Default for Scene {
@@ -46,6 +55,7 @@ impl Default for Scene {
             pending: Vec::new(),
             app_state: json!({}),
             files: json!({}),
+            trace: Vec::new(),
         }
     }
 }
@@ -91,6 +101,7 @@ impl Scene {
             pending: list("pending"),
             app_state: v.get("appState").cloned().unwrap_or_else(|| json!({})),
             files: v.get("files").cloned().unwrap_or_else(|| json!({})),
+            trace: list("trace"),
         }
     }
 
@@ -102,6 +113,7 @@ impl Scene {
             "pending": self.pending,
             "appState": if self.app_state.is_object() { self.app_state.clone() } else { json!({}) },
             "files": if self.files.is_object() { self.files.clone() } else { json!({}) },
+            "trace": self.trace,
         })
     }
 
@@ -115,13 +127,7 @@ impl Scene {
                 MAX_SCENE_BYTES / 1024 / 1024
             ));
         }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("建白板目录失败：{e}"))?;
-        }
-        // 临时文件带进程号：终端和桌面端各拉起一个白板服务时不会互踩（读改写本身由文件锁串起来）。
-        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, text).map_err(|e| format!("写白板失败：{e}"))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("写白板失败：{e}"))
+        atomic_write(path, &text, "写白板")
     }
 
     pub(crate) fn live(&self) -> impl Iterator<Item = &Value> {
@@ -180,21 +186,69 @@ impl Scene {
 
 // ---- 存放位置 ----
 
-/// 项目的场景文件。`cwd` 来自 Dock 的 `_meta["dock/cwd"]`；别的客户端没带就归 `default`。
-///
-/// 目录名 = 会话目录那套名字 + 完整路径的短哈希：那套名字把非 ASCII 字符、`/` 都折成 `-`，
-/// `…/SunGods-中台` 和 `…/SunGods`、`/a/b-c` 和 `/a/b/c` 会撞成一个；会话目录靠 `meta.cwd`
-/// 还分得开，白板没有，所以带上哈希。
-pub fn scene_path(root: &Path, cwd: Option<&str>) -> PathBuf {
+fn atomic_write(path: &Path, text: &str, label: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("建白板目录失败：{e}"))?;
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).map_err(|e| format!("{label}失败：{e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{label}失败：{e}"))
+}
+
+/// 独立数据根目录：`WHITEBOARD_DATA_DIR` > `$DOCK_HOME/apps/whiteboard` > `~/.dock/apps/whiteboard`。
+pub fn default_data_root() -> PathBuf {
+    if let Some(dir) = std::env::var_os("WHITEBOARD_DATA_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    let home_base = if let Some(d) = std::env::var_os("DOCK_HOME").filter(|v| !v.is_empty()) {
+        PathBuf::from(d)
+    } else {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".dock")
+    };
+    home_base.join("apps").join("whiteboard")
+}
+
+/// 将任意工作路径折成单段安全目录名（不依赖宿主包）。
+pub fn cwd_dirname(cwd: &Path) -> String {
+    let raw = cwd.to_string_lossy();
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        match c {
+            '/' | '\\' | ':' => out.push('-'),
+            c if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' => out.push(c),
+            _ => out.push('-'),
+        }
+    }
+    while out.contains("--") {
+        out = out.replace("--", "-");
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() {
+        "workspace".into()
+    } else {
+        out
+    }
+}
+
+/// 项目白板目录（同工作目录共用一份索引和多页场景）。
+pub fn project_dir(root: &Path, cwd: Option<&str>) -> PathBuf {
     let key = match cwd.map(str::trim).filter(|c| !c.is_empty()) {
         Some(cwd) => format!(
             "{}-{:08x}",
-            dock_base::config::cwd_dirname(Path::new(cwd)),
+            cwd_dirname(Path::new(cwd)),
             fnv1a(cwd.as_bytes()) as u32
         ),
         None => "default".into(),
     };
-    root.join(key).join("scene.json")
+    root.join(key)
+}
+
+/// 默认首页场景文件（兼容旧单页存储 `scene.json`）。
+pub fn scene_path(root: &Path, cwd: Option<&str>) -> PathBuf {
+    project_dir(root, cwd).join("scene.json")
 }
 
 /// FNV-1a：跨版本稳定（不用 `DefaultHasher`），只用来区分目录名。
@@ -355,6 +409,7 @@ pub fn apply_edit(scene: &mut Scene, args: &Value) -> Result<EditReport, String>
             tombstone(e);
         }
         next.pending.clear();
+        next.trace.clear();
         report.cleared = true;
     }
     for (i, d) in deletes.iter().enumerate() {
@@ -392,52 +447,435 @@ pub fn apply_edit(scene: &mut Scene, args: &Value) -> Result<EditReport, String>
     Ok(report)
 }
 
-fn add_one(scene: &mut Scene, shape: &Value, index: usize) -> Result<String, String> {
-    let where_ = format!("add[{index}]");
-    for key in ["x", "y", "width", "height"] {
-        check_num(shape, key, &where_)?;
+fn stamp_id_of(e: &Value) -> Option<&str> {
+    e.pointer("/customData/dockStamp").and_then(Value::as_str)
+}
+
+fn stamp_parent_of(e: &Value) -> Option<&str> {
+    e.pointer("/customData/dockStampPart")
+        .and_then(Value::as_str)
+}
+
+fn is_stamp_part(e: &Value) -> bool {
+    stamp_parent_of(e).is_some()
+}
+
+fn resolve_stamp_dims(
+    stamp: &super::library::Stamp,
+    w_arg: Option<f64>,
+    h_arg: Option<f64>,
+) -> (f64, f64) {
+    let bw = stamp.width.max(1.0);
+    let bh = stamp.height.max(1.0);
+    match (w_arg, h_arg) {
+        (Some(w), Some(h)) => (w.max(16.0), h.max(16.0)),
+        (Some(w), None) => {
+            let ww = w.max(16.0);
+            (ww, (ww * (bh / bw)).max(16.0))
+        }
+        (None, Some(h)) => {
+            let hh = h.max(16.0);
+            ((hh * (bw / bh)).max(16.0), hh)
+        }
+        (None, None) => (bw, bh),
     }
-    let types = SHAPES.join("|");
-    let kind = shape.get("type").and_then(Value::as_str).ok_or_else(|| {
-        format!(
-            "第 {} 个图形缺 type（add[{index}] 需要 type ∈ {types}）",
-            index + 1
-        )
-    })?;
-    if !SHAPES.contains(&kind) {
-        return Err(format!(
-            "第 {} 个图形 type「{kind}」不认识（add[{index}] 需要 type ∈ {types}）",
-            index + 1
-        ));
-    }
-    // 删掉的图形只剩墓碑：同一个 id 可以再用（清空后重画很常见）。新元素的版本要比墓碑高，
-    // 不然按版本合并时墓碑会赢、新画的又被删掉——记在 customData 里，界面画出来时照办。
-    // 容器（框或箭头）上的标签（界面定死成 `<id>-label`，containerId 指向这个 id）也留着墓碑：
-    // 一并让位，下限取两者里高的那个，界面给标签用同一个下限（不然重画后框在、字没了）。
-    // 只清墓碑：还活着的孤儿文字不动。
-    let mut min_version = None;
-    let id = match shape.get("id").and_then(Value::as_str).map(str::trim) {
+}
+
+fn claim_id_and_clear_tombstones(
+    scene: &mut Scene,
+    shape: &Value,
+    where_: &str,
+    index: usize,
+) -> Result<(String, Option<u64>), String> {
+    match shape.get("id").and_then(Value::as_str).map(str::trim) {
         Some(id) if !id.is_empty() => {
             if scene.shape(id).is_some() {
                 return Err(format!(
-                    "第 {} 个图形 id「{id}」已经有了（add[{index}]：换一个，或用 update 改它）",
+                    "第 {} 个图形 id「{id}」已经有了（{where_}：换一个，或用 update 改它）",
                     index + 1
                 ));
             }
+            let part_prefix = format!("{id}__p");
             let mut top: Option<u64> = None;
             scene.elements.retain(|e| {
-                let mine = id_of(e) == Some(id)
-                    || (is_deleted(e) && e.get("containerId").and_then(Value::as_str) == Some(id));
+                let eid = id_of(e).unwrap_or("");
+                let mine = eid == id
+                    || (is_deleted(e)
+                        && (e.get("containerId").and_then(Value::as_str) == Some(id)
+                            || stamp_parent_of(e) == Some(id)
+                            || eid.starts_with(&part_prefix)));
                 if mine {
                     top = top.max(Some(num(e, "version") as u64));
                 }
                 !mine
             });
-            min_version = top.map(|v| v + 1);
-            id.to_string()
+            Ok((id.to_string(), top.map(|v| v + 1)))
         }
-        _ => fresh_id(scene),
+        _ => Ok((fresh_id(scene), None)),
+    }
+}
+
+struct StampScaleCtx<'a> {
+    proxy_id: &'a str,
+    grp_id: &'a str,
+    ox: f64,
+    oy: f64,
+    sx: f64,
+    sy: f64,
+    id_map: &'a std::collections::HashMap<String, String>,
+    min_version: Option<u64>,
+}
+
+fn scale_stamp_element(
+    tpl: &Value,
+    new_id: &str,
+    ctx: &StampScaleCtx<'_>,
+    is_caption: bool,
+) -> Value {
+    let mut obj = tpl.as_object().cloned().unwrap_or_default();
+    obj.insert("id".into(), json!(new_id));
+    let rx = obj.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+    let ry = obj.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+    let rw = obj.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+    let rh = obj.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+    obj.insert(
+        "x".into(),
+        json!(((ctx.ox + rx * ctx.sx) * 100.0).round() / 100.0),
+    );
+    obj.insert(
+        "y".into(),
+        json!(((ctx.oy + ry * ctx.sy) * 100.0).round() / 100.0),
+    );
+    obj.insert(
+        "width".into(),
+        json!(((rw * ctx.sx) * 100.0).round() / 100.0),
+    );
+    obj.insert(
+        "height".into(),
+        json!(((rh * ctx.sy) * 100.0).round() / 100.0),
+    );
+
+    let avg_s = (ctx.sx + ctx.sy) * 0.5;
+    if let Some(pts) = obj.get("points").and_then(Value::as_array) {
+        let scaled_pts: Vec<Value> = pts
+            .iter()
+            .filter_map(|p| {
+                let arr = p.as_array()?;
+                let px = arr.first().and_then(Value::as_f64).unwrap_or(0.0) * ctx.sx;
+                let py = arr.get(1).and_then(Value::as_f64).unwrap_or(0.0) * ctx.sy;
+                Some(json!([
+                    (px * 100.0).round() / 100.0,
+                    (py * 100.0).round() / 100.0
+                ]))
+            })
+            .collect();
+        obj.insert("points".into(), json!(scaled_pts));
+    }
+    if let Some(fs) = obj.get("fontSize").and_then(Value::as_f64) {
+        obj.insert("fontSize".into(), json!((fs * avg_s).clamp(10.0, 72.0)));
+    }
+    if let Some(cid) = obj
+        .get("containerId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    {
+        if let Some(mapped) = ctx.id_map.get(&cid) {
+            obj.insert("containerId".into(), json!(mapped));
+        }
+    }
+    if let Some(bound) = obj.get("boundElements").and_then(Value::as_array) {
+        let remapped: Vec<Value> = bound
+            .iter()
+            .map(|b| {
+                let mut m = b.as_object().cloned().unwrap_or_default();
+                if let Some(bid) = m.get("id").and_then(Value::as_str) {
+                    if let Some(mapped) = ctx.id_map.get(bid) {
+                        m.insert("id".into(), json!(mapped));
+                    }
+                }
+                Value::Object(m)
+            })
+            .collect();
+        obj.insert("boundElements".into(), json!(remapped));
+    }
+
+    let mut groups: Vec<Value> = obj
+        .get("groupIds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|g| json!(format!("{}::{g}", ctx.proxy_id)))
+                .collect()
+        })
+        .unwrap_or_default();
+    groups.push(json!(ctx.grp_id));
+    obj.insert("groupIds".into(), json!(groups));
+
+    let mut custom = Map::new();
+    custom.insert("dockStampPart".into(), json!(ctx.proxy_id));
+    if is_caption {
+        custom.insert("dockStampCaption".into(), json!(true));
+    }
+    if let Some(v) = ctx.min_version {
+        custom.insert("dockMinVersion".into(), json!(v));
+    }
+    obj.insert("customData".into(), Value::Object(custom));
+    Value::Object(obj)
+}
+
+fn estimate_stamp_text_dims(txt: &str, fs: f64) -> (f64, f64) {
+    let lines: Vec<&str> = txt.split('\n').collect();
+    let max_cols = lines
+        .iter()
+        .map(|l| {
+            l.chars()
+                .map(|c| if c.is_ascii() { 1.0 } else { 1.8 })
+                .sum::<f64>()
+        })
+        .fold(1.0, f64::max);
+    let w = (max_cols * fs * 0.62).max(32.0);
+    let h = (lines.len().max(1) as f64) * fs * 1.25;
+    (w, h)
+}
+
+/// 更新图章内文字时按内容重新估算宽/字号并保持围绕目标中心 `anchor_cx` 居中。
+fn rebalance_stamp_text(
+    m: &mut Map<String, Value>,
+    txt: &str,
+    anchor_cx: Option<f64>,
+    max_allowed_w: Option<f64>,
+) {
+    m.insert("text".into(), json!(txt));
+    m.insert("originalText".into(), json!(txt));
+    let mut cd = m
+        .get("customData")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let base_fs = cd
+        .get("dockOrigFontSize")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| m.get("fontSize").and_then(Value::as_f64).unwrap_or(16.0));
+    cd.entry("dockOrigFontSize")
+        .or_insert_with(|| json!(base_fs));
+    m.insert("customData".into(), Value::Object(cd));
+
+    let (raw_w, _) = estimate_stamp_text_dims(txt, base_fs);
+    let fs = if let Some(limit) = max_allowed_w {
+        if raw_w > limit && raw_w > 1.0 {
+            (base_fs * (limit / raw_w)).clamp(10.0, base_fs)
+        } else {
+            base_fs
+        }
+    } else {
+        base_fs
     };
+    let (new_w, new_h) = estimate_stamp_text_dims(txt, fs);
+    m.insert("fontSize".into(), json!((fs * 10.0).round() / 10.0));
+    if m.get("containerId").is_none_or(Value::is_null) {
+        let old_w = m.get("width").and_then(Value::as_f64).unwrap_or(new_w);
+        let old_x = m.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+        let cx = anchor_cx.unwrap_or(old_x + old_w * 0.5);
+        m.insert(
+            "x".into(),
+            json!(((cx - new_w * 0.5) * 100.0).round() / 100.0),
+        );
+    }
+    m.insert("width".into(), json!((new_w * 100.0).round() / 100.0));
+    m.insert("height".into(), json!((new_h * 100.0).round() / 100.0));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_stamp_caption(
+    cap_id: &str,
+    parent_id: &str,
+    grp_id: &str,
+    txt: &str,
+    px: f64,
+    py: f64,
+    pw: f64,
+    icon_h: f64,
+    stroke: &str,
+    min_version: Option<u64>,
+) -> (Value, f64) {
+    let fs = 16.0;
+    let (cap_w, cap_h) = estimate_stamp_text_dims(txt, fs);
+    let cap_x = px + (pw - cap_w) * 0.5;
+    let cap_y = py + icon_h + 8.0;
+    let mut cap_custom = Map::new();
+    cap_custom.insert("dockStampPart".into(), json!(parent_id));
+    cap_custom.insert("dockStampCaption".into(), json!(true));
+    cap_custom.insert("dockOrigFontSize".into(), json!(fs));
+    if let Some(v) = min_version {
+        cap_custom.insert("dockMinVersion".into(), json!(v));
+    }
+    let val = json!({
+        "type": "text",
+        "id": cap_id,
+        "x": (cap_x * 100.0).round() / 100.0,
+        "y": (cap_y * 100.0).round() / 100.0,
+        "width": (cap_w * 100.0).round() / 100.0,
+        "height": (cap_h * 100.0).round() / 100.0,
+        "text": txt,
+        "originalText": txt,
+        "fontSize": fs,
+        "fontFamily": 5,
+        "textAlign": "center",
+        "verticalAlign": "top",
+        "strokeColor": stroke,
+        "backgroundColor": "transparent",
+        "fillStyle": "solid",
+        "strokeWidth": 1,
+        "strokeStyle": "solid",
+        "roughness": 1,
+        "opacity": 100,
+        "groupIds": [grp_id],
+        "customData": cap_custom,
+    });
+    (val, cap_h)
+}
+
+fn add_stamp_one(scene: &mut Scene, shape: &Value, index: usize) -> Result<String, String> {
+    let where_ = format!("add[{index}]");
+    let stamp_name = shape
+        .get("stamp")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "第 {} 个图章缺 stamp（{where_}：传如 \"logo/kubernetes\" 或先调 whiteboard_library 查看）",
+                index + 1
+            )
+        })?;
+    let stamp = super::library::resolve_stamp(stamp_name)?;
+    let (id, min_version) = claim_id_and_clear_tombstones(scene, shape, &where_, index)?;
+    let (w, h) = resolve_stamp_dims(stamp, opt_num(shape, "width"), opt_num(shape, "height"));
+    let (x, y) = match (opt_num(shape, "x"), opt_num(shape, "y")) {
+        (Some(x), Some(y)) => (x, y),
+        (Some(x), None) => (x, default_y(scene)),
+        (None, Some(y)) => (default_x(scene), y),
+        (None, None) => free_slot(scene, w, h),
+    };
+    let grp_id = format!("dock-stamp-grp:{id}:{}", scene.rev.saturating_add(1));
+    let label_text = shape
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut proxy = Map::new();
+    proxy.insert("type".into(), json!("rectangle"));
+    proxy.insert("id".into(), json!(id));
+    proxy.insert("x".into(), json!(x));
+    proxy.insert("y".into(), json!(y));
+    proxy.insert("width".into(), json!(w));
+    proxy.insert("height".into(), json!(h));
+    proxy.insert("strokeColor".into(), json!("transparent"));
+    proxy.insert("backgroundColor".into(), json!("transparent"));
+    proxy.insert("fillStyle".into(), json!("solid"));
+    proxy.insert("strokeWidth".into(), json!(0));
+    proxy.insert("opacity".into(), json!(100));
+    proxy.insert("groupIds".into(), json!([grp_id.clone()]));
+    let mut proxy_custom = Map::new();
+    proxy_custom.insert("dockStamp".into(), json!(stamp.id));
+    if let Some(txt) = label_text {
+        proxy_custom.insert("dockStampLabel".into(), json!(txt));
+    }
+    if let Some(v) = min_version {
+        proxy_custom.insert("dockMinVersion".into(), json!(v));
+    }
+    proxy.insert("customData".into(), Value::Object(proxy_custom));
+    let proxy_idx = scene.pending.len();
+    scene.pending.push(Value::Object(proxy));
+
+    let sx = w / stamp.width.max(1.0);
+    let sy = h / stamp.height.max(1.0);
+    let mut id_map = std::collections::HashMap::new();
+    for (k, el) in stamp.elements.iter().enumerate() {
+        if let Some(old_id) = el.get("id").and_then(Value::as_str) {
+            id_map.insert(old_id.to_string(), format!("{id}__p{k}"));
+        }
+    }
+
+    let scale_ctx = StampScaleCtx {
+        proxy_id: &id,
+        grp_id: &grp_id,
+        ox: x,
+        oy: y,
+        sx,
+        sy,
+        id_map: &id_map,
+        min_version,
+    };
+
+    let mut replaced_embedded = false;
+    for (k, el) in stamp.elements.iter().enumerate() {
+        let part_id = format!("{id}__p{k}");
+        let is_target_label = stamp.label_index == Some(k);
+        let mut part = scale_stamp_element(el, &part_id, &scale_ctx, is_target_label);
+        if is_target_label {
+            if let Some(txt) = label_text {
+                if let Some(m) = part.as_object_mut() {
+                    if m.get("type").and_then(Value::as_str) == Some("text") {
+                        rebalance_stamp_text(m, txt, Some(x + w * 0.5), Some((w * 0.92).max(40.0)));
+                        replaced_embedded = true;
+                    }
+                }
+            }
+        }
+        scene.pending.push(part);
+    }
+
+    if let Some(txt) = label_text {
+        if !replaced_embedded {
+            let cap_id = format!("{id}__caption");
+            let stroke = shape
+                .get("stroke")
+                .and_then(Value::as_str)
+                .unwrap_or("#1e1e1e");
+            let (cap_el, cap_h) =
+                make_stamp_caption(&cap_id, &id, &grp_id, txt, x, y, w, h, stroke, min_version);
+            // 把底部外挂说明高度计入代理框，连向底边的箭头与排版会自动避让这段文字不穿字。
+            scene.pending[proxy_idx]["height"] =
+                json!(((h + cap_h + 10.0) * 100.0).round() / 100.0);
+            scene.pending.push(cap_el);
+        }
+    }
+
+    Ok(id)
+}
+
+fn add_one(scene: &mut Scene, shape: &Value, index: usize) -> Result<String, String> {
+    let where_ = format!("add[{index}]");
+    for key in ["x", "y", "width", "height"] {
+        check_num(shape, key, &where_)?;
+    }
+    let raw_kind = shape.get("type").and_then(Value::as_str);
+    let has_stamp = shape
+        .get("stamp")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let kind = if raw_kind == Some("stamp") || (raw_kind.is_none() && has_stamp) {
+        return add_stamp_one(scene, shape, index);
+    } else {
+        let types = SHAPES.join("|");
+        let k = raw_kind.ok_or_else(|| {
+            format!(
+                "第 {} 个图形缺 type（add[{index}] 需要 type ∈ {types}，或传 stamp）",
+                index + 1
+            )
+        })?;
+        if !SHAPES.contains(&k) {
+            return Err(format!(
+                "第 {} 个图形 type「{k}」不认识（add[{index}] 需要 type ∈ {types}）",
+                index + 1
+            ));
+        }
+        k
+    };
+    let (id, min_version) = claim_id_and_clear_tombstones(scene, shape, &where_, index)?;
     let linear = kind == "arrow" || kind == "line";
     let w = if kind == "text" {
         120.0
@@ -493,17 +931,19 @@ fn add_one(scene: &mut Scene, shape: &Value, index: usize) -> Result<String, Str
         if let Some(points) = shape.get("points").and_then(Value::as_array) {
             s.insert("points".into(), json!(points));
         } else if opt_num(shape, "x").is_none() && opt_num(shape, "y").is_none() {
-            // 两端都给了、没给位置：从一个图形的边连到另一个的边（Excalidraw 只绑定、不挪箭头）。
+            // 两端都给了、没给位置：从一个图形的边连到另一个的边（带避障绕行）。
             let from = shape
                 .get("from")
                 .and_then(Value::as_str)
-                .and_then(|t| scene.shape(t));
+                .and_then(|t| scene.shape(t))
+                .cloned();
             let to = shape
                 .get("to")
                 .and_then(Value::as_str)
-                .and_then(|t| scene.shape(t));
+                .and_then(|t| scene.shape(t))
+                .cloned();
             if let (Some(a), Some(b)) = (from, to) {
-                connect(&mut s, a, b);
+                connect_avoiding(&mut s, &a, &b, scene);
             }
         }
     }
@@ -525,9 +965,131 @@ fn frame(e: &Value) -> (f64, f64, f64, f64) {
     )
 }
 
-/// 箭头从 `a` 的边指向 `b` 的边：两个中心连线与外框的交点，再各让出一点空隙。
-fn connect(s: &mut Map<String, Value>, a: &Value, b: &Value) {
+#[derive(Clone, Copy)]
+struct RectBox {
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+}
+
+impl RectBox {
+    fn padded(self, pad: f64) -> Self {
+        Self {
+            x1: self.x1 - pad,
+            y1: self.y1 - pad,
+            x2: self.x2 + pad,
+            y2: self.y2 + pad,
+        }
+    }
+
+    fn contains(self, x: f64, y: f64) -> bool {
+        x >= self.x1 && x <= self.x2 && y >= self.y1 && y <= self.y2
+    }
+
+    /// 线段是否与矩形（含边界）相交：Liang-Barsky 裁剪。
+    fn hits_segment(self, x1: f64, y1: f64, x2: f64, y2: f64) -> bool {
+        let dx = x2 - x1;
+        let dy = y2 - y1;
+        let mut t0 = 0.0f64;
+        let mut t1 = 1.0f64;
+        let checks = [
+            (-dx, x1 - self.x1),
+            (dx, self.x2 - x1),
+            (-dy, y1 - self.y1),
+            (dy, self.y2 - y1),
+        ];
+        for (p, q) in checks {
+            if p.abs() <= 1e-9 {
+                if q < 0.0 {
+                    return false;
+                }
+            } else {
+                let r = q / p;
+                if p < 0.0 {
+                    if r > t1 {
+                        return false;
+                    }
+                    t0 = t0.max(r);
+                } else {
+                    if r < t0 {
+                        return false;
+                    }
+                    t1 = t1.min(r);
+                }
+            }
+        }
+        t0 <= t1
+    }
+}
+
+/// 收集可被箭头避让的实心节点包围盒（跳过两端点、线型、文字、以及半透明/外层背景区框）。
+fn collect_obstacles(scene: &Scene, a: &Value, b: &Value) -> Vec<RectBox> {
+    let a_id = id_of(a);
+    let b_id = id_of(b);
+    let (ax, ay, _, _) = frame(a);
+    let (bx, by, _, _) = frame(b);
+    let mut out = Vec::new();
+    for e in scene.live().chain(scene.pending.iter()) {
+        let eid = id_of(e);
+        if eid == a_id || eid == b_id {
+            continue;
+        }
+        if e.get("containerId").and_then(Value::as_str).is_some() || is_stamp_part(e) {
+            continue;
+        }
+        let kind = kind_of(e);
+        if matches!(kind, "text" | "arrow" | "line") {
+            continue;
+        }
+        let opacity = opt_num(e, "opacity").unwrap_or(100.0);
+        if opacity < 80.0 {
+            continue;
+        }
+        let (x, y, w, h) = frame_xywh(e);
+        if w < 1.0 || h < 1.0 {
+            continue;
+        }
+        let r = RectBox {
+            x1: x,
+            y1: y,
+            x2: x + w,
+            y2: y + h,
+        };
+        if r.contains(ax, ay) || r.contains(bx, by) {
+            continue;
+        }
+        out.push(r);
+    }
+    out
+}
+
+/// 将绝对路径点写入箭头/线骨架的 `x/y/width/height/points`。
+fn set_polyline(s: &mut Map<String, Value>, pts: &[(f64, f64)]) {
+    let (sx, sy) = pts[0];
+    let mut min_x = sx;
+    let mut min_y = sy;
+    let mut max_x = sx;
+    let mut max_y = sy;
+    let mut rel = Vec::with_capacity(pts.len());
+    for &(px, py) in pts {
+        min_x = min_x.min(px);
+        min_y = min_y.min(py);
+        max_x = max_x.max(px);
+        max_y = max_y.max(py);
+        rel.push(json!([px - sx, py - sy]));
+    }
+    s.insert("x".into(), json!(sx));
+    s.insert("y".into(), json!(sy));
+    s.insert("width".into(), json!((max_x - min_x).abs()));
+    s.insert("height".into(), json!((max_y - min_y).abs()));
+    s.insert("points".into(), Value::Array(rel));
+}
+
+/// 箭头从 `a` 指向 `b`：优先直连；若直连线穿过其他节点，自动生成绕开障碍物的正交折线。
+fn connect_avoiding(s: &mut Map<String, Value>, a: &Value, b: &Value, scene: &Scene) {
     const GAP: f64 = 8.0;
+    const CLEAR: f64 = 28.0;
     let (ax, ay, aw, ah) = frame(a);
     let (bx, by, bw, bh) = frame(b);
     let (dx, dy) = (bx - ax, by - ay);
@@ -536,7 +1098,6 @@ fn connect(s: &mut Map<String, Value>, a: &Value, b: &Value) {
         return;
     }
     let (ux, uy) = (dx / len, dy / len);
-    // 沿方向走多远出外框：半宽 / |ux| 与半高 / |uy| 取小的。
     let exit = |hw: f64, hh: f64| {
         let tx = if ux.abs() > 1e-9 {
             hw / ux.abs()
@@ -552,7 +1113,6 @@ fn connect(s: &mut Map<String, Value>, a: &Value, b: &Value) {
     };
     let ta = exit(aw, ah) + GAP;
     let tb = exit(bw, bh) + GAP;
-    // 两端太近、箭头塞不进两个框之间时：退到两点中间，别让它落回默认位置。
     let (ta, tb) = if ta + tb >= len {
         (len * 0.4, len * 0.4)
     } else {
@@ -560,15 +1120,128 @@ fn connect(s: &mut Map<String, Value>, a: &Value, b: &Value) {
     };
     let (sx, sy) = (ax + ux * ta, ay + uy * ta);
     let (ex, ey) = (bx - ux * tb, by - uy * tb);
-    s.insert("x".into(), json!(sx));
-    s.insert("y".into(), json!(sy));
-    s.insert("width".into(), json!((ex - sx).abs()));
-    s.insert("height".into(), json!((ey - sy).abs()));
-    s.insert("points".into(), json!([[0.0, 0.0], [ex - sx, ey - sy]]));
+
+    let obstacles = collect_obstacles(scene, a, b);
+    let direct_hits: Vec<RectBox> = obstacles
+        .iter()
+        .copied()
+        .filter(|r| r.padded(10.0).hits_segment(sx, sy, ex, ey))
+        .collect();
+    if direct_hits.is_empty() {
+        set_polyline(s, &[(sx, sy), (ex, ey)]);
+        return;
+    }
+
+    let umin_x = direct_hits
+        .iter()
+        .map(|r| r.x1)
+        .fold(f64::INFINITY, f64::min);
+    let umin_y = direct_hits
+        .iter()
+        .map(|r| r.y1)
+        .fold(f64::INFINITY, f64::min);
+    let umax_x = direct_hits
+        .iter()
+        .map(|r| r.x2)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let umax_y = direct_hits
+        .iter()
+        .map(|r| r.y2)
+        .fold(f64::NEG_INFINITY, f64::max);
+
+    let port_x = |cx: f64, hw: f64, target_x: f64| -> f64 {
+        if target_x >= cx {
+            cx + hw + GAP
+        } else {
+            cx - hw - GAP
+        }
+    };
+    let port_y = |cy: f64, hh: f64, target_y: f64| -> f64 {
+        if target_y >= cy {
+            cy + hh + GAP
+        } else {
+            cy - hh - GAP
+        }
+    };
+
+    let mut candidates: Vec<Vec<(f64, f64)>> = Vec::new();
+    // 2 个 L 形正交候选（适合错开一行一列的绕行）
+    if (ax - bx).abs() > aw + bw && (ay - by).abs() > ah + bh {
+        candidates.push(vec![
+            (port_x(ax, aw, bx), ay),
+            (bx, ay),
+            (bx, port_y(by, bh, ay)),
+        ]);
+        candidates.push(vec![
+            (ax, port_y(ay, ah, by)),
+            (ax, by),
+            (port_x(bx, bw, ax), by),
+        ]);
+    }
+    // 4 条 3 段外绕通道（右/左/下/上）
+    for lane_x in [umax_x + CLEAR, umin_x - CLEAR] {
+        candidates.push(vec![
+            (port_x(ax, aw, lane_x), ay),
+            (lane_x, ay),
+            (lane_x, by),
+            (port_x(bx, bw, lane_x), by),
+        ]);
+    }
+    for lane_y in [umax_y + CLEAR, umin_y - CLEAR] {
+        candidates.push(vec![
+            (ax, port_y(ay, ah, lane_y)),
+            (ax, lane_y),
+            (bx, lane_y),
+            (bx, port_y(by, bh, lane_y)),
+        ]);
+    }
+
+    let score = |pts: &[(f64, f64)]| -> (usize, f64) {
+        let mut hits = 0usize;
+        let mut total_len = 0.0f64;
+        for w in pts.windows(2) {
+            let (p1, p2) = (w[0], w[1]);
+            total_len += ((p2.0 - p1.0).powi(2) + (p2.1 - p1.1).powi(2)).sqrt();
+            hits += obstacles
+                .iter()
+                .filter(|r| r.padded(6.0).hits_segment(p1.0, p1.1, p2.0, p2.1))
+                .count();
+        }
+        // 每多一个拐点加 120px 等价惩罚：优先少拐弯的干净 L 形，再比较实际长度。
+        let bends = pts.len().saturating_sub(2) as f64;
+        (hits, total_len + bends * 120.0)
+    };
+
+    let best = candidates.into_iter().min_by(|p1, p2| {
+        let (h1, l1) = score(p1);
+        let (h2, l2) = score(p2);
+        h1.cmp(&h2)
+            .then_with(|| l1.partial_cmp(&l2).unwrap_or(std::cmp::Ordering::Equal))
+    });
+
+    if let Some(pts) = best {
+        if score(&pts).0 < direct_hits.len() {
+            set_polyline(s, &pts);
+            return;
+        }
+    }
+    set_polyline(s, &[(sx, sy), (ex, ey)]);
 }
 
-/// 颜色、线型：Agent 的叫法 → Excalidraw 字段。
+/// 颜色、线型、圆角、不透明度、箭头端点：Agent 的叫法 → Excalidraw 字段。
 fn style_into(s: &mut Map<String, Value>, shape: &Value) -> Result<(), String> {
+    if let Some(name) = shape.get("color").and_then(Value::as_str) {
+        let (stroke_hex, fill_hex) = resolve_palette(name).ok_or_else(|| {
+            format!(
+                "color「{name}」不认识（可用 blue|violet|green|teal|orange|yellow|red|pink|gray|black）"
+            )
+        })?;
+        s.insert("strokeColor".into(), json!(stroke_hex));
+        s.insert("backgroundColor".into(), json!(fill_hex));
+        if fill_hex != "transparent" {
+            s.insert("fillStyle".into(), json!("solid"));
+        }
+    }
     if let Some(c) = shape.get("stroke").and_then(Value::as_str) {
         s.insert("strokeColor".into(), json!(color(c)?));
     }
@@ -587,7 +1260,97 @@ fn style_into(s: &mut Map<String, Value>, shape: &Value) -> Result<(), String> {
         }
         s.insert("strokeStyle".into(), json!(style));
     }
+    if let Some(v) = shape.get("strokeWidth") {
+        if !v.is_null() {
+            let w = num_arg(v)
+                .ok_or_else(|| format!("strokeWidth 要是数字（收到的是{}）", value_kind_hint(v)))?;
+            if !(0.0..=20.0).contains(&w) {
+                return Err(format!("strokeWidth 须在 0 到 20 之间（收到 {w}）"));
+            }
+            s.insert("strokeWidth".into(), json!(w));
+        }
+    }
+    if let Some(v) = shape.get("opacity") {
+        if !v.is_null() {
+            let op = num_arg(v).ok_or_else(|| {
+                format!(
+                    "opacity 要是 0..100 的数字（收到的是{}）",
+                    value_kind_hint(v)
+                )
+            })?;
+            if !(0.0..=100.0).contains(&op) {
+                return Err(format!("opacity 须在 0 到 100 之间（收到 {op}）"));
+            }
+            s.insert("opacity".into(), json!(op));
+        }
+    }
+    if let Some(v) = shape.get("roundness") {
+        let r = match v {
+            Value::Null | Value::Bool(false) => Value::Null,
+            Value::Bool(true) => json!({ "type": 3 }),
+            Value::String(st) => match st.trim().to_ascii_lowercase().as_str() {
+                "round" | "rounded" | "adaptive" => json!({ "type": 3 }),
+                "proportional" => json!({ "type": 2 }),
+                "sharp" | "none" => Value::Null,
+                other => {
+                    return Err(format!(
+                        "roundness 不认识「{other}」（可用 round / sharp / proportional 或 true / false）"
+                    ))
+                }
+            },
+            Value::Object(m) if m.get("type").and_then(Value::as_i64).is_some() => v.clone(),
+            other => {
+                return Err(format!(
+                    "roundness 要是 round / sharp / 布尔或 {{\"type\":3}}（收到的是{}）",
+                    value_kind_hint(other)
+                ))
+            }
+        };
+        s.insert("roundness".into(), r);
+    }
+    for key in ["startArrowhead", "endArrowhead"] {
+        if let Some(v) = shape.get(key) {
+            let head = match v {
+                Value::Null => Value::Null,
+                Value::String(st) => {
+                    let t = st.trim().to_ascii_lowercase();
+                    if t == "none" || t == "null" {
+                        Value::Null
+                    } else if ["arrow", "bar", "dot", "triangle"].contains(&t.as_str()) {
+                        json!(t)
+                    } else {
+                        return Err(format!(
+                            "{key} 只能是 arrow / bar / dot / triangle / none / null，不是「{st}」"
+                        ));
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "{key} 要是字符串或 null（收到的是{}）",
+                        value_kind_hint(other)
+                    ))
+                }
+            };
+            s.insert(key.into(), head);
+        }
+    }
     Ok(())
+}
+
+fn resolve_palette(name: &str) -> Option<(&'static str, &'static str)> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "blue" => Some(("#1971c2", "#a5d8ff")),
+        "violet" | "purple" => Some(("#7048e8", "#d0bfff")),
+        "green" => Some(("#2f9e44", "#b2f2bb")),
+        "teal" | "cyan" => Some(("#0c8599", "#c3fae8")),
+        "orange" => Some(("#f08c00", "#ffd8a8")),
+        "yellow" | "amber" => Some(("#f59f00", "#fff3bf")),
+        "red" => Some(("#e03131", "#ffc9c9")),
+        "pink" => Some(("#c2255c", "#fcc2d7")),
+        "gray" | "grey" => Some(("#495057", "#e9ecef")),
+        "black" => Some(("#1e1e1e", "transparent")),
+        _ => None,
+    }
 }
 
 fn color(c: &str) -> Result<String, String> {
@@ -605,32 +1368,161 @@ fn color(c: &str) -> Result<String, String> {
     }
 }
 
+fn shift_stamp_parts(scene: &mut Scene, parent_id: &str, dx: f64, dy: f64) {
+    if dx.abs() <= 1e-9 && dy.abs() <= 1e-9 {
+        return;
+    }
+    for p in scene.pending.iter_mut() {
+        if stamp_parent_of(p) == Some(parent_id) {
+            let nx = num(p, "x") + dx;
+            let ny = num(p, "y") + dy;
+            p["x"] = json!((nx * 100.0).round() / 100.0);
+            p["y"] = json!((ny * 100.0).round() / 100.0);
+        }
+    }
+    for e in scene.elements.iter_mut() {
+        if !is_deleted(e) && stamp_parent_of(e) == Some(parent_id) {
+            let nx = num(e, "x") + dx;
+            let ny = num(e, "y") + dy;
+            e["x"] = json!((nx * 100.0).round() / 100.0);
+            e["y"] = json!((ny * 100.0).round() / 100.0);
+            bump(e);
+        }
+    }
+}
+
+fn update_stamp_caption_parts(scene: &mut Scene, parent_id: &str, txt: &str) {
+    let proxy = scene.shape(parent_id).cloned();
+    let (proxy_cx, proxy_w) = proxy
+        .as_ref()
+        .map(|p| {
+            let px = num(p, "x");
+            let pw = num(p, "width").abs();
+            (px + pw * 0.5, pw)
+        })
+        .unwrap_or((0.0, 120.0));
+    let apply_to_part = |part: &mut Value| -> bool {
+        if stamp_parent_of(part) == Some(parent_id)
+            && part
+                .pointer("/customData/dockStampCaption")
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            let is_external = id_of(part).is_some_and(|i| i.ends_with("__caption"));
+            if let Some(m) = part.as_object_mut() {
+                if is_external {
+                    rebalance_stamp_text(m, txt, Some(proxy_cx), None);
+                } else {
+                    rebalance_stamp_text(m, txt, Some(proxy_cx), Some((proxy_w * 0.92).max(40.0)));
+                }
+            }
+            return true;
+        }
+        false
+    };
+    for p in scene.pending.iter_mut() {
+        apply_to_part(p);
+    }
+    for e in scene.elements.iter_mut() {
+        if !is_deleted(e) && apply_to_part(e) {
+            bump(e);
+        }
+    }
+}
+
 fn update_one(scene: &mut Scene, id: &str, patch: &Value) -> Result<(), String> {
     for key in ["x", "y", "width", "height"] {
         check_num(patch, key, &format!("update[{id}]"))?;
     }
-    // 还没画出来的骨架：直接改骨架。
+    // 还没画出来的骨架：直接改骨架；若位置/尺寸变了，重连绑在上面的 pending 箭头。
     if let Some(i) = scene.pending_index(id) {
         let mut s = scene.pending[i].as_object().cloned().unwrap_or_default();
-        for key in ["x", "y", "width", "height"] {
+        let is_stamp = s
+            .get("customData")
+            .and_then(|c| c.get("dockStamp"))
+            .is_some();
+        let old_x = s.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+        let old_y = s.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+        let mut moved = false;
+        for key in ["x", "y"] {
             if let Some(n) = opt_num(patch, key) {
+                if s.get(key).and_then(Value::as_f64) != Some(n) {
+                    moved = true;
+                }
                 s.insert(key.into(), json!(n));
             }
         }
-        style_into(&mut s, patch)?;
-        if let Some(text) = patch.get("text").and_then(Value::as_str) {
-            if s.get("type").and_then(Value::as_str) == Some("text") {
-                s.insert("text".into(), json!(text));
+        let new_x = s.get("x").and_then(Value::as_f64).unwrap_or(old_x);
+        let new_y = s.get("y").and_then(Value::as_f64).unwrap_or(old_y);
+        if is_stamp {
+            if let Some(txt) = patch.get("text").and_then(Value::as_str) {
+                let mut cd = s
+                    .get("customData")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                cd.insert("dockStampLabel".into(), json!(txt));
+                s.insert("customData".into(), Value::Object(cd));
+                scene.pending[i] = Value::Object(s);
+                update_stamp_caption_parts(scene, id, txt);
             } else {
-                s.insert("label".into(), json!({ "text": text }));
+                scene.pending[i] = Value::Object(s);
+            }
+            if moved {
+                shift_stamp_parts(scene, id, new_x - old_x, new_y - old_y);
+            }
+        } else {
+            for key in ["width", "height"] {
+                if let Some(n) = opt_num(patch, key) {
+                    s.insert(key.into(), json!(n));
+                }
+            }
+            style_into(&mut s, patch)?;
+            if let Some(text) = patch.get("text").and_then(Value::as_str) {
+                if s.get("type").and_then(Value::as_str) == Some("text") {
+                    s.insert("text".into(), json!(text));
+                } else {
+                    s.insert("label".into(), json!({ "text": text }));
+                }
+            }
+            for (key, end) in [("from", "start"), ("to", "end")] {
+                if let Some(target) = patch.get(key).and_then(Value::as_str) {
+                    s.insert(end.into(), json!({ "id": target }));
+                }
+            }
+            scene.pending[i] = Value::Object(s);
+        }
+        if moved {
+            let arrow_indices: Vec<usize> = scene
+                .pending
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    matches!(kind_of(p), "arrow" | "line")
+                        && (p.pointer("/start/id").and_then(Value::as_str) == Some(id)
+                            || p.pointer("/end/id").and_then(Value::as_str) == Some(id))
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+            for idx in arrow_indices {
+                let from_id = scene.pending[idx]
+                    .pointer("/start/id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let to_id = scene.pending[idx]
+                    .pointer("/end/id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if let (Some(a), Some(b)) = (
+                    from_id.as_deref().and_then(|t| scene.shape(t)).cloned(),
+                    to_id.as_deref().and_then(|t| scene.shape(t)).cloned(),
+                ) {
+                    let mut arrow_obj = scene.pending[idx].as_object().cloned().unwrap_or_default();
+                    connect_avoiding(&mut arrow_obj, &a, &b, scene);
+                    scene.pending[idx] = Value::Object(arrow_obj);
+                }
             }
         }
-        for (key, end) in [("from", "start"), ("to", "end")] {
-            if let Some(target) = patch.get(key).and_then(Value::as_str) {
-                s.insert(end.into(), json!({ "id": target }));
-            }
-        }
-        scene.pending[i] = Value::Object(s);
         return Ok(());
     }
     let i = scene
@@ -639,6 +1531,9 @@ fn update_one(scene: &mut Scene, id: &str, patch: &Value) -> Result<(), String> 
         .ok_or_else(|| format!("没有图形「{id}」：先用 whiteboard_read 看现有的 id"))?;
     let before = scene.elements[i].clone();
     let mut e = before.clone();
+    let is_stamp = stamp_id_of(&e).is_some();
+    let old_x = num(&e, "x");
+    let old_y = num(&e, "y");
     // 位置变了要重连箭头；只改了尺寸不用（箭头绑在容器上，界面会自己跟）。
     let mut moved = false;
     let mut resized = false;
@@ -649,6 +1544,26 @@ fn update_one(scene: &mut Scene, id: &str, patch: &Value) -> Result<(), String> 
             }
             e[key] = json!(n);
         }
+    }
+    if is_stamp {
+        let new_x = num(&e, "x");
+        let new_y = num(&e, "y");
+        let text = patch.get("text").and_then(Value::as_str);
+        if let Some(t) = text {
+            if let Some(cd) = e.get_mut("customData").and_then(Value::as_object_mut) {
+                cd.insert("dockStampLabel".into(), json!(t));
+            }
+        }
+        bump(&mut e);
+        scene.elements[i] = e;
+        if let Some(t) = text {
+            update_stamp_caption_parts(scene, id, t);
+        }
+        if moved {
+            shift_stamp_parts(scene, id, new_x - old_x, new_y - old_y);
+            reroute_arrows(scene, id);
+        }
+        return Ok(());
     }
     for key in ["width", "height"] {
         if let Some(n) = opt_num(patch, key) {
@@ -730,6 +1645,7 @@ fn tombstone(e: &mut Value) {
 fn delete_one(scene: &mut Scene, id: &str) -> Result<(), String> {
     if let Some(i) = scene.pending_index(id) {
         scene.pending.remove(i);
+        scene.pending.retain(|p| stamp_parent_of(p) != Some(id));
         return Ok(());
     }
     let i = scene
@@ -738,7 +1654,10 @@ fn delete_one(scene: &mut Scene, id: &str) -> Result<(), String> {
         .ok_or_else(|| format!("没有图形「{id}」：先用 whiteboard_read 看现有的 id"))?;
     tombstone(&mut scene.elements[i]);
     for t in scene.elements.iter_mut() {
-        if !is_deleted(t) && t.get("containerId").and_then(Value::as_str) == Some(id) {
+        if !is_deleted(t)
+            && (t.get("containerId").and_then(Value::as_str) == Some(id)
+                || stamp_parent_of(t) == Some(id))
+        {
             tombstone(t);
         }
     }
@@ -801,7 +1720,15 @@ fn reroute_arrows(scene: &mut Scene, id: &str) {
         s.insert("id".into(), json!(old_id));
         s.insert("x".into(), json!(num(&old, "x")));
         s.insert("y".into(), json!(num(&old, "y")));
-        for key in ["strokeColor", "strokeStyle", "strokeWidth"] {
+        for key in [
+            "strokeColor",
+            "strokeStyle",
+            "strokeWidth",
+            "opacity",
+            "roundness",
+            "startArrowhead",
+            "endArrowhead",
+        ] {
             if let Some(v) = old.get(key) {
                 s.insert(key.into(), v.clone());
             }
@@ -819,11 +1746,10 @@ fn reroute_arrows(scene: &mut Scene, id: &str) {
             s.insert("customData".into(), json!({ "dockMinVersion": v }));
         }
         if let (Some(a), Some(b)) = (
-            from.as_deref().and_then(|t| scene.shape(t)),
-            to.as_deref().and_then(|t| scene.shape(t)),
+            from.as_deref().and_then(|t| scene.shape(t)).cloned(),
+            to.as_deref().and_then(|t| scene.shape(t)).cloned(),
         ) {
-            let (a, b) = (a.clone(), b.clone());
-            connect(&mut s, &a, &b);
+            connect_avoiding(&mut s, &a, &b, scene);
         }
         scene.pending.push(Value::Object(s));
     }
@@ -1243,19 +2169,31 @@ pub fn apply_align(scene: &mut Scene, args: &Value) -> Result<ArrangeReport, Str
     })
 }
 
-/// `whiteboard_style`：`{ ids, stroke?, fill?, strokeStyle? }` 批量改样式。
+/// `whiteboard_style`：`{ ids, stroke?, fill?, strokeStyle?, strokeWidth?, opacity?, roundness?, startArrowhead?, endArrowhead? }` 批量改样式。
 pub fn apply_style(scene: &mut Scene, args: &Value) -> Result<ArrangeReport, String> {
     let ids = require_ids(args)?;
-    let has = ["stroke", "fill", "strokeStyle"]
-        .iter()
-        .any(|k| args.get(k).is_some());
+    const STYLE_KEYS: &[&str] = &[
+        "color",
+        "stroke",
+        "fill",
+        "strokeStyle",
+        "strokeWidth",
+        "opacity",
+        "roundness",
+        "startArrowhead",
+        "endArrowhead",
+    ];
+    let has = STYLE_KEYS.iter().any(|k| args.get(k).is_some());
     if !has {
-        return Err("至少给 stroke / fill / strokeStyle 之一".into());
+        return Err(
+            "至少给 color / stroke / fill / strokeStyle / strokeWidth / opacity / roundness / startArrowhead / endArrowhead 之一"
+                .into(),
+        );
     }
     let mut patch = serde_json::Map::new();
-    for k in ["stroke", "fill", "strokeStyle"] {
+    for k in STYLE_KEYS {
         if let Some(v) = args.get(k) {
-            patch.insert(k.into(), v.clone());
+            patch.insert((*k).into(), v.clone());
         }
     }
     let patch = Value::Object(patch);
@@ -1274,60 +2212,7 @@ pub fn apply_style(scene: &mut Scene, args: &Value) -> Result<ArrangeReport, Str
 
 const LAYER_TO: &[&str] = &["front", "back", "forward", "backward"];
 
-/// `whiteboard_layer`：`{ ids, to }`。调 z 序（数组越后越靠上）。
-pub fn apply_layer(scene: &mut Scene, args: &Value) -> Result<ArrangeReport, String> {
-    let ids = require_ids(args)?;
-    let to = args
-        .get("to")
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("缺 to（∈ {}）", LAYER_TO.join("|")))?;
-    if !LAYER_TO.contains(&to) {
-        return Err(format!("to「{to}」不认识（∈ {}）", LAYER_TO.join("|")));
-    }
-    // 只动完整元素；pending 本来就在「待画」层，不参与 z 序。
-    for id in &ids {
-        if scene.pending_index(id).is_some() && scene.index_of(id).is_none() {
-            return Err(format!("「{id}」还在待画：等界面画成完整元素后再调图层"));
-        }
-        if scene
-            .index_of(id)
-            .filter(|&i| !is_deleted(&scene.elements[i]))
-            .is_none()
-        {
-            return Err(format!(
-                "没有图形「{id}」：先用 whiteboard_read 看现有的 id"
-            ));
-        }
-    }
-    let mut next = scene.clone();
-    // Excalidraw 0.18 用 `index` 存 z 序，本界面重载时还按数组顺序画，两处一起改。
-    // 缺 index 的先按数组顺序补一个（界面上也是这么分配的）。
-    let mut last: Option<String> = None;
-    for e in next.elements.iter_mut() {
-        if is_deleted(e) {
-            continue;
-        }
-        match e.get("index").and_then(Value::as_str) {
-            Some(k) => last = Some(k.to_string()),
-            None => {
-                let k = key_between(last.as_deref(), None).unwrap_or_else(|| "a0".into());
-                e["index"] = json!(k);
-                last = Some(k);
-            }
-        }
-    }
-    // 现在的 z 序（按 index 排）。
-    let mut order: Vec<usize> = (0..next.elements.len())
-        .filter(|&i| !is_deleted(&next.elements[i]))
-        .collect();
-    order.sort_by(|&a, &b| {
-        next.elements[a]["index"]
-            .as_str()
-            .unwrap_or("")
-            .cmp(next.elements[b]["index"].as_str().unwrap_or(""))
-    });
-    let selected: std::collections::HashSet<String> = ids.iter().cloned().collect();
-    let is_sel = |i: usize| selected.contains(id_of(&next.elements[i]).unwrap_or(""));
+fn reorder_indices_by_to(order: &mut Vec<usize>, is_sel: impl Fn(usize) -> bool, to: &str) {
     match to {
         "front" => {
             let sel: Vec<usize> = order.iter().copied().filter(|&i| is_sel(i)).collect();
@@ -1339,10 +2224,9 @@ pub fn apply_layer(scene: &mut Scene, args: &Value) -> Result<ArrangeReport, Str
             order.retain(|i| !is_sel(*i));
             let mut head = sel;
             head.extend(order.iter().copied());
-            order = head;
+            *order = head;
         }
         "forward" => {
-            // 每个选中项与后一个未选中项交换（从后往前扫避免连环）。
             for i in (1..order.len()).rev() {
                 if is_sel(order[i - 1]) && !is_sel(order[i]) {
                     order.swap(i - 1, i);
@@ -1358,10 +2242,106 @@ pub fn apply_layer(scene: &mut Scene, args: &Value) -> Result<ArrangeReport, Str
         }
         _ => unreachable!(),
     }
-    // index 只给选中的元素重排（其他元素版本不动，界面才认这次改动）；
-    // 数组顺序才是渲染顺序（Excalidraw 按数组顺序画，index 只是持久化的 z 序键）。
-    assign_indices(&mut next, &order, &selected)?;
-    reorder_elements(&mut next, &order);
+}
+
+/// `whiteboard_layer`：`{ ids, to }`。调 z 序（数组越后越靠上，支持 pending 与已绘制元素）。
+pub fn apply_layer(scene: &mut Scene, args: &Value) -> Result<ArrangeReport, String> {
+    let ids = require_ids(args)?;
+    let to = args
+        .get("to")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("缺 to（∈ {}）", LAYER_TO.join("|")))?;
+    if !LAYER_TO.contains(&to) {
+        return Err(format!("to「{to}」不认识（∈ {}）", LAYER_TO.join("|")));
+    }
+    let mut has_drawn = false;
+    let mut has_pending = false;
+    for id in &ids {
+        let drawn = scene
+            .index_of(id)
+            .filter(|&i| !is_deleted(&scene.elements[i]))
+            .is_some();
+        let pend = scene.pending_index(id).is_some();
+        if !drawn && !pend {
+            return Err(format!(
+                "没有图形「{id}」：先用 whiteboard_read 看现有的 id"
+            ));
+        }
+        has_drawn |= drawn;
+        has_pending |= pend;
+    }
+    let mut next = scene.clone();
+    let mut selected: std::collections::HashSet<String> = ids.iter().cloned().collect();
+    for p in &next.pending {
+        if let Some(parent) = stamp_parent_of(p) {
+            if ids.iter().any(|id| id == parent) {
+                if let Some(pid) = id_of(p) {
+                    selected.insert(pid.to_string());
+                }
+            }
+        }
+    }
+    for e in next.live() {
+        if let Some(parent) = stamp_parent_of(e) {
+            if ids.iter().any(|id| id == parent) {
+                if let Some(eid) = id_of(e) {
+                    selected.insert(eid.to_string());
+                }
+            }
+        }
+    }
+
+    if has_pending {
+        let mut p_order: Vec<usize> = (0..next.pending.len()).collect();
+        reorder_indices_by_to(
+            &mut p_order,
+            |i| selected.contains(id_of(&next.pending[i]).unwrap_or("")),
+            to,
+        );
+        let reordered: Vec<Value> = p_order
+            .into_iter()
+            .map(|i| next.pending[i].clone())
+            .collect();
+        next.pending = reordered;
+    }
+
+    if has_drawn {
+        // Excalidraw 0.18 用 `index` 存 z 序，本界面重载时还按数组顺序画，两处一起改。
+        // 缺 index 的先按数组顺序补一个（界面上也是这么分配的）。
+        let mut last: Option<String> = None;
+        for e in next.elements.iter_mut() {
+            if is_deleted(e) {
+                continue;
+            }
+            match e.get("index").and_then(Value::as_str) {
+                Some(k) => last = Some(k.to_string()),
+                None => {
+                    let k = key_between(last.as_deref(), None).unwrap_or_else(|| "a0".into());
+                    e["index"] = json!(k);
+                    last = Some(k);
+                }
+            }
+        }
+        let mut order: Vec<usize> = (0..next.elements.len())
+            .filter(|&i| !is_deleted(&next.elements[i]))
+            .collect();
+        order.sort_by(|&a, &b| {
+            next.elements[a]["index"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(next.elements[b]["index"].as_str().unwrap_or(""))
+        });
+        reorder_indices_by_to(
+            &mut order,
+            |i| selected.contains(id_of(&next.elements[i]).unwrap_or("")),
+            to,
+        );
+        // index 只给选中的元素重排（其他元素版本不动，界面才认这次改动）；
+        // 数组顺序才是渲染顺序（Excalidraw 按数组顺序画，index 只是持久化的 z 序键）。
+        assign_indices(&mut next, &order, &selected)?;
+        reorder_elements(&mut next, &order);
+    }
+
     next.rev = scene.rev + 1;
     *scene = next;
     Ok(ArrangeReport {
@@ -1453,6 +2433,28 @@ fn estimate_text_box(text: &str, font_size: f64) -> (f64, f64) {
 }
 
 fn shape_label_text(scene: &Scene, e: &Value) -> Option<String> {
+    if let Some(lbl) = e
+        .pointer("/customData/dockStampLabel")
+        .and_then(Value::as_str)
+    {
+        return Some(lbl.to_string());
+    }
+    if stamp_id_of(e).is_some() {
+        if let Some(id) = id_of(e) {
+            let texts: Vec<&str> = scene
+                .live()
+                .chain(scene.pending.iter())
+                .filter(|p| stamp_parent_of(p) == Some(id) && kind_of(p) == "text")
+                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .collect();
+            if !texts.is_empty() {
+                return Some(texts.join(" "));
+            }
+        }
+        return None;
+    }
     let kind = kind_of(e);
     if kind == "text" {
         return e.get("text").and_then(Value::as_str).map(str::to_string);
@@ -2053,8 +3055,8 @@ pub fn apply_find(scene: &mut Scene, args: &Value) -> Result<FindReport, String>
         // (匹配档, 距离, id, 元素)。先收齐再排，limit 不能截在排序前面。
         let mut hits: Vec<(i32, f64, String, Value)> = Vec::new();
         for e in scene.live().chain(scene.pending.iter()) {
-            // 容器里的标签不单独列（跟着它的框走）。
-            if e.get("containerId").and_then(Value::as_str).is_some() {
+            // 容器里的标签与图章内部子元素不单独列（跟着它的主体走）。
+            if e.get("containerId").and_then(Value::as_str).is_some() || is_stamp_part(e) {
                 continue;
             }
             let id = id_of(e).unwrap_or_default().to_string();
@@ -2081,7 +3083,12 @@ pub fn apply_find(scene: &mut Scene, args: &Value) -> Result<FindReport, String>
                 0
             };
             if let Some(k) = kind {
-                if kind_of(e) != k {
+                let effective = if stamp_id_of(e).is_some() {
+                    "stamp"
+                } else {
+                    kind_of(e)
+                };
+                if effective != k {
                     continue;
                 }
             }
@@ -2387,20 +3394,24 @@ pub fn apply_duplicate(scene: &mut Scene, args: &Value) -> Result<ArrangeReport,
         }
     }
     sources.extend(extras.iter().cloned());
-    // 标签跟着容器走。已经在选区里的不再复制第二遍。
+    // 标签和图章同组子元素跟着主体走。已经在选区里的不再复制第二遍。
     let mut labels: Vec<(String, Value)> = Vec::new();
+    let mut stamp_parts: Vec<(String, Value)> = Vec::new();
     for id in &sources {
         for t in scene.live().chain(scene.pending.iter()) {
-            if t.get("containerId").and_then(Value::as_str) != Some(id.as_str()) {
-                continue;
-            }
             let Some(lid) = id_of(t) else {
                 continue;
             };
-            if source_set.contains(lid) || labels.iter().any(|(_, l)| id_of(l) == Some(lid)) {
-                continue;
+            if t.get("containerId").and_then(Value::as_str) == Some(id.as_str()) {
+                if !source_set.contains(lid) && !labels.iter().any(|(_, l)| id_of(l) == Some(lid)) {
+                    labels.push((id.clone(), t.clone()));
+                }
+            } else if stamp_parent_of(t) == Some(id.as_str())
+                && !source_set.contains(lid)
+                && !stamp_parts.iter().any(|(_, p)| id_of(p) == Some(lid))
+            {
+                stamp_parts.push((id.clone(), t.clone()));
             }
-            labels.push((id.clone(), t.clone()));
         }
     }
     let mut bbox: Option<(f64, f64, f64, f64)> = None;
@@ -2410,6 +3421,9 @@ pub fn apply_duplicate(scene: &mut Scene, args: &Value) -> Result<ArrangeReport,
     }
     for (_, label) in &labels {
         bbox = Some(union_frame(bbox, label));
+    }
+    for (_, part) in &stamp_parts {
+        bbox = Some(union_frame(bbox, part));
     }
     let (min_x, min_y, max_x, max_y) = bbox.ok_or("ids 不能为空：给出要操作的图形 id 数组")?;
     let (bw, bh) = (max_x - min_x, max_y - min_y);
@@ -2460,6 +3474,31 @@ pub fn apply_duplicate(scene: &mut Scene, args: &Value) -> Result<ArrangeReport,
             let new_label = label_copy_id(&new_container, &next, &mut used);
             map.insert(old_label.to_string(), new_label);
         }
+        let mut stamp_part_idx: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (parent, part) in &stamp_parts {
+            let Some(old_part) = id_of(part) else {
+                continue;
+            };
+            let Some(new_parent) = map.get(parent).cloned() else {
+                continue;
+            };
+            let candidate = if old_part.ends_with("__caption") {
+                format!("{new_parent}__caption")
+            } else {
+                let idx = stamp_part_idx.entry(new_parent.clone()).or_insert(0);
+                let c = format!("{new_parent}__p{idx}");
+                *idx += 1;
+                c
+            };
+            let final_id = if next.id_taken(&candidate) || used.contains(&candidate) {
+                copy_id(&candidate, k, &next, &mut used)
+            } else {
+                used.insert(candidate.clone());
+                candidate
+            };
+            map.insert(old_part.to_string(), final_id);
+        }
         let mut group_map: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
         for old_id in &sources {
@@ -2480,9 +3519,15 @@ pub fn apply_duplicate(scene: &mut Scene, args: &Value) -> Result<ArrangeReport,
             retarget_bound(&mut copy, &map);
             retarget_container(&mut copy, &map);
             remap_groups(&mut copy, &mut group_map);
-            // texts 只改请求里的图形；自动带上的内部箭头保留原标签。
+            // texts 只改请求里的图形；自动带上的内部箭头保留原标签；图章仅写 customData.dockStampLabel 不在透明框写字。
             if let Some(t) = text.as_ref().filter(|_| requested.contains(old_id)) {
-                apply_copy_text(&mut copy, t);
+                if stamp_id_of(&copy).is_some() {
+                    if let Some(cd) = copy.get_mut("customData").and_then(Value::as_object_mut) {
+                        cd.insert("dockStampLabel".into(), json!(t));
+                    }
+                } else {
+                    apply_copy_text(&mut copy, t);
+                }
             }
             if copy.get("version").is_some() {
                 bump(&mut copy);
@@ -2490,6 +3535,121 @@ pub fn apply_duplicate(scene: &mut Scene, args: &Value) -> Result<ArrangeReport,
             assign_z(&mut copy, pending, &mut last_key);
             push_copy(&mut next, copy, pending);
             ordered.push(new_id);
+        }
+        let mut caption_updated: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for (parent, part) in &stamp_parts {
+            let Some(old_part) = id_of(part).map(str::to_string) else {
+                continue;
+            };
+            let Some(new_id) = map.get(&old_part).cloned() else {
+                continue;
+            };
+            let Some(new_parent) = map.get(parent).cloned() else {
+                continue;
+            };
+            let pending = stored_pending(scene, parent);
+            let mut p = part.clone();
+            p["id"] = json!(new_id);
+            p["x"] = json!(num(part, "x") + dx_k);
+            p["y"] = json!(num(part, "y") + dy_k);
+            p["isDeleted"] = json!(false);
+            retarget_bound(&mut p, &map);
+            retarget_container(&mut p, &map);
+            remap_groups(&mut p, &mut group_map);
+            if let Some(cd) = p.get_mut("customData").and_then(Value::as_object_mut) {
+                cd.insert("dockStampPart".into(), json!(new_parent));
+            }
+            if let Some(t) = text.as_ref().filter(|_| requested.contains(parent)) {
+                if p.pointer("/customData/dockStampCaption")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    let (pcx, pw) = next
+                        .shape(&new_parent)
+                        .map(|pr| {
+                            let px = num(pr, "x");
+                            let w = num(pr, "width").abs();
+                            (px + w * 0.5, w)
+                        })
+                        .unwrap_or((0.0, 120.0));
+                    let is_ext = old_part.ends_with("__caption");
+                    if let Some(m) = p.as_object_mut() {
+                        if is_ext {
+                            rebalance_stamp_text(m, t, Some(pcx), None);
+                        } else {
+                            rebalance_stamp_text(m, t, Some(pcx), Some((pw * 0.92).max(40.0)));
+                        }
+                    }
+                    caption_updated.insert(new_parent.clone());
+                }
+            }
+            if p.get("version").is_some() {
+                bump(&mut p);
+            }
+            assign_z(&mut p, pending, &mut last_key);
+            push_copy(&mut next, p, pending);
+        }
+        // 原来没有标题的无字图章在 texts 指定新标签时，自动在副本图标正下方补上字幕。
+        if let Some(t) = text.as_ref() {
+            for old_id in &sources {
+                if !requested.contains(old_id) {
+                    continue;
+                }
+                let Some(src) = scene.shape(old_id) else {
+                    continue;
+                };
+                if stamp_id_of(src).is_none() {
+                    continue;
+                }
+                let Some(new_parent) = map.get(old_id).cloned() else {
+                    continue;
+                };
+                if caption_updated.contains(&new_parent) {
+                    continue;
+                }
+                let Some(proxy_copy) = next.shape(&new_parent).cloned() else {
+                    continue;
+                };
+                let (px, py, pw, ph) = frame_xywh(&proxy_copy);
+                let grp_id = proxy_copy
+                    .get("groupIds")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    .unwrap_or("dock-stamp-copy")
+                    .to_string();
+                let cap_id = format!("{new_parent}__caption");
+                let (mut cap_el, cap_h) = make_stamp_caption(
+                    &cap_id,
+                    &new_parent,
+                    &grp_id,
+                    t,
+                    px,
+                    py,
+                    pw,
+                    ph,
+                    "#1e1e1e",
+                    None,
+                );
+                let pending = stored_pending(scene, old_id);
+                if !pending {
+                    cap_el["version"] = json!(1);
+                    cap_el["versionNonce"] = json!(1);
+                    cap_el["seed"] = json!(1);
+                    cap_el["updated"] = json!(now_ms());
+                }
+                assign_z(&mut cap_el, pending, &mut last_key);
+                push_copy(&mut next, cap_el, pending);
+                if let Some(idx) = next.pending_index(&new_parent) {
+                    next.pending[idx]["height"] =
+                        json!(((ph + cap_h + 10.0) * 100.0).round() / 100.0);
+                } else if let Some(idx) = next.index_of(&new_parent) {
+                    next.elements[idx]["height"] =
+                        json!(((ph + cap_h + 10.0) * 100.0).round() / 100.0);
+                    bump(&mut next.elements[idx]);
+                }
+            }
         }
         for (container, label) in &copy_labels {
             let Some(old_label) = id_of(label).map(str::to_string) else {
@@ -2565,9 +3725,9 @@ pub fn apply_graph(scene: &mut Scene, args: &Value) -> Result<GraphReport, Strin
         .get("layout")
         .and_then(Value::as_str)
         .unwrap_or("layered");
-    if !["row", "column", "grid", "layered"].contains(&layout) {
+    if !["row", "column", "grid", "layered", "layered_lr"].contains(&layout) {
         return Err(format!(
-            "layout「{layout}」不认识（row|column|grid|layered）"
+            "layout「{layout}」不认识（row|column|grid|layered|layered_lr）"
         ));
     }
     let columns = args
@@ -2576,8 +3736,25 @@ pub fn apply_graph(scene: &mut Scene, args: &Value) -> Result<GraphReport, Strin
         .filter(|c| *c >= 1.0)
         .map(|c| c as usize)
         .unwrap_or(if layout == "grid" { 3 } else { 1 });
-    let gap_x = gap_arg(args, "gap_x", GRAPH_GAP_X)?;
-    let gap_y = gap_arg(args, "gap_y", GRAPH_GAP_Y)?;
+    let has_edge_labels = edges.iter().any(|e| {
+        e.get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|t| !t.trim().is_empty())
+    });
+    let default_gap_x = if layout == "layered_lr" {
+        if has_edge_labels {
+            128.0
+        } else {
+            88.0
+        }
+    } else if has_edge_labels {
+        88.0
+    } else {
+        GRAPH_GAP_X
+    };
+    let default_gap_y = if has_edge_labels { 108.0 } else { GRAPH_GAP_Y };
+    let gap_x = gap_arg(args, "gap_x", default_gap_x)?;
+    let gap_y = gap_arg(args, "gap_y", default_gap_y)?;
 
     let mut parsed: Vec<(String, String, String, f64, f64)> = Vec::with_capacity(nodes.len());
     for (i, n) in nodes.iter().enumerate() {
@@ -2588,10 +3765,20 @@ pub fn apply_graph(scene: &mut Scene, args: &Value) -> Result<GraphReport, Strin
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("第 {} 个节点缺 id（nodes[{i}]）", i + 1))?
             .to_string();
-        let kind = n.get("type").and_then(Value::as_str).unwrap_or("rectangle");
-        if !["rectangle", "ellipse", "diamond", "text"].contains(&kind) {
+        let stamp_name = n
+            .get("stamp")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let raw_kind = n.get("type").and_then(Value::as_str);
+        let kind = if stamp_name.is_some() && raw_kind.is_none() {
+            "stamp"
+        } else {
+            raw_kind.unwrap_or("rectangle")
+        };
+        if !["rectangle", "ellipse", "diamond", "text", "stamp"].contains(&kind) {
             return Err(format!(
-                "第 {} 个节点 type「{kind}」不支持（nodes[{i}]：rectangle|ellipse|diamond|text）",
+                "第 {} 个节点 type「{kind}」不支持（nodes[{i}]：rectangle|ellipse|diamond|text|stamp）",
                 i + 1
             ));
         }
@@ -2600,8 +3787,21 @@ pub fn apply_graph(scene: &mut Scene, args: &Value) -> Result<GraphReport, Strin
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let w = opt_num(n, "width").unwrap_or(GRAPH_W).max(1.0);
-        let h = opt_num(n, "height").unwrap_or(GRAPH_H).max(1.0);
+        let (w, h) = if kind == "stamp" {
+            let sname = stamp_name.ok_or_else(|| {
+                format!(
+                    "第 {} 个节点 type=\"stamp\" 但缺 stamp 字段（nodes[{i}]）",
+                    i + 1
+                )
+            })?;
+            let st = super::library::resolve_stamp(sname)?;
+            resolve_stamp_dims(st, opt_num(n, "width"), opt_num(n, "height"))
+        } else {
+            (
+                opt_num(n, "width").unwrap_or(GRAPH_W).max(1.0),
+                opt_num(n, "height").unwrap_or(GRAPH_H).max(1.0),
+            )
+        };
         if parsed.iter().any(|(p, _, _, _, _)| p == &id) {
             return Err(format!("第 {} 个节点 id「{id}」重复（nodes[{i}]）", i + 1));
         }
@@ -2684,6 +3884,21 @@ pub fn apply_graph(scene: &mut Scene, args: &Value) -> Result<GraphReport, Strin
         if !text.is_empty() {
             shape["text"] = json!(text);
         }
+        for key in [
+            "stamp",
+            "color",
+            "stroke",
+            "fill",
+            "strokeStyle",
+            "strokeWidth",
+            "opacity",
+            "roundness",
+            "fontSize",
+        ] {
+            if let Some(v) = nodes[i].get(key) {
+                shape[key] = v.clone();
+            }
+        }
         let aid = add_one(&mut next, &shape, i)?;
         added.push(aid);
     }
@@ -2699,6 +3914,19 @@ pub fn apply_graph(scene: &mut Scene, args: &Value) -> Result<GraphReport, Strin
         });
         if let Some(t) = text {
             shape["text"] = json!(t);
+        }
+        for key in [
+            "color",
+            "stroke",
+            "strokeStyle",
+            "strokeWidth",
+            "opacity",
+            "startArrowhead",
+            "endArrowhead",
+        ] {
+            if let Some(v) = edges[i].get(key) {
+                shape[key] = v.clone();
+            }
         }
         let aid = add_one(&mut next, &shape, i)?;
         added.push(aid);
@@ -2873,14 +4101,42 @@ fn graph_positions(
             for (i, &l) in level.iter().enumerate() {
                 per_level[l].push(i);
             }
-            let mut y = origin_y;
-            for row in &per_level {
-                if row.is_empty() {
-                    continue;
+            if cfg.kind == "layered_lr" {
+                let col_heights: Vec<f64> = per_level
+                    .iter()
+                    .filter(|col| !col.is_empty())
+                    .map(|col| {
+                        col.iter().map(|&i| sizes[i].1).sum::<f64>()
+                            + gap_y * col.len().saturating_sub(1) as f64
+                    })
+                    .collect();
+                let max_col_h = col_heights.into_iter().fold(0.0, f64::max);
+                let mut x = origin_x;
+                for col in &per_level {
+                    if col.is_empty() {
+                        continue;
+                    }
+                    let col_w = col.iter().map(|&i| sizes[i].0).fold(0.0, f64::max);
+                    let col_h = col.iter().map(|&i| sizes[i].1).sum::<f64>()
+                        + gap_y * col.len().saturating_sub(1) as f64;
+                    let mut y = origin_y + (max_col_h - col_h) * 0.5;
+                    for &i in col {
+                        let (w, h) = sizes[i];
+                        pos[i] = (x + (col_w - w) * 0.5, y);
+                        y += h + gap_y;
+                    }
+                    x += col_w + gap_x;
                 }
-                let row_h = row.iter().map(|&i| sizes[i].1).fold(0.0, f64::max);
-                pack_row(row, y, &mut pos);
-                y += row_h + gap_y;
+            } else {
+                let mut y = origin_y;
+                for row in &per_level {
+                    if row.is_empty() {
+                        continue;
+                    }
+                    let row_h = row.iter().map(|&i| sizes[i].1).fold(0.0, f64::max);
+                    pack_row(row, y, &mut pos);
+                    y += row_h + gap_y;
+                }
             }
         }
     }
@@ -2897,18 +4153,11 @@ pub fn summary(scene: &Scene) -> (String, Value) {
 /// 分层读：`only` 限定只看哪几个图形；`with_patches` 决定给不给可复制的 patches。
 /// 场景一大，整板一股脑倒出来既贵又容易用错：先总览，再按 id / 关系取。
 pub fn summary_with(scene: &Scene, only: Option<&[String]>, with_patches: bool) -> (String, Value) {
-    let label_of = |id: &str| {
-        scene
-            .live()
-            .find(|t| t.get("containerId").and_then(Value::as_str) == Some(id))
-            .and_then(|t| t.get("text").and_then(Value::as_str))
-            .map(str::to_string)
-    };
     let keep = |id: &str| only.map(|ids| ids.iter().any(|x| x == id)).unwrap_or(true);
     let mut lines = Vec::new();
     let mut shapes = Vec::new();
     for e in scene.live() {
-        if e.get("containerId").and_then(Value::as_str).is_some() {
+        if e.get("containerId").and_then(Value::as_str).is_some() || is_stamp_part(e) {
             continue;
         }
         let id = id_of(e).unwrap_or_default();
@@ -2916,30 +4165,26 @@ pub fn summary_with(scene: &Scene, only: Option<&[String]>, with_patches: bool) 
             continue;
         }
         let kind = kind_of(e);
-        let text = if kind == "text" {
-            e.get("text").and_then(Value::as_str).map(str::to_string)
-        } else {
-            label_of(id)
-        };
+        let text = shape_label_text(scene, e);
         let from = e.pointer("/startBinding/elementId").and_then(Value::as_str);
         let to = e.pointer("/endBinding/elementId").and_then(Value::as_str);
         lines.push(describe(kind, id, e, text.as_deref(), from, to, false));
         shapes.push(shape_json(kind, id, e, text.as_deref(), from, to, false));
     }
     for p in &scene.pending {
+        if is_stamp_part(p) {
+            continue;
+        }
         let id = id_of(p).unwrap_or_default();
         if !keep(id) {
             continue;
         }
         let kind = kind_of(p);
-        let text = p
-            .get("text")
-            .or_else(|| p.pointer("/label/text"))
-            .and_then(Value::as_str);
+        let text = shape_label_text(scene, p);
         let from = p.pointer("/start/id").and_then(Value::as_str);
         let to = p.pointer("/end/id").and_then(Value::as_str);
-        lines.push(describe(kind, id, p, text, from, to, true));
-        shapes.push(shape_json(kind, id, p, text, from, to, true));
+        lines.push(describe(kind, id, p, text.as_deref(), from, to, true));
+        shapes.push(shape_json(kind, id, p, text.as_deref(), from, to, true));
     }
     let head = if lines.is_empty() {
         if only.is_some() {
@@ -2978,8 +4223,8 @@ pub fn summary_with(scene: &Scene, only: Option<&[String]>, with_patches: bool) 
             .map(|s| {
                 let mut p = serde_json::Map::new();
                 for key in [
-                    "id", "type", "x", "y", "width", "height", "text", "stroke", "fill", "from",
-                    "to",
+                    "id", "type", "stamp", "x", "y", "width", "height", "text", "stroke", "fill",
+                    "from", "to",
                 ] {
                     if let Some(v) = s.get(key) {
                         if !v.is_null() {
@@ -3030,7 +4275,12 @@ fn describe(
     to: Option<&str>,
     pending: bool,
 ) -> String {
-    let mut s = format!("- {kind} id={id}");
+    let stamp = stamp_id_of(e);
+    let shown_kind = match stamp {
+        Some(sid) => format!("stamp[{sid}]"),
+        None => kind.to_string(),
+    };
+    let mut s = format!("- {shown_kind} id={id}");
     if let Some(t) = text.filter(|t| !t.is_empty()) {
         s.push_str(&format!("「{}」", clip(t, 60)));
     }
@@ -3044,15 +4294,17 @@ fn describe(
             s.push_str(&format!(" {:.0}×{:.0}", num(e, "width"), num(e, "height")));
         }
     }
-    if let Some(c) = e.get("strokeColor").and_then(Value::as_str) {
-        s.push_str(&format!(" 线{c}"));
-    }
-    if let Some(c) = e
-        .get("backgroundColor")
-        .and_then(Value::as_str)
-        .filter(|c| *c != "transparent")
-    {
-        s.push_str(&format!(" 填{c}"));
+    if stamp.is_none() {
+        if let Some(c) = e.get("strokeColor").and_then(Value::as_str) {
+            s.push_str(&format!(" 线{c}"));
+        }
+        if let Some(c) = e
+            .get("backgroundColor")
+            .and_then(Value::as_str)
+            .filter(|c| *c != "transparent")
+        {
+            s.push_str(&format!(" 填{c}"));
+        }
     }
     if pending {
         s.push_str(" 待画");
@@ -3069,12 +4321,20 @@ fn shape_json(
     to: Option<&str>,
     pending: bool,
 ) -> Value {
-    json!({
-        "id": id, "type": kind, "text": text,
+    let stamp = stamp_id_of(e);
+    let mut out = json!({
+        "id": id,
+        "type": if stamp.is_some() { "stamp" } else { kind },
+        "text": text,
         "x": num(e, "x"), "y": num(e, "y"), "width": num(e, "width"), "height": num(e, "height"),
-        "stroke": e.get("strokeColor"), "fill": e.get("backgroundColor"),
+        "stroke": if stamp.is_some() { None } else { e.get("strokeColor") },
+        "fill": if stamp.is_some() { None } else { e.get("backgroundColor") },
         "from": from, "to": to, "pending": pending,
-    })
+    });
+    if let Some(sid) = stamp {
+        out["stamp"] = json!(sid);
+    }
+    out
 }
 
 // ---- 小工具 ----
@@ -3143,15 +4403,22 @@ fn bool_arg(v: &Value) -> Option<bool> {
 /// 形状对象里认识的字段。
 const SHAPE_FIELDS: &[&str] = &[
     "type",
+    "stamp",
     "id",
     "x",
     "y",
     "width",
     "height",
     "text",
+    "color",
     "stroke",
     "fill",
     "strokeStyle",
+    "strokeWidth",
+    "opacity",
+    "roundness",
+    "startArrowhead",
+    "endArrowhead",
     "from",
     "to",
     "fontSize",
@@ -3206,6 +4473,763 @@ fn fresh_id(scene: &Scene) -> String {
         .map(|n| format!("s{n}"))
         .find(|id| !scene.id_taken(id))
         .expect("unbounded")
+}
+
+// ---- 分步施工 (`whiteboard_run_steps`) + 导演原语 ----
+
+const MAX_STEPS: usize = 40;
+const MAX_TRACE_ENTRIES: usize = 20;
+
+#[derive(Default, Debug, PartialEq)]
+pub struct RunStepsReport {
+    pub step_count: usize,
+    pub added: Vec<String>,
+    pub updated: Vec<String>,
+    pub deleted: Vec<String>,
+}
+
+fn active_shape_exists(scene: &Scene, id: &str) -> bool {
+    scene.pending_index(id).is_some()
+        || scene
+            .index_of(id)
+            .filter(|&i| !is_deleted(&scene.elements[i]))
+            .is_some()
+}
+
+fn arrow_endpoints(e: &Value) -> Option<(String, String)> {
+    let from = e
+        .pointer("/start/id")
+        .or_else(|| e.pointer("/startBinding/elementId"))
+        .and_then(Value::as_str)?;
+    let to = e
+        .pointer("/end/id")
+        .or_else(|| e.pointer("/endBinding/elementId"))
+        .and_then(Value::as_str)?;
+    Some((from.to_string(), to.to_string()))
+}
+
+fn find_arrow_between(scene: &Scene, from: &str, to: &str) -> Option<String> {
+    let hit = |e: &Value| -> Option<String> {
+        if !matches!(kind_of(e), "arrow" | "line") {
+            return None;
+        }
+        let (a, b) = arrow_endpoints(e)?;
+        if a == from && b == to {
+            id_of(e).map(str::to_string)
+        } else {
+            None
+        }
+    };
+    scene.pending.iter().rev().find_map(hit).or_else(|| {
+        scene
+            .elements
+            .iter()
+            .rev()
+            .filter(|e| !is_deleted(e))
+            .find_map(hit)
+    })
+}
+
+fn resolve_cue_color(raw: &str) -> Result<String, String> {
+    if let Some((stroke_hex, _)) = resolve_palette(raw) {
+        return Ok(stroke_hex.to_string());
+    }
+    color(raw)
+}
+
+fn duration_or(v: Option<&Value>, default_ms: u64) -> u64 {
+    v.and_then(Value::as_u64)
+        .map(|n| n.clamp(200, 5000))
+        .unwrap_or(default_ms)
+}
+
+fn detect_step_op(action: &Value) -> Result<(String, Value), String> {
+    let obj = action
+        .as_object()
+        .ok_or_else(|| format!("动作须是对象（收到的是{}）", value_kind_hint(action)))?;
+    let payload = obj
+        .get("args")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| action.clone());
+    if let Some(op) = obj
+        .get("op")
+        .or_else(|| obj.get("tool"))
+        .or_else(|| obj.get("action"))
+        .and_then(Value::as_str)
+    {
+        let clean = op
+            .trim()
+            .strip_prefix("whiteboard_")
+            .unwrap_or(op.trim())
+            .to_ascii_lowercase();
+        return Ok((clean, payload));
+    }
+    for cue in ["focus", "pulse", "point", "send"] {
+        if obj.contains_key(cue) {
+            return Ok((cue.to_string(), payload));
+        }
+    }
+    if obj.contains_key("nodes") {
+        return Ok(("graph".to_string(), payload));
+    }
+    if ["add", "update", "delete", "clear"]
+        .iter()
+        .any(|k| obj.contains_key(*k))
+    {
+        return Ok(("edit".to_string(), payload));
+    }
+    Err("动作缺 `op`（可用 edit/graph/style/layer/align/distribute/layout/place/fit_text/duplicate/group/focus/pulse/point/send）".into())
+}
+
+fn push_unique(list: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
+    for id in items {
+        if !list.contains(&id) {
+            list.push(id);
+        }
+    }
+}
+
+fn apply_cue(scene: &Scene, op: &str, payload: &Value) -> Result<Value, String> {
+    match op {
+        "focus" => {
+            let raw = payload.get("ids").or_else(|| payload.get("focus"));
+            let ids: Vec<String> = match raw {
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect(),
+                Some(Value::String(s)) => vec![s.clone()],
+                _ => Vec::new(),
+            };
+            if ids.is_empty() {
+                return Err("focus 动作缺 `ids`".into());
+            }
+            for id in &ids {
+                if !active_shape_exists(scene, id) {
+                    return Err(format!("focus 引用的图形「{id}」不存在"));
+                }
+            }
+            Ok(json!({ "kind": "focus", "ids": ids }))
+        }
+        "pulse" => {
+            let id = payload
+                .get("id")
+                .or_else(|| payload.get("pulse"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "pulse 动作缺 `id`".to_string())?;
+            if !active_shape_exists(scene, id) {
+                return Err(format!("pulse 引用的图形「{id}」不存在"));
+            }
+            let d = duration_or(payload.get("durationMs"), 900);
+            Ok(json!({ "kind": "pulse", "id": id, "durationMs": d }))
+        }
+        "point" => {
+            let inner = payload
+                .get("point")
+                .filter(|v| v.is_object())
+                .unwrap_or(payload);
+            let id = inner
+                .get("id")
+                .or_else(|| payload.get("point").filter(|v| v.is_string()))
+                .and_then(Value::as_str);
+            let d = duration_or(
+                inner
+                    .get("durationMs")
+                    .or_else(|| payload.get("durationMs")),
+                1100,
+            );
+            if let Some(target_id) = id {
+                if !active_shape_exists(scene, target_id) {
+                    return Err(format!("point 引用的图形「{target_id}」不存在"));
+                }
+                let mut cue = json!({ "kind": "point", "id": target_id, "durationMs": d });
+                if let (Some(x), Some(y)) = (opt_num(inner, "x"), opt_num(inner, "y")) {
+                    cue["x"] = json!(x);
+                    cue["y"] = json!(y);
+                }
+                Ok(cue)
+            } else if let (Some(x), Some(y)) = (opt_num(inner, "x"), opt_num(inner, "y")) {
+                Ok(json!({ "kind": "point", "x": x, "y": y, "durationMs": d }))
+            } else {
+                Err("point 动作需要 `id` 或数字 `x` + `y`".into())
+            }
+        }
+        "send" => {
+            let inner = payload
+                .get("send")
+                .filter(|v| v.is_object())
+                .unwrap_or(payload);
+            let from = inner.get("from").and_then(Value::as_str);
+            let to = inner.get("to").and_then(Value::as_str);
+            let arrow_id = inner
+                .get("arrowId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if arrow_id.is_none() && (from.is_none() || to.is_none()) {
+                return Err("send 动作需要 `from` + `to` 或 `arrowId`".into());
+            }
+            if let Some(f) = from {
+                if !active_shape_exists(scene, f) {
+                    return Err(format!("send 的起点「{f}」不存在"));
+                }
+            }
+            if let Some(t) = to {
+                if !active_shape_exists(scene, t) {
+                    return Err(format!("send 的终点「{t}」不存在"));
+                }
+            }
+            let resolved_arrow = match arrow_id {
+                Some(aid) => {
+                    if !active_shape_exists(scene, &aid) {
+                        return Err(format!("send 的箭头「{aid}」不存在"));
+                    }
+                    Some(aid)
+                }
+                None => from
+                    .zip(to)
+                    .and_then(|(f, t)| find_arrow_between(scene, f, t)),
+            };
+            let color_hex = match inner.get("color").and_then(Value::as_str) {
+                Some(c) => resolve_cue_color(c)?,
+                None => "#f08c00".to_string(),
+            };
+            let d = duration_or(
+                inner
+                    .get("durationMs")
+                    .or_else(|| payload.get("durationMs")),
+                850,
+            );
+            let mut cue = json!({
+                "kind": "send",
+                "color": color_hex,
+                "durationMs": d,
+            });
+            if let Some(f) = from {
+                cue["from"] = json!(f);
+            }
+            if let Some(t) = to {
+                cue["to"] = json!(t);
+            }
+            if let Some(aid) = resolved_arrow {
+                cue["arrowId"] = json!(aid);
+            }
+            Ok(cue)
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// `whiteboard_run_steps`：一次原子执行多个 `{ say, do }` 步骤，记录轻量 `trace` 供前端逐帧动画施工与回放。
+pub fn apply_run_steps(scene: &mut Scene, args: &Value) -> Result<RunStepsReport, String> {
+    let steps = args.get("steps").and_then(Value::as_array).ok_or_else(|| {
+        "缺 `steps` 数组：格式为 [{ \"say\": \"...\", \"do\": [...] }]".to_string()
+    })?;
+    if steps.is_empty() {
+        return Err("`steps` 不能为空：至少给 1 个步骤".into());
+    }
+    if steps.len() > MAX_STEPS {
+        return Err(format!(
+            "一次最多执行 {MAX_STEPS} 步（收到 {} 步）",
+            steps.len()
+        ));
+    }
+
+    let mut next = scene.clone();
+    let mut report = RunStepsReport {
+        step_count: steps.len(),
+        ..Default::default()
+    };
+    let mut records: Vec<Value> = Vec::with_capacity(steps.len());
+    let run_id = format!("run-{}-{}", scene.rev + 1, nonce());
+    let mut cleared_old_trace = false;
+
+    for (idx, step) in steps.iter().enumerate() {
+        let obj = step.as_object().ok_or_else(|| {
+            format!(
+                "第 {} 步要是对象 {{ say, do }}（收到的是{}）",
+                idx + 1,
+                value_kind_hint(step)
+            )
+        })?;
+        let say = obj
+            .get("say")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("步骤 {}", idx + 1));
+        let actions = obj
+            .get("do")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("第 {} 步缺 `do` 动作数组", idx + 1))?;
+
+        let mut cues: Vec<Value> = Vec::new();
+        for (ai, action) in actions.iter().enumerate() {
+            let (op, payload) = detect_step_op(action)
+                .map_err(|e| format!("第 {} 步第 {} 个动作：{e}", idx + 1, ai + 1))?;
+            let step_err =
+                |e: String| format!("第 {} 步第 {} 个动作（{op}）：{e}", idx + 1, ai + 1);
+            match op.as_str() {
+                "edit" => {
+                    let r = apply_edit(&mut next, &payload).map_err(step_err)?;
+                    if r.cleared {
+                        cleared_old_trace = true;
+                        report.added.clear();
+                        report.updated.clear();
+                        report.deleted.clear();
+                    }
+                    push_unique(&mut report.deleted, r.deleted);
+                    push_unique(&mut report.added, r.added);
+                    for uid in r.updated {
+                        if !report.added.contains(&uid) {
+                            push_unique(&mut report.updated, [uid]);
+                        }
+                    }
+                }
+                "graph" => {
+                    let r = apply_graph(&mut next, &payload).map_err(step_err)?;
+                    push_unique(&mut report.added, r.added);
+                }
+                "duplicate" => {
+                    let r = apply_duplicate(&mut next, &payload).map_err(step_err)?;
+                    push_unique(&mut report.added, r.touched);
+                }
+                "style" | "layer" | "align" | "distribute" | "layout" | "place" | "fit_text"
+                | "fit-text" | "group" => {
+                    let r = match op.as_str() {
+                        "style" => apply_style(&mut next, &payload),
+                        "layer" => apply_layer(&mut next, &payload),
+                        "align" => apply_align(&mut next, &payload),
+                        "distribute" => apply_distribute(&mut next, &payload),
+                        "layout" => apply_layout(&mut next, &payload),
+                        "place" => apply_place(&mut next, &payload),
+                        "fit_text" | "fit-text" => apply_fit_text(&mut next, &payload),
+                        "group" => apply_group(&mut next, &payload),
+                        _ => unreachable!(),
+                    }
+                    .map_err(step_err)?;
+                    for uid in r.touched {
+                        if !report.added.contains(&uid) {
+                            push_unique(&mut report.updated, [uid]);
+                        }
+                    }
+                }
+                "focus" | "pulse" | "point" | "send" => {
+                    let cue = apply_cue(&next, op.as_str(), &payload).map_err(step_err)?;
+                    cues.push(cue);
+                }
+                other => {
+                    return Err(format!(
+                        "第 {} 步第 {} 个动作不认识 op「{other}」",
+                        idx + 1,
+                        ai + 1
+                    ));
+                }
+            }
+        }
+
+        let live_elements: Vec<Value> = next
+            .elements
+            .iter()
+            .filter(|e| !is_deleted(e))
+            .cloned()
+            .collect();
+        records.push(json!({
+            "runId": run_id,
+            "step": idx + 1,
+            "total": steps.len(),
+            "say": say,
+            "elements": live_elements,
+            "pending": next.pending,
+            "cues": cues,
+        }));
+    }
+
+    let final_rev = scene.rev + 1;
+    next.rev = final_rev;
+    if cleared_old_trace {
+        next.trace.clear();
+    }
+    for r in &mut records {
+        r["targetRev"] = json!(final_rev);
+    }
+    next.trace.extend(records);
+    if next.trace.len() > MAX_TRACE_ENTRIES {
+        let drop_n = next.trace.len() - MAX_TRACE_ENTRIES;
+        next.trace.drain(0..drop_n);
+    }
+    *scene = next;
+    Ok(report)
+}
+
+// ---- 多页白板 (`pages.json` + `pages/<id>.json`) ----
+
+pub const DEFAULT_PAGE_ID: &str = "main";
+const DEFAULT_PAGE_TITLE: &str = "画布 1";
+const MAX_PAGES: usize = 30;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageMeta {
+    pub id: String,
+    pub title: String,
+}
+
+impl PageMeta {
+    pub fn to_json(&self) -> Value {
+        json!({ "id": self.id, "title": self.title })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PagesManifest {
+    pub rev: u64,
+    pub active: String,
+    pub pages: Vec<PageMeta>,
+}
+
+impl Default for PagesManifest {
+    fn default() -> Self {
+        Self {
+            rev: 0,
+            active: DEFAULT_PAGE_ID.into(),
+            pages: vec![PageMeta {
+                id: DEFAULT_PAGE_ID.into(),
+                title: DEFAULT_PAGE_TITLE.into(),
+            }],
+        }
+    }
+}
+
+fn valid_page_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 48
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+pub fn manifest_path(proj_dir: &Path) -> PathBuf {
+    proj_dir.join("pages.json")
+}
+
+/// 第 1 默认页固定落盘到 `<proj>/scene.json`（100% 向后兼容）；其余页面落盘到 `<proj>/pages/<id>.json`。
+pub fn page_scene_path(proj_dir: &Path, page_id: &str) -> PathBuf {
+    if page_id == DEFAULT_PAGE_ID {
+        proj_dir.join("scene.json")
+    } else {
+        proj_dir.join("pages").join(format!("{page_id}.json"))
+    }
+}
+
+impl PagesManifest {
+    pub fn load(proj_dir: &Path) -> Result<Self, String> {
+        let path = manifest_path(proj_dir);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("读白板页面索引失败：{e}")),
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else {
+            return Ok(Self::default());
+        };
+        let rev = v.get("rev").and_then(Value::as_u64).unwrap_or(0);
+        let mut pages: Vec<PageMeta> = v
+            .get("pages")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let id = item.get("id").and_then(Value::as_str)?.trim().to_string();
+                if !valid_page_id(&id) {
+                    return None;
+                }
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&id)
+                    .to_string();
+                Some(PageMeta { id, title })
+            })
+            .collect();
+        if pages.is_empty() {
+            return Ok(Self::default());
+        }
+        let asked_active = v
+            .get("active")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let active = if pages.iter().any(|p| p.id == asked_active) {
+            asked_active.to_string()
+        } else {
+            pages[0].id.clone()
+        };
+        // 去重 id，避免手改损坏文件导致异常
+        let mut seen = std::collections::HashSet::new();
+        pages.retain(|p| seen.insert(p.id.clone()));
+        Ok(Self { rev, active, pages })
+    }
+
+    pub fn save(&self, proj_dir: &Path) -> Result<(), String> {
+        let json = json!({
+            "type": "dock-whiteboard-pages",
+            "rev": self.rev,
+            "active": self.active,
+            "pages": self.pages.iter().map(PageMeta::to_json).collect::<Vec<_>>(),
+        });
+        atomic_write(
+            &manifest_path(proj_dir),
+            &json.to_string(),
+            "写白板页面索引",
+        )
+    }
+
+    pub fn resolve(&self, query: Option<&str>) -> Result<&PageMeta, String> {
+        match query.map(str::trim).filter(|s| !s.is_empty()) {
+            None => self
+                .pages
+                .iter()
+                .find(|p| p.id == self.active)
+                .ok_or_else(|| "当前页面索引缺失".to_string()),
+            Some(q) => self
+                .pages
+                .iter()
+                .find(|p| p.id == q)
+                .or_else(|| self.pages.iter().find(|p| p.title == q))
+                .ok_or_else(|| {
+                    let avail = self
+                        .pages
+                        .iter()
+                        .map(|p| format!("{}({})", p.title, p.id))
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    format!("没有页面「{q}」：现有页面为 {avail}")
+                }),
+        }
+    }
+
+    pub fn pages_json(&self) -> Value {
+        Value::Array(self.pages.iter().map(PageMeta::to_json).collect())
+    }
+}
+
+fn next_page_id(manifest: &PagesManifest, preferred: Option<&str>) -> Result<String, String> {
+    if let Some(raw) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
+        if !valid_page_id(raw) {
+            return Err(format!(
+                "页面 id「{raw}」不合法：只能用字母、数字、- 和 _（最多 48 位）"
+            ));
+        }
+        if manifest.pages.iter().any(|p| p.id == raw) {
+            return Err(format!("页面 id「{raw}」已经存在"));
+        }
+        return Ok(raw.to_string());
+    }
+    for n in 2.. {
+        let candidate = format!("page-{n}");
+        if !manifest.pages.iter().any(|p| p.id == candidate) {
+            return Ok(candidate);
+        }
+    }
+    unreachable!()
+}
+
+pub struct PagesReport {
+    pub text: String,
+    pub structured: Value,
+}
+
+pub fn apply_pages(
+    manifest: &mut PagesManifest,
+    proj_dir: &Path,
+    args: &Value,
+) -> Result<PagesReport, String> {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("list")
+        .to_ascii_lowercase();
+
+    match action.as_str() {
+        "list" => {
+            let mut rows = Vec::with_capacity(manifest.pages.len());
+            let mut lines = Vec::with_capacity(manifest.pages.len());
+            for p in &manifest.pages {
+                let path = page_scene_path(proj_dir, &p.id);
+                let count = Scene::load(&path)
+                    .map(|(s, _)| {
+                        s.live().filter(|e| e.get("containerId").is_none()).count()
+                            + s.pending.len()
+                    })
+                    .unwrap_or(0);
+                let is_active = p.id == manifest.active;
+                let mark = if is_active { " [当前]" } else { "" };
+                lines.push(format!("- {} (id={}){mark}：{count} 个图形", p.title, p.id));
+                rows.push(json!({
+                    "id": p.id,
+                    "title": p.title,
+                    "active": is_active,
+                    "shapes": count,
+                }));
+            }
+            let head = format!(
+                "共 {} 个白板页面（当前：{}）：",
+                manifest.pages.len(),
+                manifest.active
+            );
+            Ok(PagesReport {
+                text: format!("{head}\n{}", lines.join("\n")),
+                structured: json!({
+                    "page": manifest.active,
+                    "activePage": manifest.active,
+                    "manifestRev": manifest.rev,
+                    "pages": manifest.pages_json(),
+                    "details": rows,
+                }),
+            })
+        }
+        "create" => {
+            if manifest.pages.len() >= MAX_PAGES {
+                return Err(format!("最多支持 {MAX_PAGES} 个页面，请先删掉不用的旧页面"));
+            }
+            let id = next_page_id(manifest, args.get("id").and_then(Value::as_str))?;
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(40).collect::<String>())
+                .unwrap_or_else(|| format!("画布 {}", manifest.pages.len() + 1));
+            let switch_now = args.get("switch").and_then(bool_arg).unwrap_or(true);
+            let scene_file = page_scene_path(proj_dir, &id);
+            Scene::default().save(&scene_file)?;
+            manifest.pages.push(PageMeta {
+                id: id.clone(),
+                title: title.clone(),
+            });
+            if switch_now {
+                manifest.active = id.clone();
+            }
+            manifest.rev += 1;
+            manifest.save(proj_dir)?;
+            Ok(PagesReport {
+                text: format!(
+                    "已新建页面「{title}」(id={id}){}",
+                    if switch_now {
+                        "并切换为当前页。"
+                    } else {
+                        "。"
+                    }
+                ),
+                structured: json!({
+                    "created": { "id": id, "title": title },
+                    "page": manifest.active,
+                    "activePage": manifest.active,
+                    "manifestRev": manifest.rev,
+                    "pages": manifest.pages_json(),
+                }),
+            })
+        }
+        "switch" => {
+            let q = args
+                .get("page")
+                .or_else(|| args.get("id"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "switch 缺 `page` 参数（页面 id 或标题）".to_string())?;
+            let target = manifest.resolve(Some(q))?.clone();
+            if manifest.active != target.id {
+                manifest.active = target.id.clone();
+                manifest.rev += 1;
+                manifest.save(proj_dir)?;
+            }
+            Ok(PagesReport {
+                text: format!("已切换到页面「{}」(id={})。", target.title, target.id),
+                structured: json!({
+                    "page": manifest.active,
+                    "activePage": manifest.active,
+                    "manifestRev": manifest.rev,
+                    "pages": manifest.pages_json(),
+                }),
+            })
+        }
+        "rename" => {
+            let new_title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(40).collect::<String>())
+                .ok_or_else(|| "rename 缺非空 `title`".to_string())?;
+            let target_id = manifest
+                .resolve(
+                    args.get("page")
+                        .or_else(|| args.get("id"))
+                        .and_then(Value::as_str),
+                )?
+                .id
+                .clone();
+            if let Some(p) = manifest.pages.iter_mut().find(|p| p.id == target_id) {
+                if p.title != new_title {
+                    p.title = new_title.clone();
+                    manifest.rev += 1;
+                    manifest.save(proj_dir)?;
+                }
+            }
+            Ok(PagesReport {
+                text: format!("已把页面 {target_id} 重命名为「{new_title}」。"),
+                structured: json!({
+                    "page": manifest.active,
+                    "activePage": manifest.active,
+                    "manifestRev": manifest.rev,
+                    "pages": manifest.pages_json(),
+                }),
+            })
+        }
+        "delete" => {
+            if manifest.pages.len() <= 1 {
+                return Err("至少保留 1 个白板页面，不能全部删除".into());
+            }
+            let q = args
+                .get("page")
+                .or_else(|| args.get("id"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "delete 缺 `page` 参数".to_string())?;
+            let target = manifest.resolve(Some(q))?.clone();
+            manifest.pages.retain(|p| p.id != target.id);
+            let scene_file = page_scene_path(proj_dir, &target.id);
+            match std::fs::remove_file(&scene_file) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("删除页面场景文件失败：{e}")),
+            }
+            if manifest.active == target.id {
+                manifest.active = manifest.pages[0].id.clone();
+            }
+            manifest.rev += 1;
+            manifest.save(proj_dir)?;
+            Ok(PagesReport {
+                text: format!(
+                    "已删除页面「{}」(id={})，当前页为 {}。",
+                    target.title, target.id, manifest.active
+                ),
+                structured: json!({
+                    "deleted": target.id,
+                    "page": manifest.active,
+                    "activePage": manifest.active,
+                    "manifestRev": manifest.rev,
+                    "pages": manifest.pages_json(),
+                }),
+            })
+        }
+        other => Err(format!(
+            "不认识的 action「{other}」（可用 list|create|switch|rename|delete）"
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -4614,5 +6638,593 @@ mod tests {
         assert_eq!(num(&s.elements[0], "x"), 0.0);
         assert_eq!(num(&s.elements[1], "x"), 10.0);
         assert_eq!(num(&s.elements[2], "x"), 50.0);
+    }
+
+    #[test]
+    fn style_fields_opacity_roundness_stroke_width_and_arrowheads_work() {
+        let mut s = Scene::default();
+        let r = apply_edit(
+            &mut s,
+            &json!({
+                "add": [
+                    {
+                        "type": "rectangle",
+                        "id": "zone",
+                        "x": 0, "y": 0, "width": 500, "height": 300,
+                        "fill": "#dbe4ff", "stroke": "#4a9eed",
+                        "opacity": 35, "roundness": "round", "strokeWidth": 1
+                    },
+                    {
+                        "type": "arrow",
+                        "id": "life",
+                        "x": 100, "y": 50, "width": 0, "height": 200,
+                        "points": [[0, 0], [0, 200]],
+                        "strokeStyle": "dashed", "endArrowhead": "none", "startArrowhead": "dot"
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+        assert!(r.ignored.is_empty(), "{:?}", r.ignored);
+        let z = shape_of(&s, "zone");
+        assert_eq!(z["opacity"], 35.0);
+        assert_eq!(z["roundness"], json!({ "type": 3 }));
+        assert_eq!(z["strokeWidth"], 1.0);
+        let l = shape_of(&s, "life");
+        assert_eq!(l["endArrowhead"], Value::Null);
+        assert_eq!(l["startArrowhead"], "dot");
+
+        // 非法范围报错
+        assert!(apply_edit(
+            &mut s,
+            &json!({ "add": [{ "type": "rectangle", "id": "bad_op", "opacity": 150 }] })
+        )
+        .is_err());
+        assert!(apply_edit(
+            &mut s,
+            &json!({ "add": [{ "type": "arrow", "id": "bad_head", "endArrowhead": "star" }] })
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn graph_supports_node_edge_styles_and_wider_gap_for_edge_labels() {
+        let mut s = Scene::default();
+        apply_graph(
+            &mut s,
+            &json!({
+                "nodes": [
+                    { "id": "a", "text": "A", "fill": "#a5d8ff", "roundness": "round" },
+                    { "id": "b", "text": "B", "fill": "#b2f2bb" }
+                ],
+                "edges": [
+                    { "from": "a", "to": "b", "text": "SQL", "stroke": "#1971c2" }
+                ]
+            }),
+        )
+        .unwrap();
+        let a = shape_of(&s, "a");
+        let b = shape_of(&s, "b");
+        assert_eq!(a["backgroundColor"], "#a5d8ff");
+        assert_eq!(a["roundness"], json!({ "type": 3 }));
+        let dy = num(b, "y") - (num(a, "y") + num(a, "height"));
+        assert!(dy >= 100.0, "带标签的垂直边间距应放宽，实得 {dy}");
+        assert_eq!(shape_of(&s, "e-a-b")["strokeColor"], "#1971c2");
+    }
+
+    #[test]
+    fn arrow_routes_around_intermediate_node_and_ignores_translucent_zone() {
+        let mut s = Scene::default();
+        apply_edit(
+            &mut s,
+            &json!({
+                "add": [
+                    { "type": "rectangle", "id": "zone", "x": 50, "y": 200, "width": 800, "height": 500, "opacity": 35, "fill": "#dbe4ff" },
+                    { "type": "rectangle", "id": "order", "x": 560, "y": 260, "width": 200, "height": 80 },
+                    { "type": "rectangle", "id": "redis", "x": 360, "y": 420, "width": 200, "height": 80 },
+                    { "type": "rectangle", "id": "pg", "x": 100, "y": 580, "width": 200, "height": 80 },
+                    { "type": "arrow", "id": "e_op", "from": "order", "to": "pg", "text": "SQL" }
+                ]
+            }),
+        )
+        .unwrap();
+        let arrow = shape_of(&s, "e_op");
+        let pts = arrow["points"].as_array().unwrap();
+        assert!(pts.len() >= 3, "穿过中间节点时应生成避障折线：{arrow}");
+        let ax = num(arrow, "x");
+        let ay = num(arrow, "y");
+        let redis_box = RectBox {
+            x1: 360.0,
+            y1: 420.0,
+            x2: 560.0,
+            y2: 500.0,
+        };
+        for pair in pts.windows(2) {
+            let p1 = (
+                ax + pair[0][0].as_f64().unwrap(),
+                ay + pair[0][1].as_f64().unwrap(),
+            );
+            let p2 = (
+                ax + pair[1][0].as_f64().unwrap(),
+                ay + pair[1][1].as_f64().unwrap(),
+            );
+            assert!(
+                !redis_box.hits_segment(p1.0, p1.1, p2.0, p2.1),
+                "绕行路径不应穿过 Redis 框：{p1:?} -> {p2:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn color_shorthand_sets_pair_and_allows_explicit_override() {
+        let mut s = Scene::default();
+        apply_edit(
+            &mut s,
+            &json!({
+                "add": [
+                    { "type": "rectangle", "id": "b", "color": "blue" },
+                    { "type": "rectangle", "id": "ov", "color": "violet", "fill": "#ffffff" }
+                ]
+            }),
+        )
+        .unwrap();
+        let b = shape_of(&s, "b");
+        assert_eq!(b["strokeColor"], "#1971c2");
+        assert_eq!(b["backgroundColor"], "#a5d8ff");
+        let ov = shape_of(&s, "ov");
+        assert_eq!(ov["strokeColor"], "#7048e8");
+        assert_eq!(ov["backgroundColor"], "#ffffff");
+
+        let bad = apply_edit(
+            &mut s,
+            &json!({ "add": [{ "type": "rectangle", "color": "rainbow" }] }),
+        );
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn layer_reorders_pending_shapes() {
+        let mut s = Scene::default();
+        apply_edit(
+            &mut s,
+            &json!({
+                "add": [
+                    { "type": "rectangle", "id": "card", "x": 100, "y": 100 },
+                    { "type": "rectangle", "id": "zone", "x": 80, "y": 80, "opacity": 35 }
+                ]
+            }),
+        )
+        .unwrap();
+        assert_eq!(id_of(&s.pending[0]), Some("card"));
+        assert_eq!(id_of(&s.pending[1]), Some("zone"));
+
+        apply_layer(&mut s, &json!({ "ids": ["zone"], "to": "back" })).unwrap();
+        assert_eq!(id_of(&s.pending[0]), Some("zone"));
+        assert_eq!(id_of(&s.pending[1]), Some("card"));
+    }
+
+    #[test]
+    fn run_steps_executes_atomically_records_trace_and_resolves_cues() {
+        let mut s = Scene::default();
+        let report = apply_run_steps(
+            &mut s,
+            &json!({
+                "steps": [
+                    {
+                        "say": "1. 绘制主架构",
+                        "do": [
+                            {
+                                "op": "graph",
+                                "nodes": [
+                                    { "id": "gw", "text": "Gateway", "color": "blue" },
+                                    { "id": "db", "text": "DB", "color": "teal" }
+                                ],
+                                "edges": [
+                                    { "id": "e1", "from": "gw", "to": "db", "text": "SQL" }
+                                ],
+                                "layout": "row"
+                            },
+                            { "op": "focus", "ids": ["gw", "db"] }
+                        ]
+                    },
+                    {
+                        "say": "2. 加背景域并沉底",
+                        "do": [
+                            {
+                                "op": "edit",
+                                "add": [{ "type": "rectangle", "id": "zone", "x": 80, "y": 80, "width": 500, "height": 140, "color": "gray", "opacity": 35 }]
+                            },
+                            { "op": "layer", "ids": ["zone"], "to": "back" }
+                        ]
+                    },
+                    {
+                        "say": "3. 追踪请求流向",
+                        "do": [
+                            { "op": "pulse", "id": "gw" },
+                            { "op": "send", "from": "gw", "to": "db", "color": "orange" },
+                            { "op": "point", "id": "db" }
+                        ]
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+        assert_eq!(report.step_count, 3);
+        assert_eq!(s.rev, 1);
+        assert_eq!(s.trace.len(), 3);
+        assert_eq!(s.trace[0]["targetRev"], 1);
+        assert_eq!(s.trace[0]["say"], "1. 绘制主架构");
+        assert_eq!(s.trace[0]["pending"].as_array().unwrap().len(), 3);
+        assert_eq!(s.trace[0]["cues"][0]["kind"], "focus");
+
+        // 第 2 步中 zone 已经沉底到 pending[0]
+        assert_eq!(s.trace[1]["pending"][0]["id"], "zone");
+        // 第 3 步 send 自动匹配到 e1 并解析语义色 orange -> #f08c00
+        assert_eq!(s.trace[2]["cues"][1]["kind"], "send");
+        assert_eq!(s.trace[2]["cues"][1]["arrowId"], "e1");
+        assert_eq!(s.trace[2]["cues"][1]["color"], "#f08c00");
+        assert_eq!(s.trace[2]["cues"][2]["kind"], "point");
+        assert_eq!(s.trace[2]["cues"][2]["id"], "db");
+    }
+
+    #[test]
+    fn run_steps_rolls_back_on_step_error() {
+        let mut s = Scene::default();
+        let err = apply_run_steps(
+            &mut s,
+            &json!({
+                "steps": [
+                    {
+                        "say": "合法第一步",
+                        "do": [{ "op": "edit", "add": [{ "type": "rectangle", "id": "a" }] }]
+                    },
+                    {
+                        "say": "错误第二步",
+                        "do": [{ "op": "send", "from": "a", "to": "missing_node" }]
+                    }
+                ]
+            }),
+        )
+        .unwrap_err();
+        assert!(err.contains("第 2 步"), "{err}");
+        assert_eq!(s.rev, 0);
+        assert!(s.pending.is_empty());
+        assert!(s.trace.is_empty());
+    }
+
+    #[test]
+    fn cwd_dirname_matches_safe_single_segment() {
+        assert_eq!(
+            cwd_dirname(Path::new("/Users/me/my proj")),
+            "Users-me-my-proj"
+        );
+        assert_eq!(cwd_dirname(Path::new("C:\\work\\a")), "C-work-a");
+        assert_eq!(cwd_dirname(Path::new("/")), "workspace");
+    }
+
+    #[test]
+    fn pages_manifest_creates_switches_renames_and_protects_last_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = project_dir(dir.path(), Some("/work/pages"));
+        let mut m = PagesManifest::load(&proj).unwrap();
+        assert_eq!(m.active, "main");
+        assert_eq!(page_scene_path(&proj, "main"), proj.join("scene.json"));
+
+        // 至少保留 1 页
+        assert!(apply_pages(
+            &mut m,
+            &proj,
+            &json!({ "action": "delete", "page": "main" })
+        )
+        .is_err());
+
+        // 创建第 2 页并自动切换
+        let created = apply_pages(
+            &mut m,
+            &proj,
+            &json!({ "action": "create", "title": "时序图", "id": "seq" }),
+        )
+        .unwrap();
+        assert_eq!(m.active, "seq");
+        assert_eq!(m.pages.len(), 2);
+        assert!(page_scene_path(&proj, "seq").exists());
+        assert_eq!(created.structured["activePage"], "seq");
+
+        // 重命名与切换回 main
+        apply_pages(
+            &mut m,
+            &proj,
+            &json!({ "action": "rename", "page": "seq", "title": "登录时序" }),
+        )
+        .unwrap();
+        assert_eq!(m.resolve(Some("登录时序")).unwrap().id, "seq");
+
+        apply_pages(
+            &mut m,
+            &proj,
+            &json!({ "action": "switch", "page": "main" }),
+        )
+        .unwrap();
+        assert_eq!(m.active, "main");
+
+        // 删除后索引和文件同步移除
+        apply_pages(&mut m, &proj, &json!({ "action": "delete", "page": "seq" })).unwrap();
+        assert_eq!(m.pages.len(), 1);
+        assert!(!page_scene_path(&proj, "seq").exists());
+    }
+
+    #[test]
+    fn stamp_acts_as_single_entity_and_folds_in_read_move_delete_and_graph() {
+        let mut s = Scene::default();
+        // 1) 插入带自生底部字幕的 person/user（按高度等比缩放）与替换内置文字的 sys/relational-db
+        let r = apply_edit(
+            &mut s,
+            &json!({
+                "add": [
+                    { "type": "stamp", "stamp": "person/user", "id": "u1", "x": 100, "y": 100, "height": 115, "text": "端侧用户" },
+                    { "stamp": "sys/relational-db", "id": "pg1", "x": 360, "y": 100, "text": "Orders DB" }
+                ]
+            }),
+        )
+        .unwrap();
+        assert_eq!(r.added, vec!["u1", "pg1"]);
+        // pending 里实际包含 proxy + 各自子元素 + u1 底部 caption，但 read 折叠为 2 个逻辑图章
+        assert!(s.pending.len() > 10);
+        let (summary_text, summary_sc) = summary(&s);
+        let shapes = summary_sc["shapes"].as_array().unwrap();
+        assert_eq!(shapes.len(), 2, "{summary_text}");
+        assert!(summary_text.contains("stamp[person/user] id=u1「端侧用户」"));
+        assert!(summary_text.contains("stamp[sys/relational-db] id=pg1「Orders DB」"));
+
+        // 2) find 按 type=stamp 与按文字检索，均仅命中逻辑主体而不暴露子元素碎片
+        let found = apply_find(
+            &mut s,
+            &json!({ "queries": [{ "type": "stamp" }, { "text": "Orders DB" }] }),
+        )
+        .unwrap();
+        assert_eq!(found.found, vec!["pg1", "u1", "pg1"]);
+
+        // 3) 移动 u1 并修改字幕：同组所有 dockStampPart 坐标同步偏移且 caption 同步更新
+        let before_part_x = s
+            .pending
+            .iter()
+            .find(|p| stamp_parent_of(p) == Some("u1"))
+            .map(|p| num(p, "x"))
+            .unwrap();
+        apply_edit(
+            &mut s,
+            &json!({ "update": [{ "id": "u1", "x": 150, "y": 140, "text": "VIP 用户" }] }),
+        )
+        .unwrap();
+        let after_part_x = s
+            .pending
+            .iter()
+            .find(|p| stamp_parent_of(p) == Some("u1"))
+            .map(|p| num(p, "x"))
+            .unwrap();
+        assert!((after_part_x - before_part_x - 50.0).abs() < 0.05);
+        assert_eq!(
+            shape_label_text(&s, s.shape("u1").unwrap()).as_deref(),
+            Some("VIP 用户")
+        );
+
+        // 4) layer 调顺序时连带所有同组子元素一起沉底/置顶
+        apply_layer(&mut s, &json!({ "ids": ["pg1"], "to": "back" })).unwrap();
+        assert_eq!(id_of(&s.pending[0]), Some("pg1"));
+
+        // 5) delete 删除 u1 时彻底清除其所有子元素
+        apply_edit(&mut s, &json!({ "delete": ["u1"] })).unwrap();
+        assert!(s.shape("u1").is_none());
+        assert!(!s.pending.iter().any(|p| stamp_parent_of(p) == Some("u1")));
+
+        // 6) whiteboard_graph 节点直接用 stamp 并带箭头连线
+        let gr = apply_graph(
+            &mut s,
+            &json!({
+                "nodes": [
+                    { "id": "k8s", "stamp": "logo/kubernetes", "text": "API Cluster" },
+                    { "id": "cache", "stamp": "logo/redis", "text": "Session Cache" }
+                ],
+                "edges": [
+                    { "from": "k8s", "to": "cache", "text": "GET" }
+                ],
+                "layout": "row"
+            }),
+        )
+        .unwrap();
+        assert_eq!(gr.added, vec!["k8s", "cache", "e-k8s-cache"]);
+        let arrow = s.shape("e-k8s-cache").unwrap();
+        assert_eq!(
+            arrow.pointer("/start/id").and_then(Value::as_str),
+            Some("k8s")
+        );
+        assert_eq!(
+            arrow.pointer("/end/id").and_then(Value::as_str),
+            Some("cache")
+        );
+    }
+
+    #[test]
+    fn duplicate_stamp_copies_parts_updates_caption_and_creates_caption_on_plain_stamp() {
+        let mut s = Scene::default();
+        apply_edit(
+            &mut s,
+            &json!({
+                "add": [
+                    { "type": "stamp", "stamp": "sys/relational-db", "id": "db1", "x": 100, "y": 100, "text": "Primary DB" },
+                    { "type": "stamp", "stamp": "logo/kubernetes", "id": "k1", "x": 360, "y": 100 }
+                ]
+            }),
+        )
+        .unwrap();
+
+        // 1) 复制内置带文本的 stamp 并换字：连同子元素完整复制、组 id 隔离、摘要折叠且保留标签
+        let dup_db = apply_duplicate(
+            &mut s,
+            &json!({
+                "ids": ["db1"],
+                "count": 2,
+                "place": "below",
+                "texts": ["Replica DB #2", "Analytics DB #3"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(dup_db.touched.len(), 2, "{:?}", dup_db.touched);
+        let db2 = &dup_db.touched[0];
+        let db3 = &dup_db.touched[1];
+
+        let orig_parts: Vec<_> = s
+            .pending
+            .iter()
+            .filter(|p| stamp_parent_of(p) == Some("db1"))
+            .collect();
+        let copy2_parts: Vec<_> = s
+            .pending
+            .iter()
+            .filter(|p| stamp_parent_of(p) == Some(db2.as_str()))
+            .collect();
+        assert_eq!(
+            copy2_parts.len(),
+            orig_parts.len(),
+            "stamp 副本应克隆全部子元素"
+        );
+        assert_ne!(
+            s.shape("db1").unwrap()["groupIds"],
+            s.shape(db2).unwrap()["groupIds"],
+            "每个 stamp 副本应使用独立组 id"
+        );
+        assert_eq!(
+            shape_label_text(&s, s.shape(db2).unwrap()).as_deref(),
+            Some("Replica DB #2")
+        );
+        assert_eq!(
+            shape_label_text(&s, s.shape(db3).unwrap()).as_deref(),
+            Some("Analytics DB #3")
+        );
+
+        // 2) 复制无字幕纯图章并首次赋 texts：应自动补挂底部 dockStampCaption 并同步自定义元数据
+        let dup_k = apply_duplicate(
+            &mut s,
+            &json!({
+                "ids": ["k1"],
+                "place": "right",
+                "texts": ["Worker Node #2"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(dup_k.touched.len(), 1);
+        let k2 = &dup_k.touched[0];
+        assert!(
+            s.pending.iter().any(|p| {
+                stamp_parent_of(p) == Some(k2.as_str())
+                    && p.pointer("/customData/dockStampCaption")
+                        .and_then(Value::as_bool)
+                        == Some(true)
+            }),
+            "无字幕纯图章复制时传 texts 应补全底部字幕"
+        );
+        assert_eq!(
+            shape_label_text(&s, s.shape(k2).unwrap()).as_deref(),
+            Some("Worker Node #2")
+        );
+
+        // read 摘要仍折叠为 5 个逻辑实体（db1 + 2 副本 + k1 + 1 副本）
+        let (txt, sc) = summary(&s);
+        assert_eq!(sc["shapes"].as_array().unwrap().len(), 5, "{txt}");
+    }
+
+    #[test]
+    fn stamp_label_auto_shrinks_and_recenters_on_update() {
+        let mut s = Scene::default();
+        apply_edit(
+            &mut s,
+            &json!({
+                "add": [
+                    { "type": "stamp", "stamp": "sys/pipeline", "id": "pipe", "x": 100, "y": 100, "text": "Chunk & Embed 超级长实时向量构建流水线" }
+                ]
+            }),
+        )
+        .unwrap();
+
+        let proxy = s.shape("pipe").unwrap();
+        let proxy_cx = num(proxy, "x") + num(proxy, "width") / 2.0;
+        let long_txt = s
+            .pending
+            .iter()
+            .find(|p| stamp_parent_of(p) == Some("pipe") && p["type"] == "text")
+            .unwrap();
+        let shrunk_fs = num(long_txt, "fontSize");
+        assert!(
+            shrunk_fs < 16.0,
+            "长文应自动缩字，实得 fontSize={shrunk_fs}"
+        );
+        let long_cx = num(long_txt, "x") + num(long_txt, "width") / 2.0;
+        assert!(
+            (long_cx - proxy_cx).abs() < 2.0,
+            "长文居中偏差过大: {long_cx} vs {proxy_cx}"
+        );
+
+        // 二次 update 改回短文案后，字号恢复并继续保持在框中心
+        apply_edit(
+            &mut s,
+            &json!({ "update": [{ "id": "pipe", "text": "Embed 管道" }] }),
+        )
+        .unwrap();
+        let proxy_after = s.shape("pipe").unwrap();
+        let proxy_cx_after = num(proxy_after, "x") + num(proxy_after, "width") / 2.0;
+        let short_txt = s
+            .pending
+            .iter()
+            .find(|p| stamp_parent_of(p) == Some("pipe") && p["type"] == "text")
+            .unwrap();
+        let restored_fs = num(short_txt, "fontSize");
+        assert!(
+            restored_fs > shrunk_fs,
+            "改回短字后字号应回弹: {restored_fs} <= {shrunk_fs}"
+        );
+        let short_cx = num(short_txt, "x") + num(short_txt, "width") / 2.0;
+        assert!(
+            (short_cx - proxy_cx_after).abs() < 2.0,
+            "二次改短后应重新居中: {short_cx} vs {proxy_cx_after}"
+        );
+    }
+
+    #[test]
+    fn graph_layered_lr_places_columns_left_to_right() {
+        let mut s = Scene::default();
+        apply_graph(
+            &mut s,
+            &json!({
+                "nodes": [
+                    { "id": "in", "text": "Input" },
+                    { "id": "m1", "text": "Branch 1" },
+                    { "id": "m2", "text": "Branch 2" },
+                    { "id": "out", "text": "Sink" }
+                ],
+                "edges": [
+                    { "from": "in", "to": "m1", "text": "gRPC" },
+                    { "from": "in", "to": "m2" },
+                    { "from": "m1", "to": "out" },
+                    { "from": "m2", "to": "out" }
+                ],
+                "layout": "layered_lr"
+            }),
+        )
+        .unwrap();
+
+        let n_in = s.shape("in").unwrap();
+        let n_m1 = s.shape("m1").unwrap();
+        let n_m2 = s.shape("m2").unwrap();
+        let n_out = s.shape("out").unwrap();
+
+        // 同层 m1 与 m2 同一列、纵向堆叠
+        assert!((num(n_m1, "x") - num(n_m2, "x")).abs() < 1.0);
+        assert!(num(n_m2, "y") > num(n_m1, "y") + num(n_m1, "height"));
+
+        // 左到右列间距：带标签边默认 128
+        let gap_1 = num(n_m1, "x") - (num(n_in, "x") + num(n_in, "width"));
+        let gap_2 = num(n_out, "x") - (num(n_m1, "x") + num(n_m1, "width"));
+        assert!(gap_1 >= 120.0, "layered_lr 带标签列距应放宽，实得 {gap_1}");
+        assert!(gap_2 >= 120.0, "layered_lr 带标签列距应放宽，实得 {gap_2}");
     }
 }

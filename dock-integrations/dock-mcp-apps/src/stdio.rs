@@ -42,6 +42,10 @@ pub trait App: Send + Sync + 'static {
     fn read(&self, uri: &str) -> Option<Value>;
     /// `tools/call`：回规范的 `CallToolResult`。`meta` 是请求的 `_meta`（Dock 带会话、工作目录）。
     fn call(self: Arc<Self>, name: String, args: Value, meta: Value) -> BoxFuture<Value>;
+    /// 握手阶段附带的 `instructions`：教模型何时以及如何调用本 App 的工具。
+    fn instructions(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// 在进程自己的 stdin / stdout 上跑。
@@ -121,8 +125,11 @@ fn handle<A: App>(
         return;
     }
     let reply = match method {
-        "server/discover" => result(id, discover_result(app.name())),
-        "initialize" => result(id, initialize_result(app.name(), &params)),
+        "server/discover" => result(id, discover_result(app.name(), app.instructions())),
+        "initialize" => result(
+            id,
+            initialize_result(app.name(), app.instructions(), &params),
+        ),
         "ping" => result(id, json!({})),
         "tools/list" => result(id, json!({ "tools": app.tools() })),
         "resources/list" => result(id, json!({ "resources": app.resources() })),
@@ -190,15 +197,19 @@ fn capabilities() -> Value {
     })
 }
 
-fn discover_result(name: &str) -> Value {
-    json!({
+fn discover_result(name: &str, instructions: Option<&str>) -> Value {
+    let mut out = json!({
         "supportedVersions": SUPPORTED,
         "capabilities": capabilities(),
         "serverInfo": server_info(name),
-    })
+    });
+    if let Some(text) = instructions.filter(|s| !s.is_empty()) {
+        out["instructions"] = Value::String(text.to_owned());
+    }
+    out
 }
 
-fn initialize_result(name: &str, params: &Value) -> Value {
+fn initialize_result(name: &str, instructions: Option<&str>, params: &Value) -> Value {
     let asked = params
         .get("protocolVersion")
         .and_then(Value::as_str)
@@ -208,11 +219,15 @@ fn initialize_result(name: &str, params: &Value) -> Value {
     } else {
         LEGACY_DEFAULT
     };
-    json!({
+    let mut out = json!({
         "protocolVersion": version,
         "capabilities": capabilities(),
         "serverInfo": server_info(name),
-    })
+    });
+    if let Some(text) = instructions.filter(|s| !s.is_empty()) {
+        out["instructions"] = Value::String(text.to_owned());
+    }
+    out
 }
 
 fn result(id: Value, result: Value) -> Value {
