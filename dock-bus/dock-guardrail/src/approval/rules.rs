@@ -82,7 +82,7 @@ fn edit(path: &str, cwd: &Path) -> Rule {
 /// 还不存在的尾巴原样接上。所以项目里一个指向外面的符号链接（`link/x`、`link/../x`）
 /// 不能拿来绕，会话目录本身是符号链接（macOS 的 `/tmp`、`/var`）也不会把项目里的
 /// 绝对路径误判成外面。还不存在的那截里有 `..`，说不清落在哪，按外面算。
-fn inside(path: &str, cwd: &Path) -> Option<PathBuf> {
+pub(crate) fn inside(path: &str, cwd: &Path) -> Option<PathBuf> {
     let expanded = match path.strip_prefix("~/") {
         Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
         None if path == "~" => PathBuf::from(std::env::var_os("HOME")?),

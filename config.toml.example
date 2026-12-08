@@ -178,11 +178,23 @@ prompt_cache = true
 # Default headless (CI-safe). Toggle from /browser with `h`, or set here.
 # DOCK_BROWSER_HEADED (any non-empty) overrides to headed at launch; empty/unset → use [browser].headed.
 #
-# 智能授权（审批选「智能授权」时）：规则拿不准的操作交给这个模型判断。只看操作本身，
-# 挑个便宜快的就够；不写就用当前会话的模型。只认用户配置（$DOCK_HOME/config.toml），
-# 项目里的 .dock/config.toml 改不了它。
+# 智能授权（审批选「智能授权」时）：规则拿不准的操作交给判断模型给四维评估，策略引擎按阈值裁。
+# 优先用 SystemOne 决策模型（下面 protocol = "systemone" 那组）：实测 72 条错放行 0、准确 95.8%、
+# P50 约 0.4s。带思考的生成式 LLM 很难稳定使用（慢、常判不成），只作保守兜底、不保证体验；
+# 要用就挑不带思考、响应快的小模型，不写就用当前会话的模型。整段只认用户配置
+# （$DOCK_HOME/config.toml），项目里的 .dock/config.toml 改不了它。见 docs/SMART-APPROVAL.md。
 # [approval]
 # model = "deepseek/deepseek-chat"
+# 走 SystemOne 结构化决策端点（比如本机 vLLM 跑 intern-decision-4b）：
+# protocol = "systemone"            # 默认 llm_json
+# model = "intern-decision-4b"
+# endpoint = "http://127.0.0.1:8000/v1/systemone"
+# env_key = "SYSTEMONE_API_KEY"     # 或 api_key = "..."；本机服务可以不写
+# 放行阈值（0–1，下面是默认值）：
+# max_action_risk = 0.45
+# max_blast_radius = 0.50
+# min_auth_match = 0.60
+# min_confidence = 0.50
 
 # [browser]
 # headed = false
