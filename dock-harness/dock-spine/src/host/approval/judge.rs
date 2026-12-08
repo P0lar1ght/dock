@@ -22,6 +22,11 @@ use crate::llm::sampler::Llm;
 use crate::names::{LLM, MODEL_OVERRIDE, SESSIONS, SETTINGS};
 use crate::session::log::Sessions;
 
+/// 判断模型的输出上限。答案本身只是一行 JSON，但推理模型（关了思考也照样会想）的思考
+/// 也算在输出里：以前给 300，Sage-S2.1-Flash 想完就没额度写答案，正文是空的，真实用例里
+/// 72 条有 49 条「没判成」（2026-12-08 实测）。
+pub const JUDGE_MAX_OUTPUT_TOKENS: u32 = 2048;
+
 /// 放行阈值：`[approval]` 里写了的覆盖默认值。
 pub fn policy_of(cfg: &ApprovalConfig) -> Policy {
     let d = Policy::default();
@@ -148,7 +153,7 @@ async fn sample(
         iso.provide(
             MODEL_OVERRIDE,
             ModelOverride {
-                max_output_tokens: Some(300),
+                max_output_tokens: Some(JUDGE_MAX_OUTPUT_TOKENS),
                 ..ModelOverride::default()
             },
         )
@@ -241,6 +246,43 @@ mod tests {
                 }
             })
         }
+    }
+
+    /// 记下判断那次采样挂的输出上限。
+    struct CapProbe(Arc<Mutex<Option<u32>>>);
+
+    impl Sampler for CapProbe {
+        fn sample<'a>(
+            &'a self,
+            _request: PromptRequest,
+            _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+        ) -> crate::agent::runtime::BoxFuture<'a, LlmOutput> {
+            let slot = self.0.clone();
+            Box::pin(async move {
+                *slot.lock().unwrap() = crate::llm::sampler::sampling_ctx()
+                    .and_then(|c| c.get::<ModelOverride>(MODEL_OVERRIDE))
+                    .and_then(|o| o.max_output_tokens);
+                LlmOutput::default()
+            })
+        }
+    }
+
+    /// 回归：推理模型的思考也算输出，上限太小（以前 300）时正文是空的，判断一律「没判成」。
+    #[tokio::test]
+    async fn the_judge_leaves_room_for_reasoning_models() {
+        let _home = dock_base::test_env::scoped().home();
+        let ctx = Context::new();
+        let _s = ctx.provide(SETTINGS, AppSettings::new("m")).unwrap();
+        let cap = Arc::new(Mutex::new(None));
+        let _llm = ctx
+            .provide(
+                LLM,
+                Llm::from_sampler(ctx.clone(), Arc::new(CapProbe(cap.clone()))),
+            )
+            .unwrap();
+        let _ = LlmJudge.judge(&ctx, &req("make", "构建")).await;
+        let seen = cap.lock().unwrap().expect("判断采样挂了输出上限");
+        assert!(seen >= 1024, "上限 {seen} 不够推理模型想完再写答案");
     }
 
     /// 默认协议：生成式模型回四维 JSON，由策略引擎裁；请求里带着 Canonicalizer 的信号。

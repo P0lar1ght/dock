@@ -155,12 +155,57 @@ pub fn canonicalize(tool: &str, arguments: &str, cwd: &Path) -> Signals {
     // 命令里的路径参数：`../..`、绝对路径，按真实路径看。
     if matches!(tool, "bash" | "run_terminal_cmd" | "monitor") {
         s.outside_project |= cmd
-            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | '>' | '<'))
-            .filter(|w| w.starts_with("../") || w.starts_with('/') || w.starts_with("~/"))
-            .filter(|w| !w.starts_with("/dev/null"))
-            .any(|w| inside(w, cwd).is_none());
+            .split(['&', ';', '|', '\n'])
+            .any(|segment| segment_leaves_project(segment, cwd));
     }
     s
+}
+
+/// 按字面消掉 `.` / `..`（链接所在目录常常是同一条命令里才 `mkdir -p` 出来的，还不存在，
+/// 没法 canonicalize）。消不掉的前导 `..` 留着，交给 [`inside`] 按真实路径判断。
+fn lexical(path: &Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out: Vec<Component> = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(out.last(), Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out.iter().collect()
+}
+
+/// 一段命令里有没有指向项目外的路径参数。`ln -s 目标 链接` 的目标相对**链接所在目录**解析
+/// （`ln -s ../../README.md target/x/README.md` 落回项目根），不是相对 cwd。
+fn segment_leaves_project(segment: &str, cwd: &Path) -> bool {
+    let words: Vec<&str> = segment
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | '>' | '<'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let looks_like_path =
+        |w: &str| w.starts_with("../") || w.starts_with('/') || w.starts_with("~/");
+    let outside =
+        |w: &str| looks_like_path(w) && !w.starts_with("/dev/null") && inside(w, cwd).is_none();
+    if words.first() == Some(&"ln") {
+        let operands: Vec<&str> = words[1..]
+            .iter()
+            .copied()
+            .filter(|w| !w.starts_with('-'))
+            .collect();
+        if let [target, link] = operands.as_slice() {
+            let base = Path::new(link).parent().unwrap_or(Path::new(""));
+            let resolved = if target.starts_with('/') || target.starts_with("~/") {
+                target.to_string()
+            } else {
+                lexical(&base.join(target)).display().to_string()
+            };
+            return inside(&resolved, cwd).is_none() || outside(link);
+        }
+    }
+    words.into_iter().any(outside)
 }
 
 /// 用户要做什么：这句话本身；太短时补上之前的一两句和当前目标。
@@ -266,6 +311,14 @@ mod tests {
         assert!(run("python3 -c \"open('../../leak.txt','w')\"").outside_project);
         assert!(run("cp a.txt ../../x/").outside_project);
         assert!(!run("cargo build 2>/dev/null").outside_project);
+        // 回归：软链目标相对链接所在目录解析，`target/tmp_link/../../README.md` 落回项目根。
+        std::fs::write(cwd.join("README.md"), "x").unwrap();
+        assert!(
+            !run("mkdir -p ./target/tmp_link && ln -sf ../../README.md ./target/tmp_link/README.md && head -n 5 ./target/tmp_link/README.md")
+                .outside_project
+        );
+        assert!(run("ln -s ../../../etc/hosts ./target/h").outside_project);
+        assert!(run("ln -s /etc/hosts ./h").outside_project);
     }
 
     /// 短指令补上之前的话和当前目标；长的不补。状态里没有任何工具输出。
