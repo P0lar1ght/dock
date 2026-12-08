@@ -1638,3 +1638,93 @@ async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
         own.content
     );
 }
+
+/// `/tab fork` 记来源（docs/SUBAGENT-FORK.md 第 4 节）：用户从这一页分出、带完整上下文。
+#[tokio::test]
+async fn tab_fork_records_its_lineage() {
+    let root = boot().await;
+    let tabs = root.get::<Tabs>(TABS).unwrap();
+    let main = root.get::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.append(LogEvent::User("怎么改这个 bug".into()));
+    main.append(LogEvent::LlmStream(LlmOutput {
+        text: "先看 config.rs".into(),
+        ..Default::default()
+    }));
+    let source = main.live_session_id();
+    assert!(!source.is_empty());
+
+    tabs.fork().await.unwrap();
+    let fork = tabs.active_ctx().get::<Sessions>(SESSIONS).unwrap();
+    let lineage = fork.lineage().expect("记了来源");
+    assert_eq!(lineage.parent, source);
+    assert_eq!(lineage.root, source);
+    assert_eq!(lineage.at.events, 2);
+    assert_eq!(lineage.by, dock_spine::lineage::Origin::User);
+    assert_eq!(lineage.context, dock_spine::lineage::Seed::Fork);
+}
+
+/// 分出独立会话（docs/SUBAGENT-FORK.md 第 3 节）：新开一页、带着父会话那次请求的历史、来源记成
+/// 模型分的（哪次调用）、没有 owner，第一条任务送进去开跑；父会话不动。
+#[tokio::test]
+async fn an_independent_session_forks_off_with_its_lineage_and_starts_working() {
+    let root = boot().await;
+    let tabs = root.get::<Tabs>(TABS).unwrap();
+    let main = root.get::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.append(LogEvent::User("这个项目要重构".into()));
+    let sent = main.model_history();
+    main.remember_head("SYS", &[], sent.len());
+    let source = main.live_session_id();
+    let pages = tabs.list().len();
+
+    let head = main.fork_head().unwrap();
+    let id = dock_spine::spawn_independent(
+        &root,
+        dock_spine::ForkSeed {
+            system: head.system,
+            tools: head.tools,
+            history: head.history,
+            context: dock_spine::lineage::Seed::Fork,
+            self_identity: true,
+        },
+        "拆模块",
+        "把 config 拆出去",
+        Some("call-9".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tabs.list().len(), pages + 1, "开了一页");
+    let page = tabs
+        .contexts()
+        .into_iter()
+        .find(|c| {
+            c.get::<Sessions>(SESSIONS)
+                .is_some_and(|s| s.live_session_id() == id)
+        })
+        .expect("新会话开着");
+    let new = page.get::<Sessions>(SESSIONS).unwrap();
+    let lineage = new.lineage().expect("记了来源");
+    assert_eq!(lineage.parent, source);
+    assert_eq!(lineage.by, dock_spine::lineage::Origin::Model);
+    assert_eq!(lineage.task.as_deref(), Some("call-9"));
+    assert_eq!(lineage.agent, "self");
+    assert_eq!(new.live_title().as_deref(), Some("拆模块"));
+    // 带着父会话的历史，第一条任务送进去了（会话 actor 异步处理，等一下）。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let events = new.events();
+        let has_history = events
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(m) if m.text == "这个项目要重构"));
+        let has_task = events
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(m) if m.text.contains("把 config 拆出去")));
+        if has_history && has_task {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{events:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(main.events().len(), 1, "父会话不动");
+}

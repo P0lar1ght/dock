@@ -314,17 +314,39 @@ impl Tabs {
     /// 只读那档留给后面的 `/btw`。
     pub async fn fork(&self) -> Result<usize, String> {
         let origin = self.active_id();
-        let snapshot = {
+        let (snapshot, lineage) = {
             let ctx = self.active_ctx();
             let Some(sessions) = ctx.get::<Sessions>(SESSIONS) else {
                 return Err("当前页没有会话，分叉不了".into());
             };
-            sessions.model_history()
+            // 来源（docs/SUBAGENT-FORK.md 第 4 节）：用户从这一页此刻分出、带完整上下文。
+            let source = sessions.live_session_id();
+            let lineage = (!source.is_empty()).then(|| {
+                use crate::session::lineage::{now_ms, ForkPoint, Lineage, Origin, Seed};
+                Lineage {
+                    root: Lineage::root_of(&source, sessions.lineage().as_ref()),
+                    parent: source,
+                    at: ForkPoint {
+                        events: sessions.events().len(),
+                        turn: None,
+                    },
+                    context: Seed::Fork,
+                    agent: "self".into(),
+                    by: Origin::User,
+                    task: None,
+                    time: now_ms(),
+                }
+            });
+            (sessions.model_history(), lineage)
         };
         if snapshot.is_empty() {
             return Err("当前页还没有对话，先说点什么再分叉".into());
         }
-        self.open_with(Some((origin, snapshot))).await
+        let index = self.open_with(Some((origin, snapshot))).await?;
+        if let Some(sessions) = self.active_ctx().get::<Sessions>(SESSIONS) {
+            sessions.set_lineage(lineage);
+        }
+        Ok(index)
     }
 
     /// 把一份磁盘会话开成自己的常驻页，并切过去。
@@ -533,8 +555,9 @@ impl Tabs {
         };
         let ctx = self.open_at_from(source, cwd, None).await?;
         // 来源：用户在界面上从来源的这一轮分出一个独立会话（沿用来源的身份，带完整历史）。
+        // 调用方已经填好的（模型经 `task` 分出的独立会话）照用。
         use crate::session::lineage::{now_ms, ForkPoint, Lineage, Origin, Seed};
-        snapshot.lineage = Some(Lineage {
+        let user_fork = Lineage {
             parent: source_session_id.to_string(),
             root: Lineage::root_of(source_session_id, snapshot.source_lineage.as_ref()),
             at: ForkPoint {
@@ -546,7 +569,10 @@ impl Tabs {
             by: Origin::User,
             task: None,
             time: now_ms(),
-        });
+        };
+        if snapshot.lineage.is_none() {
+            snapshot.lineage = Some(user_fork);
+        }
         if let Some(sessions) = ctx.get::<Sessions>(SESSIONS) {
             sessions.seed_fork(snapshot);
         }

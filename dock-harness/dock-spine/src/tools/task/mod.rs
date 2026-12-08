@@ -18,6 +18,7 @@ pub mod backend;
 mod control;
 pub mod coordinator;
 mod coordinator_state;
+pub mod detach;
 mod execute;
 pub(crate) mod format;
 mod preview;

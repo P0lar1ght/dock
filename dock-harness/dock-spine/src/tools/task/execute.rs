@@ -25,7 +25,7 @@ use super::types::{
 use super::{current_depth, Subagents, MAX_SUBAGENT_DEPTH};
 use crate::session::lineage::Seed;
 
-const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task. With context empty the child does not see this conversation."},"description":{"type":"string","description":"3-5 word label."},"subagent_type":{"type":"string","description":"Role id, or self to branch yourself (same prompt, tools and model); the enum is the callable set."},"context":{"type":"string","enum":["fork","empty"],"description":"fork = the child starts with this whole conversation so far (cheap: it shares your prompt cache); empty = it starts blank with only the prompt. Default: fork for self, empty for a role. A role with fork keeps your prompt and tools and works under that role on top."},"run_in_background":{"type":"boolean","description":"Default true: returns an agent_id now and notifies you when the turn ends. false only when the next action needs the result."},"resume_from":{"type":"string","description":"A disposed agent_id: continue its transcript with this prompt."},"reload_roster":{"type":"boolean","description":"Re-read agents/*.yml and return the live role ids, without spawning (omit the spawn fields). Use after writing a new agents/<id>.yml."},"team":{"type":"string","description":"Optional team name. Children you spawn into the same team can send_message each other directly (and see each other in list_agents); without it they only talk to you."}},"required":["prompt","description"]}"#;
+const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task. With context empty the child does not see this conversation."},"description":{"type":"string","description":"3-5 word label."},"subagent_type":{"type":"string","description":"Role id, or self to branch yourself (same prompt, tools and model); the enum is the callable set."},"context":{"type":"string","enum":["fork","empty"],"description":"fork = the child starts with this whole conversation so far (cheap: it shares your prompt cache); empty = it starts blank with only the prompt. Default: fork for self, empty for a role. A role with fork keeps your prompt and tools and works under that role on top."},"detach":{"type":"boolean","description":"self only: split off an independent session on its own page instead of a subagent. It does not report back; the user takes it over. Asks the user first."},"run_in_background":{"type":"boolean","description":"Default true: returns an agent_id now and notifies you when the turn ends. false only when the next action needs the result."},"resume_from":{"type":"string","description":"A disposed agent_id: continue its transcript with this prompt."},"reload_roster":{"type":"boolean","description":"Re-read agents/*.yml and return the live role ids, without spawning (omit the spawn fields). Use after writing a new agents/<id>.yml."},"team":{"type":"string","description":"Optional team name. Children you spawn into the same team can send_message each other directly (and see each other in list_agents); without it they only talk to you."}},"required":["prompt","description"]}"#;
 
 const TASK_DESC: &str = "Delegate work to a role from this mode's agents/ roster. \
 The child has its own context and a durable agent_id and stays idle between turns, so a \
@@ -75,6 +75,9 @@ struct TaskToolInput {
     /// `fork` / `empty`（docs/SUBAGENT-FORK.md 第 2 节）。不写：`self` 是 fork，角色是 empty。
     #[serde(default)]
     context: Option<String>,
+    /// 分成独立会话（docs/SUBAGENT-FORK.md 第 3 节）：平级的新会话，不交回；要用户确认。
+    #[serde(default)]
+    detach: bool,
 }
 
 pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolCall) -> ToolResult {
@@ -205,6 +208,10 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
     } else {
         None
     };
+
+    if input.detach {
+        return detach(&caller, call, fork, is_self, &description, &input.prompt).await;
+    }
 
     let team = match input.team.as_deref().map(str::trim) {
         None | Some("") => None,
@@ -416,6 +423,55 @@ async fn spawn_child(
                 .error
                 .unwrap_or_else(|| "Unknown subagent error".to_string()),
         )
+    }
+}
+
+/// `detach: true`：先让用户点头（过权限门，自动批准不算数），再分出独立会话。
+async fn detach(
+    caller: &cordis::Context,
+    call: ToolCall,
+    fork: Option<ForkSeed>,
+    is_self: bool,
+    description: &str,
+    prompt: &str,
+) -> ToolResult {
+    if !is_self {
+        return tool_result(
+            call,
+            "Error: 独立会话只能分出自己（subagent_type: self）：角色是子代理定义，不是一份完整的预设",
+        );
+    }
+    let Some(seed) = fork else {
+        return tool_result(call, "Error: 没有可以分叉的请求头");
+    };
+    let Some(perms) =
+        caller.get::<crate::host::permissions::Permissions>(crate::names::PERMISSIONS)
+    else {
+        return tool_result(call, "Error: 没有权限门，分独立会话要用户确认");
+    };
+    let summary = format!("分出一个独立会话：{description}");
+    if !perms.request_strict("task", &summary, None).await {
+        return tool_result(
+            call,
+            "The user declined to split off an independent session.",
+        );
+    }
+    match super::detach::spawn_independent(
+        caller,
+        seed,
+        description,
+        prompt,
+        Some(call.id.clone()),
+    )
+    .await
+    {
+        Ok(id) => tool_result(
+            call,
+            format!(
+                "Started independent session {id} (\"{description}\"). It runs on its own page and does not report back; the user follows up there."
+            ),
+        ),
+        Err(e) => tool_result(call, format!("Error: {e}")),
     }
 }
 

@@ -766,6 +766,8 @@ impl Sessions {
     /// 记下来源。来源出生时写一次（分叉、派子代理时），之后不改；新开对话时随 [`Self::clear`] 清掉。
     pub fn set_lineage(&self, lineage: Option<crate::session::lineage::Lineage>) {
         *self.lineage.lock().unwrap() = lineage;
+        // 已经落盘的会话马上写进 meta.json（分出来一句话没说就关掉，来源也在）。
+        self.persist_live();
     }
 
     /// Seed `live_preset_id` from [`crate::agent::presets::AgentPresets::current_id`]

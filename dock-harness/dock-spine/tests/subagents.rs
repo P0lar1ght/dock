@@ -2647,3 +2647,24 @@ async fn switching_presets_mid_session_overlays_instead_of_rebuilding_the_prompt
     );
     assert_eq!(overlays(&fourth), 0, "叠加并回去了");
 }
+
+/// `detach` 只分得出自己：角色是子代理定义，不是一份完整的预设。
+#[tokio::test]
+async fn detach_is_only_for_self() {
+    let h = boot(Arc::new(LastUser)).await;
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let out = tools
+        .execute(ToolCall {
+            id: "d1".into(),
+            name: "task".into(),
+            arguments: serde_json::json!({
+                "prompt": "去干",
+                "description": "detach role",
+                "subagent_type": "explore",
+                "detach": true,
+            })
+            .to_string(),
+        })
+        .await;
+    assert!(out.content.contains("只能分出自己"), "{}", out.content);
+}
