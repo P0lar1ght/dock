@@ -112,6 +112,7 @@ fn choice(provider: &str, provider_name: &str, model: &RemoteModel) -> ModelChoi
         env_key: None,
         context_window: model.context_window.filter(|n| *n > 0),
         api_backends: vec![ApiBackend::Responses],
+        decision: false,
         backend_overrides: BTreeMap::new(),
         auth_scheme: None,
         api_model: Some(model.slug.clone()),

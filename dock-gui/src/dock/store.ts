@@ -218,6 +218,8 @@ export interface ModelInfo {
   authProvider?: string | null;
   /** 订阅通道自动发现的（登录后从上游拉的，不在 config 里）；老 Dock 没有这个字段。 */
   discovered?: boolean;
+  /** 决策模型（`api_backends = ["systemone"]`）：只给智能授权用，不能拿来对话。老 Dock 没有这个字段。 */
+  decision?: boolean;
 }
 
 /** 排队 / 插话消息带的图（还没送达：像素按摘要向 Dock 要）。 */

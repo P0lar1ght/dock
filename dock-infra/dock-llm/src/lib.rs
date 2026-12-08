@@ -276,6 +276,14 @@ pub async fn sample(
 ) -> LlmOutput {
     let model = cfg.model.clone();
     let choice = config::lookup_model(&model);
+    if choice.as_ref().is_some_and(|c| c.decision) {
+        return LlmOutput {
+            error: Some(format!(
+                "「{model}」是决策模型（SystemOne），只给智能授权用，不能拿来对话：换一个对话模型。"
+            )),
+            ..LlmOutput::default()
+        };
+    }
     let settings = cfg.runtime.as_ref();
     let params = WireParams::resolve(choice.as_ref(), settings, cfg.over.as_ref());
     // 协议是运行时状态（`/protocol`），不是模型的固定属性：一个端点可以同时开
@@ -1259,6 +1267,26 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    /// 决策模型（`api_backends = ["systemone"]`）不能拿来对话：不发请求，直接说清楚。
+    #[tokio::test]
+    async fn a_decision_model_cannot_be_used_to_chat() {
+        let env = dock_base::test_env::scoped().home();
+        let home = std::env::var("DOCK_HOME").unwrap();
+        std::fs::write(
+            std::path::Path::new(&home).join("config.toml"),
+            "[model.judge]\napi_backends = [\"systemone\"]\napi_base_url = \"http://127.0.0.1:9/v1\"\n",
+        )
+        .unwrap();
+        let cfg = SampleConfig {
+            model: "judge".into(),
+            ..SampleConfig::default()
+        };
+        let out = sample(&cfg, &NoHost, empty_request(), Box::new(|_| {})).await;
+        drop(env);
+        let error = out.error.unwrap_or_default();
+        assert!(error.contains("决策模型"), "{error}");
+    }
+
     #[test]
     fn estimate_text_tokens_counts_ascii_by_four_and_the_rest_by_one() {
         assert_eq!(estimate_text_tokens(""), 0);
@@ -1522,6 +1550,7 @@ mod tests {
             env_key: None,
             context_window: None,
             api_backends: vec![ApiBackend::ChatCompletions],
+            decision: false,
             backend_overrides: Default::default(),
             pricing: None,
             provider: None,

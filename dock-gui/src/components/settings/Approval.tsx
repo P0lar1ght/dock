@@ -1,34 +1,18 @@
 // 智能授权：`~/.dock/config.toml` 的 `[approval]`（docs/SMART-APPROVAL.md）。
 // 审批选「智能授权」时，规则拿不准的操作交给判断模型给四维评估，策略引擎按阈值裁。
-// 只认用户级配置；每次判断现读，改了马上生效，不用重启。
+// 判断模型在「模型与密钥」里统一维护（决策模型 = `api_backends = ["systemone"]`），这里只选用哪个 + 阈值。
+// 只认用户级配置；每次判断现读，改了马上生效。
 // 实测结论：优先 SystemOne 决策模型；带思考的生成式 LLM 很难稳定使用，只作保守兜底。
 
 import { useEffect, useState } from "react";
 import { modelListing } from "../../dock/settingsApi";
 import { useConfigKeys } from "./configKeys";
-import {
-  Banner,
-  Card,
-  ErrorLine,
-  Loading,
-  Page,
-  Pill,
-  Range,
-  Row,
-  Section,
-  Segmented,
-  Select,
-  TextInput,
-  smallButton,
-  useLoad,
-} from "./ui";
+import { Banner, Card, ErrorLine, Loading, Page, Pill, Range, Row, Section, Select, smallButton, useLoad } from "./ui";
 
-type Protocol = "llm_json" | "systemone";
-type KeyMode = "env" | "inline";
+/** `[approval]` 里直接写端点 / 密钥的旧写法；选了模型目录里的模型后清掉。 */
+const LEGACY_KEYS = ["approval.protocol", "approval.endpoint", "approval.api_key", "approval.env_key"];
 
-/** 推荐的 SystemOne 端点与模型（intern-ai discovery-api，实测见 SMART-APPROVAL 第 5 节）。 */
-const SYSTEMONE_ENDPOINT = "https://discovery-api.intern-ai.org.cn/v1";
-const SYSTEMONE_MODEL = "intern-decision-4b";
+const openModels = () => window.dispatchEvent(new CustomEvent("dock:open-settings", { detail: "models" }));
 
 /** 四个放行阈值：键、名字、说明、默认值、越大越严还是越松。 */
 const THRESHOLDS: { key: string; label: string; desc: string; def: number; max: boolean }[] = [
@@ -84,151 +68,98 @@ function ThresholdRow({
 export function ApprovalPane() {
   const c = useConfigKeys();
   const listing = useLoad(modelListing);
-  const protocol = (c.get<string>("approval.protocol") ?? "llm_json") as Protocol;
-  const model = c.get<string>("approval.model") ?? "";
-  const hasKey = c.get<boolean>("approval.api_key") === true;
-  const envKey = c.get<string>("approval.env_key") ?? "";
-  const [keyMode, setKeyMode] = useState<KeyMode>("env");
-  const [keySaves, setKeySaves] = useState(0);
-  // 文件里写了行内密钥就显示「直接填写」。
-  useEffect(() => {
-    if (hasKey) setKeyMode("inline");
-  }, [hasKey]);
 
   if (c.loading) return <Loading />;
   if (c.error) return <ErrorLine>{c.error}</ErrorLine>;
 
   const models = listing.data?.models ?? [];
-  const inCatalog = (id: string) => models.some((m) => m.id === id);
+  const decisions = models.filter((m) => m.decision);
+  const chats = models.filter((m) => !m.decision);
+  const model = c.get<string>("approval.model") ?? "";
+  const selected = models.find((m) => m.id === model) ?? null;
+  const legacy = LEGACY_KEYS.some((k) => c.get(k) !== null) && !selected?.decision;
+  const keyMissing = selected?.decision && selected.auth === "env" && !selected.keyEnvSet;
 
-  /** 切协议：`model` 两边意思不同（SystemOne 的模型名 / 模型目录里的 id），顺手换成对的。 */
-  const switchProtocol = async (next: Protocol) => {
-    if (next === protocol) return;
-    await c.write("approval.protocol", next === "llm_json" ? null : next);
-    if (next === "systemone") {
-      if (!model || inCatalog(model)) await c.write("approval.model", SYSTEMONE_MODEL);
-      if (!c.get<string>("approval.endpoint")) await c.write("approval.endpoint", SYSTEMONE_ENDPOINT);
-    } else if (model && !inCatalog(model)) {
-      await c.write("approval.model", null);
-    }
+  /** 选判断模型：顺手清掉旧写法（不然旧的 protocol = "systemone" 会把对话模型也当 SystemOne 调）。 */
+  const choose = async (id: string) => {
+    await c.write("approval.model", id || null);
+    for (const k of LEGACY_KEYS) if (c.get(k) !== null) await c.write(k, null);
   };
-
-  const systemOneMissing =
-    protocol === "systemone" &&
-    [!c.get<string>("approval.endpoint") && "端点", !model && "模型", !hasKey && !envKey && "密钥"].filter(Boolean);
 
   return (
     <Page
       title="智能授权"
       subtitle="审批选「智能授权」时，规则拿不准的操作交给判断模型评估，再按阈值决定放行还是问你。改了马上生效。"
     >
-      <Section title="判断方式">
+      <Section title="判断模型">
         <Card>
           <Row
             label="判断模型"
-            keyHint="approval.protocol"
+            keyHint="approval.model"
             desc={
-              protocol === "systemone"
-                ? "结构化决策模型：稳定、亚秒级（实测 72 条错放行 0、准确 95.8%）"
-                : "生成式模型按约定回 JSON：慢、常判不成，判不成就问你"
+              selected?.decision
+                ? "SystemOne 决策模型：稳定、亚秒级（实测 72 条错放行 0、准确 95.8%）"
+                : legacy && c.get<string>("approval.protocol") === "systemone"
+                  ? "SystemOne（旧写法，见下方）"
+                  : "生成式模型按约定回 JSON：慢、常判不成，判不成就问你"
             }
           >
-            <Segmented
-              value={protocol}
+            <Select
+              width={300}
+              value={legacy && !selected ? "" : model}
               options={[
-                { value: "systemone", label: "SystemOne（推荐）" },
-                { value: "llm_json", label: "生成式模型" },
+                ...decisions.map((m) => ({ value: m.id, label: `${m.label}（决策模型 · 推荐）` })),
+                { value: "", label: "跟当前会话的模型" },
+                ...chats.map((m) => ({ value: m.id, label: m.label })),
               ]}
-              onChange={(v) => void switchProtocol(v)}
+              onChange={(id) => void choose(id)}
             />
           </Row>
-
-          {protocol === "systemone" ? (
-            <>
-              <Row label="端点" keyHint="approval.endpoint" desc="写到 /v1 就行，会补成 …/v1/systemone；本机 vLLM / MLX 也可以">
-                <TextInput
-                  value={c.get<string>("approval.endpoint") ?? ""}
-                  onCommit={(v) => void c.write("approval.endpoint", v.trim() || null)}
-                  placeholder={SYSTEMONE_ENDPOINT}
-                  mono
-                  width={300}
-                />
-              </Row>
-              <Row label="模型" keyHint="approval.model">
-                <TextInput
-                  value={model}
-                  onCommit={(v) => void c.write("approval.model", v.trim() || null)}
-                  placeholder={SYSTEMONE_MODEL}
-                  mono
-                  width={300}
-                />
-              </Row>
-              <Row label="密钥来源" desc="本机服务可以不填">
-                <Segmented
-                  value={keyMode}
-                  options={[
-                    { value: "env", label: "环境变量" },
-                    { value: "inline", label: "直接填写" },
-                  ]}
-                  onChange={(v) => {
-                    setKeyMode(v);
-                    if (v === "env" && hasKey) void c.write("approval.api_key", null);
-                    if (v === "inline" && envKey) void c.write("approval.env_key", null);
-                  }}
-                />
-              </Row>
-              {keyMode === "env" ? (
-                <Row label="变量名" keyHint="approval.env_key" desc="先找同名环境变量，再找 ~/.dock/secrets.json 里同名的那项">
-                  <TextInput
-                    value={envKey}
-                    onCommit={(v) => void c.write("approval.env_key", v.trim() || null)}
-                    placeholder="SYSTEMONE_API_KEY"
-                    mono
-                    width={300}
-                  />
-                </Row>
+          {selected?.decision && (
+            <Row label="连接" desc="地址、上游模型名、密钥在「模型与密钥」里改">
+              <span className="font-mono text-[11.5px] text-ink-3">{selected.apiBase ?? "没有地址"}</span>
+              {keyMissing ? (
+                <Pill kind="red" title={`环境变量 ${selected.keyEnv} 没设，secrets.json 里也没有`}>
+                  缺密钥
+                </Pill>
               ) : (
-                <Row
-                  label="密钥"
-                  keyHint="approval.api_key"
-                  desc={
-                    <span>
-                      回车或点别处就保存。<span className="text-[#c93400]">会以明文写进 config.toml，建议用环境变量</span>
-                    </span>
-                  }
-                >
-                  {/* 存完换个 key 重挂，清掉框里的明文；留空不改。 */}
-                  <TextInput
-                    key={keySaves}
-                    value=""
-                    onCommit={async (v) => {
-                      if (v.trim() && (await c.write("approval.api_key", v.trim()))) setKeySaves((n) => n + 1);
-                    }}
-                    type="password"
-                    mono
-                    width={300}
-                    placeholder={hasKey ? "已保存（留空 = 不改）" : "粘贴密钥后回车"}
-                  />
-                </Row>
+                <Pill kind={selected.auth === "none" ? "gray" : "green"}>{selected.auth === "none" ? "不带密钥" : "密钥已配"}</Pill>
               )}
-            </>
-          ) : (
-            <Row label="模型" keyHint="approval.model" desc="挑不带思考、响应快的小模型；不选 = 用当前会话的模型">
-              <Select
-                width={280}
-                value={inCatalog(model) ? model : ""}
-                options={[{ value: "", label: "跟当前会话的模型" }, ...models.map((m) => ({ value: m.id, label: m.label }))]}
-                onChange={(id) => void c.write("approval.model", id || null)}
-              />
+              <button type="button" className={smallButton} onClick={openModels}>
+                去改
+              </button>
             </Row>
           )}
         </Card>
-        {systemOneMissing && systemOneMissing.length > 0 && (
-          <Banner kind="warn">还没填{systemOneMissing.join("、")}：判断会失败，所有拿不准的操作都会来问你。</Banner>
+        {decisions.length === 0 && (
+          <Banner
+            kind="info"
+            action={
+              <button type="button" className={smallButton} onClick={openModels}>
+                去添加
+              </button>
+            }
+          >
+            还没有决策模型。到「模型与密钥」› 自定义模型 ›「从模板开始」选「SystemOne 决策模型」，填上密钥，再回这里选它。
+          </Banner>
         )}
-        {protocol === "llm_json" && (
+        {legacy && (
+          <Banner
+            kind="warn"
+            action={
+              <button type="button" className={smallButton} onClick={async () => { for (const k of LEGACY_KEYS) if (c.get(k) !== null) await c.write(k, null); }}>
+                清除旧写法
+              </button>
+            }
+          >
+            现在用的是旧写法：端点和密钥直接写在 [approval] 里（
+            {c.get<string>("approval.protocol") === "systemone" ? `SystemOne · ${c.get<string>("approval.endpoint") ?? "没写端点"}` : "旧配置"}
+            ），照样能用。建议把它加成「模型与密钥」里的决策模型，再在上面选它，这里会自动清掉旧写法。
+          </Banner>
+        )}
+        {!selected?.decision && !legacy && (
           <Banner kind="warn">
-            带思考的生成式模型做判断很难稳定：一次要几秒到几十秒，常常判不成（判不成就问你，不会因此放行）。只作保守兜底，有条件请用 SystemOne。
+            带思考的生成式模型做判断很难稳定：一次要几秒到几十秒，常常判不成（判不成就问你，不会因此放行）。只作保守兜底，有条件请用 SystemOne 决策模型。
           </Banner>
         )}
       </Section>

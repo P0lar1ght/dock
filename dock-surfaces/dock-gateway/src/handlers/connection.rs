@@ -147,8 +147,9 @@ pub fn model_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
         .get::<AppSettings>(SETTINGS)
         .ok_or_else(|| RpcError::app("unavailable", "settings service is not mounted"))?;
     let current = settings.model();
-    let models: Vec<Value> = settings
-        .catalog()
+    // 设置页要能维护决策模型（智能授权用），所以这里列全部、带上 `decision`；
+    // 对话的模型选择器自己按它滤掉。
+    let models: Vec<Value> = dock_base::config::load_catalog()
         .into_iter()
         .map(|m| {
             let auth = if m.api_key.as_deref().is_some_and(|k| !k.is_empty()) {
@@ -164,7 +165,12 @@ pub fn model_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
                 "description": m.description,
                 "apiBase": m.api_base_url,
                 "contextWindow": m.context_window,
-                "backends": m.api_backends.iter().map(|b| b.name()).collect::<Vec<_>>(),
+                "backends": if m.decision {
+                    vec![dock_base::config::SYSTEMONE_BACKEND]
+                } else {
+                    m.api_backends.iter().map(|b| b.name()).collect::<Vec<_>>()
+                },
+                "decision": m.decision,
                 "auth": auth,
                 "keyEnv": m.env_key,
                 // 环境变量或 secrets.json 里有这个名字（设置页填的密钥存在后者）。

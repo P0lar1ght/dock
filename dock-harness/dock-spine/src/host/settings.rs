@@ -237,9 +237,13 @@ impl AppSettings {
         *self.mermaid_engine.lock().unwrap() = kind;
     }
 
+    /// 能拿来对话的模型（决策模型除外，它们只给智能授权用）。
     /// Live-read from config.toml. Do not store this Vec on a long-lived Arc.
     pub fn catalog(&self) -> Vec<ModelChoice> {
         config::load_catalog()
+            .into_iter()
+            .filter(|m| !m.decision)
+            .collect()
     }
 }
 
@@ -251,7 +255,12 @@ pub fn settings() -> Plugin {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .or_else(config::load_default_model)
-            .or_else(|| config::load_catalog().first().map(|m| m.id.clone()))
+            .or_else(|| {
+                config::load_catalog()
+                    .into_iter()
+                    .find(|m| !m.decision)
+                    .map(|m| m.id)
+            })
             .unwrap_or_default();
         Ok(Some(ctx.provide(SETTINGS, AppSettings::new(model))?))
     })
@@ -260,6 +269,25 @@ pub fn settings() -> Plugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 对话用的目录不列决策模型（`/model`、输入框的模型选择器、默认模型兜底都从这里取）。
+    #[test]
+    fn the_chat_catalog_leaves_out_decision_models() {
+        let env = dock_base::test_env::scoped().home();
+        let home = std::env::var("DOCK_HOME").unwrap();
+        std::fs::write(
+            std::path::Path::new(&home).join("config.toml"),
+            "[model.judge]\napi_backends = [\"systemone\"]\napi_base_url = \"https://s1.example/v1\"\n\n[model.chat]\napi_base_url = \"https://api.example/v1\"\n",
+        )
+        .unwrap();
+        let ids: Vec<String> = AppSettings::new("chat")
+            .catalog()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        drop(env);
+        assert_eq!(ids, vec!["chat".to_string()]);
+    }
 
     #[test]
     fn fork_keeps_model_protocol_and_mode_until_the_copy_changes() {
@@ -326,6 +354,7 @@ mod tests {
             env_key: None,
             context_window: None,
             api_backends: vec![config::ApiBackend::ChatCompletions],
+            decision: false,
             backend_overrides: Default::default(),
             pricing: None,
             provider: None,

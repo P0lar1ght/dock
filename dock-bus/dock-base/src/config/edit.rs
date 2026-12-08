@@ -222,14 +222,21 @@ fn strs_of(t: &dyn toml_edit::TableLike, key: &str) -> Option<Vec<String>> {
     })
 }
 
+/// 模型条目 `api_backends` 里的一项 → 规范名字。对话的三条 wire 之外还认 `"systemone"`（决策模型）。
+fn model_backend_name(raw: &str) -> Option<String> {
+    if raw.trim().eq_ignore_ascii_case(super::SYSTEMONE_BACKEND) {
+        return Some(super::SYSTEMONE_BACKEND.to_string());
+    }
+    ApiBackend::from_name(raw).map(|b| b.name().to_string())
+}
+
 /// 读出用户配置里的一条模型，给编辑表单用。不给行内密钥本身。
 pub fn read_model_in(path: &Path, id: &str) -> Option<ModelEntry> {
     let doc = read_doc(path);
     let table = doc.get("model")?.get(id)?.as_table_like()?;
     let mut backends: Vec<String> = Vec::new();
     let mut push = |raw: &str| {
-        if let Some(b) = ApiBackend::from_name(raw) {
-            let name = b.name().to_string();
+        if let Some(name) = model_backend_name(raw) {
             if !backends.contains(&name) {
                 backends.push(name);
             }
@@ -326,8 +333,15 @@ pub fn validate_model(entry: &ModelEntry) -> Result<(), String> {
     if entry.api_backends.is_empty() && !inherits {
         return Err("至少勾选一个协议".into());
     }
+    let systemone = entry
+        .api_backends
+        .iter()
+        .any(|b| b.trim().eq_ignore_ascii_case(super::SYSTEMONE_BACKEND));
+    if systemone && entry.api_backends.len() > 1 {
+        return Err("决策模型（SystemOne）只能选这一种协议，不能和对话协议一起勾".into());
+    }
     for name in &entry.api_backends {
-        if ApiBackend::from_name(name).is_none() {
+        if model_backend_name(name).is_none() {
             return Err(format!("不认识的协议：{name}"));
         }
     }
@@ -402,8 +416,7 @@ fn write_model_table(table: &mut toml_edit::Table, entry: &ModelEntry) {
     let backends: Vec<String> = entry
         .api_backends
         .iter()
-        .filter_map(|b| ApiBackend::from_name(b))
-        .map(|b| b.name().to_string())
+        .filter_map(|b| model_backend_name(b))
         .collect();
     // 空列表只在挂了供应商时出现（校验挡住了别的情况）：不写 = 跟供应商走。
     set_or_remove(
@@ -1569,6 +1582,33 @@ mod tests {
             env_key: Some("EXAMPLE_KEY".into()),
             ..ModelEntry::default()
         }
+    }
+
+    /// 决策模型（SystemOne）经设置页存进模型目录：读回来还是 `systemone`，目录里标成决策模型；
+    /// 和对话协议一起勾的写不进去。
+    #[test]
+    fn decision_models_round_trip() {
+        let (_d, path) = tmp("");
+        let mut judge = entry("judge");
+        judge.api_backends = vec!["systemone".into()];
+        judge.api_model = Some("intern-decision-4b".into());
+        save_model_in(&path, &judge, None, false, &[]).unwrap();
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("api_backends = [\"systemone\"]"));
+        assert_eq!(
+            read_model_in(&path, "judge").unwrap().api_backends,
+            vec!["systemone"]
+        );
+        let m = super::super::load_catalog_from(std::slice::from_ref(&path))
+            .into_iter()
+            .find(|m| m.id == "judge")
+            .unwrap();
+        assert!(m.decision);
+
+        let mut mixed = entry("mixed");
+        mixed.api_backends = vec!["systemone".into(), "responses".into()];
+        assert!(save_model_in(&path, &mixed, None, false, &[]).is_err());
     }
 
     fn provider(id: &str) -> ProviderEntry {

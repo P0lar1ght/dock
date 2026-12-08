@@ -40,7 +40,7 @@ xAI 2026 年 5 月起让订阅在第三方 agent 里用。
 - 授权页地址带着用户码；确认页面上的码和 Dock 里的一致再点同意。
 - 用户码上游给 30 分钟，Dock 只等 10 分钟。
 - 不起回环监听：VPS / SSH 上在任何设备上打开那个地址就行。
-- 桌面端：设置 › 模型 › 订阅通道（网关 `auth/login { provider: "grok" }`）。
+- 桌面端：设置 › 订阅账号（网关 `auth/login { provider: "grok" }`）。
 
 手写模型条目也行：
 
@@ -56,7 +56,7 @@ auth = "grok"   # 地址由 provider 给，api_base_url 可以不写
 查的是 xAI 订阅的额度池：本周期已用百分比、周期起止、套餐名、预付余额。
 
 - 终端：`/auth usage [grok]`，一行：`Grok（SuperGrok）：本周已用 27%，还剩 73% · 2 天 14 小时后重置`。
-- 桌面端：输入框旁「Using Grok plan」换成剩余额度的小圆环（点开是详情卡）；设置 › 模型 › 订阅通道里一张额度卡。
+- 桌面端：输入框旁「Using Grok plan」换成剩余额度的小圆环（点开是详情卡）；设置 › 订阅账号里一张额度卡。
 - 网关：`auth/usage { provider }` → `{ provider, account, usage }`；查不了的那家（ChatGPT）`usage` 是 `null`。只认受信连接。
   - 失败码：`needs_login` / `not_eligible`（界面清掉旧额度）、`usage_failed`（网络等，界面留着上次的数）。
   - 界面按账号存额度；登录 / 登出 / 切账号时先清掉再重查，不先画上一个账号的数。

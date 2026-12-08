@@ -211,7 +211,12 @@ pub struct ModelChoice {
     /// 有协议不同的重复项。声明成一行、运行时用 `/protocol` 切。
     ///
     /// 解析后**永不为空**：空列表退回 `[ApiBackend::default()]`。
+    ///
+    /// 这里只有对话用的三条 wire；声明里的 `"systemone"` 不进这张表，记在 [`Self::decision`]。
     pub api_backends: Vec<ApiBackend>,
+    /// 决策模型：`api_backends` 里写了 `"systemone"`（SystemOne 结构化决策协议，智能授权用）。
+    /// 它不能拿来对话：对话的模型列表、`/model`、`/protocol` 都不列它。
+    pub decision: bool,
     /// `[model.<id>.<protocol>]` 的按协议连接覆盖（基址 / 鉴权 / slug）。
     /// 同一个端点各协议入口不同时用它，见 [`BackendOverride`]。
     pub backend_overrides: BTreeMap<ApiBackend, BackendOverride>,
@@ -1323,8 +1328,35 @@ pub fn load_approval_config_from(path: &Path, secrets: &Path) -> ApprovalConfig 
             .and_then(|s| nonempty(Some(s)))
             .or_else(|| stored_secret_in(secrets, name))
     });
+    let model = nonempty(section.model);
+    // `model` 指向模型目录里的决策模型（`api_backends = ["systemone"]`）：地址、密钥、发给上游的
+    // 模型名都取那一条，协议就是 SystemOne。**只查这份用户配置的目录**——项目里的
+    // `.dock/config.toml` 是别人写的，不能用同名模型把判断换成一个什么都放行的端点。
+    if let Some(entry) = model.as_deref().and_then(|id| {
+        load_catalog_from(&[path.to_path_buf()])
+            .into_iter()
+            .find(|m| m.id == id && m.decision)
+    }) {
+        if protocol == ApprovalProtocol::LlmJson && section.protocol.is_some() {
+            warnings.push(format!(
+                "[approval] model = \"{}\" 是决策模型，按 SystemOne 判断（忽略 protocol）",
+                entry.id
+            ));
+        }
+        return ApprovalConfig {
+            model: Some(entry.api_model.clone().unwrap_or_else(|| entry.id.clone())),
+            protocol: ApprovalProtocol::SystemOne,
+            endpoint: entry.api_base_url.clone(),
+            api_key: entry.resolved_api_key_in(secrets),
+            max_action_risk,
+            max_blast_radius,
+            min_auth_match,
+            min_confidence,
+            warnings,
+        };
+    }
     ApprovalConfig {
-        model: nonempty(section.model),
+        model,
         protocol,
         endpoint: nonempty(section.endpoint),
         api_key,
@@ -2203,6 +2235,18 @@ fn nonempty(value: Option<String>) -> Option<String> {
 ///
 /// 两个都写时单数提到队首：这样在老配置上加一行 `api_backends` 不会把原来的
 /// 默认协议换掉。都没写就是 `[ApiBackend::default()]`——返回值永不为空。
+/// `api_backends` 里写 SystemOne 决策协议的名字。
+pub const SYSTEMONE_BACKEND: &str = "systemone";
+
+fn is_systemone(raw: &str) -> bool {
+    raw.trim().eq_ignore_ascii_case(SYSTEMONE_BACKEND)
+}
+
+/// 声明里有没有 `"systemone"`（单数 `api_backend` 也算）。
+fn lists_systemone(list: Option<&Vec<String>>, single: Option<&str>) -> bool {
+    single.is_some_and(is_systemone) || list.into_iter().flatten().any(|b| is_systemone(b))
+}
+
 fn parse_backends(list: Option<&Vec<String>>, single: Option<&str>) -> Vec<ApiBackend> {
     let mut out: Vec<ApiBackend> = Vec::new();
     let mut push = |backend: ApiBackend| {
@@ -2210,10 +2254,13 @@ fn parse_backends(list: Option<&Vec<String>>, single: Option<&str>) -> Vec<ApiBa
             out.push(backend);
         }
     };
-    if let Some(single) = single.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(single) = single
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !is_systemone(s))
+    {
         push(ApiBackend::parse(Some(single)));
     }
-    for raw in list.into_iter().flatten() {
+    for raw in list.into_iter().flatten().filter(|raw| !is_systemone(raw)) {
         match ApiBackend::from_name(raw) {
             Some(backend) => push(backend),
             None => tracing::warn!(
@@ -2265,6 +2312,7 @@ fn choice_from_row(row: &CatalogRow) -> ModelChoice {
         env_key: nonempty(row.env_key.clone()),
         context_window: row.context_window.filter(|n| *n > 0),
         api_backends: parse_backends(row.api_backends.as_ref(), row.api_backend.as_deref()),
+        decision: lists_systemone(row.api_backends.as_ref(), row.api_backend.as_deref()),
         backend_overrides: row.backends.parse(),
         auth_scheme: AuthScheme::parse(row.auth_scheme.as_deref()),
         api_model: nonempty(row.api_model.clone()),
@@ -2321,6 +2369,8 @@ fn merge_overrides(
             if ov.api_backend.is_some() || ov.api_backends.is_some() {
                 existing.api_backends =
                     parse_backends(ov.api_backends.as_ref(), ov.api_backend.as_deref());
+                existing.decision =
+                    lists_systemone(ov.api_backends.as_ref(), ov.api_backend.as_deref());
             }
             // 整块替换而不是逐协议合并：写了协议块就是在重新声明这个模型的连接
             // 方式，半新半旧地叠上去只会得到谁也说不清的基址。
@@ -2355,6 +2405,7 @@ fn merge_overrides(
                 env_key: nonempty(ov.env_key.clone()),
                 context_window: ov.context_window.filter(|n| *n > 0),
                 api_backends: parse_backends(ov.api_backends.as_ref(), ov.api_backend.as_deref()),
+                decision: lists_systemone(ov.api_backends.as_ref(), ov.api_backend.as_deref()),
                 backend_overrides: ov.backends.parse(),
                 auth_scheme: AuthScheme::parse(ov.auth_scheme.as_deref()),
                 api_model: nonempty(ov.api_model.clone()),
@@ -2391,6 +2442,7 @@ fn inherit_provider(choice: &mut ModelChoice, ov: &ModelOverride, row: &Provider
     }
     if ov.api_backend.is_none() && ov.api_backends.is_none() {
         choice.api_backends = parse_backends(row.api_backends.as_ref(), row.api_backend.as_deref());
+        choice.decision = lists_systemone(row.api_backends.as_ref(), row.api_backend.as_deref());
     }
     if ov.auth_scheme.is_none() {
         choice.auth_scheme = AuthScheme::parse(row.auth_scheme.as_deref());
@@ -3635,6 +3687,30 @@ default = "grok-4"
         assert_eq!(cfg.max_action_risk, Some(0.4));
         assert_eq!(cfg.min_auth_match, None);
         assert_eq!(cfg.warnings.len(), 1, "{:?}", cfg.warnings);
+
+        // 模型目录里的决策模型：地址、密钥（这里走 secrets.json）、上游模型名都取那一条。
+        std::fs::write(
+            &user,
+            "[model.judge]\napi_backends = [\"systemone\"]\napi_base_url = \"https://s1.example/v1\"\napi_model = \"intern-decision-4b\"\nenv_key = \"SYSTEMONE_KEY\"\n\n[approval]\nmodel = \"judge\"\nmin_confidence = 0.4\n",
+        )
+        .unwrap();
+        std::fs::write(&secrets, r#"{"SYSTEMONE_KEY":"sk-judge"}"#).unwrap();
+        let cfg = load_approval_config_from(&user, &secrets);
+        assert_eq!(cfg.protocol, ApprovalProtocol::SystemOne);
+        assert_eq!(cfg.endpoint.as_deref(), Some("https://s1.example/v1"));
+        assert_eq!(cfg.model.as_deref(), Some("intern-decision-4b"));
+        assert_eq!(cfg.api_key.as_deref(), Some("sk-judge"));
+        assert_eq!(cfg.min_confidence, Some(0.4));
+        let judge = load_catalog_from(std::slice::from_ref(&user))
+            .into_iter()
+            .find(|m| m.id == "judge")
+            .unwrap();
+        assert!(judge.decision);
+        assert_eq!(
+            judge.api_backends,
+            vec![ApiBackend::default()],
+            "对话协议表里没有 systemone"
+        );
 
         std::fs::write(&user, "[approval]\nprotocol = \"magic\"\n").unwrap();
         let cfg = load_approval_config_from(&user, &secrets);

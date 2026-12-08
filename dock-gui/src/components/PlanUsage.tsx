@@ -178,11 +178,11 @@ export function PlanUsageBadge({
           <button
             type="button"
             onClick={() =>
-              window.dispatchEvent(new CustomEvent("dock:open-settings", { detail: "models" }))
+              window.dispatchEvent(new CustomEvent("dock:open-settings", { detail: "accounts" }))
             }
             className="motion-colors mt-2 w-full rounded-lg px-2 py-1.5 text-left text-xs text-ink-3 hover:bg-[#f2f2f7]"
           >
-            在设置 › 模型里查看订阅与账号 ›
+            在设置 › 订阅账号里查看 ›
           </button>
         </div>
       )}

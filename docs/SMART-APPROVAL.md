@@ -2,8 +2,8 @@
 
 > **状态**：Phase 1–3 已实现；Phase 4（会话级作用域授权 + LoRA 校准）未做。
 > **落位**：模型请求拆进了 `dock-infra/dock-llm`、审批引擎拆进了 `dock-bus/dock-guardrail`，下文第 1 节描述的是改造前的现状，第 4 节是实际落位。
-> **选型结论（真实模型实测，见第 5 节）**：**优先用 SystemOne 决策模型**（`protocol = "systemone"`，
-> 如 `intern-decision-4b`）。带思考的生成式 LLM 做判断很难稳定使用——延迟数秒到三十秒、输出常被思考
+> **选型结论（真实模型实测，见第 5 节）**：**优先用 SystemOne 决策模型**（模型目录里
+> `api_backends = ["systemone"]` 的条目，如 `intern-decision-4b`，`[approval] model` 选它）。带思考的生成式 LLM 做判断很难稳定使用——延迟数秒到三十秒、输出常被思考
 > 吃掉或格式不对，判不成就交给人。它只作保守兜底：不会因此错放行，但**不保证使用体验**（多问、慢）。
 
 ---
@@ -175,13 +175,22 @@ Dock 当前的「智能授权」（`PermissionMode::Smart`）分三层递进：
 
 **建议配置**：
 
+决策模型和别的模型一样在模型目录里维护（GUI：设置 › 模型与密钥 › 自定义模型 ›「从模板开始」›
+SystemOne 决策模型；能「测试连接」），`[approval]` 只选用哪个：
+
 ```toml
-[approval]
-protocol = "systemone"
-model = "intern-decision-4b"
-endpoint = "https://discovery-api.intern-ai.org.cn/v1"   # 或本机 vLLM / MLX
+[model."intern-decision-4b"]
+name = "Intern Decision 4B"
+api_backends = ["systemone"]                              # 决策模型：只给智能授权用，不出现在对话的模型列表里
+api_base_url = "https://discovery-api.intern-ai.org.cn/v1" # 或本机 vLLM / MLX
 env_key = "SYSTEMONE_API_KEY"                             # 或 api_key = "…"
+
+[approval]
+model = "intern-decision-4b"                              # 选了决策模型 = 走 SystemOne
 ```
+
+`[approval]` 里直接写 `protocol = "systemone"` / `endpoint` / `api_key` / `env_key` 的旧写法照样认（模型目录里
+找不到这个决策模型时才用）；判断模型**只在用户级配置的目录里找**，项目 `.dock/config.toml` 里同名的模型不算。
 
 没有 SystemOne 时才用生成式 LLM（默认 `llm_json`），并挑**不带思考、响应快**的小模型；这时把它当保守兜底，
 接受多问。
