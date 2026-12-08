@@ -2696,6 +2696,29 @@ fn mint_role_id(agents: &IndexMap<String, SubagentDef>) -> String {
     format!("role-{}", uuid::Uuid::now_v7().as_simple())
 }
 
+/// 预设叠加的说明（docs/SUBAGENT-FORK.md 2.1）：`intro` 一句说明为什么叠加，接着是人设和可用工具。
+/// 追加在历史后面，不动前缀；工具的硬约束不靠它，由预设在执行时卡。
+pub fn overlay_text(intro: &str, preset: &AgentPreset) -> String {
+    let mut text = format!("<system-reminder>\n{intro}");
+    if !preset.persona.trim().is_empty() {
+        text.push_str("\n\n");
+        text.push_str(preset.persona.trim());
+    }
+    match &preset.tools {
+        Some(tools) => {
+            text.push_str("\n\nTools you may use from now on: ");
+            text.push_str(&tools.join(", "));
+            text.push_str(". Calls to any other tool are refused.");
+        }
+        None => text.push_str("\n\nYou may use every tool you see."),
+    }
+    if preset.read_only {
+        text.push_str(" You are read-only from now on: do not modify files or state.");
+    }
+    text.push_str("\n</system-reminder>");
+    text
+}
+
 fn inject_subagent_type_enum(parameters_json: &str, ids: &[String]) -> Option<String> {
     if ids.is_empty() {
         return None;

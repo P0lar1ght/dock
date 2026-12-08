@@ -2571,3 +2571,79 @@ async fn a_role_fork_overlays_the_role_without_touching_the_prefix() {
     assert_eq!(lineage.context, dock_spine::lineage::Seed::Fork);
     assert_eq!(lineage.agent, "explore");
 }
+
+/// 记下每次请求、回一句正文的假模型。
+struct Recorder(Arc<std::sync::Mutex<Vec<PromptRequest>>>);
+
+impl Sampler for Recorder {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        self.0.lock().unwrap().push(request);
+        Box::pin(async {
+            LlmOutput {
+                text: "好".into(),
+                ..LlmOutput::default()
+            }
+        })
+    }
+}
+
+/// 中途换预设走叠加（docs/SUBAGENT-FORK.md 2.1）：换了之后的请求头和换之前**一样**（缓存不丢），
+/// 新预设的说明追加在历史后面；压缩之后并回系统提示（按新预设重拼）。
+#[tokio::test]
+async fn switching_presets_mid_session_overlays_instead_of_rebuilding_the_prompt() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h = boot(Arc::new(Recorder(seen.clone()))).await;
+    let page = h
+        .root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap();
+    let presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
+    presets.apply("code").unwrap();
+    page.run("第一轮").await.unwrap();
+    let first = seen.lock().unwrap().last().cloned().unwrap();
+
+    presets.apply("minimal").unwrap();
+    page.run("第二轮").await.unwrap();
+    let second = seen.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(second.system, first.system, "请求头冻结，不重拼");
+    assert_eq!(second.tools, first.tools, "工具表也不变");
+    assert_eq!(
+        second.history[..first.history.len()],
+        first.history[..],
+        "前缀和上一轮一样"
+    );
+    assert!(
+        second.history.iter().any(|e| matches!(
+            e,
+            LogEvent::SystemReminder(t) if t.contains("Preset overlay") && t.contains("minimal")
+        )),
+        "叠加了新预设的说明：{:?}",
+        second.history
+    );
+
+    // 再按一次同一个预设不再叠加。
+    page.run("第三轮").await.unwrap();
+    let third = seen.lock().unwrap().last().cloned().unwrap();
+    let overlays = |r: &PromptRequest| {
+        r.history
+            .iter()
+            .filter(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("Preset overlay")))
+            .count()
+    };
+    assert_eq!(overlays(&third), 1);
+
+    // 压缩：并回系统提示，下一步按当前预设（minimal）重拼。
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.replace_compacted(vec![LogEvent::User("前情提要".into())]);
+    page.run("第四轮").await.unwrap();
+    let fourth = seen.lock().unwrap().last().cloned().unwrap();
+    assert_ne!(
+        fourth.tools, first.tools,
+        "压缩后按新预设（minimal）重拼工具表"
+    );
+    assert_eq!(overlays(&fourth), 0, "叠加并回去了");
+}

@@ -276,6 +276,9 @@ pub struct Sessions {
     fixed_head: Arc<Mutex<Option<FixedHead>>>,
     /// 历史前缀是抄来的（fork）：前导提醒不再往首条用户消息之前插，只追加在尾部。
     prefix_locked: Arc<AtomicBool>,
+    /// 这段会话当前按哪个预设在跑（请求头拼出来时的，或之后叠加上去的）。中途换预设时
+    /// 不重拼请求头，追加一段叠加说明（docs/SUBAGENT-FORK.md 2.1）；压缩时清掉、并回系统提示。
+    active_preset: Arc<Mutex<Option<String>>>,
     /// Compacted prefix sent to the sampler. `None` = display log is the model history.
     compact_prefix: Arc<Mutex<Option<Vec<LogEvent>>>>,
     compact_from: Arc<Mutex<usize>>,
@@ -493,6 +496,7 @@ impl Sessions {
             last_head: Arc::new(Mutex::new(None)),
             fixed_head: Arc::new(Mutex::new(None)),
             prefix_locked: Arc::new(AtomicBool::new(false)),
+            active_preset: Arc::new(Mutex::new(None)),
             compact_prefix: Arc::new(Mutex::new(None)),
             compact_from: Arc::new(Mutex::new(0)),
             compact_images: Arc::new(Mutex::new(Vec::new())),
@@ -738,6 +742,15 @@ impl Sessions {
 
     pub fn fixed_head(&self) -> Option<FixedHead> {
         self.fixed_head.lock().unwrap().clone()
+    }
+
+    /// 这段会话当前按哪个预设在跑（见字段说明）。
+    pub fn active_preset(&self) -> Option<String> {
+        self.active_preset.lock().unwrap().clone()
+    }
+
+    pub fn set_active_preset(&self, id: Option<String>) {
+        *self.active_preset.lock().unwrap() = id;
     }
 
     /// 历史前缀是抄来的：前导提醒只追加在尾部（见 [`Self::insert_preamble`]）。
@@ -2027,6 +2040,7 @@ impl Sessions {
         *self.last_head.lock().unwrap() = None;
         *self.fixed_head.lock().unwrap() = None;
         self.prefix_locked.store(false, Ordering::Relaxed);
+        *self.active_preset.lock().unwrap() = None;
         self.reset_compact();
         self.bump_events_rev();
         *self.ledger.lock().unwrap() = UsageLedger::default();
@@ -2298,6 +2312,10 @@ impl Sessions {
     /// Keep the pager transcript. Store `prefix` as the sampler history head
     /// and append [`COMPACT_NOTICE`] so the TUI shows that a compact ran.
     pub fn replace_compacted(&self, prefix: Vec<LogEvent>) {
+        // 压缩本来就让前缀缓存失效：顺手把冻结的请求头和预设叠加并回系统提示——下一步按
+        // 当前预设重新拼（docs/SUBAGENT-FORK.md 2.1）。
+        *self.fixed_head.lock().unwrap() = None;
+        *self.active_preset.lock().unwrap() = None;
         let (old_users, old_images) = {
             let log = self.events.lock().unwrap();
             let images = self.user_images.lock().unwrap();

@@ -149,29 +149,14 @@ pub(super) fn fork_prompt(
 }
 
 /// 预设叠加（docs/SUBAGENT-FORK.md 2.1）：角色的人设与可用工具，追加在历史后面。
-/// 硬约束不靠它：不在角色工具集里的工具，执行时由预设挡掉。
 pub(super) fn overlay_reminder(typ: &str, preset: &AgentPreset) -> String {
-    let mut text = format!(
-        "<system-reminder>\nRole overlay: from here on you work as the {typ} role ({}).",
-        preset.name
-    );
-    if !preset.persona.trim().is_empty() {
-        text.push_str("\n\n");
-        text.push_str(preset.persona.trim());
-    }
-    match &preset.tools {
-        Some(tools) => {
-            text.push_str("\n\nTools this role may use: ");
-            text.push_str(&tools.join(", "));
-            text.push_str(". Calls to any other tool are refused.");
-        }
-        None => text.push_str("\n\nThis role may use every tool you see."),
-    }
-    if preset.read_only {
-        text.push_str(" This role is read-only: do not modify files or state.");
-    }
-    text.push_str("\n</system-reminder>");
-    text
+    crate::agent::presets::overlay_text(
+        &format!(
+            "Role overlay: from here on you work as the {typ} role ({}).",
+            preset.name
+        ),
+        preset,
+    )
 }
 
 /// 角色跑起来用的那份预设：角色文件 + 从所属预设继承的按需名单与范围（技能 / MCP /
