@@ -1143,7 +1143,7 @@ mod tests {
                 &[
                     "mcp_browser__browser_click",
                     "mcp_browser__browser_close",
-                    "mcp_browser__browser_navigate",
+                    "mcp_browser__browser_open",
                     "mcp_browser__browser_fill_form",
                 ],
             ),
@@ -1164,7 +1164,7 @@ mod tests {
 Available tools:\n\
 - mcp_browser__browser_click\n\
 - mcp_browser__browser_close\n\
-- mcp_browser__browser_navigate\n\
+- mcp_browser__browser_open\n\
 - mcp_browser__browser_fill_form\n\n\
 ## whiteboard (3 tools)\n\n\
 Available tools:\n\

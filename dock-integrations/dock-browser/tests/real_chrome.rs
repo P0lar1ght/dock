@@ -55,13 +55,8 @@ async fn sessions_get_their_own_tabs() {
     ok(&hub, "a", "browser_close", json!({})).await;
     let gone = hub.call("a", "browser_snapshot", &json!({})).await;
     assert!(gone.is_error, "{}", gone.text);
-    ok(
-        &hub,
-        "b",
-        "browser_wait_for",
-        json!({"text": "PageB", "timeout_ms": 5000}),
-    )
-    .await;
+    let b_snap = ok(&hub, "b", "browser_snapshot", json!({"interactive": false})).await;
+    assert!(b_snap.text.contains("PageB"), "{}", b_snap.text);
 
     ok(&hub, "b", "browser_close", json!({})).await;
     assert!(hub.sessions().await.is_empty());
@@ -125,24 +120,26 @@ async fn launcher_leaving_keeps_chromium_for_other_processes() {
 
     // 拉起方关掉自己最后一组（那边的 agent 调了 browser_close）。
     ok(&first, "a", "browser_close", json!({})).await;
-    ok(
+    let b1 = ok(
         &second,
         "b",
-        "browser_wait_for",
-        json!({"text": "Second", "timeout_ms": 5000}),
+        "browser_snapshot",
+        json!({"interactive": false}),
     )
     .await;
+    assert!(b1.text.contains("Second"), "{}", b1.text);
 
     // 拉起方又开一页再整个退出（Dock 退出、stdin 关了）：同样不能带走别人的页。
     ok(&first, "a", "browser_open", json!({"url": "about:blank"})).await;
     first.shutdown().await;
-    ok(
+    let b2 = ok(
         &second,
         "b",
-        "browser_wait_for",
-        json!({"text": "Second", "timeout_ms": 5000}),
+        "browser_snapshot",
+        json!({"interactive": false}),
     )
     .await;
+    assert!(b2.text.contains("Second"), "{}", b2.text);
 
     // 最后一个用的走了：Chromium 关掉，CDP 端口连不上。
     second.shutdown().await;
@@ -225,7 +222,7 @@ fn processes_using(dir: &std::path::Path) -> Vec<String> {
 
 #[tokio::test]
 #[ignore = "needs a real Chrome; page text and snapshots differ by Chrome version/locale"]
-async fn p0_navigate_press_wait() {
+async fn p0_open_press_screenshot_and_close() {
     let dock_home = tempfile::tempdir().unwrap();
     let _env = dock_base::test_env::scoped().set("DOCK_HOME", dock_home.path());
     if !chrome_or_skip("p0") {
@@ -242,38 +239,33 @@ async fn p0_navigate_press_wait() {
     let nav = ok(
         &hub,
         "s",
-        "browser_navigate",
-        json!({"url": "data:text/html,<html><body><p>NavOK</p><input id=x /></body></html>"}),
+        "browser_open",
+        json!({"url": "data:text/html,<html><body><h1>NavOK</h1><input id=x /></body></html>"}),
     )
     .await;
     assert!(nav.text.contains("navigated"), "{}", nav.text);
-    ok(
-        &hub,
-        "s",
-        "browser_wait_for",
-        json!({"text": "NavOK", "timeout_ms": 5000}),
-    )
-    .await;
+    let snap = ok(&hub, "s", "browser_snapshot", json!({"interactive": false})).await;
+    assert!(snap.text.contains("NavOK"), "{}", snap.text);
     ok(&hub, "s", "browser_press_key", json!({"key": "Tab"})).await;
     let shot = ok(&hub, "s", "browser_screenshot", json!({})).await;
     assert!(shot.image.as_ref().is_some_and(|p| p.is_file()), "{shot:?}");
 
     ok(&hub, "s", "browser_close", json!({})).await;
-    // 关掉之后：看页面的工具报错指路；navigate 和 open 一样重新开一页。
+    // 关掉之后：看页面的工具报错指路；重新 browser_open 能拉起新页。
     let closed = hub.call("s", "browser_snapshot", &json!({})).await;
     assert!(
         closed.is_error && closed.text.contains("browser_open"),
         "{}",
         closed.text
     );
-    let reopened = ok(&hub, "s", "browser_navigate", json!({"url": "about:blank"})).await;
+    let reopened = ok(&hub, "s", "browser_open", json!({"url": "about:blank"})).await;
     assert!(reopened.text.contains("about:blank"), "{}", reopened.text);
     hub.shutdown().await;
 }
 
 #[tokio::test]
 #[ignore = "needs a real Chrome; page text and snapshots differ by Chrome version/locale"]
-async fn p1_resize_dialog_upload_drag() {
+async fn p1_resize_dialog_and_upload() {
     let dock_home = tempfile::tempdir().unwrap();
     let _env = dock_base::test_env::scoped().set("DOCK_HOME", dock_home.path());
     if !chrome_or_skip("p1") {
@@ -284,7 +276,7 @@ async fn p1_resize_dialog_upload_drag() {
         &hub,
         "s",
         "browser_open",
-        json!({"url": "data:text/html,<html><body><div id=a style='width:40px;height:40px'>A</div><div id=b style='width:40px;height:40px;margin-top:80px'>B</div><input id=f type=file /><script>setTimeout(function(){alert('BUA-D2');},50);</script></body></html>"}),
+        json!({"url": "data:text/html,<html><body><div id=a style='width:40px;height:40px'>A</div><input id=f type=file /><script>setTimeout(function(){alert('BUA-D2');},50);</script></body></html>"}),
     )
     .await;
     let resize = ok(
@@ -298,13 +290,6 @@ async fn p1_resize_dialog_upload_drag() {
 
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     ok(&hub, "s", "browser_handle_dialog", json!({"accept": true})).await;
-    ok(
-        &hub,
-        "s",
-        "browser_drag",
-        json!({"start_x": 20, "start_y": 20, "end_x": 20, "end_y": 120, "steps": 5}),
-    )
-    .await;
 
     let upload_path = dock_home.path().join("upload.txt");
     std::fs::write(&upload_path, b"hello").unwrap();
@@ -334,8 +319,8 @@ async fn p1_resize_dialog_upload_drag() {
 }
 
 #[tokio::test]
-#[ignore = "needs a real Chrome; page text and snapshots differ by Chrome version/locale"]
-async fn p2_evaluate_network_iframe() {
+#[ignore = "needs a real Chrome, Node 18+ and npm; page text and snapshots differ by Chrome version/locale"]
+async fn p2_js_network_console_and_iframe() {
     let dock_home = tempfile::tempdir().unwrap();
     let _env = dock_base::test_env::scoped().set("DOCK_HOME", dock_home.path());
     if !chrome_or_skip("p2") {
@@ -343,14 +328,13 @@ async fn p2_evaluate_network_iframe() {
     }
     let hub = BrowserHub::new();
     ok(&hub, "s", "browser_open", json!({"url": "about:blank"})).await;
-    ok(
+    let ev = ok(
         &hub,
         "s",
-        "browser_evaluate",
-        json!({"expression": "(() => { document.body.innerHTML = '<h1 id=t>P2Main</h1><iframe id=f name=child src=\"data:text/html,<html><body><p id=p>InsideFrame</p></body></html>\"></iframe>'; console.log('BUA-P2-LOG'); return document.title = 'p2'; })()"}),
+        "browser_js",
+        json!({"code": "await page.setContent('<h1 id=t>P2Main</h1><iframe id=f name=child src=\"data:text/html,<html><body><button>InsideFrame</button></body></html>\"></iframe>'); await page.evaluate(() => console.log('BUA-P2-LOG')); return 1 + 2;"}),
     )
     .await;
-    let ev = ok(&hub, "s", "browser_evaluate", json!({"expression": "1+2"})).await;
     assert!(ev.text.contains('3'), "{}", ev.text);
 
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
@@ -366,8 +350,8 @@ async fn p2_evaluate_network_iframe() {
     let framed = ok(
         &hub,
         "s",
-        "browser_evaluate",
-        json!({"expression": "document.getElementById('p') && document.getElementById('p').textContent", "frame_selector": "#f"}),
+        "browser_snapshot",
+        json!({"interactive": true, "frame_selector": "#f"}),
     )
     .await;
     assert!(framed.text.contains("InsideFrame"), "{}", framed.text);
@@ -375,8 +359,8 @@ async fn p2_evaluate_network_iframe() {
     let missing = hub
         .call(
             "s",
-            "browser_evaluate",
-            &json!({"expression": "1", "frame_selector": "#missing"}),
+            "browser_snapshot",
+            &json!({"interactive": true, "frame_selector": "#missing"}),
         )
         .await;
     assert!(missing.is_error, "{}", missing.text);
@@ -595,13 +579,13 @@ async fn concurrent_stills_keep_the_viewport() {
         .expect("active target");
     let first = View::attach(&target).await.unwrap();
     let second = View::attach(&target).await.unwrap();
-    let size = json!({"expression": "`${innerWidth}x${innerHeight}`"});
+    let size = json!({"code": "return await page.evaluate(() => `${innerWidth}x${innerHeight}`)"});
     for _ in 0..3 {
         let (a, b) = tokio::join!(first.still(85, Some(2.0)), second.still(85, Some(2.0)));
         assert_eq!(a.unwrap().device_width, 900.0);
         assert_eq!(b.unwrap().device_width, 900.0);
-        let now = ok(&hub, "a", "browser_evaluate", size.clone()).await;
-        assert_eq!(now.text, "900x642");
+        let now = ok(&hub, "a", "browser_js", size.clone()).await;
+        assert!(now.text.contains("900x642"), "{}", now.text);
     }
     drop((first, second));
     hub.shutdown().await;
@@ -662,13 +646,8 @@ async fn tab_closed_elsewhere_is_forgotten() {
         .and_then(|t| t.active)
         .expect("new tab published");
     assert_ne!(fresh, dead);
-    ok(
-        &hub,
-        "a",
-        "browser_wait_for",
-        json!({"text": "Second", "timeout_ms": 5000}),
-    )
-    .await;
+    let second = ok(&hub, "a", "browser_snapshot", json!({"interactive": false})).await;
+    assert!(second.text.contains("Second"), "{}", second.text);
     hub.shutdown().await;
 }
 
@@ -758,8 +737,8 @@ async fn launched_chromium_does_not_announce_automation() {
     let out = ok(
         &hub,
         "a",
-        "browser_evaluate",
-        json!({"expression": "JSON.stringify([navigator.webdriver, navigator.userAgent])"}),
+        "browser_js",
+        json!({"code": "return await page.evaluate(() => JSON.stringify([navigator.webdriver, navigator.userAgent]))"}),
     )
     .await;
     assert!(out.text.contains("false"), "{}", out.text);
@@ -784,7 +763,7 @@ async fn clicking_a_button_that_opens_a_dialog_returns() {
         &hub,
         "s",
         "browser_open",
-        json!({"url": "data:text/html,<html><body><button onclick=\"alert('hi there'); document.getElementById('o').textContent='after'\">Alert</button><button onclick=\"document.getElementById('o').textContent = confirm('sure?') ? 'yes' : 'no'\">Confirm</button><p id=o>idle</p></body></html>"}),
+        json!({"url": "data:text/html,<html><body><button onclick=\"alert('hi there'); document.getElementById('o').textContent='after'\">Alert</button><button onclick=\"document.getElementById('o').textContent = confirm('sure?') ? 'yes' : 'no'\">Confirm</button><div id=o role=status>idle</div></body></html>"}),
     )
     .await;
     let refs = |text: &str| -> Vec<String> {
@@ -827,13 +806,7 @@ async fn clicking_a_button_that_opens_a_dialog_returns() {
     );
 
     ok(&hub, "s", "browser_handle_dialog", json!({"accept": true})).await;
-    let after = ok(
-        &hub,
-        "s",
-        "browser_evaluate",
-        json!({"expression": "document.getElementById('o').textContent"}),
-    )
-    .await;
+    let after = ok(&hub, "s", "browser_snapshot", json!({"interactive": false})).await;
     assert!(after.text.contains("after"), "{}", after.text);
 
     // confirm 选「取消」：页面拿到 false。
@@ -842,13 +815,7 @@ async fn clicking_a_button_that_opens_a_dialog_returns() {
     let click = ok(&hub, "s", "browser_click", json!({"ref": r[1]})).await;
     assert!(click.text.contains("confirm"), "{}", click.text);
     ok(&hub, "s", "browser_handle_dialog", json!({"accept": false})).await;
-    let after = ok(
-        &hub,
-        "s",
-        "browser_evaluate",
-        json!({"expression": "document.getElementById('o').textContent"}),
-    )
-    .await;
+    let after = ok(&hub, "s", "browser_snapshot", json!({"interactive": false})).await;
     assert!(after.text.contains("no"), "{}", after.text);
     hub.shutdown().await;
 }
@@ -1036,40 +1003,6 @@ async fn browser_js_handles_dialogs_in_the_script_and_serves_the_guide() {
         "{}",
         guide.text
     );
-    hub.shutdown().await;
-}
-
-/// browser_navigate 和 browser_open 做的是同一件事：会话还没开页时 navigate 以前直接报错
-/// （实测模型先 navigate 被打回过），现在和 open 一样先开一页。
-#[tokio::test]
-#[ignore = "needs a real Chrome; page text and snapshots differ by Chrome version/locale"]
-async fn navigate_opens_a_tab_when_the_session_has_none() {
-    let dock_home = tempfile::tempdir().unwrap();
-    let _env = dock_base::test_env::scoped().set("DOCK_HOME", dock_home.path());
-    if !chrome_or_skip("navigate") {
-        return;
-    }
-    let hub = BrowserHub::new();
-    let out = ok(
-        &hub,
-        "fresh",
-        "browser_navigate",
-        json!({"url": "data:text/html,<p>NavFirst</p>"}),
-    )
-    .await;
-    assert!(
-        out.text.contains("NavFirst") || out.text.contains("data:"),
-        "{}",
-        out.text
-    );
-    let body = ok(
-        &hub,
-        "fresh",
-        "browser_evaluate",
-        json!({"expression": "document.body.innerText"}),
-    )
-    .await;
-    assert!(body.text.contains("NavFirst"), "{}", body.text);
     hub.shutdown().await;
 }
 
@@ -1434,16 +1367,16 @@ fn serve_one(mut conn: std::net::TcpStream) {
     );
 }
 
-/// 以前 browser_navigate 等到 `load`：一张 4 秒的图就让它等 4 秒；chromiumoxide 还把同一页的
+/// 以前跳转等到 `load`：一张 4 秒的图就让它等 4 秒；chromiumoxide 还把同一页的
 /// 跳转排队，紧接着的下一次跳转要等上一页的慢图；连不上的地址等满它的 30 秒请求超时才报
 /// `Request timed out`。现在到 DOMContentLoaded 就回（`load` 最多再等 1 秒），跳转不排队，
 /// 网络错误当场报，锚点跳转马上回来。
 #[tokio::test]
 #[ignore = "needs a real Chrome; page text and snapshots differ by Chrome version/locale"]
-async fn navigate_returns_at_dom_ready_without_queueing_behind_slow_loads() {
+async fn open_returns_at_dom_ready_without_queueing_behind_slow_loads() {
     let dock_home = tempfile::tempdir().unwrap();
     let _env = dock_base::test_env::scoped().set("DOCK_HOME", dock_home.path());
-    if !chrome_or_skip("fast navigate") {
+    if !chrome_or_skip("fast open") {
         return;
     }
     let port = slow_site();
@@ -1461,7 +1394,7 @@ async fn navigate_returns_at_dom_ready_without_queueing_behind_slow_loads() {
     let out = ok(
         &hub,
         "s",
-        "browser_navigate",
+        "browser_open",
         json!({"url": format!("{base}/page")}),
     )
     .await;
@@ -1477,7 +1410,7 @@ async fn navigate_returns_at_dom_ready_without_queueing_behind_slow_loads() {
     ok(
         &hub,
         "s",
-        "browser_navigate",
+        "browser_open",
         json!({"url": format!("{base}/other")}),
     )
     .await;
@@ -1492,7 +1425,7 @@ async fn navigate_returns_at_dom_ready_without_queueing_behind_slow_loads() {
     let out = ok(
         &hub,
         "s",
-        "browser_navigate",
+        "browser_open",
         json!({"url": format!("{base}/other#part")}),
     )
     .await;
@@ -1506,11 +1439,7 @@ async fn navigate_returns_at_dom_ready_without_queueing_behind_slow_loads() {
     // 连不上：当场报网络错误。
     let t = std::time::Instant::now();
     let out = hub
-        .call(
-            "s",
-            "browser_navigate",
-            &json!({"url": "http://127.0.0.1:1/"}),
-        )
+        .call("s", "browser_open", &json!({"url": "http://127.0.0.1:1/"}))
         .await;
     assert!(
         out.is_error && out.text.contains("net::ERR"),
@@ -1527,7 +1456,7 @@ async fn navigate_returns_at_dom_ready_without_queueing_behind_slow_loads() {
     let out = ok(
         &hub,
         "s",
-        "browser_navigate",
+        "browser_open",
         json!({"url": format!("{base}/other")}),
     )
     .await;
@@ -1617,7 +1546,7 @@ async fn browser_js_is_fast_and_sees_frames() {
     ok(
         &hub,
         "s",
-        "browser_navigate",
+        "browser_open",
         json!({"url": format!("{base}/delayed")}),
     )
     .await;
@@ -1728,13 +1657,14 @@ async fn refs_from_one_snapshot_survive_several_actions() {
         &hub,
         "s",
         "browser_open",
-        json!({"url": "data:text/html,<input aria-label=Email id=e><select aria-label=City id=c><option value=''>--</option><option value=bj>Beijing</option></select><button onclick=\"document.getElementById('o').textContent=document.getElementById('e').value+':'+document.getElementById('c').value\">Go</button><p id=o></p>"}),
+        json!({"url": "data:text/html,<input aria-label=Email id=e><select aria-label=City id=c><option value=''>--</option><option value=bj>Beijing</option></select><button onclick=\"document.getElementById('o').textContent=document.getElementById('e').value+':'+document.getElementById('c').value\">Go</button><button onclick=\"document.querySelector('button').remove()\">DropGo</button><div id=o role=status>idle</div>"}),
     )
     .await;
     let snap = ok(&hub, "s", "browser_snapshot", json!({})).await;
     let email = ref_of(&snap.text, "Email");
     let city = ref_of(&snap.text, "City");
     let go = ref_of(&snap.text, "Go");
+    let drop_go = ref_of(&snap.text, "DropGo");
     ok(
         &hub,
         "s",
@@ -1745,42 +1675,23 @@ async fn refs_from_one_snapshot_survive_several_actions() {
     ok(
         &hub,
         "s",
-        "browser_select_option",
-        json!({"ref": city, "value": "bj"}),
-    )
-    .await;
-    ok(
-        &hub,
-        "s",
         "browser_fill_form",
-        json!({"fields": [{"ref": email, "value": "x@y.z"}]}),
+        json!({"fields": [{"ref": email, "value": "x@y.z"}, {"ref": city, "value": "Beijing"}]}),
     )
     .await;
     ok(&hub, "s", "browser_click", json!({"ref": go})).await;
-    let out = ok(
-        &hub,
-        "s",
-        "browser_evaluate",
-        json!({"expression": "document.getElementById('o').textContent"}),
-    )
-    .await;
-    assert_eq!(out.text, "x@y.z:bj");
-
-    ok(
-        &hub,
-        "s",
-        "browser_evaluate",
-        json!({"expression": "document.body.innerHTML = '<button>new</button>'; 1"}),
-    )
-    .await;
+    // 移除 Go 按钮但不刷新 snapshot（也不调 browser_js）以保留 refs，验证节点移除精确报错。
+    ok(&hub, "s", "browser_click", json!({"ref": drop_go})).await;
     let gone = hub.call("s", "browser_click", &json!({"ref": go})).await;
     assert!(gone.is_error, "{}", gone.text);
     assert!(gone.text.contains("no longer on the page"), "{}", gone.text);
+    let out = ok(&hub, "s", "browser_snapshot", json!({"interactive": false})).await;
+    assert!(out.text.contains("x@y.z:bj"), "{}", out.text);
     hub.shutdown().await;
 }
 
-/// 回归：点击把主框架带到了新文档，refs 也作废（同 browser_navigate），不拿旧文档的节点号
-/// 去点新文档。以前只有 browser_navigate / 后退 / 换标签才清，点击、输入带走的跳转要等下一次
+/// 回归：点击把主框架带到了新文档，refs 也作废（同 browser_open），不拿旧文档的节点号
+/// 去点新文档。以前只有跳转 / 换标签才清，点击、输入带走的跳转要等下一次
 /// 操作失败才知道，新文档要是重用了那个节点号就点错了地方。
 #[tokio::test]
 #[ignore = "needs a real Chrome"]
@@ -1797,31 +1708,17 @@ async fn a_click_that_navigates_invalidates_the_refs() {
         &hub,
         "s",
         "browser_open",
-        json!({"url": format!("{base}/other")}),
-    )
-    .await;
-    ok(
-        &hub,
-        "s",
-        "browser_evaluate",
-        json!({"expression": "document.body.innerHTML = '<a href=\"/page\">Next</a><button>Stay</button>'; 1"}),
+        json!({"url": format!("data:text/html,<a href=\"{base}/page\">Next</a><button>Stay</button>")}),
     )
     .await;
     let snap = ok(&hub, "s", "browser_snapshot", json!({})).await;
     let next = ref_of(&snap.text, "Next");
     let stay = ref_of(&snap.text, "Stay");
     ok(&hub, "s", "browser_click", json!({"ref": next})).await;
-    // 等到新文档。用 browser_evaluate 看，不用 browser_js：browser_js 跑完本来就清 refs，
-    // 拿它等就测不出点击带走页面这条路。
+    // 等到新文档。用 browser_tabs 看 URL，不用 browser_js/snapshot（它们会主动清 refs）。
     let mut arrived = false;
     for _ in 0..100 {
-        let out = hub
-            .call(
-                "s",
-                "browser_evaluate",
-                &json!({"expression": "location.pathname"}),
-            )
-            .await;
+        let out = hub.call("s", "browser_tabs", &json!({})).await;
         if !out.is_error && out.text.contains("/page") {
             arrived = true;
             break;
@@ -1829,6 +1726,8 @@ async fn a_click_that_navigates_invalidates_the_refs() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(arrived, "点击之后没跳到 /page");
+    // 等待主框架 FrameNavigated CDP 事件交付到后台监听器后再验证旧 ref 作废。
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let stale = hub.call("s", "browser_click", &json!({"ref": stay})).await;
     assert!(stale.is_error, "{}", stale.text);
     assert!(stale.text.contains("unknown ref"), "{}", stale.text);
@@ -1838,7 +1737,7 @@ async fn a_click_that_navigates_invalidates_the_refs() {
 /// 会话开着审计（Dock 在 `_meta` 里带了目录）：它标签页的网络请求记进 `browser.jsonl`，
 /// 页面文档和 fetch 的正文都抓到（浏览器里本来就是明文）；关了就不再记。
 #[tokio::test]
-#[ignore = "needs a real Chrome; page text and snapshots differ by Chrome version/locale"]
+#[ignore = "needs a real Chrome, Node 18+ and npm; page text and snapshots differ by Chrome version/locale"]
 async fn audited_sessions_record_their_tabs_network() {
     let dock_home = tempfile::tempdir().unwrap();
     let _env = dock_base::test_env::scoped().set("DOCK_HOME", dock_home.path());
@@ -1860,8 +1759,8 @@ async fn audited_sessions_record_their_tabs_network() {
     ok(
         &hub,
         "s",
-        "browser_evaluate",
-        json!({"expression": "fetch('/delayed', { method: 'POST', body: 'q=1' }).then(r => r.text()).then(t => t.length)"}),
+        "browser_js",
+        json!({"code": "return await page.evaluate(() => fetch('/delayed', { method: 'POST', body: 'q=1' }).then(r => r.text()).then(t => t.length))"}),
     )
     .await;
     let mut events = Vec::new();
@@ -1901,7 +1800,7 @@ async fn audited_sessions_record_their_tabs_network() {
     ok(
         &hub,
         "s",
-        "browser_navigate",
+        "browser_open",
         json!({"url": format!("{base}/again")}),
     )
     .await;
@@ -1918,7 +1817,7 @@ async fn audited_sessions_record_their_tabs_network() {
 /// `ws`、101 的 `net`，只记一条；之后两个方向的消息和关闭按段记在 `kind = "ws"` 里，
 /// 握手一回来就发的那几条也不丢。
 #[tokio::test]
-#[ignore = "needs a real Chrome; page text and snapshots differ by Chrome version/locale"]
+#[ignore = "needs a real Chrome, Node 18+ and npm; page text and snapshots differ by Chrome version/locale"]
 async fn audited_sessions_record_websocket_messages() {
     let dock_home = tempfile::tempdir().unwrap();
     let _env = dock_base::test_env::scoped().set("DOCK_HOME", dock_home.path());
@@ -1943,13 +1842,13 @@ async fn audited_sessions_record_websocket_messages() {
     let out = ok(
         &hub,
         "s",
-        "browser_evaluate",
-        json!({"expression": format!(
-            "(async () => {{ let last; for (let i = 0; i < {ROUNDS}; i++) {{ last = await new Promise((done) => {{ \
+        "browser_js",
+        json!({"code": format!(
+            "return await page.evaluate(async () => {{ let last; for (let i = 0; i < {ROUNDS}; i++) {{ last = await new Promise((done) => {{ \
              const ws = new WebSocket('ws://127.0.0.1:{ws_port}/live?x=' + i); \
              ws.onopen = () => {{ ws.send('a'); ws.send('b'); ws.send('ping from page'); }}; \
              let n = 0; \
-             ws.onmessage = (e) => {{ if (++n < 3) return; ws.onclose = () => done(e.data); ws.close(1000, 'done'); }}; }}); }} return last; }})()"
+             ws.onmessage = (e) => {{ if (++n < 3) return; ws.onclose = () => done(e.data); ws.close(1000, 'done'); }}; }}); }} return last; }})"
         )}),
     )
     .await;
@@ -2166,13 +2065,17 @@ async fn sandbox_host_rules_block_tab_requests() {
         json!({"url": format!("http://127.0.0.1:{port}/other")}),
     )
     .await;
-    let fetch = |host: &str| json!({"expression": format!("fetch('http://{host}:{port}/x', {{ mode: 'no-cors' }}).then(() => 'ok', () => 'blocked')")});
-    let out = ok(&hub, "s", "browser_evaluate", fetch("localhost")).await;
-    assert_eq!(out.text, "blocked", "被规则阻断的主机");
-    let out = ok(&hub, "s", "browser_evaluate", fetch("127.0.0.1")).await;
-    assert_eq!(out.text, "ok");
+    let fetch = |host: &str| json!({"code": format!("return await page.evaluate(() => fetch('http://{host}:{port}/x', {{ mode: 'no-cors' }}).then(() => 'ok', () => 'blocked'))")});
+    let out = ok(&hub, "s", "browser_js", fetch("localhost")).await;
+    assert!(
+        out.text.starts_with("blocked"),
+        "被规则阻断的主机：{}",
+        out.text
+    );
+    let out = ok(&hub, "s", "browser_js", fetch("127.0.0.1")).await;
+    assert!(out.text.starts_with("ok"), "{}", out.text);
     hub.set_blocked("s", Vec::new()).await;
-    let out = ok(&hub, "s", "browser_evaluate", fetch("localhost")).await;
-    assert_eq!(out.text, "ok", "规则清空就恢复");
+    let out = ok(&hub, "s", "browser_js", fetch("localhost")).await;
+    assert!(out.text.starts_with("ok"), "规则清空就恢复：{}", out.text);
     hub.shutdown().await;
 }

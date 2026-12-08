@@ -173,10 +173,10 @@ impl Browser {
             Some(line) if !line.is_empty() => out.push_str(&format!("  {line}\n")),
             _ => out.push_str("  （无）\n"),
         }
-        out.push_str("  mcp_browser__browser_evaluate 须过权限浮层（与 bash 同级）。\n");
+        out.push_str("  mcp_browser__browser_js / file_upload 须过权限浮层（与 bash 同级）。\n");
         out.push_str("\n工具：\n");
         out.push_str(
-            "  search_tool / use_tool → mcp_browser__browser_js · open · snapshot · click · type · …（22 个）\n",
+            "  search_tool / use_tool → mcp_browser__browser_js · open · snapshot · click · fill_form · …（14 个）\n",
         );
         out.push_str("\n配置：\n");
         out.push_str("  $DOCK_HOME/browser/user-data\n");
@@ -276,13 +276,13 @@ mod tests {
             "偏好：无头",
             "按 h 切换",
             "每个会话自己的标签页",
-            "mcp_browser__browser_evaluate",
+            "mcp_browser__browser_js",
             "审批：\n  （无）",
         ] {
             assert!(body.contains(needle), "missing {needle} in {body}");
         }
-        let with_approval = browser.format_cockpit(Some("mcp_browser__browser_evaluate — 1+1"));
-        assert!(with_approval.contains("mcp_browser__browser_evaluate — 1+1"));
+        let with_approval = browser.format_cockpit(Some("mcp_browser__browser_js — read summary"));
+        assert!(with_approval.contains("mcp_browser__browser_js — read summary"));
         fiber.dispose().await.unwrap();
     }
 
