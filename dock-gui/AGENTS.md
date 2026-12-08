@@ -136,7 +136,7 @@
 - 全局快捷键只从 dock/shortcuts.ts 取，别在组件里写死键位。
 - 模型按供应商管（settings/Providers.tsx）：目录只用来填表，开了的模型以 config 为准。
 - 供应商目录快照 src/dock/providerCatalog.snapshot.json 别手改：重跑 scripts/update-provider-catalog.mjs。
-- 目录字段白名单和 Dock 的 llm/http/catalog.rs 保持一致。
+- 目录字段白名单和 Dock 的 dock-infra/dock-llm/src/catalog.rs 保持一致。
 - 去设置某一页用 `dock:open-settings` 事件（ProfileMenu 就这么做），别往侧栏加回调。
 - 用户名 / 头像是 GUI 偏好（prefs.profileName / avatar），用 Avatar 组件和 displayName 取。
 - 侧栏会话下面的子代理行在 SubagentRows.tsx（Sidebar 只换了这一处调用）；整页在 SubagentPage.tsx，对话 / 输入框复用 SubagentPanel 的。

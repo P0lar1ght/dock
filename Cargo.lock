@@ -1332,6 +1332,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dock-llm"
+version = "0.3.1"
+dependencies = [
+ "base64 0.22.1",
+ "dock-auth",
+ "dock-base",
+ "futures-util",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "dock-lsp"
 version = "0.3.1"
 dependencies = [
@@ -1479,6 +1496,7 @@ dependencies = [
  "dock-auth",
  "dock-base",
  "dock-guardrail",
+ "dock-llm",
  "dock-lsp",
  "dock-mcp",
  "dock-memory",

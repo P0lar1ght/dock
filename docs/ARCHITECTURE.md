@@ -22,12 +22,14 @@ dock-infra/                  基础设施：隔离、存储、观测、模型网
   dock-sandbox/              按命令的系统沙箱（Seatbelt / Landlock + seccomp）与审计，见 docs/SANDBOX.md
   dock-memory/               跨会话 topics/observations + FTS（默认关）
   dock-auth/                 订阅鉴权（AuthManager、ChatGPT / Grok provider、凭据、OAuth 原语）；spine 的 auth/ 接成插件
+  dock-llm/                  模型网关：Responses / chat completions / Messages 三条 wire、订阅通道改写与重试、
+                             models.dev 目录、试连上游；不含插件，spine 的 llm/http 接成 `"llm"` 的 HTTP 采样器
 dock-harness/                Harness：agent 循环 + 提示词 / 上下文工程 + 工具包
   dock-spine/                Agent 循环、工具粒、MCP、会话、预设、权限；install_app
     src/*.rs                 lib / names（ctx 键）/ error / bundle（组合根）
     src/agent/               runtime、loop_plugin、turn、agents、presets、capability（子会话委派档位）
     src/session/             log（内存事件流）、persist（落盘）、roster（跨 cwd 名册）
-    src/llm/                 sampler、http/（三条 wire）、compact/
+    src/llm/                 sampler（`"llm"`）、http/（接 dock-llm 的采样器）、compact/
     src/prompt/              assemble、context_book、listing、project_instructions、context_usage
     src/tools/               registry（那张唯一的 "tools" 表）+ 全部工具插件
     src/host/                宿主 live-look 的表：settings、permissions（+ approval：智能授权的规则与判断模型）、slash、tui_slots、user_edits；
@@ -75,7 +77,7 @@ crate 按 agent 平台的常见分层放，目录名就是层名：
 | 层 | 对应 | 放什么 |
 |---|---|---|
 | `dock-bus/` | Guardrail & Protocol Bus：插件钩子、权限门、上下文路由、审计的总线 | `cordis`（插件树内核：waterfall、named service）、`dock-base`（线上类型与配置）、`dock-guardrail`（权限门、智能授权、hooks） |
-| `dock-infra/` | Infrastructure：隔离、存储、观测、模型网关 | `dock-sandbox`（隔离 + 审计）、`dock-memory`（记忆）、`dock-auth`（订阅鉴权） |
+| `dock-infra/` | Infrastructure：隔离、存储、观测、模型网关 | `dock-sandbox`（隔离 + 审计）、`dock-memory`（记忆）、`dock-auth`（订阅鉴权）、`dock-llm`（模型网关） |
 | `dock-harness/` | Harness：Model + Prompt Engineering + Tools & MCP | `dock-spine`（agent 循环、会话、提示词、上下文）、`dock-scripting`、工具包 `dock-mcp` / `dock-lsp` / `dock-browser` / `dock-mcp-apps` |
 | `dock-orchestration/` | Orchestrator（Controller：派单、审批、熔断、调度）+ Triggers（Scheduler / Queue / Listener） | `dock-workflow`、`dock-triggers` |
 | `dock-surfaces/` | Integrations & Surfaces：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |
@@ -86,11 +88,10 @@ crate 按 agent 平台的常见分层放，目录名就是层名：
 
 还在 `dock-spine` 里、后续拆出去的：
 
-- Infrastructure：模型调用（`llm/`）→ `dock-llm`。
 - Orchestrator：子代理与团队 `tools/task`、工作流宿主 `tools/workflow`、目标 `tools/goal` → `dock-orchestrator`
   （插件 crate，依赖 spine；先在 spine 里定义子代理接口、把 `install_app` 移出 spine）。
 
-留在 spine 的：`/loop` 与 `scheduler_*` 工具（`tools/sched`）、插件运行时 `tools/dynamic_runner`，和会话、页面耦合深。
+留在 spine 的：`/loop` 与 `scheduler_*` 工具（`tools/sched`）、插件运行时 `tools/dynamic_runner`、上下文压缩 `llm/compact`（提示词 / 上下文工程，属 Harness），和会话、页面耦合深。
 
 **依赖方向**（`scripts/check-layers.py`，CI lint 任务里跑）：
 

@@ -346,23 +346,7 @@ pub fn estimate_reasoning(out: &LlmOutput) -> u64 {
     estimate_text_tokens(&out.reasoning)
 }
 
-/// 一段文本的 token 估算：ASCII 每 4 个字符算 1（向上取整），其余字符各算 1。
-///
-/// 上下文面板（`context/usage`）、压缩阈值、HTTP 后端在官方用量回来前的暂估、
-/// 网关投影的 `item/system_prompt` / `item/system_reminder.tokens` 都用这一个，
-/// 几处的数才对得上。
-pub fn estimate_text_tokens(text: &str) -> u64 {
-    let mut ascii = 0u64;
-    let mut other = 0u64;
-    for c in text.chars() {
-        if c.is_ascii() {
-            ascii += 1;
-        } else {
-            other += 1;
-        }
-    }
-    other + ascii.saturating_add(3) / 4
-}
+pub use dock_llm::estimate_text_tokens;
 
 #[cfg(test)]
 mod tests {
@@ -370,15 +354,6 @@ mod tests {
     use dock_base::types::ToolCall;
 
     /// ASCII 每 4 个向上取整，其余各 1：「Hello 世界, dock!」13 ASCII → 4，2 汉字 → 6。
-    #[test]
-    fn estimate_text_tokens_counts_ascii_by_four_and_the_rest_by_one() {
-        assert_eq!(estimate_text_tokens(""), 0);
-        assert_eq!(estimate_text_tokens("abcd"), 1);
-        assert_eq!(estimate_text_tokens("abcde"), 2);
-        assert_eq!(estimate_text_tokens("规约"), 2);
-        assert_eq!(estimate_text_tokens("Hello 世界, dock!"), 6);
-    }
-
     fn sample_history() -> Vec<LogEvent> {
         vec![
             LogEvent::User("fix auth.rs login".into()),

@@ -16,6 +16,7 @@ webbrowser = "1"
 cordis = { path = "../../dock-bus/cordis" }
 dock-base = { path = "../../dock-bus/dock-base" }
 dock-auth = { path = "../../dock-infra/dock-auth" }
+dock-llm = { path = "../../dock-infra/dock-llm" }
 dock-guardrail = { path = "../../dock-bus/dock-guardrail" }
 dock-lsp = { path = "../dock-lsp" }
 dock-mcp = { path = "../dock-mcp" }
@@ -78,5 +79,6 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 
 [dev-dependencies]
 dock-mcp = { path = "../dock-mcp", features = ["test-util"] }
+dock-llm = { path = "../../dock-infra/dock-llm", features = ["test-util"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }

@@ -861,9 +861,9 @@ mod tests {
     }
 
     /// 思考开着、给定强度、支持读图的一组参数（测试默认）。
-    fn params_on(effort: &str) -> crate::llm::http::WireParams {
-        crate::llm::http::WireParams {
-            reasoning: crate::llm::http::Reasoning::On,
+    fn params_on(effort: &str) -> crate::WireParams {
+        crate::WireParams {
+            reasoning: crate::Reasoning::On,
             effort: effort.into(),
             max_output_tokens: None,
             images: true,
@@ -1072,7 +1072,7 @@ mod tests {
         assert_eq!(out["max_tokens"], DEFAULT_MAX_TOKENS);
         assert_eq!(out["thinking"]["type"], "adaptive");
 
-        let params = crate::llm::http::WireParams {
+        let params = crate::WireParams {
             max_output_tokens: Some(2048),
             ..params_on("")
         };
@@ -1081,11 +1081,8 @@ mod tests {
             2048
         );
 
-        for state in [
-            crate::llm::http::Reasoning::Off,
-            crate::llm::http::Reasoning::Unsupported,
-        ] {
-            let params = crate::llm::http::WireParams {
+        for state in [crate::Reasoning::Off, crate::Reasoning::Unsupported] {
+            let params = crate::WireParams {
                 reasoning: state,
                 ..params_on("")
             };

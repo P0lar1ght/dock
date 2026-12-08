@@ -44,7 +44,7 @@ pub(crate) fn degrade_tool_text(content: &str, images: &[UserImage], vision: boo
     // 只去掉工具自己追加的那一行；正文里恰好提到这串字的要留着。
     let stripped = content
         .lines()
-        .filter(|line| line.trim() != crate::tools::tool_images::IMAGE_INLINE_PLACEHOLDER)
+        .filter(|line| line.trim() != dock_base::tool_images::IMAGE_INLINE_PLACEHOLDER)
         .collect::<Vec<_>>()
         .join("\n");
     let stripped = stripped.trim();
@@ -154,7 +154,7 @@ fn user_with_images(text: &str, images: &[UserImage]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::tool_images::IMAGE_INLINE_PLACEHOLDER;
+    use dock_base::tool_images::IMAGE_INLINE_PLACEHOLDER;
 
     fn img() -> UserImage {
         UserImage {

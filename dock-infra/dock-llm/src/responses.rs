@@ -717,9 +717,9 @@ mod tests {
         assert_eq!(out.error.as_deref(), Some("llm responses: upstream panic"));
     }
 
-    fn params_on(effort: &str) -> crate::llm::http::WireParams {
-        crate::llm::http::WireParams {
-            reasoning: crate::llm::http::Reasoning::On,
+    fn params_on(effort: &str) -> crate::WireParams {
+        crate::WireParams {
+            reasoning: crate::Reasoning::On,
             effort: effort.into(),
             max_output_tokens: None,
             images: true,
@@ -739,7 +739,7 @@ mod tests {
     #[test]
     fn chatgpt_policy_rewrites_the_body() {
         let request = req(vec![LogEvent::User("hi".into())]);
-        let params = crate::llm::http::WireParams {
+        let params = crate::WireParams {
             max_output_tokens: Some(1024),
             ..params_on("high")
         };
@@ -748,7 +748,7 @@ mod tests {
         assert_eq!(body["input"][0]["role"], "system");
         assert_eq!(body["max_output_tokens"], 1024);
 
-        apply_policy(&mut body, &request, &crate::auth::chatgpt_policy());
+        apply_policy(&mut body, &request, &dock_auth::chatgpt_policy());
 
         assert_eq!(body["instructions"], "s");
         assert!(
@@ -765,7 +765,7 @@ mod tests {
             body.get("max_output_tokens").is_none(),
             "max_output_tokens 不许发：{body}"
         );
-        for field in crate::auth::chatgpt_policy().strip_fields {
+        for field in dock_auth::chatgpt_policy().strip_fields {
             assert!(body.get(*field).is_none(), "{field} 不许发：{body}");
         }
     }
@@ -935,16 +935,16 @@ mod tests {
     #[test]
     fn responses_body_reasoning_is_three_state() {
         let request = req(vec![LogEvent::User("hi".into())]);
-        let params = crate::llm::http::WireParams {
-            reasoning: crate::llm::http::Reasoning::Unsupported,
+        let params = crate::WireParams {
+            reasoning: crate::Reasoning::Unsupported,
             ..params_on("")
         };
         let out = body("gpt", &request, &[], &params, None);
         assert!(out.get("reasoning").is_none(), "{out}");
         assert!(out.get("max_output_tokens").is_none(), "{out}");
 
-        let params = crate::llm::http::WireParams {
-            reasoning: crate::llm::http::Reasoning::Off,
+        let params = crate::WireParams {
+            reasoning: crate::Reasoning::Off,
             ..params_on("")
         };
         assert_eq!(
@@ -956,7 +956,7 @@ mod tests {
         assert_eq!(out["reasoning"]["effort"], "high");
         assert_eq!(out["reasoning"]["summary"], "concise");
 
-        let params = crate::llm::http::WireParams {
+        let params = crate::WireParams {
             max_output_tokens: Some(1024),
             ..params_on("")
         };

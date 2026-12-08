@@ -7,6 +7,7 @@ members = [
     "dock-infra/dock-sandbox",
     "dock-infra/dock-memory",
     "dock-infra/dock-auth",
+    "dock-infra/dock-llm",
     "dock-harness/dock-spine",
     "dock-harness/dock-scripting",
     "dock-harness/dock-lsp",
