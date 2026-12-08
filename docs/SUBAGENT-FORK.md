@@ -91,26 +91,26 @@
 ```yaml
 lineage:
   parent: <父会话 id>          # 根会话没有
-  at: <父会话的轮次 id / 事件序号>   # 分叉点，像 commit hash，能跳回去看
+  root: <整棵树的根会话 id>       # 按树分组用
+  at: { events: <父会话第几条显示事件之后>, turn: <第几条用户消息，从 0 数> }   # 分叉点
   context: fork | empty
   agent: self | <预设角色>
   by: model | user | workflow   # 谁发起的
-  task: <task id / 工具调用 id>  # 模型或工作流派的才有
-  root: <整棵树的根会话 id>       # 按树分组用
-  at_ms: <创建时间>
+  task: <工具调用 id / 工作流 run id>  # 模型或工作流派的才有
+  time: <创建时间，unix 毫秒>
 ```
 
 ### 4.2 主从（ownership）：可以变，决定生命周期和结果去向
 
 ```yaml
 owner: <父会话 id> | null
-promoted: { at_ms, by: user | model }   # 升格过才有
+promoted: { time, by: user | model }   # 升格过才有
 ```
 
 ### 4.3 回流（merge）：像 merge commit，两边都留记录
 
-- 子会话记 `merged_into: [{ session, turn, at_ms, kind: result | note }]`；
-- 父会话在收到的那一轮上记一条事件：「这里收到了来自 X 的结果 / 笔记」。
+- 子会话记 `merges: [{ session, events, time, kind: result | note }]`；
+- 父会话那边**不另写**：由子会话的 `merges` 反查（P1 的做法，避免往父会话日志里加新的事件类型）。
 
 子代理交回结果、侧边聊天把结论写成笔记卡带回主线，都算回流。
 
@@ -238,7 +238,8 @@ pub trait SpawnPort {
 
 ### 7.3 落盘格式（`meta.json`，需确认）
 
-新增可选字段：`lineage`、`owner`、`promoted`、`merged_into`。老会话没有，按根会话处理。
+新增可选字段：`lineage`（会话的 `meta.json`、子代理的 `subagent.json`）；子代理另有 `owner`、`merges`；
+`promoted` 等 P3 再加。字段名都是单个单词，snake_case / camelCase 写出来一样。老会话没有，按根会话处理。
 子代理目录里的 `meta.json` 同样写这几项（现在只在父会话任务表里记了 parent）。
 
 ### 7.4 工作区：默认共用，策略交给内置 Rhai 插件
@@ -317,7 +318,7 @@ Rhai 插件宿主已有的能力够用：
 
 | 阶段 | 内容 | 层 | 依赖 |
 |---|---|---|---|
-| P1 | **血缘落盘**：`meta.json` 加 `lineage` / `owner` / `merged_into`；现有子代理和 `thread/fork` 补记来源；dock.1 投影 | Harness | 无 |
+| P1 ✅ | **血缘落盘**：`meta.json` / `subagent.json` 加 `lineage`，子代理另有 `owner` / `merges`；现有子代理和 `thread/fork` 补记来源；dock.1 投影 | Harness | 无 |
 | P2 | **`SpawnPort` + fork**：复用系统提示、复制历史、权限门收窄、预设叠加（2.1）；`task` 加 `agent` / `context`；缓存命中回归 | Harness | P1 |
 | P3 | **独立会话与升格**：`detach` 过权限门、升格（界面 + 模型提议）、删除规则；`thread/fork` 改走 `spawn`；`session/spawn` waterfall + **内置 Rhai 插件来源**（随 Dock 分发、不用首次确认，像内置技能）+ 内置工作区策略插件（git 建临时 worktree、非 git 提醒） | Harness（机制）+ 内置 Rhai（策略） | P2 |
 | P4 | **护栏**：子代理绝对止损（步数 / token / 墙钟）；压缩阈值退化；嵌套深度可配置 | Harness | P2 |

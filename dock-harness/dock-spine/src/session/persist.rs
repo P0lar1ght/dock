@@ -49,6 +49,9 @@ struct MetaFile {
     /// 沙箱开没开（`/sandbox on|off`）。恢复会话时切回来；老会话没有，按配置的默认。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sandbox_enabled: Option<bool>,
+    /// 从哪分出来的（docs/SUBAGENT-FORK.md 第 4 节）。根会话、老会话没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lineage: Option<crate::session::lineage::Lineage>,
 }
 
 impl MetaFile {
@@ -208,6 +211,7 @@ pub fn save(item: &ArchivedSession, cwd: &Path) -> std::io::Result<()> {
             .as_ref()
             .map(|p| p.cwd.to_string_lossy().into_owned()),
         sandbox_enabled: item.sandbox_enabled,
+        lineage: item.lineage.clone(),
     };
     atomic_write(
         &dir.join(META),
@@ -286,6 +290,15 @@ pub struct SubagentMeta {
     /// `task` 的 `team`：同组的兄弟之间能直接互发。复活时接上。旧文件没有这一项。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
+    /// 来源（docs/SUBAGENT-FORK.md 第 4 节）：从哪个会话的哪一刻、怎么派出来的。旧文件没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineage: Option<crate::session::lineage::Lineage>,
+    /// 归谁管：派它的会话 id。升格成独立会话后没有。旧文件没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// 回流：每次把结果交回父会话。旧文件没有。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merges: Vec<crate::session::lineage::Merge>,
 }
 
 /// `chat_history.jsonl` 的位置（不想自己拼文件名的调用方用）。
@@ -319,6 +332,7 @@ pub fn save_child(
         sampling: None,
         place: None,
         sandbox_enabled: None,
+        lineage: None,
     };
     save_compact(dir, &item);
     Ok(())
@@ -394,6 +408,7 @@ pub fn save_title(id: &str, title: &str, cwd: &Path) -> std::io::Result<()> {
             sandbox: None,
             workdir: None,
             sandbox_enabled: None,
+            lineage: None,
         }),
         Err(_) => MetaFile {
             id: id.into(),
@@ -406,6 +421,7 @@ pub fn save_title(id: &str, title: &str, cwd: &Path) -> std::io::Result<()> {
             sandbox: None,
             workdir: None,
             sandbox_enabled: None,
+            lineage: None,
         },
     };
     meta.title = title.into();
@@ -462,6 +478,8 @@ pub struct RosterEntry {
     pub summary: String,
     /// 落盘时生效的 Agent 预设（`meta.json` 的 `preset_id`）；老会话没有。
     pub preset_id: Option<String>,
+    /// 从哪分出来的（`meta.json` 的 `lineage`）；根会话、老会话没有。
+    pub lineage: Option<crate::session::lineage::Lineage>,
 }
 
 /// 只在 jsonl 尾部读这么多字节找最后一行。一条 `chat_history.jsonl` 可以有几
@@ -545,6 +563,7 @@ fn roster_entry(dir: &Path) -> Option<RosterEntry> {
         cwd,
         updated,
         summary: last.map(|l| wire_summary(&l.event)).unwrap_or_default(),
+        lineage: meta.as_ref().and_then(|m| m.lineage.clone()),
         preset_id: meta.and_then(|m| m.preset_id),
     })
 }
@@ -652,6 +671,7 @@ fn load_one(dir: &Path) -> Option<(u64, ArchivedSession)> {
             sampling: meta.as_ref().and_then(MetaFile::sampling),
             place: meta.as_ref().and_then(MetaFile::place),
             sandbox_enabled: meta.as_ref().and_then(|m| m.sandbox_enabled),
+            lineage: meta.as_ref().and_then(|m| m.lineage.clone()),
         },
     ))
 }
@@ -1189,6 +1209,71 @@ mod tests {
         assert!(!enc.contains('/'), "{enc}");
     }
 
+    /// 来源跟着 `meta.json` 存取（docs/SUBAGENT-FORK.md 第 4 节）；名册也读得到；
+    /// 老会话没有这个字段 = 根会话。
+    #[test]
+    fn roundtrip_lineage_and_old_meta_is_a_root() {
+        use crate::session::lineage::{ForkPoint, Lineage, Origin, Seed};
+        let _home = dock_base::test_env::scoped().home();
+        let cwd = Path::new("/tmp/dock-persist-lineage-test");
+        let lineage = Lineage {
+            parent: "src".into(),
+            root: "src".into(),
+            at: ForkPoint {
+                events: 4,
+                turn: Some(1),
+            },
+            context: Seed::Fork,
+            agent: "self".into(),
+            by: Origin::User,
+            task: None,
+            time: 42,
+        };
+        let item = ArchivedSession {
+            id: "forked".into(),
+            title: "分叉".into(),
+            events: vec![LogEvent::User("hi".into())],
+            times: vec![SystemTime::now()],
+            compact_prefix: None,
+            compact_from: 0,
+            preset_id: None,
+            sampling: None,
+            place: None,
+            sandbox_enabled: None,
+            lineage: Some(lineage.clone()),
+        };
+        save(&item, cwd).unwrap();
+        let meta: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(sessions_cwd_dir(cwd).join("forked").join(META)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(meta["lineage"]["parent"], "src", "{meta}");
+        assert_eq!(
+            load_session("forked", cwd).unwrap().lineage,
+            Some(lineage.clone())
+        );
+        let roster = load_roster();
+        assert_eq!(
+            roster.iter().find(|r| r.id == "forked").unwrap().lineage,
+            Some(lineage)
+        );
+
+        let root = ArchivedSession {
+            id: "root".into(),
+            lineage: None,
+            ..item
+        };
+        save(&root, cwd).unwrap();
+        let meta: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(sessions_cwd_dir(cwd).join("root").join(META)).unwrap(),
+        )
+        .unwrap();
+        assert!(meta.get("lineage").is_none(), "根会话不写这个字段：{meta}");
+        assert_eq!(load_session("root", cwd).unwrap().lineage, None);
+        remove("forked", cwd).unwrap();
+        remove("root", cwd).unwrap();
+    }
+
     #[test]
     fn roundtrip_preset_id_and_old_meta_without_field() {
         let _home = dock_base::test_env::scoped().home();
@@ -1206,6 +1291,7 @@ mod tests {
             sampling: None,
             place: None,
             sandbox_enabled: None,
+            lineage: None,
         };
         save(&item, cwd).unwrap();
         let loaded = load_cwd(cwd);
@@ -1256,6 +1342,7 @@ mod tests {
             sampling: None,
             place: None,
             sandbox_enabled: None,
+            lineage: None,
         };
         save(&item, cwd).unwrap();
         let loaded = load_cwd(cwd);
@@ -1288,6 +1375,7 @@ mod tests {
             sampling: None,
             place: None,
             sandbox_enabled: None,
+            lineage: None,
         };
         save(&item, cwd).unwrap();
         let loaded = load_cwd(cwd);
@@ -1388,6 +1476,7 @@ mod tests {
             sampling: None,
             place: None,
             sandbox_enabled: None,
+            lineage: None,
         };
         save(&item, cwd).unwrap();
         assert_eq!(load_cwd(cwd)[0].events, item.events);
@@ -1425,6 +1514,7 @@ mod tests {
             sampling: None,
             place: None,
             sandbox_enabled: None,
+            lineage: None,
         };
         save(&item, cwd).unwrap();
         let loaded = load_cwd(cwd);
@@ -1465,6 +1555,7 @@ mod tests {
             sampling: None,
             place: None,
             sandbox_enabled: None,
+            lineage: None,
         };
         save(&item, cwd).unwrap();
         let loaded = load_cwd(cwd);
@@ -1502,6 +1593,7 @@ mod tests {
             sampling: None,
             place: None,
             sandbox_enabled: None,
+            lineage: None,
         };
         save(&item, cwd).unwrap();
 
@@ -1576,6 +1668,7 @@ mod tests {
             sampling: None,
             place: None,
             sandbox_enabled: None,
+            lineage: None,
         };
         save(&item, cwd).unwrap();
         // image_paths should land under DOCK_HOME/tool-images/

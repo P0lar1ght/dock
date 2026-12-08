@@ -329,6 +329,11 @@ async fn spawn_child(
     // The parent has the result in hand, so drop the queued turn-end notice
     // the child pushed when this turn finished.
     sub.consume_completion(&id);
+    // 结果作为这次 `task` 的工具结果并进发起调用的那一页：记一笔回流。
+    if let Some(sessions) = caller_ctx.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+    {
+        sub.record_result_merge(&id, &sessions);
+    }
 
     if result.success {
         let body = format_subagent_completed(

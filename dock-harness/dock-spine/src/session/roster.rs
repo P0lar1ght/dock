@@ -146,6 +146,7 @@ mod tests {
             sampling: None,
             place: None,
             sandbox_enabled: None,
+            lineage: None,
         }
     }
 

@@ -327,6 +327,35 @@ impl Subagents {
             .collect()
     }
 
+    /// 同 [`Self::drain_parent_notices`]，并把子代理交回来的东西记成回流（docs/SUBAGENT-FORK.md
+    /// 4.3）：并进 `sessions` 这段会话、并在它此刻的末尾。会话没落盘（没有 id）就只送不记。
+    pub fn drain_parent_notices_into(
+        &self,
+        sessions: &crate::session::log::Sessions,
+    ) -> Vec<String> {
+        let notices = self.store.drain_notices(sessions.identity());
+        let session = sessions.live_session_id();
+        if !session.is_empty() {
+            let at = sessions.events().len();
+            for child in notices.iter().filter_map(super::store::notice_child) {
+                self.store.record_merge(child, result_merge(&session, at));
+            }
+        }
+        notices
+            .iter()
+            .map(|n| super::format::wrap_reminder(&super::format::format_parent_notice(n)))
+            .collect()
+    }
+
+    /// 前台等到的结果：作为 `task` 的工具结果并进 `sessions`，记一笔回流。
+    pub fn record_result_merge(&self, child: &str, sessions: &crate::session::log::Sessions) {
+        let session = sessions.live_session_id();
+        if !session.is_empty() {
+            self.store
+                .record_merge(child, result_merge(&session, sessions.events().len()));
+        }
+    }
+
     /// 会话 `parent` 的下一次采样要带的通知。Bodies already wrapped in `<system-reminder>`.
     pub fn drain_parent_notices(&self, parent: &str) -> Vec<String> {
         self.store
@@ -338,6 +367,15 @@ impl Subagents {
 
     pub fn consume_completion(&self, id: &str) {
         self.store.consume_completion(id);
+    }
+}
+
+fn result_merge(session: &str, at: usize) -> crate::session::lineage::Merge {
+    crate::session::lineage::Merge {
+        session: session.to_string(),
+        events: at,
+        time: crate::session::lineage::now_ms(),
+        kind: crate::session::lineage::MergeKind::Result,
     }
 }
 
@@ -430,28 +468,33 @@ impl Subagents {
                 "角色「{subagent_type}」已经不在当前预设里，没法接着聊"
             ));
         }
-        let (description, events, times, started_wall, tool_call_id) = match from_disk {
-            Some((meta, events, times)) => (
-                meta.description,
-                events,
-                times,
-                std::time::UNIX_EPOCH + std::time::Duration::from_millis(meta.started_ms),
-                meta.tool_call_id,
-            ),
-            None => {
-                let s = self
-                    .store
-                    .take_settled(agent_id)
-                    .ok_or_else(|| format!("子代理 {agent_id} 还在，直接发消息就行"))?;
-                (
-                    s.description,
-                    s.events,
-                    s.times,
-                    s.started_wall,
-                    s.tool_call_id,
-                )
-            }
-        };
+        let (description, events, times, started_wall, tool_call_id, lineage, merges) =
+            match from_disk {
+                Some((meta, events, times)) => (
+                    meta.description,
+                    events,
+                    times,
+                    std::time::UNIX_EPOCH + std::time::Duration::from_millis(meta.started_ms),
+                    meta.tool_call_id,
+                    meta.lineage,
+                    meta.merges,
+                ),
+                None => {
+                    let s = self
+                        .store
+                        .take_settled(agent_id)
+                        .ok_or_else(|| format!("子代理 {agent_id} 还在，直接发消息就行"))?;
+                    (
+                        s.description,
+                        s.events,
+                        s.times,
+                        s.started_wall,
+                        s.tool_call_id,
+                        s.lineage,
+                        s.merges,
+                    )
+                }
+            };
 
         self.note_spawn_parent(agent_id, parent.clone());
         self.remember(
@@ -462,8 +505,15 @@ impl Subagents {
             &parent_identity,
             super::keep_alive_of(parent, &subagent_type),
         );
-        self.store
-            .restore_identity(agent_id, started_wall, tool_call_id, events, times);
+        self.store.restore_identity(
+            agent_id,
+            started_wall,
+            tool_call_id,
+            events,
+            times,
+            lineage,
+            merges,
+        );
         // 复活的组员回到原来那一组。
         if team.is_some() {
             self.store.set_team(agent_id, team);

@@ -414,6 +414,8 @@ mod tests {
             context: None,
             model: None,
             effort: None,
+            lineage: None,
+            merges: Vec::new(),
         }
     }
 

@@ -825,6 +825,7 @@ fn roster_summary(entry: &RosterEntry) -> Value {
         "workspaceId": protocol::DEFAULT_WORKSPACE_ID,
         "cwd": entry.cwd.display().to_string(),
         "presetId": entry.preset_id,
+        "lineage": entry.lineage,
         "open": false,
         "createdAt": 0,
         "updatedAt": updated,
@@ -854,6 +855,8 @@ pub(crate) fn open_summary(page: &Page) -> Result<Value, RpcError> {
     item["sandbox"] = json!(session_space(&page.ctx));
     item["open"] = json!(true);
     item["presetId"] = page_preset(page);
+    // 从哪分出来的（docs/SUBAGENT-FORK.md 第 4 节）；根会话是 null。
+    item["lineage"] = json!(sessions.lineage());
     stamp_chat(&mut item);
     Ok(item)
 }
@@ -890,6 +893,7 @@ fn archived_summary(item: &ArchivedSession, workspace_id: &str) -> Value {
     json!({
         "id": item.id,
         "title": item.title,
+        "lineage": item.lineage,
         "workspaceId": workspace_id,
         "createdAt": 0,
         "updatedAt": 0,

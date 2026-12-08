@@ -279,6 +279,39 @@ async fn run_dock_child(
         store.set_transcript_dir(&id, dir.clone());
         sessions.attach_child_dir(dir);
     }
+    // 来源（docs/SUBAGENT-FORK.md 第 4 节）：从父会话此刻派出、空白起步、用的是 `typ` 这个角色。
+    // 只记第一次：同一个 id 复活接着聊不算新生。
+    if let Some(ps) = parent.get::<Sessions>(SESSIONS) {
+        let pid = ps.live_session_id();
+        if !pid.is_empty() {
+            use crate::session::lineage::{now_ms, ForkPoint, Lineage, Origin, Seed};
+            let events = ps.events();
+            let turns = events
+                .iter()
+                .filter(|e| matches!(e, dock_base::types::LogEvent::User(_)))
+                .count();
+            store.set_lineage_once(
+                &id,
+                Lineage {
+                    root: Lineage::root_of(&pid, ps.lineage().as_ref()),
+                    parent: pid,
+                    at: ForkPoint {
+                        events: events.len(),
+                        turn: turns.checked_sub(1),
+                    },
+                    context: Seed::Empty,
+                    agent: typ.clone(),
+                    by: if run.request.owner.is_workflow() {
+                        Origin::Workflow
+                    } else {
+                        Origin::Model
+                    },
+                    task: None,
+                    time: now_ms(),
+                },
+            );
+        }
+    }
     let mut hold = Vec::new();
     match child.provide(SESSIONS, sessions.clone()) {
         Ok(d) => hold.push(d),

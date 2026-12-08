@@ -171,6 +171,9 @@ function placeholder(agentId: string): SubagentInfo {
     context: null,
     model: null,
     effort: null,
+    lineage: null,
+    owner: null,
+    merges: [],
   };
 }
 

@@ -12,6 +12,7 @@ pub mod attachments;
 pub mod commands;
 pub mod compaction;
 pub mod cwd;
+pub mod lineage;
 pub mod log;
 pub mod page;
 pub mod persist;

@@ -92,6 +92,8 @@ interface WireThread {
   subagentsRunning?: number;
   /** 日常聊天（不选项目开的，目录是网关在 `$DOCK_HOME/chats/` 下建的）。 */
   chat?: boolean;
+  /** 从哪分出来的（docs/SUBAGENT-FORK.md 第 4 节）；根会话、老 Dock 是 `null` / 没有。 */
+  lineage?: import("dock-core").Lineage | null;
 }
 
 interface Environment {

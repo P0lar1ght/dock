@@ -105,6 +105,60 @@ export type SubagentActivity =
   | { kind: 'replying' }
   | { kind: 'thinking' };
 
+/** 会话 / 子代理的来源（docs/SUBAGENT-FORK.md 第 4 节）：出生时写一次，永不修改。 */
+export interface Lineage {
+  /** 父会话 id。 */
+  parent: string;
+  /** 整棵树的根会话 id。 */
+  root: string;
+  /** 分叉点：父会话第几条显示事件之后；`turn` 是第几条用户消息（从 0 数）。 */
+  at: { events: number; turn: number | null };
+  /** 带了完整历史（`fork`），还是空白起步（`empty`）。 */
+  context: 'fork' | 'empty';
+  /** `self`（沿用父会话的身份），或预设角色名。 */
+  agent: string;
+  by: 'model' | 'user' | 'workflow';
+  /** 模型 / 工作流派的：那次 `task` 的工具调用 id，或工作流的 run id。 */
+  task: string | null;
+  /** 出生时刻（unix 毫秒）。 */
+  time: number;
+}
+
+/** 一次回流：结果 / 笔记并进了哪个会话的哪里。 */
+export interface LineageMerge {
+  session: string;
+  events: number;
+  time: number;
+  kind: 'result' | 'note';
+}
+
+/** `lineage` 字段 → 来源；没有（根会话、老 Dock）返回 `null`。 */
+export function parseLineage(raw: unknown): Lineage | null {
+  const l = obj(raw);
+  const parent = str(l.parent);
+  if (!parent) return null;
+  const at = obj(l.at);
+  return {
+    parent,
+    root: str(l.root) || parent,
+    at: { events: num(at.events), turn: typeof at.turn === 'number' ? at.turn : null },
+    context: oneOf(l.context, ['fork', 'empty'] as const, 'empty'),
+    agent: str(l.agent),
+    by: oneOf(l.by, ['model', 'user', 'workflow'] as const, 'model'),
+    task: str(l.task) || null,
+    time: num(l.time),
+  };
+}
+
+function parseMerges(raw: unknown): LineageMerge[] {
+  return list(raw).flatMap((m) => {
+    const o = obj(m);
+    const session = str(o.session);
+    if (!session) return [];
+    return [{ session, events: num(o.events), time: num(o.time), kind: oneOf(o.kind, ['result', 'note'] as const, 'result') }];
+  });
+}
+
 /** 一个子代理：`subagent/updated` 的 `agent`、`subagent/list` 的一项。 */
 export interface SubagentInfo {
   agentId: string;
@@ -136,6 +190,12 @@ export interface SubagentInfo {
   model: string | null;
   /** 它实际在用的推理强度。 */
   effort: string | null;
+  /** 来源：从哪个会话的哪一刻派出来的。老 Dock 没有（`null`）。 */
+  lineage: Lineage | null;
+  /** 归谁管：派它的会话 id。升格成独立会话后没有。 */
+  owner: string | null;
+  /** 回流：每次把结果交回父会话。 */
+  merges: LineageMerge[];
 }
 
 /** 一个子代理的上下文占用。算法跟主会话同一套。 */
@@ -185,6 +245,9 @@ export function parseSubagent(raw: Record<string, unknown>): SubagentInfo | null
         : null,
     model: str(raw.model) || null,
     effort: str(raw.effort) || null,
+    lineage: parseLineage(raw.lineage),
+    owner: str(raw.owner) || null,
+    merges: parseMerges(raw.merges),
   };
 }
 
