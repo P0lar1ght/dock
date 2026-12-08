@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use dock_base::config::dock_home;
 
-use crate::auth::oauth::write_private;
+use crate::oauth::write_private;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -81,9 +81,7 @@ impl std::fmt::Debug for Credential {
 impl Credential {
     /// scope 里有没有订阅额度那一条。
     pub fn has_plan_usage(&self) -> bool {
-        self.scopes
-            .iter()
-            .any(|s| s == crate::auth::chatgpt::PLAN_SCOPE)
+        self.scopes.iter().any(|s| s == crate::chatgpt::PLAN_SCOPE)
     }
 
     /// 还登着：有能续期的 refresh token。登出 / 刷新被判死之后是 `false`，
@@ -365,7 +363,7 @@ mod tests {
             access_token: "access".into(),
             refresh_token: "refresh".into(),
             expires_at: now_unix() + 3600,
-            scopes: vec!["openid".into(), crate::auth::chatgpt::PLAN_SCOPE.into()],
+            scopes: vec!["openid".into(), crate::chatgpt::PLAN_SCOPE.into()],
             saved_at: now_unix(),
             ext_agent_host_id: "urn:uuid:test".into(),
         }

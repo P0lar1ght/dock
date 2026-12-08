@@ -5,6 +5,7 @@ members = [
     "dock-harness/dock-base",
     "dock-harness/dock-spine",
     "dock-harness/dock-memory",
+    "dock-harness/dock-auth",
     "dock-harness/dock-scripting",
     "dock-orchestration/dock-workflow",
     "dock-orchestration/dock-triggers",

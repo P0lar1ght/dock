@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 use super::{llm_client, transport_detail};
 
-pub const MODELS_DEV_URL: &str = "https://models.dev/api.json";
+pub use dock_base::config::MODELS_DEV_URL;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 供应商上留的键。

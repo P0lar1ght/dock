@@ -29,6 +29,7 @@ pub mod canvas;
 pub mod chat_chunk;
 pub mod config;
 pub mod cua;
+pub mod fs_perms;
 pub mod grep;
 pub mod http;
 pub mod plugin_settings;

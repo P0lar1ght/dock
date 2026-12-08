@@ -11,29 +11,29 @@ use std::time::Duration;
 use base64::Engine;
 use sha2::{Digest, Sha256};
 
-use crate::tools::fs_perms::ensure_owner_only;
+use dock_base::fs_perms::ensure_owner_only;
 
-pub(crate) use super::callback_page::{CallbackPage, PageOutcome, Tone};
+pub use super::callback_page::{CallbackPage, PageOutcome, Tone};
 
 /// PKCE verifier（32 字节随机，base64url）。
-pub(crate) fn pkce_verifier() -> String {
+pub fn pkce_verifier() -> String {
     random_urlsafe(32)
 }
 
 /// PKCE challenge：`S256` = base64url(sha256(verifier))。
-pub(crate) fn pkce_challenge(verifier: &str) -> String {
+pub fn pkce_challenge(verifier: &str) -> String {
     let digest = Sha256::digest(verifier.as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
 }
 
 /// `nbytes` 字节的随机数，base64url 编码（state / nonce 用）。
-pub(crate) fn random_urlsafe(nbytes: usize) -> String {
+pub fn random_urlsafe(nbytes: usize) -> String {
     let mut buf = vec![0u8; nbytes];
     getrandom::getrandom(&mut buf).expect("getrandom");
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf)
 }
 
-pub(crate) fn html_escape(s: &str) -> String {
+pub fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -41,7 +41,7 @@ pub(crate) fn html_escape(s: &str) -> String {
 }
 
 /// 查询串 → 键值表（`application/x-www-form-urlencoded`：`+` 是空格，`%xx` 解码）。
-pub(crate) fn parse_query(qs: &str) -> HashMap<String, String> {
+pub fn parse_query(qs: &str) -> HashMap<String, String> {
     url::form_urlencoded::parse(qs.as_bytes())
         .into_owned()
         .collect()
@@ -49,7 +49,7 @@ pub(crate) fn parse_query(qs: &str) -> HashMap<String, String> {
 
 /// 回调不成立时，浏览器那一页显示什么。默认「没有连上 {service}」+ 这条错误的原文；
 /// 调用方可以给结构化的页面（一句原因 + 接下来可以怎么做）。
-pub(crate) trait CallbackFailure: std::fmt::Display + From<String> {
+pub trait CallbackFailure: std::fmt::Display + From<String> {
     fn page(&self, service: &str) -> PageOutcome {
         PageOutcome::failed(service, self.to_string())
     }
@@ -68,7 +68,7 @@ impl CallbackFailure for String {}
 /// - `Ok`：先回**前半页**（「正在连接 {service}…」），连接留着，连同 [`CallbackPage`]
 ///   一起交给调用方——换码有了结果，调用方 [`CallbackPage::finish`] 把页面切过去。
 ///   页面在换码之前就发出去了，所以前半页不能说「完成」。
-pub(crate) async fn accept_callback<T, E, F>(
+pub async fn accept_callback<T, E, F>(
     listener: tokio::net::TcpListener,
     path: &str,
     service: &str,
@@ -131,7 +131,7 @@ async fn write_page(stream: &mut tokio::net::TcpStream, status: &str, kind: &str
 ///
 /// 先按默认权限写、事后 chmod 的话，中间那一瞬文件是 0644 的——同机器上别的用户
 /// 能读到 token。临时文件名带随机后缀、`create_new`：不会撞上一份残留的、权限更松的旧文件。
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;

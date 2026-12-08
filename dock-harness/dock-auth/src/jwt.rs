@@ -10,7 +10,7 @@
 use base64::Engine;
 use serde_json::Value;
 
-use crate::auth::chatgpt::ISSUER;
+use crate::chatgpt::ISSUER;
 
 /// ID token 的声明。
 #[derive(Debug, Clone)]
@@ -75,7 +75,7 @@ fn validate_claims_for(claims: &Claims, want: &Expected<'_>) -> Result<(), Strin
     let Some(exp) = claims.expires_at else {
         return Err("ID token 里没有 exp".into());
     };
-    let now = crate::auth::credentials::now_unix();
+    let now = crate::credentials::now_unix();
     if exp <= now {
         return Err("ID token 已经过期".into());
     }
@@ -443,7 +443,7 @@ mod tests {
             issuer: ISSUER.to_string(),
             audience: vec!["oaiapp_test".into()],
             subject: Some("user-1".into()),
-            expires_at: Some(crate::auth::credentials::now_unix() + 600),
+            expires_at: Some(crate::credentials::now_unix() + 600),
             nonce: Some("n1".into()),
             email: None,
             scope: None,
@@ -474,7 +474,7 @@ mod tests {
         let token = fake_token(json!({
             "iss": ISSUER,
             "aud": "oaiapp_test",
-            "exp": crate::auth::credentials::now_unix() + 600,
+            "exp": crate::credentials::now_unix() + 600,
             "nonce": "n1",
         }));
         let err = verify_id_token(&token, "oaiapp_test", "n1", &jwks()).expect_err("假签名必须拒");
@@ -542,7 +542,7 @@ mod tests {
             "aud": "grok-client",
             "sub": "user-x",
             "email": "x@y.z",
-            "exp": crate::auth::credentials::now_unix() + 600,
+            "exp": crate::credentials::now_unix() + 600,
         })
     }
 
