@@ -30,6 +30,7 @@ dock-harness/      Harness：agent 循环 + 提示词 / 上下文工程 + 工具
                    src 按 agent / session / llm / prompt / tools / host 分层
   dock-scripting/  Rhai 脚本分析：读语法树抽工作流流程图、插件登记的工具，不执行脚本；不含插件
   dock-lsp/        LSP 客户端引擎（按项目根起 language server、诊断、请求）；接成 `lsp` 工具的是 spine 的 tools/lsp.rs
+  dock-mcp/        MCP 客户端引擎：协议、stdio / HTTP / SSE 传输、OAuth、elicitation、tools/call；不含插件，spine 的 tools/mcp 接成 `mcp-client`
   dock-browser/    浏览器 MCP 服务（chromiumoxide CDP，按会话分标签页）；不含插件
   dock-mcp-apps/   内置 MCP Apps 服务（白板：`dock mcp whiteboard`，Excalidraw 界面在 web/ 构建进 assets/）；不含插件
 dock-orchestration/  Orchestrator + Triggers：多 agent 协作、触发
@@ -61,15 +62,15 @@ cargo run -p dock-cli                      # 起 TUI
 cargo run -p dock-cli -- --resume          # 恢复本 cwd 最近一次会话（--resume <id> 指定）
 
 # 默认回归集合（改行为的常规验证）。推荐 nextest：快得多、挂住的用例 2 分钟就杀掉报名（docs/DEVELOPMENT.md「构建速度」）
-cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers
-cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers   # 没装 nextest 时
+cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers
+cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-scripting -p dock-workflow -p dock-triggers   # 没装 nextest 时
 cargo test -p cordis                         # 内核单独跑（包名是 cordis，目录是 dock-bus/cordis）
 # 单文件 / 单测
 cargo test -p dock-tui --test dispatch
 cargo test -p dock-spine --test round -- install_app_registers
 cargo test -p dock-spine --test dynamic -- <test_name>   # 动态插件相关
 
-cargo fmt --check -p cordis -p dock-base -p dock-auth -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-lsp -p dock-sandbox   # 格式门禁（CI 同款，第一方 crate）
+cargo fmt --check -p cordis -p dock-base -p dock-auth -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox   # 格式门禁（CI 同款，第一方 crate）
 cargo clippy -p dock-spine --all-targets --no-deps -- -D warnings   # lint（按改动的 crate 跑，CI 同款）
 ```
 

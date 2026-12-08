@@ -19,7 +19,7 @@ pub struct LiveHooks {
 pub fn dummy_hooks(server: &str) -> LiveHooks {
     LiveHooks {
         server: server.to_string(),
-        elicit: Elicitation::new(cordis::Context::new()),
+        elicit: Elicitation::detached(),
         tools_changed: mpsc::unbounded_channel().0,
     }
 }
@@ -127,7 +127,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let hooks = LiveHooks {
             server: "local".into(),
-            elicit: Elicitation::new(cordis::Context::new()),
+            elicit: Elicitation::detached(),
             tools_changed: tx,
         };
         note(&hooks, "notifications/tools/list_changed", &json!({}));

@@ -7,11 +7,26 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
-use cordis::Context;
 use serde_json::{json, Map, Value};
 use tokio::sync::oneshot;
 
-use crate::names::MCP_ELICIT_EVENT;
+/// 宿主给 [`Elicitation`] 的两个出口：队列变了通知界面；这次调用是哪一页发的。
+/// Dock 里由 dock-spine 接：`notify` 发 `MCP_ELICIT_EVENT`，`current_page` 读正在跑的工具所在的页。
+#[derive(Clone)]
+pub struct ElicitHost {
+    pub notify: Arc<dyn Fn() + Send + Sync>,
+    pub current_page: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+}
+
+impl ElicitHost {
+    /// 不通知、不知道页（测试、没有界面的场合）。
+    pub fn detached() -> Self {
+        Self {
+            notify: Arc::new(|| {}),
+            current_page: Arc::new(|| None),
+        }
+    }
+}
 
 pub const MAX_ELICIT_FIELDS: usize = 32;
 pub const MAX_ELICIT_MESSAGE_CHARS: usize = 4096;
@@ -170,7 +185,7 @@ struct Job {
 }
 
 struct Inner {
-    ctx: Context,
+    host: ElicitHost,
     queue: Mutex<VecDeque<Job>>,
     /// In-flight MCP calls and the page each belongs to, innermost last. The
     /// read loop that receives `elicitation/create` is not the tool task, so
@@ -277,10 +292,10 @@ pub struct Elicitation {
 }
 
 impl Elicitation {
-    pub fn new(ctx: Context) -> Self {
+    pub fn new(host: ElicitHost) -> Self {
         Self {
             inner: Arc::new(Inner {
-                ctx,
+                host,
                 queue: Mutex::new(VecDeque::new()),
                 callers: Mutex::new(Vec::new()),
                 inflight: Mutex::new(Vec::new()),
@@ -288,6 +303,20 @@ impl Elicitation {
                 next_job: AtomicU64::new(0),
             }),
         }
+    }
+
+    /// 不通知、不知道页（测试用）。
+    pub fn detached() -> Self {
+        Self::new(ElicitHost::detached())
+    }
+
+    /// 这次调用是哪一页发的（宿主给的 `current_page`）。
+    pub fn current_page(&self) -> Option<String> {
+        (self.inner.host.current_page)()
+    }
+
+    fn notify(&self) {
+        (self.inner.host.notify)();
     }
 
     pub fn is_create(method: &str) -> bool {
@@ -347,7 +376,7 @@ impl Elicitation {
                 tx,
             });
         }
-        self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+        self.notify();
         Ok(rx.await.unwrap_or_else(|_| cancel_value()))
     }
 
@@ -364,10 +393,7 @@ impl Elicitation {
     /// Remember which page's tool call is in flight so a server elicitation
     /// opened on the read loop lands on that page.
     pub fn scope_caller(&self) -> PageGuard {
-        let page = crate::tools::registry::exec_ctx()
-            .as_ref()
-            .and_then(crate::session::log::Sessions::page_of);
-        self.scope_page(page)
+        self.scope_page(self.current_page())
     }
 
     pub fn scope_page(&self, page: Option<String>) -> PageGuard {
@@ -412,7 +438,7 @@ impl Elicitation {
             let _ = job.tx.send(cancel_value());
         }
         drop(q);
-        self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+        self.notify();
     }
 
     pub fn decline(&self) {
@@ -426,7 +452,7 @@ impl Elicitation {
             let _ = job.tx.send(decline_value());
         }
         drop(q);
-        self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+        self.notify();
     }
 
     /// URL mode: open the browser. Does not finish the JSON-RPC request.
@@ -448,7 +474,7 @@ impl Elicitation {
             url.clone()
         };
         webbrowser::open(&url).map_err(|e| e.to_string())?;
-        self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+        self.notify();
         Ok(url)
     }
 
@@ -485,7 +511,7 @@ impl Elicitation {
         webbrowser::open(&url).map_err(|e| e.to_string())?;
         if !reply_on_consent {
             // `-32042`：只开浏览器，不回。等 `complete` 通知。
-            self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+            self.notify();
             return Ok(false);
         }
         // server-initiated：用户点了「打开链接」就是同意，立刻回服务器。
@@ -496,7 +522,7 @@ impl Elicitation {
         let job = q.remove(i).unwrap();
         let _ = job.tx.send(accept_value(json!({})));
         drop(q);
-        self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+        self.notify();
         Ok(true)
     }
 
@@ -513,7 +539,7 @@ impl Elicitation {
         let job = q.remove(i).unwrap();
         let _ = job.tx.send(accept_value(json!({})));
         drop(q);
-        self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+        self.notify();
         Ok(())
     }
 
@@ -558,7 +584,7 @@ impl Elicitation {
                     let job = q.remove(i).unwrap();
                     let _ = job.tx.send(decline_value());
                     drop(q);
-                    self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+                    self.notify();
                     Ok(())
                 }
             }
@@ -584,12 +610,12 @@ impl Elicitation {
                     };
                     let _ = job.tx.send(accept_value(Value::Object(answers)));
                     drop(q);
-                    self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+                    self.notify();
                     return Ok(());
                 }
                 *slot = default_picked(&fields[*index]);
                 drop(q);
-                self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+                self.notify();
                 Ok(())
             }
         }
@@ -629,12 +655,12 @@ impl Elicitation {
             };
             let _ = job.tx.send(accept_value(Value::Object(answers)));
             drop(q);
-            self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+            self.notify();
             return Ok(());
         }
         *picked = default_picked(&fields[*index]);
         drop(q);
-        self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+        self.notify();
         Ok(())
     }
 
@@ -687,7 +713,7 @@ impl Elicitation {
                 tx,
             });
         }
-        self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+        self.notify();
         // 等用户同意（`accept`）或服务器说做完了（`complete` 通知）。
         let answer = rx.await.unwrap_or_else(|_| cancel_value());
         match answer["action"].as_str() {
@@ -750,7 +776,7 @@ impl Elicitation {
         };
         let _ = job.tx.send(payload);
         drop(q);
-        self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+        self.notify();
         Ok(())
     }
 
@@ -779,7 +805,7 @@ impl Elicitation {
             let _ = job.tx.send(accept_value(json!({})));
         }
         drop(q);
-        self.inner.ctx.emit(MCP_ELICIT_EVENT, ());
+        self.notify();
     }
 }
 
@@ -1578,7 +1604,7 @@ mod tests {
     /// 修之前无条件 `text.parse()`，空串必然报「请输入数字」，表单永远走不完。
     #[tokio::test]
     async fn optional_number_left_empty_omits_the_key() {
-        let elicit = Elicitation::new(Context::new());
+        let elicit = Elicitation::detached();
         let params = json!({
             "message": "选个数",
             "requestedSchema": {
@@ -1604,7 +1630,7 @@ mod tests {
     /// 必填数字留空仍要挡住。
     #[tokio::test]
     async fn required_number_left_empty_is_rejected() {
-        let elicit = Elicitation::new(Context::new());
+        let elicit = Elicitation::detached();
         let params = json!({
             "message": "选个数",
             "requestedSchema": {
@@ -1629,7 +1655,7 @@ mod tests {
     #[tokio::test]
     async fn schema_constraints_are_enforced() {
         // `minLength`
-        let elicit = Elicitation::new(Context::new());
+        let elicit = Elicitation::detached();
         let handle = tokio::spawn({
             let elicit = elicit.clone();
             async move {
@@ -1653,7 +1679,7 @@ mod tests {
         let _ = tokio::time::timeout(std::time::Duration::from_millis(50), handle).await;
 
         // `minimum` / `maximum`
-        let elicit = Elicitation::new(Context::new());
+        let elicit = Elicitation::detached();
         let handle = tokio::spawn({
             let elicit = elicit.clone();
             async move {
@@ -1678,7 +1704,7 @@ mod tests {
         let _ = tokio::time::timeout(std::time::Duration::from_millis(50), handle).await;
 
         // `format`
-        let elicit = Elicitation::new(Context::new());
+        let elicit = Elicitation::detached();
         let handle = tokio::spawn({
             let elicit = elicit.clone();
             async move {
@@ -1708,7 +1734,7 @@ mod tests {
     /// 多选的 `minItems` / `maxItems`。
     #[tokio::test]
     async fn multi_select_item_count_is_checked() {
-        let elicit = Elicitation::new(Context::new());
+        let elicit = Elicitation::detached();
         let params = json!({
             "message": "选环境",
             "requestedSchema": {
@@ -1741,7 +1767,7 @@ mod tests {
     /// 未知 mode：规范要求客户端回 `-32602`（Invalid params），不是默默当 form。
     #[tokio::test]
     async fn unknown_mode_is_invalid_params() {
-        let elicit = Elicitation::new(Context::new());
+        let elicit = Elicitation::detached();
         let params = json!({
             "mode": "sampling",
             "message": "??",
@@ -1827,8 +1853,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_and_accept_boolean() {
-        let root = Context::new();
-        let elicit = Elicitation::new(root);
+        let elicit = Elicitation::detached();
         let params = json!({
             "message": "继续？",
             "requestedSchema": {
@@ -1851,8 +1876,7 @@ mod tests {
 
     #[tokio::test]
     async fn complete_url_accepts() {
-        let root = Context::new();
-        let elicit = Elicitation::new(root);
+        let elicit = Elicitation::detached();
         let params = json!({
             "mode": "url",
             "message": "登录",
@@ -1916,7 +1940,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_prompt_stamped_for_one_page_stays_off_the_other() {
-        let elicit = Elicitation::new(Context::new());
+        let elicit = Elicitation::detached();
         let params = json!({
             "message": "环境？",
             "requestedSchema": {
@@ -1945,7 +1969,7 @@ mod tests {
     async fn a_returning_call_does_not_drop_the_other_pages_caller() {
         // 两页同时调同一个 MCP 服务器时，先返回的那一页不能把后返回那页的来源页
         // 条目一起弹掉，否则它的提问会盖到不存在的页上。
-        let elicit = Elicitation::new(Context::new());
+        let elicit = Elicitation::detached();
         let first = elicit.scope_page(Some("main#2".into()));
         let _second = elicit.scope_page(Some("main#3".into()));
         drop(first);
@@ -1984,7 +2008,7 @@ mod tests {
     /// 后发出的那次调用先被服务器提问时，框仍留在它自己的页上，不盖到先发出的那页。
     #[tokio::test]
     async fn a_later_calls_question_stays_on_its_own_page() {
-        let elicit = Elicitation::new(Context::new());
+        let elicit = Elicitation::detached();
         let _first = elicit.track_request(1, Some("main".into()));
         let _second = elicit.track_request(2, Some("main#2".into()));
         let params = json!({ "message": "后一页" });
@@ -2004,8 +2028,7 @@ mod tests {
 
     #[tokio::test]
     async fn other_requires_typed_content() {
-        let root = Context::new();
-        let elicit = Elicitation::new(root);
+        let elicit = Elicitation::detached();
         let params = json!({
             "message": "环境？",
             "requestedSchema": {
@@ -2037,8 +2060,7 @@ mod tests {
     /// `accept_elicit` 会把哪条错误闪给用户。
     #[tokio::test]
     async fn optional_text_accepts_empty_but_required_does_not() {
-        let root = Context::new();
-        let elicit = Elicitation::new(root);
+        let elicit = Elicitation::detached();
         let params = json!({
             "message": "备注",
             "requestedSchema": {
@@ -2070,8 +2092,7 @@ mod tests {
 
     #[tokio::test]
     async fn other_multi_replaces_sentinel_with_draft() {
-        let root = Context::new();
-        let elicit = Elicitation::new(root);
+        let elicit = Elicitation::detached();
         let params = json!({
             "message": "选环境",
             "requestedSchema": {

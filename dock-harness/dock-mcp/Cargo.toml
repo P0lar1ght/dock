@@ -1,0 +1,33 @@
+[package]
+name = "dock-mcp"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "Dock MCP client engine: protocol, stdio / Streamable HTTP / SSE transports, OAuth, elicitation, tools/call (no plugins)"
+license = "Apache-2.0"
+
+[dependencies]
+dock-base = { path = "../../dock-bus/dock-base" }
+dock-auth = { path = "../../dock-infra/dock-auth" }
+base64 = "0.22"
+bm25 = "2.3"
+futures-util = "0.3"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = true, features = ["json", "stream", "gzip", "brotli", "deflate", "multipart"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "macros", "time", "process", "io-util", "net", "fs"] }
+tracing = "0.1"
+url = "2"
+webbrowser = "1"
+uuid = { version = "1", features = ["v7", "v4"] }
+libc = "0.2"
+
+[features]
+# 给依赖方（dock-spine）的测试用：假 OAuth 服务器（oauth::fake_auth_server）。
+test-util = []
+
+[dev-dependencies]
+tempfile = "3"

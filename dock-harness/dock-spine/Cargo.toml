@@ -17,6 +17,7 @@ cordis = { path = "../../dock-bus/cordis" }
 dock-base = { path = "../../dock-bus/dock-base" }
 dock-auth = { path = "../../dock-infra/dock-auth" }
 dock-lsp = { path = "../dock-lsp" }
+dock-mcp = { path = "../dock-mcp" }
 dock-triggers = { path = "../../dock-orchestration/dock-triggers" }
 dock-memory = { path = "../../dock-infra/dock-memory" }
 dock-sandbox = { path = "../../dock-infra/dock-sandbox" }
@@ -75,5 +76,6 @@ quick-xml = "0.41"
 rusqlite = { version = "0.37", features = ["bundled"] }
 
 [dev-dependencies]
+dock-mcp = { path = "../dock-mcp", features = ["test-util"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }

@@ -6,7 +6,7 @@
 use base64::Engine;
 use serde_json::{json, Value};
 
-use crate::tools::tool_images::{self, IMAGE_SEPARATE_PLACEHOLDER};
+use dock_base::tool_images::{self, IMAGE_SEPARATE_PLACEHOLDER};
 use dock_base::types::UserImage;
 
 /// Latest published MCP spec. Offered first on both stdio and Streamable HTTP.

@@ -8,18 +8,15 @@
 //! preset allowlists on execute.
 
 mod apps;
-mod credentials;
 mod discover;
-mod elicitation;
-mod http;
-mod incoming;
-mod oauth;
-mod protocol;
 mod resources;
-mod sse;
-mod stdio;
-mod tool_index;
-mod tools_list;
+
+// 引擎（协议、传输、OAuth、elicitation、tools/call）在 dock-harness/dock-mcp；这里是插件接线。
+pub(crate) use dock_mcp::call::call_with_input;
+pub(crate) use dock_mcp::{call_result, CallFn, Connection, RelistFn, RpcFn};
+pub(crate) use dock_mcp::{
+    elicitation, http, incoming, oauth, protocol, stdio, tool_index, tools_list,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,21 +31,6 @@ use dock_base::config::{self, McpServer, McpTransport};
 use dock_base::types::{LogEvent, PreStep, ToolCall, ToolResult, ToolSpec};
 
 use incoming::LiveHooks;
-
-pub(super) type CallFn = std::sync::Arc<
-    dyn Fn(String, ToolCall) -> crate::agent::runtime::BoxFuture<'static, ToolResult> + Send + Sync,
->;
-
-/// 一条连接上的原始 JSON-RPC：`(method, params)` → 整条回复（含 `result` / `error`）。
-/// 传输层负责协议版本的 `_meta`；调用方会话、工作目录由上层（[`call_params`]）放。
-pub(super) type RpcFn = std::sync::Arc<
-    dyn Fn(
-            String,
-            serde_json::Value,
-        ) -> crate::agent::runtime::BoxFuture<'static, Result<serde_json::Value, String>>
-        + Send
-        + Sync,
->;
 
 /// 调用方会话的持久 id（落盘会话 id，即 GUI 的 threadId）；还没落过盘的用页身份
 /// （`main` / `main#2` / 子代理身份）。在工具执行的 [`crate::tools::registry::exec_ctx`]
@@ -95,134 +77,6 @@ pub(super) fn is_local(server: &McpServer) -> bool {
     matches!(server.transport, McpTransport::Stdio { .. })
 }
 
-/// 在一条连接上跑 `tools/call`，结果收成 [`ToolResult`]。`local` 见 [`call_params`]。
-/// 在一条连接上跑 `tools/call`，结果收成 [`ToolResult]`。`local` 见 [`call_params`]。
-///
-/// 带 MRTR 重试：服务器回 `resultType: "input_required"` 时（规范 2026-07-28），
-/// 客户端把 `inputRequests` 里的提问收齐，**用新 id 重发**原请求（带上
-/// `inputResponses` + `requestState`），直到拿到最终结果。
-pub(super) fn call_via(rpc: RpcFn, local: bool, elicit: Elicitation, server: String) -> CallFn {
-    std::sync::Arc::new(move |public: String, c: ToolCall| {
-        let rpc = rpc.clone();
-        let server = server.clone();
-        let elicit = elicit.clone();
-        Box::pin(async move {
-            let params = call_params(&public, &c.arguments, local);
-            match call_with_input(rpc, server, params, elicit).await {
-                Ok(v) => call_result(c, &v),
-                Err(e) => tool_result(c, e),
-            }
-        })
-    })
-}
-
-/// MRTR 重试循环。
-///
-/// 规范（2026-07-28 MRTR）：客户端收到 `resultType: "input_required"` 时
-/// **MUST**构造出 `inputRequests` 要求的输入再重试原请求；重试的 JSON-RPC `id`
-/// **MUST**与初次不同（是两次独立请求）；`requestState` **MUST**原样回传、
-/// **MUST NOT**解析或修改。
-///
-/// 服务器可以反复要输入（规范允许），但每次都弹框会烦人 —— 限制轮数，
-/// 超过就报错，别把整轮对话挂死。
-const MAX_INPUT_ROUNDS: usize = 8;
-
-async fn call_with_input(
-    rpc: RpcFn,
-    server: String,
-    params: serde_json::Value,
-    elicit: Elicitation,
-) -> Result<serde_json::Value, String> {
-    let mut params = params;
-    // 这次调用归属哪一页：**进循环前**就定下来。
-    //
-    // MRTR / `-32042` 的提问是 `tools/call` **返回之后**才弹的 —— 那时
-    // `inflight` 里已经没有这次调用了（`RequestGuard` 已 drop），靠 `pick_origin`
-    // 猜会落到别的页上：别的页会看到这题，或者把它抢去回答。
-    //
-    // `exec_ctx` 是 task-local，工具执行期间一直挂着（`Tools::execute_on` 的
-    // scope），所以在这里读得到。
-    let page = crate::tools::registry::exec_ctx()
-        .as_ref()
-        .and_then(crate::session::log::Sessions::page_of);
-    for _ in 0..MAX_INPUT_ROUNDS {
-        let v = rpc("tools/call".into(), params.clone()).await?;
-        // `-32042`（2025-11-25）：服务器说「这个请求要先做一次 URL 交互」。
-        // 2026-07-28 不用这个码了（改走 MRTR），但老服务器还会发。
-        if protocol::is_url_elicitation_required(&v) {
-            let elicitations = protocol::url_elicitations(&v);
-            if elicitations.is_empty() {
-                return Err("服务器要 URL 交互，但没说要哪个 URL".into());
-            }
-            for e in &elicitations {
-                let url = e
-                    .get("url")
-                    .and_then(|u| u.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let message = e
-                    .get("message")
-                    .and_then(|m| m.as_str())
-                    .unwrap_or("请在浏览器里完成这次交互")
-                    .to_string();
-                let id = e
-                    .get("elicitationId")
-                    .and_then(|i| i.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                // `reply_on_consent = false`：这里没有挂着的 JSON-RPC 请求要回，
-                // 等 `notifications/elicitation/complete` 到了再重试原请求。
-                elicit
-                    .require_url(&server, &url, &message, &id, page.clone())
-                    .await
-                    .map_err(|e| format!("URL 交互没完成：{e}"))?;
-            }
-            // 用户同意过了：重试原请求（服务器自己看 `requestState` 判断做完没有）。
-            continue;
-        }
-        if !protocol::needs_input(&v) {
-            return Ok(v);
-        }
-        let state = protocol::request_state(&v);
-        let requests = protocol::input_requests(&v);
-        let responses = match requests {
-            Some(requests) => {
-                let answers = elicit
-                    .answer_requests(&server, requests, page.clone())
-                    .await
-                    .map_err(|e| format!("MCP 服务器要的信息没答成：{e}"))?;
-                // 用户拒了或取消了：不该重试。
-                //
-                // 规范（MRTR）：「Servers **MUST NOT** assume that clients will
-                // fulfill the `inputRequests` or retry the original request.」
-                // 用户不答，重试也没意义；硬重试还会让服务器再弹一次框，没人答，
-                // 就挂死了。
-                if answers
-                    .values()
-                    .any(|r| r.get("action").and_then(serde_json::Value::as_str) != Some("accept"))
-                {
-                    return Err("MCP 服务器要的信息没答成：用户没有回答".into());
-                }
-                Some(answers)
-            }
-            None => {
-                // `input_required` 但没给 `inputRequests`：规范说服务器**MUST**至少给
-                // `inputRequests` 或 `requestState` 一个。只有 `requestState` 时客户端
-                // **MAY**直接重试（规范：「If the InputRequiredResult does not contain
-                // the `inputRequests` field, the client **MAY** retry the original
-                // request immediately.」）。
-                if state.is_none() {
-                    return Err("服务器说需要更多输入，但没说要什么".into());
-                }
-                None
-            }
-        };
-        params = protocol::with_input_responses(params, responses, state);
-    }
-
-    Err("MCP 服务器反复要输入，已放弃".into())
-}
-
 /// 一页在 MCP 服务眼里的会话身份：落盘会话 id，还没落盘就用页身份。
 /// MCP 客户端（`_meta["dock/sessionId"]`）和网关（按会话找浏览器标签页）共用这条规则。
 pub fn session_key(sessions: &Sessions) -> String {
@@ -234,36 +88,35 @@ pub fn session_key(sessions: &Sessions) -> String {
     }
 }
 
-/// `tools/call` 的 JSON-RPC 结果 → [`ToolResult`]：文本 + 图片，外加服务器的 `isError`。
-pub(crate) fn call_result(call: ToolCall, v: &serde_json::Value) -> ToolResult {
-    let (text, images) = protocol::format_call_result_parts(v);
-    let mut result = if images.is_empty() {
-        tool_result(call, text)
-    } else {
-        crate::tools::registry::tool_result_with_images(call, text, images)
-    };
-    result.is_error = protocol::call_is_error(v);
-    result
-}
-
-pub(super) type RelistFn = std::sync::Arc<
-    dyn Fn() -> crate::agent::runtime::BoxFuture<'static, Result<Vec<protocol::ListedTool>, String>>
-        + Send
-        + Sync,
->;
-
-/// One connected transport: tools, RPC, and the handshake snapshot.
-pub(super) struct Connection {
-    pub listed: Vec<protocol::ListedTool>,
-    pub rpc: RpcFn,
-    pub relist: RelistFn,
-    pub profile: protocol::ServerProfile,
-}
-
 pub use apps::{read_record as read_app_record, McpAppTool, RECORD_DIR as APP_RECORD_DIR};
 pub(crate) use discover::on_demand_line;
 pub use discover::{announce_instructions_after_search, SEARCH_TOOL_NAME, USE_TOOL_NAME};
 pub use elicitation::{ElicitPrompt, Elicitation};
+
+/// 接进插件树的 [`Elicitation`]：队列变了在树上发 `MCP_ELICIT_EVENT`（界面靠它刷新提问），
+/// 当前页 = 正在跑的工具所在的页（[`crate::tools::registry::exec_ctx`]，整次工具调用都挂着）。
+pub fn elicitation_on(ctx: &Context) -> Elicitation {
+    let notify_ctx = ctx.clone();
+    Elicitation::new(dock_mcp::ElicitHost {
+        notify: Arc::new(move || notify_ctx.emit(crate::names::MCP_ELICIT_EVENT, ())),
+        current_page: Arc::new(|| {
+            crate::tools::registry::exec_ctx()
+                .as_ref()
+                .and_then(Sessions::page_of)
+        }),
+    })
+}
+
+/// 在一条连接上跑 `tools/call`：协议在 dock-mcp（[`dock_mcp::call_via`]），参数里的调用方会话、
+/// 工作目录、审计目录在这里放（[`call_params`]，`local` 见那里）。
+pub(super) fn call_via(rpc: RpcFn, local: bool, elicit: Elicitation, server: String) -> CallFn {
+    dock_mcp::call_via(
+        rpc,
+        elicit,
+        server,
+        Arc::new(move |public: &str, arguments: &str| call_params(public, arguments, local)),
+    )
+}
 pub use protocol::{is_mcp_public_name, public_tool_name, raw_tool_name, split_mcp_public_name};
 pub use resources::{LIST_RESOURCES_NAME, READ_RESOURCE_NAME};
 
@@ -1183,11 +1036,7 @@ pub fn mcp_client() -> Plugin {
             let configured = config::load_mcp_servers();
             let disabled_map = config::load_disabled_mcp_tools();
             let tools = ctx.require::<Tools>(TOOLS)?;
-            let mcp = Mcp::new(
-                ctx.clone(),
-                Some((*tools).clone()),
-                Elicitation::new(ctx.clone()),
-            );
+            let mcp = Mcp::new(ctx.clone(), Some((*tools).clone()), elicitation_on(&ctx));
             let search_body: ToolBody = std::sync::Arc::new(|call| {
                 Box::pin(async move {
                     let Some(exec) = crate::tools::registry::exec_ctx() else {
@@ -1315,7 +1164,7 @@ pub fn mcp_empty() -> Plugin {
     plugin("mcp-client", Inject::new(), |ctx, _: &()| {
         Ok(Some(ctx.provide(
             MCP,
-            Mcp::new(ctx.clone(), None, Elicitation::new(ctx.clone())),
+            Mcp::new(ctx.clone(), None, elicitation_on(ctx)),
         )?))
     })
 }
@@ -1328,6 +1177,66 @@ mod tests {
     use crate::tools::registry::tool_result;
     use dock_base::types::ToolCall;
     use std::sync::Arc;
+
+    /// elicitation 引擎拆进 dock-mcp 后，事件与「当前页」由 [`elicitation_on`] 接回插件树：
+    /// 提问进队要在树上发 `MCP_ELICIT_EVENT`（界面靠它弹题），当前页要认出正在调用工具的那一页
+    /// （传输层靠它把服务器的提问送回发起调用的页，多页同时用同一台服务器时不串）。
+    #[tokio::test]
+    async fn elicitation_on_wires_events_and_the_calling_page() {
+        let root = Context::new();
+        let events = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let _listener = root
+            .on(crate::names::MCP_ELICIT_EVENT, {
+                let events = events.clone();
+                move |_: &()| {
+                    events.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            })
+            .unwrap();
+        let elicit = elicitation_on(&root);
+
+        // 不在任何工具调用里：不知道是哪一页。
+        assert_eq!(elicit.current_page(), None);
+        // 在第二页的工具调用里：认出 main#2。
+        let page = Context::new();
+        let _reg = page
+            .provide(SESSIONS, Sessions::tab(page.clone(), 2))
+            .unwrap();
+        let seen = crate::tools::registry::with_exec_ctx_async(page, {
+            let elicit = elicit.clone();
+            async move { elicit.current_page() }
+        })
+        .await;
+        assert_eq!(seen.as_deref(), Some("main#2"));
+
+        // 提问进队 → 发事件；取消 → 再发。
+        let params = serde_json::json!({
+            "message": "继续？",
+            "requestedSchema": {
+                "type": "object",
+                "properties": { "ok": { "type": "boolean", "title": "确认" } }
+            }
+        });
+        let pending = tokio::spawn({
+            let elicit = elicit.clone();
+            async move { elicit.create("local", params).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while elicit.front().is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("提问没进队");
+        let queued = events.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(queued >= 1, "提问进队没在树上发 MCP_ELICIT_EVENT");
+        elicit.cancel();
+        let _ = pending.await;
+        assert!(
+            events.load(std::sync::atomic::Ordering::SeqCst) > queued,
+            "取消没发事件"
+        );
+    }
 
     /// `tools/call` 一律回 `ok`。
     fn stub_rpc() -> RpcFn {
@@ -1349,7 +1258,7 @@ mod tests {
     #[tokio::test]
     async fn mrtr_input_required_is_answered_and_retried() {
         let ctx = cordis::Context::new();
-        let elicit = Elicitation::new(ctx.clone());
+        let elicit = elicitation_on(&ctx);
         let seen = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
         let seen2 = seen.clone();
         let rpc: RpcFn = Arc::new(move |_method, params| {
@@ -1446,7 +1355,7 @@ mod tests {
     #[tokio::test]
     async fn mrtr_prompt_stays_on_the_page_that_called() {
         let ctx = cordis::Context::new();
-        let elicit = Elicitation::new(ctx.clone());
+        let elicit = elicitation_on(&ctx);
         // 两页：第 2 页（`main#2`）和第 3 页（`main#3`）。每页一个自己的 ctx，
         // `Sessions` 挂在自己的 ctx 上 —— 页身份就是从那儿读的。
         let ctx2 = cordis::Context::new();
@@ -1534,7 +1443,7 @@ mod tests {
     #[tokio::test]
     async fn mrtr_declined_input_is_not_retried() {
         let ctx = cordis::Context::new();
-        let elicit = Elicitation::new(ctx.clone());
+        let elicit = elicitation_on(&ctx);
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let calls2 = calls.clone();
         let rpc: RpcFn = Arc::new(move |_method, _params| {
@@ -1694,11 +1603,7 @@ startup_timeout_sec = 1
         let ctx = cordis::Context::new();
         crate::install_without_llm(&ctx).await.unwrap();
         let tools = (*ctx.require::<Tools>(TOOLS).unwrap()).clone();
-        let mcp = Mcp::new(
-            ctx.clone(),
-            Some(tools.clone()),
-            Elicitation::new(ctx.clone()),
-        );
+        let mcp = Mcp::new(ctx.clone(), Some(tools.clone()), elicitation_on(&ctx));
         (ctx, mcp, tools)
     }
 

@@ -20,7 +20,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::ChildStdin;
 use tokio::sync::{oneshot, watch};
 
-use crate::tools::mcp::protocol::{
+use crate::protocol::{
     self, client_capabilities, client_info, discover_versions, pick_version, with_meta, Incoming,
     ServerProfile, PROTOCOL_LATEST, PROTOCOL_LEGACY,
 };
@@ -28,7 +28,7 @@ use dock_base::config::{McpServer, McpStdioFraming, McpTransport};
 
 use super::incoming::{self, LiveHooks};
 use super::tools_list;
-use super::{Connection, RelistFn, RpcFn};
+use crate::call::{Connection, RelistFn, RpcFn};
 
 /// Fixed on-the-wire framing for one child process (never flipped mid-connection).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +37,7 @@ enum WireFraming {
     Ndjson,
 }
 
-pub(super) async fn connect(
+pub async fn connect(
     server: &McpServer,
     hooks: LiveHooks,
     stop: watch::Receiver<bool>,
@@ -307,9 +307,7 @@ async fn rpc(s: &Shared, method: &str, params: Value) -> Result<Value, String> {
     // stdio 是一条共享流，提问不一定带 related id。记下这次调用的页，
     // 只有一路在飞时归它；多路同时在飞时按发送顺序各领一题，不互相排队。
     let _owner = (method == "tools/call").then(|| {
-        let page = crate::tools::registry::exec_ctx()
-            .as_ref()
-            .and_then(crate::session::log::Sessions::page_of);
+        let page = s.hooks.elicit.current_page();
         s.hooks.elicit.track_request(id, page)
     });
     let (tx, rx) = oneshot::channel();

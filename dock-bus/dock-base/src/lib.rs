@@ -37,6 +37,7 @@ pub mod read_only_shell;
 pub mod risky_shell;
 pub mod stream_acc;
 pub mod test_env;
+pub mod tool_images;
 pub mod tool_output;
 pub mod types;
 pub mod usage;

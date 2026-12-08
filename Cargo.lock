@@ -1238,6 +1238,7 @@ dependencies = [
 name = "dock-base"
 version = "0.3.1"
 dependencies = [
+ "base64 0.22.1",
  "grep-matcher",
  "grep-regex",
  "grep-searcher",
@@ -1357,6 +1358,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "dock-mcp"
+version = "0.3.1"
+dependencies = [
+ "base64 0.22.1",
+ "bm25",
+ "dock-auth",
+ "dock-base",
+ "futures-util",
+ "libc",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "webbrowser",
+]
+
+[[package]]
 name = "dock-mcp-apps"
 version = "0.3.1"
 dependencies = [
@@ -1441,6 +1466,7 @@ dependencies = [
  "dock-auth",
  "dock-base",
  "dock-lsp",
+ "dock-mcp",
  "dock-memory",
  "dock-sandbox",
  "dock-triggers",

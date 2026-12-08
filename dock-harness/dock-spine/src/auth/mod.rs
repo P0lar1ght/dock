@@ -16,7 +16,6 @@
 mod commands;
 
 pub use commands::auth_commands;
-pub(crate) use dock_auth::oauth;
 pub use dock_auth::{
     chatgpt_policy, grok_policy, AuthManager, ChatGptProvider, Credential, CredentialStore,
     GrokProvider, LoginState,
