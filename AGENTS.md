@@ -15,7 +15,7 @@ Dock 是 Grok 外形的本地 Agent TUI，跑在 Cordis 插件树（crate `cordi
 ## Layout + Stack
 
 Rust workspace（`resolver = "2"`，edition 2021，`Cargo.toml` 定成员与版本）。二进制 `dock` 的入口 crate 是 `dock-cli`。
-crate 按架构分五层放在根目录（Bus / Infrastructure / Harness / Orchestration / Surfaces，见 `docs/ARCHITECTURE.md`「分层」）：
+crate 按架构分六组放在根目录（Bus / Infrastructure / Harness / Orchestration / Integrations / Surfaces，见 `docs/ARCHITECTURE.md`「分层」）：
 
 ```
 dock-bus/          Guardrail & Protocol Bus：插件钩子、named service、线上协议
@@ -33,11 +33,12 @@ dock-harness/      Harness：agent 循环 + 提示词 / 上下文工程 + 工具
   dock-scripting/  Rhai 脚本分析：读语法树抽工作流流程图、插件登记的工具，不执行脚本；不含插件
   dock-lsp/        LSP 客户端引擎（按项目根起 language server、诊断、请求）；接成 `lsp` 工具的是 spine 的 tools/lsp.rs
   dock-mcp/        MCP 客户端引擎：协议、stdio / HTTP / SSE 传输、OAuth、elicitation、tools/call；不含插件，spine 的 tools/mcp 接成 `mcp-client`
-  dock-browser/    浏览器 MCP 服务（chromiumoxide CDP，按会话分标签页）；不含插件
-  dock-mcp-apps/   内置 MCP Apps 服务（白板：`dock mcp whiteboard`，Excalidraw 界面在 web/ 构建进 assets/）；不含插件
 dock-orchestration/  Orchestrator + Triggers：多 agent 协作、触发
   dock-workflow/   Rhai 工作流引擎（派生自 grok-build xai-workflow，Apache-2.0，见其 README）；不含插件，宿主在 spine 的 tools/workflow
   dock-triggers/   定时任务引擎：interval / cron / at / watch / 文件变化 / 手动触发，落盘 schedules.json；不含插件，spine 的 tools/cron.rs 挂成 `"cron"`，`/loop` 与 scheduler 工具在 tools/sched
+dock-integrations/ 集成：独立进程的 MCP 服务，任何 MCP 宿主都能接；Dock 经 `dock mcp <名>` 拉起、按 MCP 接进来（spine 不链接它们）
+  dock-browser/    浏览器 MCP 服务（chromiumoxide CDP，按会话分标签页）；不含插件
+  dock-mcp-apps/   内置 MCP Apps 服务（白板：`dock mcp whiteboard`，Excalidraw 界面在 web/ 构建进 assets/）；不含插件
 dock-surfaces/     接入：人和外部系统从这里进来
   dock-gateway/    回环 HTTP/WS 插件：Origin 配对、dock.1 投影、slash list|execute
   dock-tui/        全屏终端 UI 插件（theme / scrollback / prompt / overlay / 快捷键）

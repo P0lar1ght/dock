@@ -22,7 +22,7 @@ const MIME: &str = "text/html;profile=mcp-app";
 /// Dock 带来的调用方工作目录（见 dock-spine `protocol::META_CWD`）。
 const META_CWD: &str = "dock/cwd";
 
-/// 构建好的界面（`dock-harness/dock-mcp-apps/web/whiteboard`，`npm run build` 生成）。
+/// 构建好的界面（`dock-integrations/dock-mcp-apps/web/whiteboard`，`npm run build` 生成）。
 const BOARD_HTML: &str = include_str!("../../assets/whiteboard.html");
 
 /// 中文手写字体（Xiaolai，12 MB）不打进界面：联网时从这里取，离线退回系统字体。
