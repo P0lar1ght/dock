@@ -51,6 +51,10 @@ pub fn info(snap: &SubagentSnap, events: &[LogEvent], role: Option<String>) -> V
         // 它实际在用的模型与推理强度（workflow 的 `agent(model:)` 覆写优先）。
         "model": snap.model,
         "effort": snap.effort,
+        // 来源 / 主从 / 回流（docs/SUBAGENT-FORK.md 第 4 节）。子代理归派它的会话管。
+        "lineage": snap.lineage,
+        "owner": snap.lineage.as_ref().map(|l| l.parent.clone()),
+        "merges": snap.merges,
     });
     if snap.running() {
         if let Some(activity) = activity(events) {
@@ -97,6 +101,9 @@ pub fn persisted_info(meta: &dock_spine::SubagentMeta, role: Option<String>) -> 
         "toolCalls": meta.tool_calls,
         "output": cap(output, OUTPUT_CHARS),
         "persisted": true,
+        "lineage": meta.lineage,
+        "owner": meta.owner,
+        "merges": meta.merges,
     });
     if status == "failed" && !output.is_empty() {
         v["error"] = json!(output.strip_prefix("failed: ").unwrap_or(output));
@@ -267,6 +274,8 @@ mod tests {
             context,
             model: None,
             effort: None,
+            lineage: None,
+            merges: Vec::new(),
         }
     }
 

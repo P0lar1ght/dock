@@ -109,6 +109,10 @@ pub struct SubagentSnap {
     pub model: Option<String>,
     /// 它实际在用的推理强度（同上）。
     pub effort: Option<String>,
+    /// 来源（docs/SUBAGENT-FORK.md 第 4 节）：父会话、分叉点、怎么生的。
+    pub lineage: Option<crate::session::lineage::Lineage>,
+    /// 回流：每次把结果交回父会话。
+    pub merges: Vec<crate::session::lineage::Merge>,
 }
 
 impl SubagentSnap {
@@ -275,6 +279,8 @@ impl Subagents {
                             context: None,
                             model: None,
                             effort: None,
+                            lineage: None,
+                            merges: Vec::new(),
                             output: format!(
                                 "Task or subagent {id} not found. No background tasks or subagents exist in this session."
                             ),

@@ -93,6 +93,10 @@ pub(super) struct ChildSlot {
     /// 这一页的信箱投通知，复活只能从派它的那段会话的落盘目录接。见
     /// [`ChildStore::detach_children_of`]。
     pub(crate) detached: AtomicBool,
+    /// 来源（出生时记一次，docs/SUBAGENT-FORK.md 第 4 节）：父会话、分叉点、怎么生的。
+    pub lineage: Mutex<Option<crate::session::lineage::Lineage>>,
+    /// 回流：结果交回父会话的每一次。
+    pub merges: Mutex<Vec<crate::session::lineage::Merge>>,
 }
 
 impl ChildSlot {
@@ -372,7 +376,11 @@ impl ChildStore {
         };
         let started_wall = *slot.started_wall.lock().unwrap();
         let tool_call_id = slot.tool_call_id.lock().unwrap().clone();
+        let lineage = slot.lineage.lock().unwrap().clone();
+        let merges = slot.merges.lock().unwrap().clone();
         Some(SettledChild {
+            lineage,
+            merges,
             description: slot.description.clone(),
             subagent_type: slot.subagent_type.clone(),
             workflow: matches!(slot.owner, SubagentOwner::Workflow { .. }),
@@ -384,6 +392,7 @@ impl ChildStore {
     }
 
     /// 复活出来的新槽位接上原来的启动时刻和派它的 `task` 调用（列表里不挪位置、卡片还对得上）。
+    #[allow(clippy::too_many_arguments)]
     pub fn restore_identity(
         &self,
         id: &str,
@@ -391,10 +400,15 @@ impl ChildStore {
         tool_call_id: Option<String>,
         events: Vec<LogEvent>,
         times: Vec<std::time::SystemTime>,
+        lineage: Option<crate::session::lineage::Lineage>,
+        merges: Vec<crate::session::lineage::Merge>,
     ) {
         let Some(slot) = self.get(id) else {
             return;
         };
+        // 来源、回流跟着身份走：复活不是新生。
+        *slot.lineage.lock().unwrap() = lineage;
+        *slot.merges.lock().unwrap() = merges;
         *slot.started_wall.lock().unwrap() = started_wall;
         // 用时也从第一次启动算（和盘上的 `settled_ms - started_ms` 一致）：只拨墙钟的话，
         // 界面上是「很久以前启动、用时只有几秒」。
@@ -435,6 +449,16 @@ impl ChildStore {
                     .unwrap_or(std::time::UNIX_EPOCH),
             )
         });
+        // 来源里的 `task` 在派活时还不一定知道（工具调用 id 是之后记上的）：写盘时补。
+        let lineage = slot.lineage.lock().unwrap().clone().map(|mut l| {
+            if l.task.is_none() {
+                l.task = snap
+                    .tool_call_id
+                    .clone()
+                    .or_else(|| slot.owner.workflow_run_id().map(str::to_string));
+            }
+            l
+        });
         let meta = crate::session::persist::SubagentMeta {
             id: id.to_string(),
             description: snap.description.clone(),
@@ -451,10 +475,38 @@ impl ChildStore {
                 .count() as u64,
             output: cap_chars(snap.output.trim(), META_OUTPUT_CHARS),
             team: slot.team.lock().unwrap().clone(),
+            // 子代理归派它的会话管（升格成独立会话之后才会没有）。
+            owner: lineage.as_ref().map(|l| l.parent.clone()),
+            lineage,
+            merges: slot.merges.lock().unwrap().clone(),
         };
         if let Err(e) = crate::session::persist::save_subagent_meta(&dir, &meta) {
             tracing::warn!(agent = id, error = %e, "subagent: failed to write subagent.json");
         }
+    }
+
+    /// 记下来源。只记第一次：同一个 id 复活、接着聊都不改出生时的来源。
+    pub fn set_lineage_once(&self, id: &str, lineage: crate::session::lineage::Lineage) {
+        let Some(slot) = self.get(id) else {
+            return;
+        };
+        {
+            let mut cur = slot.lineage.lock().unwrap();
+            if cur.is_some() {
+                return;
+            }
+            *cur = Some(lineage);
+        }
+        self.write_meta(id);
+    }
+
+    /// 记一次回流（结果交回父会话），写进落盘抬头。
+    pub fn record_merge(&self, id: &str, merge: crate::session::lineage::Merge) {
+        let Some(slot) = self.get(id) else {
+            return;
+        };
+        slot.merges.lock().unwrap().push(merge);
+        self.write_meta(id);
     }
 
     /// 记下派出 `id` 的那次 `task` 调用。
@@ -589,6 +641,8 @@ impl ChildStore {
             started_wall: Mutex::new(std::time::SystemTime::now()),
             user_turn: AtomicBool::new(false),
             detached: AtomicBool::new(false),
+            lineage: Mutex::new(None),
+            merges: Mutex::new(Vec::new()),
         });
         map.insert(id.to_owned(), slot.clone());
         drop(map);
@@ -1429,7 +1483,7 @@ fn notify_inbox(slot: &ChildSlot) {
 }
 
 /// 这条通知是哪个孩子发的（回报 / 回合结束）；后台任务、插件、workflow 收尾不算。
-fn notice_child(notice: &ParentNotice) -> Option<&str> {
+pub(super) fn notice_child(notice: &ParentNotice) -> Option<&str> {
     match notice {
         ParentNotice::Report { from, .. } => Some(from),
         ParentNotice::TurnEnd { id, .. } => Some(id),
@@ -1456,6 +1510,8 @@ pub(super) fn snap(id: &str, s: &ChildSlot) -> SubagentSnap {
         context: *s.context.lock().unwrap(),
         model: s.model.lock().unwrap().clone(),
         effort: s.effort.lock().unwrap().clone(),
+        lineage: s.lineage.lock().unwrap().clone(),
+        merges: s.merges.lock().unwrap().clone(),
     }
 }
 
@@ -1468,6 +1524,8 @@ pub struct SettledChild {
     pub times: Vec<std::time::SystemTime>,
     pub started_wall: std::time::SystemTime,
     pub tool_call_id: Option<String>,
+    pub lineage: Option<crate::session::lineage::Lineage>,
+    pub merges: Vec<crate::session::lineage::Merge>,
 }
 
 /// 落盘抬头里的回报最多这么多字（完整对话在 `chat_history.jsonl`）。

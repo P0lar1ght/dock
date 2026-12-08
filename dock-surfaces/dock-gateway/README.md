@@ -466,6 +466,10 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 - 标题：给了 `title` 用它，否则是来源标题加「（分叉）」。
 - 关着的会话按需开页（同 `thread/open`）。终端里的同类操作是 `/tab fork`（`Ctrl+F`，带的是压缩后的
   `model_history`、不截轮次）。
+- **来源**（`lineage`，docs/SUBAGENT-FORK.md 第 4 节）：新会话的摘要和落盘的 `meta.json` 都带
+  `{ parent, root, at: { events, turn }, context: "fork", agent: "self", by: "user", time }`——`parent`
+  是来源会话 id，`root` 是整棵树的根（来源自己是根时就是它），`at.turn` 是截到的第几条用户消息（从 0 数）。
+  `thread/list` / `thread/open` 的每一项都带 `lineage`，根会话、老会话是 `null`。来源写一次，之后不改。
 
 ### 排队、插话、停止并发送（能力 `turnSteer`，`handlers/turn.rs`）
 
@@ -757,7 +761,12 @@ MCP 服务器给工具挂的 `ui://` 界面（见 `docs/tools/mcp.md`「MCP Apps
     的占用、窗口和自动压缩门槛（`window × 85%`）。算法跟主会话同一套（上游 usage 锚点
     加锚点之后的本地估算），所以面板上的数就是它真正触发压缩的那个数；
   - `approval`：`inherit`（跟这一页的档位）/ `ask` / `smart` / `auto`，见下；
-  - `readOnly`：它的角色在这一页预设里是不是只读（关着的线程一律 `false`）。
+  - `readOnly`：它的角色在这一页预设里是不是只读（关着的线程一律 `false`）；
+  - `lineage`：来源（同「分叉会话」里的形状；`context: "empty"`、`agent` 是角色名、`by` 是
+    `model` / `workflow`、`task` 是派它的工具调用 id 或工作流 run id），老网关 / 老落盘没有是 `null`；
+  - `owner`：归谁管，派它的会话 id；
+  - `merges`：回流，`[{ session, events, time, kind: "result" }]`——每次它的结果交回父会话
+    （前台等到的结果、后台的回合结束通知送达）记一条，`events` 是并在父会话第几条显示事件处。
 - 子代理的事件：
   - 第一条 `item/user_message` 是父级派的任务（原文，含 `[type] 描述` 开头和回报说明）；
   - 父级在它跑的时候发来的话是 `item/user_message { origin: "parent" }`；

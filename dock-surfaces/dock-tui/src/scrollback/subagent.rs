@@ -345,6 +345,8 @@ mod tests {
             context: None,
             model: Some("test-model".into()),
             effort: Some("high".into()),
+            lineage: None,
+            merges: Vec::new(),
         };
         let live = CardLive {
             snap: Some(&snap),
@@ -377,6 +379,8 @@ mod tests {
             context: None,
             model: None,
             effort: None,
+            lineage: None,
+            merges: Vec::new(),
         };
         let live = CardLive {
             snap: Some(&snap),

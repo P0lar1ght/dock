@@ -6,6 +6,8 @@ import {
   EMPTY_SUBAGENTS,
   EMPTY_THREAD,
   parseEvent,
+  parseLineage,
+  parseSubagent,
   reduceSubagents,
   reduceThread,
   seedSubagents,
@@ -205,4 +207,40 @@ test('对话里叫子代理：角色 id 加同角色里的序号，不认识的�
   assert.equal(subagentHandle(s, 'b1'), 'plan-1');
   assert.equal(subagentHandle(s, 'a2'), 'explore-2');
   assert.equal(subagentHandle(s, '01a2349b-92e4-7400'), '01a2349b');
+});
+
+test('子代理的来源 / 主从 / 回流：网关带了就解出来，老 Dock 没带是空', () => {
+  const info = parseSubagent({
+    agentId: 'a1',
+    lineage: {
+      parent: 'p1',
+      root: 'r0',
+      at: { events: 7, turn: 2 },
+      context: 'empty',
+      agent: 'explore',
+      by: 'model',
+      task: 't0',
+      time: 42,
+    },
+    owner: 'p1',
+    merges: [{ session: 'p1', events: 9, time: 43, kind: 'result' }, { events: 1 }],
+  });
+  assert.deepEqual(info?.lineage, {
+    parent: 'p1',
+    root: 'r0',
+    at: { events: 7, turn: 2 },
+    context: 'empty',
+    agent: 'explore',
+    by: 'model',
+    task: 't0',
+    time: 42,
+  });
+  assert.equal(info?.owner, 'p1');
+  assert.deepEqual(info?.merges, [{ session: 'p1', events: 9, time: 43, kind: 'result' }], '没有 session 的那条丢掉');
+
+  const old = parseSubagent({ agentId: 'a2' });
+  assert.equal(old?.lineage, null);
+  assert.equal(old?.owner, null);
+  assert.deepEqual(old?.merges, []);
+  assert.equal(parseLineage({ at: { events: 1 } }), null, '没有 parent 不算来源');
 });

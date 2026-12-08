@@ -1845,6 +1845,16 @@ async fn thread_fork_copies_history_up_to_a_turn_and_leaves_the_source_alone() {
     assert_eq!(thread["open"], true, "{forked}");
     assert_eq!(thread["title"], "one（分叉）", "{forked}");
     assert_eq!(thread["cwd"], json!(dir.display().to_string()), "{forked}");
+    // 来源（docs/SUBAGENT-FORK.md 第 4 节）：从来源的第 2 条用户消息之后分出、用户分的、
+    // 沿用来源身份带完整历史；来源是根，所以树根就是来源自己。
+    let lineage = &thread["lineage"];
+    assert_eq!(lineage["parent"], json!(source), "{forked}");
+    assert_eq!(lineage["root"], json!(source), "{forked}");
+    assert_eq!(lineage["at"]["turn"], 1, "{forked}");
+    assert_eq!(lineage["context"], "fork", "{forked}");
+    assert_eq!(lineage["agent"], "self", "{forked}");
+    assert_eq!(lineage["by"], "user", "{forked}");
+    assert!(lineage["at"]["events"].as_u64().unwrap() > 0, "{forked}");
 
     // 截到第 2 轮结束：第 2 轮的回复也带上了。
     let history = rpc
@@ -1880,6 +1890,12 @@ async fn thread_fork_copies_history_up_to_a_turn_and_leaves_the_source_alone() {
         ["one", "two", "three"]
     );
 
+    // 分叉的分叉：父是那条分叉，树根还是最早的来源。
+    let grand = rpc.call("thread/fork", json!({ "threadId": fork })).await;
+    let grand_lineage = &grand["result"]["thread"]["lineage"];
+    assert_eq!(grand_lineage["parent"], json!(fork), "{grand}");
+    assert_eq!(grand_lineage["root"], json!(source), "{grand}");
+
     // 落盘：关掉再读（从磁盘）还是那份，列表里也有它。
     let closed = rpc.call("thread/close", json!({ "threadId": fork })).await;
     assert!(closed.get("error").is_none(), "{closed}");
@@ -1897,6 +1913,18 @@ async fn thread_fork_copies_history_up_to_a_turn_and_leaves_the_source_alone() {
         .unwrap_or_else(|| panic!("分叉的会话不在列表里：{all}"));
     assert_eq!(listed["open"], false, "{listed}");
     assert_eq!(listed["title"], "one（分叉）", "{listed}");
+    // 来源跟着落盘：关着的会话从 meta.json 读回来还是那一份。
+    assert_eq!(listed["lineage"]["parent"], json!(source), "{listed}");
+    assert_eq!(listed["lineage"]["at"]["turn"], 1, "{listed}");
+    // 来源自己是根：没有来源。
+    let source_listed = all["result"]["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == json!(source))
+        .cloned()
+        .unwrap_or_else(|| panic!("来源不在列表里：{all}"));
+    assert!(source_listed["lineage"].is_null(), "{source_listed}");
 
     // 不给 `turnId`：整份；给了 `title` 就用它。
     let whole = rpc

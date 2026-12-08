@@ -2237,3 +2237,114 @@ async fn declared_teams_place_roles_without_a_team_argument() {
         wrong.content
     );
 }
+
+/// 血缘（docs/SUBAGENT-FORK.md 第 4 节）：派出去时 `subagent.json` 记下来源（父会话、分叉点、
+/// 模型派的、什么角色、哪次 `task` 调用），结果送回父会话时记一笔回流；Dock 重启后从盘上
+/// 复活，来源和回流都还在，复活不算新生（来源不变）。
+#[tokio::test]
+async fn subagents_record_lineage_and_merges_and_keep_them_across_a_revive() {
+    let home = tempfile::tempdir().unwrap();
+    let dock_home = home.path().join("dock-home");
+    std::fs::create_dir_all(&dock_home).unwrap();
+    let _env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", &dock_home)
+        .cwd(home.path());
+
+    let first = boot(Arc::new(LastUser)).await;
+    let sessions = first.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    sessions.append(LogEvent::User("派个孩子".into()));
+    let parent_id = sessions.live_session_id();
+    let tools = first.root.require::<Tools>(TOOLS).unwrap();
+    let id = spawn_bg(&tools, "查点东西", "explore").await;
+    let sub = first.root.require::<Subagents>(SUBAGENTS).unwrap();
+    wait_idle(&sub, &id).await;
+
+    let dir = sessions.existing_session_dir().unwrap();
+    let meta_of = || {
+        dock_spine::load_subagents(&dir)
+            .into_iter()
+            .find(|m| m.id == id)
+            .expect("子代理落盘了")
+    };
+    let meta = meta_of();
+    let lineage = meta.lineage.clone().expect("记了来源");
+    assert_eq!(lineage.parent, parent_id);
+    assert_eq!(lineage.root, parent_id, "父会话是根");
+    assert_eq!(lineage.agent, "explore");
+    assert_eq!(lineage.by, dock_spine::lineage::Origin::Model);
+    assert_eq!(lineage.context, dock_spine::lineage::Seed::Empty);
+    assert_eq!(lineage.task.as_deref(), Some("t0"), "哪次 task 调用");
+    assert_eq!(lineage.at.turn, Some(0), "在第 1 条用户消息之后派的");
+    assert_eq!(
+        meta.owner.as_deref(),
+        Some(parent_id.as_str()),
+        "归父会话管"
+    );
+    assert!(meta.merges.is_empty(), "还没交回");
+
+    // 后台孩子的回合结束通知在父会话下一步送达：记一笔回流。
+    let at = sessions.events().len();
+    let delivered = sub.drain_parent_notices_into(&sessions);
+    assert!(!delivered.is_empty(), "有一条完成通知要送");
+    let merges = meta_of().merges;
+    assert_eq!(merges.len(), 1, "{merges:?}");
+    assert_eq!(merges[0].session, parent_id);
+    assert_eq!(merges[0].events, at);
+    assert_eq!(merges[0].kind, dock_spine::lineage::MergeKind::Result);
+    sub.kill(&id);
+    wait_done(&sub, &id).await;
+    drop(first);
+
+    // 重启后从盘上复活：来源原样、回流还在。
+    let second = boot(Arc::new(LastUser)).await;
+    let sessions = second.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    assert!(sessions.resume_id(&parent_id));
+    let sub = second.root.require::<Subagents>(SUBAGENTS).unwrap();
+    sub.revive(&second.root, &id, "接着说").unwrap();
+    wait_output_contains(&sub, &id, "接着说").await;
+    let meta = meta_of();
+    assert_eq!(meta.lineage, Some(lineage), "复活不改来源");
+    assert_eq!(meta.merges.len(), 1, "回流跟着身份走：{:?}", meta.merges);
+}
+
+/// 前台派发：等到的结果作为 `task` 的工具结果并进父会话，同样记一笔回流。
+#[tokio::test]
+async fn a_foreground_result_is_recorded_as_a_merge() {
+    let home = tempfile::tempdir().unwrap();
+    let dock_home = home.path().join("dock-home");
+    std::fs::create_dir_all(&dock_home).unwrap();
+    let _env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", &dock_home)
+        .cwd(home.path());
+
+    let h = boot(Arc::new(LastUser)).await;
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    sessions.append(LogEvent::User("派个孩子".into()));
+    let parent_id = sessions.live_session_id();
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let done = tools
+        .execute(ToolCall {
+            id: "fg".into(),
+            name: "task".into(),
+            arguments: serde_json::json!({
+                "prompt": "前台的活",
+                "description": "foreground",
+                "subagent_type": "explore",
+                "run_in_background": false,
+            })
+            .to_string(),
+        })
+        .await;
+    let id = parse_id(&done.content);
+    let dir = sessions.existing_session_dir().unwrap();
+    let meta = dock_spine::load_subagents(&dir)
+        .into_iter()
+        .find(|m| m.id == id)
+        .unwrap_or_else(|| panic!("子代理落盘了：{}", done.content));
+    assert_eq!(meta.merges.len(), 1, "{:?}", meta.merges);
+    assert_eq!(meta.merges[0].session, parent_id);
+    assert_eq!(meta.lineage.map(|l| l.task), Some(Some("fg".to_string())));
+}

@@ -95,6 +95,8 @@ pub struct ArchivedSession {
     /// 这一页的沙箱开没开（`meta.json` 的 `sandbox_enabled`）。`None` = 老会话，或那一页
     /// 没有 `settings`：恢复时按配置的默认（`[sandbox] enabled`）。
     pub sandbox_enabled: Option<bool>,
+    /// 这个会话从哪分出来的（`meta.json` 的 `lineage`）。`None` = 根会话，或老会话。
+    pub lineage: Option<crate::session::lineage::Lineage>,
 }
 
 /// 会话的位置：沙箱工作区，和工作区里的当前目录。
@@ -125,6 +127,13 @@ pub struct ForkSnapshot {
     pub whole: bool,
     /// 来源会话的标题（用户起过的名字，没起过是 `None`）。
     pub title: Option<String>,
+    /// 切在来源的第几条显示事件之后；按第几条用户消息切的（`through_user`）。
+    pub cut: usize,
+    pub through_user: Option<usize>,
+    /// 来源会话自己的来源（算树根用）。
+    pub source_lineage: Option<crate::session::lineage::Lineage>,
+    /// 新会话的来源：分叉的一方（[`crate::Tabs::fork_session`]）填好再交给 [`Sessions::seed_fork`]。
+    pub lineage: Option<crate::session::lineage::Lineage>,
 }
 
 /// 这条事件进不进模型上下文。
@@ -239,6 +248,8 @@ pub struct Sessions {
     live_id: Arc<Mutex<String>>,
     /// Preset id stamped into `meta.json` on save / archive. Updated by the TUI.
     live_preset_id: Arc<Mutex<Option<String>>>,
+    /// 这个会话的来源（docs/SUBAGENT-FORK.md 第 4 节）。`None` = 根会话。
+    lineage: Arc<Mutex<Option<crate::session::lineage::Lineage>>>,
     /// Compacted prefix sent to the sampler. `None` = display log is the model history.
     compact_prefix: Arc<Mutex<Option<Vec<LogEvent>>>>,
     compact_from: Arc<Mutex<usize>>,
@@ -452,6 +463,7 @@ impl Sessions {
             space: Arc::new(Mutex::new(None)),
             live_id: Arc::new(Mutex::new(String::new())),
             live_preset_id: Arc::new(Mutex::new(None)),
+            lineage: Arc::new(Mutex::new(None)),
             compact_prefix: Arc::new(Mutex::new(None)),
             compact_from: Arc::new(Mutex::new(0)),
             compact_images: Arc::new(Mutex::new(Vec::new())),
@@ -647,6 +659,16 @@ impl Sessions {
             .iter()
             .find(|s| s.id == id)
             .and_then(|s| s.preset_id.clone())
+    }
+
+    /// 这个会话的来源；根会话（用户新开的对话）没有。
+    pub fn lineage(&self) -> Option<crate::session::lineage::Lineage> {
+        self.lineage.lock().unwrap().clone()
+    }
+
+    /// 记下来源。来源出生时写一次（分叉、派子代理时），之后不改；新开对话时随 [`Self::clear`] 清掉。
+    pub fn set_lineage(&self, lineage: Option<crate::session::lineage::Lineage>) {
+        *self.lineage.lock().unwrap() = lineage;
     }
 
     /// Seed `live_preset_id` from [`crate::agent::presets::AgentPresets::current_id`]
@@ -1801,6 +1823,10 @@ impl Sessions {
             compact_from,
             whole,
             title: self.live_title(),
+            cut,
+            through_user,
+            source_lineage: self.lineage(),
+            lineage: None,
         })
     }
 
@@ -1812,8 +1838,10 @@ impl Sessions {
             times,
             mut compact_prefix,
             compact_from,
+            lineage,
             ..
         } = snapshot;
+        *self.lineage.lock().unwrap() = lineage;
         crate::session::attachments::hydrate_events(&mut events);
         if let Some(prefix) = compact_prefix.as_mut() {
             crate::session::attachments::hydrate_events(prefix);
@@ -1909,6 +1937,7 @@ impl Sessions {
         self.auto_compact_suppressed.store(false, Ordering::Relaxed);
         self.compacting.store(false, Ordering::Relaxed);
         *self.display_title.lock().unwrap() = None;
+        *self.lineage.lock().unwrap() = None;
         self.reset_compact();
         self.bump_events_rev();
         *self.ledger.lock().unwrap() = UsageLedger::default();
@@ -2276,6 +2305,7 @@ impl Sessions {
             sampling: self.sampling_snapshot(),
             place: self.place_snapshot(),
             sandbox_enabled: self.sandbox_snapshot(),
+            lineage: self.lineage(),
         };
         self.write_archived(&item);
         self.archive.lock().unwrap().insert(0, item.clone());
@@ -2329,6 +2359,7 @@ impl Sessions {
         }
         self.apply_place(item.place.as_ref());
         self.apply_sandbox(item.sandbox_enabled);
+        *self.lineage.lock().unwrap() = item.lineage;
         self.bump_events_rev();
         *self.ledger.lock().unwrap() = UsageLedger::default();
         if let Some(event) = last {
@@ -2538,6 +2569,7 @@ impl Sessions {
             sampling: self.sampling_snapshot(),
             place: self.place_snapshot(),
             sandbox_enabled: self.sandbox_snapshot(),
+            lineage: self.lineage(),
         };
         let _ = crate::session::persist::save(&item, &cwd);
     }

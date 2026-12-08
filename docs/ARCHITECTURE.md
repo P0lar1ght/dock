@@ -39,7 +39,7 @@ dock-harness/                Harness：agent 循环 + 提示词 / 上下文工�
   dock-scripting/            Rhai 脚本分析（语法树 → 工作流流程图、插件工具登记），不执行脚本；网关的 rhai/outline、workflow/outline 用
   dock-lsp/                  LSP 客户端引擎（按项目根的 language server、文档、诊断）；spine 的 tools/lsp.rs 接成 `lsp` 工具
   dock-mcp/                  MCP 客户端引擎（协议、三种传输、OAuth、elicitation、tools/call）；spine 的 tools/mcp 接成 `mcp-client`
-dock-orchestration/          Orchestrator + Triggers
+dock-orchestration/          Orchestrator + Triggers：多会话控制面（机制），策略用 Rhai 写
   dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
   dock-triggers/             定时任务引擎（六种触发、schedules.json、跨进程认领）；spine 的 tools/cron.rs 挂成 "cron"
 dock-integrations/           集成：独立进程的 MCP 服务（`dock mcp <名>` 拉起，按 MCP 接进来；spine 不链接）
@@ -80,7 +80,7 @@ crate 按 agent 平台的常见分层放，目录名就是层名：
 | `dock-bus/` | Guardrail & Protocol Bus：插件钩子、权限门、上下文路由、审计的总线 | `cordis`（插件树内核：waterfall、named service）、`dock-base`（线上类型与配置）、`dock-guardrail`（权限门、智能授权、hooks） |
 | `dock-infra/` | Infrastructure：隔离、存储、观测、模型网关 | `dock-sandbox`（隔离 + 审计）、`dock-memory`（记忆）、`dock-auth`（订阅鉴权）、`dock-llm`（模型网关） |
 | `dock-harness/` | Harness：Model + Prompt Engineering + Tools & MCP | `dock-spine`（agent 循环、会话、提示词、上下文）、`dock-scripting`、被 spine 链接的工具引擎 `dock-mcp`（MCP 客户端）/ `dock-lsp` |
-| `dock-orchestration/` | Orchestrator（Controller：派单、审批、熔断、调度）+ Triggers（Scheduler / Queue / Listener） | `dock-workflow`、`dock-triggers` |
+| `dock-orchestration/` | Orchestrator（多会话控制面：外部派单、跨会话调度 / 预算、监管会话树）+ Triggers（Scheduler / Queue / Listener）；提供机制，策略用 Rhai（工作流脚本、插件）写 | `dock-workflow`、`dock-triggers` |
 | `dock-integrations/` | Integrations：独立进程、对外提供能力的 MCP 服务，任何 MCP 宿主都能接；Dock 经 MCP 客户端接进来，spine 不链接它们 | `dock-browser`、`dock-mcp-apps` |
 | `dock-surfaces/` | Surfaces：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |
 
@@ -88,10 +88,19 @@ crate 按 agent 平台的常见分层放，目录名就是层名：
 是 Agent 预设（`presets/*.yml`：人设 + 工具集 + 子代理），跑在同一套 agent 循环上；`dock-harness/`
 放的是循环本身和可组合的工具包，不按 harness 建 crate。
 
+**Harness 和 Orchestration 按「谁驱动」分**：模型在 agent 循环里调工具决定的（`task` 派子代理、fork、
+子代理生命周期、会话血缘、循环内护栏）属 Harness；程序 / 用户 / 事件在循环外、跨会话驱动的（工作流、
+触发、跨会话调度与预算、外部派单）属 Orchestration。Orchestration 提供多会话原语（起会话、给会话发消息、
+列 / 停会话树、排队与预算），具体策略用 Rhai 写：多 agent 流程是工作流脚本，常驻的事件驱动控制是插件。
+依赖单向：Orchestration 经 Harness 的 `SpawnPort` 起 agent，Harness 不知道 Orchestration。
+
+goal 有两种：内部 `/goal`（spine `tools/goal`，单会话，属 Harness，现状不动）；插件 goal（接入平台用 Rhai 按
+自己的流程定义「什么算完成、何时续跑、结果写到哪」，属 Orchestration）。设计见 `docs/SUBAGENT-FORK.md`。
+
 还在 `dock-spine` 里、后续拆出去的：
 
-- Orchestrator：子代理与团队 `tools/task`、工作流宿主 `tools/workflow`、目标 `tools/goal` → `dock-orchestrator`
-  （插件 crate，依赖 spine；先在 spine 里定义子代理接口、把 `install_app` 移出 spine）。
+- Orchestrator：工作流宿主 `tools/workflow`、多会话原语 → `dock-orchestrator`（插件 crate，依赖 spine 的
+  `SpawnPort`；顺带把 `install_app` 移出 spine）。子代理 `tools/task` 和内部 goal 留在 Harness。
 
 留在 spine 的：`/loop` 与 `scheduler_*` 工具（`tools/sched`）、插件运行时 `tools/dynamic_runner`、上下文压缩 `llm/compact`（提示词 / 上下文工程，属 Harness），和会话、页面耦合深。
 

@@ -519,7 +519,7 @@ impl Tabs {
         &self,
         source_session_id: &str,
         cwd: &Path,
-        snapshot: crate::ForkSnapshot,
+        mut snapshot: crate::ForkSnapshot,
     ) -> Result<Context, String> {
         let source = {
             let index = self
@@ -532,6 +532,21 @@ impl Tabs {
             tabs[index].ctx.clone()
         };
         let ctx = self.open_at_from(source, cwd, None).await?;
+        // 来源：用户在界面上从来源的这一轮分出一个独立会话（沿用来源的身份，带完整历史）。
+        use crate::session::lineage::{now_ms, ForkPoint, Lineage, Origin, Seed};
+        snapshot.lineage = Some(Lineage {
+            parent: source_session_id.to_string(),
+            root: Lineage::root_of(source_session_id, snapshot.source_lineage.as_ref()),
+            at: ForkPoint {
+                events: snapshot.cut,
+                turn: snapshot.through_user,
+            },
+            context: Seed::Fork,
+            agent: "self".into(),
+            by: Origin::User,
+            task: None,
+            time: now_ms(),
+        });
         if let Some(sessions) = ctx.get::<Sessions>(SESSIONS) {
             sessions.seed_fork(snapshot);
         }

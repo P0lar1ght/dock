@@ -153,6 +153,8 @@ pub use session::cwd::{
     change_dir, current_cwd, enter_workspace, session_cwd, session_home, session_space,
     switch_space, ChangedDir,
 };
+/// 会话血缘（来源 / 主从 / 回流），见 docs/SUBAGENT-FORK.md 第 4 节。
+pub use session::lineage;
 pub use session::log::{
     sessions, ArchivedSession, ChildLogEvent, ForkSnapshot, LlmFinished, PageLogEvent,
     PageToolInput, PageTurnEnd, Place, Sampling, Sessions, Steer, TokenUsage, TurnEndStatus,

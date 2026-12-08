@@ -562,7 +562,7 @@ fn drain_parent_mailbox(ctx: &Context, sessions: &Sessions) {
         if !session.is_empty() {
             sub.release_held_jobs(&session, sessions.identity());
         }
-        sub.drain_parent_notices(sessions.identity())
+        sub.drain_parent_notices_into(sessions)
     } else {
         let mut texts = sub.drain_child_inbox(sessions.identity());
         // 子代理自己起的后台任务跑完了：通知按它的身份进信箱，在这里送到（不叫醒它，
