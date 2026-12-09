@@ -188,7 +188,7 @@ export function NewChat({
 
       <div className={bare ? "flex w-full shrink-0 flex-col" : `mx-auto flex w-full shrink-0 flex-col ${COMPOSER_WIDTH}`}>
         {/* 输入框上面那一行：在哪跑 + 项目 + 预设。底下垫一块灰，输入框压在它下沿上。 */}
-        <div className="glass-tile mx-7 -mb-4 flex items-center gap-1 rounded-t-[18px] bg-[#f5f5f7] px-2.5 pb-5 pt-1.5">
+        <div data-composer-strip className="glass-tile mx-7 -mb-4 flex items-center gap-1 rounded-t-[18px] bg-[#f5f5f7] px-2.5 pb-5 pt-1.5">
           <ComputerPicker
             current={gw}
             name={remoteName ?? "此计算机"}

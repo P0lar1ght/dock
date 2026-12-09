@@ -120,16 +120,65 @@
   outline: none;
 }
 
+/* ---- 输入框皮肤：输入框是经典界面那一个（Composer / NewChat），Spatial 里只换外观 ----
+   外框换成手绘线（frames.tsx 挂进去的 roughjs 外框），按钮从胶囊换成 Excalidraw 的小方角，
+   悬停 / 选中用浅紫，主按钮用 Excalidraw 的紫，占位字用手写体。只认 data-composer* 钩子和组件自带的类。 */
+.sw-flow [data-composer] {
+  border-color: transparent;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.04),
+    0 10px 28px rgba(0, 0, 0, 0.07);
+}
+
+.sw-flow [data-composer] textarea::placeholder {
+  font-family: "Excalifont", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  font-size: 17px;
+  color: #b0b0bb;
+}
+
+/* 胶囊 → 小方角；灰底 → 白底细边，悬停浅紫。 */
+.sw-flow [data-composer] button.rounded-full,
+.sw-flow [data-composer-strip] button.rounded-full {
+  border-radius: 8px;
+}
+
+.sw-flow [data-composer] button[class*="bg-[#f5f5f7]"] {
+  background-color: #ffffff;
+  box-shadow: inset 0 0 0 1px #e3e3ea;
+}
+
+.sw-flow [data-composer] button.rounded-full:hover:not(:disabled),
+.sw-flow [data-composer-strip] button.rounded-full:hover {
+  background-color: #f1f0ff;
+  color: #4a47b1;
+  box-shadow: inset 0 0 0 1px #d0bfff;
+}
+
+/* 发送 / 停止：Excalidraw 主色的小方块。 */
+.sw-flow [data-composer] button.bg-ink {
+  border-radius: 10px;
+  background-color: #6965db;
+}
+
+.sw-flow [data-composer] button.bg-ink:hover:not(:disabled) {
+  background-color: #5753d0;
+}
+
+.sw-flow [data-composer] button.bg-ink:disabled {
+  background-color: #d0cff5;
+}
+
+/* 新对话那条「在哪跑 / 项目 / 预设」：灰色标签页 → 白底细边的小岛页签。 */
+.sw-flow [data-composer-strip] {
+  border-radius: 10px 10px 0 0;
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px #e9ecef;
+}
+
 /* ---- 输入框、命令 / 提及菜单、回执：Spatial 里统一成 Excalidraw 的浮岛样式 ----
    输入框是经典界面共用的组件（Composer），这里只按 data-composer* 钩子改外观，不改结构。 */
-.sw-flow [data-composer] {
-  border-radius: 14px;
-  border-color: rgba(30, 30, 30, 0.12);
-  box-shadow:
-    0 0 0 1px rgba(0, 0, 0, 0.02),
-    0 1px 3px rgba(0, 0, 0, 0.05),
-    0 10px 28px rgba(0, 0, 0, 0.08);
-}
 
 .sw-flow [data-composer-menu],
 .sw-flow [data-composer-notice] {
@@ -168,17 +217,4 @@
 
 .sw-flow [data-composer-option][aria-selected="true"] [data-composer-label].font-mono {
   color: #030064;
-}
-
-/* 发送键用 Excalidraw 的主色。 */
-.sw-flow [data-composer-send] {
-  background: #6965db;
-}
-
-.sw-flow [data-composer-send]:hover:not(:disabled) {
-  background: #5753d0;
-}
-
-.sw-flow [data-composer-send]:disabled {
-  background: #d0cff5;
 }

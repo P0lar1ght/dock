@@ -78,6 +78,8 @@
 - 子代理（卡片下面的椭圆）也在 1D 浮窗里开（`SubagentPage`），不切回经典。
 - 打开 / 发给别的主机上的会话先 `focusGateway`：输入区、会话区都按前台 store 画。
 - 摆放、成员、移出一起进撤销栈（⌘Z）；快捷键照 Excalidraw（V / H / 空格 / ⇧1 / ⌘0 / ?）。
+- 输入框复用经典的 Composer / NewChat，Spatial 里只换皮：spatial.css 认 `data-composer*` 钩子，手绘外框由 frames.tsx 挂进去；
+  `@` 补全走 registry 的 `ComposerMentionsContext`（谁包了谁给候选，没包就没有）。
 - 画布初次铺全景要等视口就绪（onInit）+ 节点量完；用户拖过 / 缩放过就不再自动挪。
 - 登记都在启动时完成：工具卡的 `useIcon` 是 hook，宿主按固定顺序调。
 - 老组件碰到再迁，不搬家式重构。

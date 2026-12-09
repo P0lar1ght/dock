@@ -71,6 +71,7 @@ import {
   type WorkspaceActions,
 } from "./nodes";
 import { RoughEdge, type RoughEdgeType } from "./edges";
+import { ComposerFrames } from "./frames";
 import { lineageLabel, originOf } from "./origin";
 import { ModeSwitch } from "../../components/ModeSwitch";
 import { StampIcon } from "./stamps";
@@ -126,7 +127,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   const hosts = useHosts();
   const fg = useGatewayId();
   const flow = useReactFlow<AnyNode>();
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [flowEl, setFlowEl] = useState<HTMLDivElement | null>(null);
   const hudRef = useRef<HTMLDivElement>(null);
 
   // ---- 本地状态：摆放 / 成员 / 移出，带撤销 ----
@@ -521,7 +523,10 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   return (
     <ActionsContext.Provider value={actions}>
       <div
-        ref={containerRef}
+        ref={(el) => {
+          containerRef.current = el;
+          setFlowEl(el);
+        }}
         className={`sw-flow relative min-h-0 min-w-0 flex-1 ${panning ? "sw-panning" : ""} ${zoomed && !leavingZoom ? "sw-focus" : ""}`}
       >
         <ReactFlow<AnyNode, RoughEdgeType>
@@ -645,6 +650,9 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
             </div>
           </div>
         )}
+
+        {/* 画布里的输入框（底部 / 1D）套手绘边：输入框是经典界面那一个，只换皮。 */}
+        <ComposerFrames root={flowEl} />
 
         {zoomed && zoomedSession && (
           <OneD
