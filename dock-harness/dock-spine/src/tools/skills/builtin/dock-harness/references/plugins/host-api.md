@@ -135,6 +135,23 @@ host.session_max_running(2);                                // 经这里起的�
 - `tokens` 只报不管：到多少停由插件自己定。`session_stop(id, true)` 连从它分出去的会话一起停，排着的消息丢掉，会话不关。
 - 只认开着的会话。所有插件都能用。
 
+## 自己的目标流程（插件 goal）：`host.goal_claim`
+
+平台有自己的「什么算完成」时，不用内置 `/goal`，挂在循环的环节上自己推：
+
+```rhai
+host.goal_claim("main");                       // 占住这一页：内置 /goal 这时起不来（同时只能有一个目标）
+host.on("agent/step-start", |e| { if e.step == 0 { "目标：……（第 N 次验收）" } });
+host.on("agent/turn-end", |e| {
+    let v = host.call_tool_result("platform_check", #{ page: e.identity }).json;
+    if v.pass { host.goal_release(e.identity); return; }   // () = 放行结束
+    "验收没过：" + v.feedback                              // 返回一段话 = 同一轮里接着跑
+});
+```
+
+- 内置目标在跑 / 暂停着、或别的插件占着时 `goal_claim` 报错；插件停了占用自动放开，重启时从 `host.load` 的状态重新占。
+- 状态用 `host.save` 落盘；完整样例在仓库 `dock-surfaces/dock-cli/tests/fixtures/platform-goal/`。
+
 ## 定时器：`host.every` / `host.after`
 
 ```rhai

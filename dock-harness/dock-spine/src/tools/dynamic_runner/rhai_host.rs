@@ -136,7 +136,7 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "host.session_*",
-        "Multi-session primitives (docs/SUBAGENT-FORK.md, Orchestration): run other sessions side by side. session_start opens an independent session and sends prompt; spec: prompt, title?, from? (session id to branch from; default the page that triggered this script), context? (\"empty\" default | \"fork\": carry that session's conversation), preset? (empty only), cwd?. Its lineage records by: plugin and this plugin's id; the workspace policy (session/spawn) applies. Sessions started here run at most session_max_running at once (default 4); extra ones open right away with their first message queued. session_send queues behind a running turn or starts one on an idle session. session_list returns the open sessions: #{ id, title, parent, root, status: queued|running|idle, started_by, tokens } — tokens is reported, not enforced: stop by policy. session_stop stops a session's current turn (its subagents too) and drops what is queued; tree: true also stops every open session branched from it. Returns the stopped ids. Open sessions only. Runtime only.",
+        "Multi-session primitives (docs/SUBAGENT-FORK.md, Orchestration): run other sessions side by side. session_start opens an independent session and sends prompt; spec: prompt, title?, from? (session id to branch from; default the page that triggered this script), context? (\"empty\" default | \"fork\": carry that session's conversation), preset? (empty only), cwd?. Its lineage records by: plugin and this plugin's id; the workspace policy (session/spawn) applies. Sessions started here run at most session_max_running at once (default 4); extra ones open right away with their first message queued. session_send queues behind a running turn or starts one on an idle session. session_list returns the open sessions: #{ id, identity, title, parent, root, status: queued|running|idle, started_by, tokens } — tokens is reported, not enforced: stop by policy. session_stop stops a session's current turn (its subagents too) and drops what is queued; tree: true also stops every open session branched from it. Returns the stopped ids. Open sessions only. Runtime only.",
         &[
             "host.session_start(spec: Map) -> String",
             "host.session_send(id: String, text: String)",
@@ -144,6 +144,14 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
             "host.session_stop(id: String) -> Array",
             "host.session_stop(id: String, tree: bool) -> Array",
             "host.session_max_running(n: i64)",
+        ],
+    ),
+    (
+        "host.goal_claim / host.goal_release",
+        "A plugin goal (a platform's own flow, docs/SUBAGENT-FORK.md section 8) takes a session so the built-in /goal cannot run there at the same time — one goal per session. goal_claim fails if the built-in goal is running or paused there, or another plugin holds it; claiming again is fine. While held, /goal (and the gateway's goal start) is refused with a message naming this plugin. target is a session id or a page identity; without it, the page that triggered this script. Claims are released when this plugin stops: re-claim on start from saved state.",
+        &[
+            "host.goal_claim() / host.goal_claim(target: String)",
+            "host.goal_release() / host.goal_release(target: String) -> bool",
         ],
     ),
     (
@@ -441,6 +449,10 @@ fn register_host(engine: &mut Engine) {
     engine.register_fn("session_stop", Host::session_stop);
     engine.register_fn("session_stop", Host::session_stop_tree);
     engine.register_fn("session_max_running", Host::session_max_running);
+    engine.register_fn("goal_claim", Host::goal_claim_here);
+    engine.register_fn("goal_claim", Host::goal_claim);
+    engine.register_fn("goal_release", Host::goal_release_here);
+    engine.register_fn("goal_release", Host::goal_release);
     engine.register_fn("every", Host::every_int);
     engine.register_fn("every", Host::every_float);
     engine.register_fn("after", Host::after_int);
@@ -1067,6 +1079,7 @@ impl Host {
             .map(|s| {
                 let mut m = Map::new();
                 m.insert("id".into(), s.id.into());
+                m.insert("identity".into(), s.identity.into());
                 m.insert("title".into(), s.title.into());
                 m.insert("parent".into(), opt(s.parent));
                 m.insert("root".into(), s.root.into());
@@ -1095,6 +1108,86 @@ impl Host {
             .stop(id.as_str(), tree)
             .map_err(|e| eval_err(format!("host.session_stop: {e}")))?;
         Ok(stopped.into_iter().map(Dynamic::from).collect())
+    }
+
+    /// 会话 id 或页身份 → 那一页。
+    fn page_by(&self, target: &str) -> Option<Context> {
+        if let Some(page) = self
+            .inner
+            .ctx
+            .get::<crate::host::orchestrator::Orchestrator>(crate::names::ORCHESTRATOR)
+            .and_then(|o| o.page_of(target))
+        {
+            return Some(page);
+        }
+        let tabs = self
+            .inner
+            .ctx
+            .get::<crate::host::tabs::Tabs>(crate::names::TABS);
+        match tabs {
+            Some(tabs) => tabs.contexts().into_iter().find(|c| {
+                c.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+                    .is_some_and(|s| s.identity() == target)
+            }),
+            None => {
+                let root = &self.inner.ctx;
+                root.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+                    .filter(|s| s.identity() == target || s.live_session_id() == target)
+                    .map(|_| root.clone())
+            }
+        }
+    }
+
+    fn goal_page(&self, target: Option<&str>) -> Result<Context, Box<rhai::EvalAltResult>> {
+        match target {
+            None => Ok(self.anchor_ctx()),
+            Some(t) => self
+                .page_by(t)
+                .ok_or_else(|| eval_err(format!("no open session or page {t:?}"))),
+        }
+    }
+
+    fn goal_claim_here(&mut self) -> Result<(), Box<rhai::EvalAltResult>> {
+        self.claim_goal(None)
+    }
+
+    fn goal_claim(&mut self, target: ImmutableString) -> Result<(), Box<rhai::EvalAltResult>> {
+        self.claim_goal(Some(target.as_str()))
+    }
+
+    fn claim_goal(&mut self, target: Option<&str>) -> Result<(), Box<rhai::EvalAltResult>> {
+        let page = self.goal_page(target)?;
+        let goal = page
+            .get::<crate::tools::goal::Goal>(crate::names::GOAL)
+            .ok_or_else(|| eval_err("that page has no goal service".into()))?;
+        let owner = self.inner.plugin_id.clone();
+        let fresh = goal.external_owner().as_deref() != Some(owner.as_str());
+        goal.claim_external(&owner)
+            .map_err(|e| eval_err(format!("host.goal_claim: {e}")))?;
+        if fresh {
+            // 插件停了就放掉：不然内部 /goal 在这一页上永远起不来。
+            self.own(cordis::Disposable::from_fn(move || {
+                if let Some(goal) = page.get::<crate::tools::goal::Goal>(crate::names::GOAL) {
+                    goal.release_external(&owner);
+                }
+            }))?;
+        }
+        Ok(())
+    }
+
+    fn goal_release_here(&mut self) -> Result<bool, Box<rhai::EvalAltResult>> {
+        self.release_goal(None)
+    }
+
+    fn goal_release(&mut self, target: ImmutableString) -> Result<bool, Box<rhai::EvalAltResult>> {
+        self.release_goal(Some(target.as_str()))
+    }
+
+    fn release_goal(&mut self, target: Option<&str>) -> Result<bool, Box<rhai::EvalAltResult>> {
+        let page = self.goal_page(target)?;
+        Ok(page
+            .get::<crate::tools::goal::Goal>(crate::names::GOAL)
+            .is_some_and(|g| g.release_external(&self.inner.plugin_id)))
     }
 
     fn session_max_running(&mut self, n: rhai::INT) -> Result<(), Box<rhai::EvalAltResult>> {

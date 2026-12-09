@@ -37,6 +37,9 @@ pub use pace::{GoalBudget, CHECKIN_EVERY, STALL_LIMIT};
 pub struct Goal {
     state: Arc<GoalState>,
     pub handle: GoalUpdateHandle,
+    /// 插件 goal 占着这一页（docs/SUBAGENT-FORK.md 第 8 节「互斥」）：占用者（插件 id）。
+    /// 占着时内部 `/goal` 起不来；内部目标在跑时插件也占不了。
+    external: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Goal {
@@ -72,8 +75,50 @@ impl Goal {
         self.state.elapsed()
     }
 
-    pub fn start(&self, title: impl Into<String>) {
+    /// 开始一个内部目标。插件 goal 占着这一页时不开，回原因。
+    pub fn start(&self, title: impl Into<String>) -> Result<(), String> {
+        if let Some(owner) = self.external_owner() {
+            return Err(format!(
+                "插件 {owner} 的目标正在这个会话上跑，一个会话同时只能有一个目标；先停掉它"
+            ));
+        }
         self.state.start(title);
+        Ok(())
+    }
+
+    /// 插件占用这一页的目标（同一个插件再占一次没事）。内部目标在跑 / 暂停着、或别的插件
+    /// 占着时不给。
+    pub fn claim_external(&self, owner: &str) -> Result<(), String> {
+        let mut cur = self.external.lock().unwrap();
+        match cur.as_deref() {
+            Some(o) if o == owner => return Ok(()),
+            Some(o) => return Err(format!("插件 {o} 的目标已经占着这个会话")),
+            None => {}
+        }
+        if self.present() {
+            return Err(format!(
+                "这个会话上有内部目标「{}」，一个会话同时只能有一个目标",
+                self.title()
+            ));
+        }
+        *cur = Some(owner.to_string());
+        Ok(())
+    }
+
+    /// 放掉 `owner` 的占用（不是它占的不动）。回放没放。
+    pub fn release_external(&self, owner: &str) -> bool {
+        let mut cur = self.external.lock().unwrap();
+        if cur.as_deref() == Some(owner) {
+            *cur = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 谁占着（插件 id）。
+    pub fn external_owner(&self) -> Option<String> {
+        self.external.lock().unwrap().clone()
     }
 
     /// 这个目标用掉的请求数（本页的采样次数）。
@@ -147,6 +192,7 @@ pub fn goal_service() -> Plugin {
             Goal {
                 state,
                 handle: GoalUpdateHandle(tx),
+                external: Arc::default(),
             },
         )?;
         wire_goal_waterfalls(ctx);
@@ -200,6 +246,7 @@ pub fn tool_goal() -> Plugin {
             Goal {
                 state,
                 handle: GoalUpdateHandle(tx),
+                external: Arc::default(),
             },
         )?;
         wire_goal_waterfalls(ctx);

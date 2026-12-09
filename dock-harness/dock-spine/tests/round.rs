@@ -848,7 +848,10 @@ async fn active_goal_keeps_sampling_after_first_text() {
     )
     .unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
-    root.require::<Goal>(GOAL).unwrap().start("理解并分析 TUI");
+    root.require::<Goal>(GOAL)
+        .unwrap()
+        .start("理解并分析 TUI")
+        .unwrap();
     let out = root
         .require::<LoopHandle>(AGENT_LOOP)
         .unwrap()
@@ -1598,7 +1601,10 @@ async fn a_subagent_turn_does_not_eat_the_parent_goal_instruction() {
     )
     .unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
-    root.require::<Goal>(GOAL).unwrap().start("交付这次改动");
+    root.require::<Goal>(GOAL)
+        .unwrap()
+        .start("交付这次改动")
+        .unwrap();
 
     let child = root.isolate("sessions");
     child
@@ -1933,7 +1939,10 @@ async fn boot_goal_and_todo(samples: Arc<AtomicUsize>, todo_first: bool) -> Cont
     )
     .unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
-    root.require::<Goal>(GOAL).unwrap().start("交付这次改动");
+    root.require::<Goal>(GOAL)
+        .unwrap()
+        .start("交付这次改动")
+        .unwrap();
     root
 }
 
@@ -2993,7 +3002,10 @@ async fn a_subagent_turn_is_not_gated_by_the_parent_goal() {
     )
     .unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
-    root.require::<Goal>(GOAL).unwrap().start("交付这次改动");
+    root.require::<Goal>(GOAL)
+        .unwrap()
+        .start("交付这次改动")
+        .unwrap();
 
     let child = root.isolate("sessions");
     child
@@ -3162,7 +3174,10 @@ async fn boot_goal_script(
     )
     .unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
-    root.require::<Goal>(GOAL).unwrap().start("把这件事做完");
+    root.require::<Goal>(GOAL)
+        .unwrap()
+        .start("把这件事做完")
+        .unwrap();
     root
 }
 
@@ -3271,7 +3286,10 @@ async fn progress_notes_alone_count_as_idle() {
     )
     .unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
-    root.require::<Goal>(GOAL).unwrap().start("把这件事做完");
+    root.require::<Goal>(GOAL)
+        .unwrap()
+        .start("把这件事做完")
+        .unwrap();
     root.require::<LoopHandle>(AGENT_LOOP)
         .unwrap()
         .run("开始")

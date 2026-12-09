@@ -48,6 +48,8 @@ pub struct StartSpec {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInfo {
     pub id: String,
+    /// 页身份（`main` / `main#N`）：钩子载荷里的 `identity` 就是它。
+    pub identity: String,
     pub title: String,
     /// 来源里的父会话；根会话是 `None`。
     pub parent: Option<String>,
@@ -253,6 +255,7 @@ impl Orchestrator {
                 };
                 let totals = sessions.ledger().totals;
                 Some(SessionInfo {
+                    identity: sessions.identity().to_string(),
                     title: sessions.live_title().unwrap_or_default(),
                     parent: lineage.as_ref().map(|l| l.parent.clone()),
                     root: lineage

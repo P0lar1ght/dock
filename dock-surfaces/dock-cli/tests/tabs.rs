@@ -63,6 +63,22 @@ async fn boot_with_llm(sampler: Option<std::sync::Arc<dyn dock_spine::Sampler>>)
                 dock_spine::Llm::from_sampler(root.clone(), sampler),
             )
             .unwrap();
+            // 第 1 页自己的会话 actor 要 `"turn"`（分页各自挂一份），插件叫醒的是第 1 页。
+            root.plugin(dock_spine::turn(), ())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            // 子代理服务要在会话 actor 之前挂（产品里 install_app 也是）：闲着的页靠它的
+            // 信箱被叫醒（插件 `host.followup`）。
+            let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+            root.provide(AGENT_PRESETS, AgentPresets::load(home.join("presets")))
+                .unwrap();
+            root.plugin(tool_task(), TaskConfig::default())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
         }
     }
     root.plugin(dock_spine::orchestrator(), ())
@@ -581,7 +597,10 @@ async fn two_pages_keep_goal_and_todos_apart() {
     let page_sessions = page.get::<Sessions>(SESSIONS).unwrap();
     assert_eq!(page_sessions.identity(), "main#2");
 
-    root.get::<Goal>(GOAL).unwrap().start("只属于第一页");
+    root.get::<Goal>(GOAL)
+        .unwrap()
+        .start("只属于第一页")
+        .unwrap();
     let end = turn_end("main#2");
     let out = root.waterfall(TURN_END, end.clone(), || end);
     assert!(
@@ -1942,6 +1961,7 @@ impl dock_spine::Sampler for Held {
         request: dock_spine::PromptRequest,
         _on_delta: Box<dyn FnMut(dock_spine::StreamDelta) + Send + 'a>,
     ) -> dock_spine::BoxFuture<'a, LlmOutput> {
+        // 最后一条用户消息。
         let last = request
             .history
             .iter()
@@ -1951,11 +1971,18 @@ impl dock_spine::Sampler for Held {
                 _ => None,
             })
             .unwrap_or_default();
+        // 插件续跑时追加的提醒：只看最新的那一条（「hold」写在它里面就卡这一步）。
+        let tail_hold = request
+            .history
+            .iter()
+            .rev()
+            .find(|e| matches!(e, LogEvent::User(_) | LogEvent::SystemReminder(_)))
+            .is_some_and(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("hold")));
         let release = self.release.clone();
         Box::pin(async move {
             // 采样的上下文只在这个 future 被 poll 时才在：在 async 块里取。
             let cancel = dock_spine::sampling_cancel_token();
-            if last.starts_with("hold") {
+            if last.contains("hold") || tail_hold {
                 match cancel {
                     Some(cancel) => tokio::select! {
                         _ = release.notified() => {}
@@ -2080,7 +2107,7 @@ async fn sessions_over_the_limit_wait_for_a_slot() {
     // 排着的时候发的话跟在第一条后面。
     o.send(&b, "b2").unwrap();
 
-    release.notify_waiters();
+    release.notify_one();
     let sa = page_sessions(&root, &a);
     wait_for("a 跑完", || answered(&sa, "hold a")).await;
     wait_for("b 放出去、两条都跑了", || {
@@ -2221,4 +2248,282 @@ async fn stopping_drops_what_was_queued_behind_the_turn() {
         "排着的那条没有接着跑：{:?}",
         s.events()
     );
+}
+
+// —— 插件 goal（P6，docs/SUBAGENT-FORK.md 第 8 节）：测试用 Rhai 插件完整控制一个目标的流程 ——————
+
+/// 假平台：第 `pass_at` 轮起验收通过，之前回一条意见（`hold_feedback` 时意见里带 hold，让下一轮卡住）。
+struct Platform {
+    pass_at: i64,
+    hold_feedback: bool,
+    calls: std::sync::Mutex<Vec<(String, i64)>>,
+}
+
+struct GoalFlow {
+    root: Booted,
+    release: std::sync::Arc<tokio::sync::Notify>,
+    platform: std::sync::Arc<Platform>,
+    plugins: std::path::PathBuf,
+    _tools: Vec<cordis::Disposable>,
+}
+
+async fn goal_flow(pass_at: i64, hold_feedback: bool) -> GoalFlow {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held {
+        release: release.clone(),
+    })))
+    .await;
+    root.get::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    let _ = root.provide(
+        dock_spine::PLUGIN_SETTINGS,
+        dock_spine::PluginSettings::at(home.join("plugin-settings.json")),
+    );
+    root.plugin(dock_spine::dynamic_runner(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let platform = std::sync::Arc::new(Platform {
+        pass_at,
+        hold_feedback,
+        calls: Default::default(),
+    });
+    let check = {
+        let platform = platform.clone();
+        let body: dock_spine::ToolBody = std::sync::Arc::new(move |call: ToolCall| {
+            let platform = platform.clone();
+            Box::pin(async move {
+                let v: serde_json::Value = serde_json::from_str(&call.arguments).unwrap();
+                let round = v["round"].as_i64().unwrap();
+                platform
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .push((v["page"].as_str().unwrap().to_string(), round));
+                let pass = round >= platform.pass_at;
+                let hold = if platform.hold_feedback { " hold" } else { "" };
+                dock_spine::ToolResult {
+                    call_id: call.id,
+                    name: call.name,
+                    content: serde_json::json!({
+                        "pass": pass,
+                        "feedback": format!("第 {round} 轮登录页还是 500{hold}"),
+                    })
+                    .to_string(),
+                    ..Default::default()
+                }
+            })
+        });
+        root.get::<Tools>(TOOLS)
+            .unwrap()
+            .register_dynamic(
+                dock_spine::ToolSpec {
+                    name: "platform_check".into(),
+                    description: "fake platform acceptance".into(),
+                    parameters_json: r#"{"type":"object","properties":{}}"#.into(),
+                },
+                body,
+            )
+            .unwrap()
+    };
+    let plugins = home.join("plugins");
+    std::fs::create_dir_all(plugins.join("pgoal")).unwrap();
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/platform-goal/source.rhai"
+        ),
+        plugins.join("pgoal/source.rhai"),
+    )
+    .unwrap();
+    root.get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .boot_disk_from(&[(dock_spine::PersistScope::User, plugins.clone())])
+        .await;
+    GoalFlow {
+        root,
+        release,
+        platform,
+        plugins,
+        _tools: vec![check],
+    }
+}
+
+async fn call(root: &Context, name: &str, args: serde_json::Value) -> dock_spine::ToolResult {
+    root.get::<Tools>(TOOLS)
+        .unwrap()
+        .execute(ToolCall {
+            id: format!("t-{name}"),
+            name: name.into(),
+            arguments: args.to_string(),
+        })
+        .await
+}
+
+async fn goal_status(root: &Context, id: &str) -> String {
+    call(root, "pgoal_status", serde_json::json!({ "page": id }))
+        .await
+        .content
+}
+
+async fn wait_status(root: &Context, id: &str, want: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let got = goal_status(root, id).await;
+        if got == want {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "目标状态等不到 {want}，现在是 {got}；主页：{:?}",
+            root.get::<Sessions>(SESSIONS).unwrap().events()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// 开始 → 每轮开头提醒目标 → 想收尾时问平台验收 → 没过就把意见交回循环、同一轮里接着跑 → 过了放行收尾。
+/// 全程只靠 Rhai 挂在 agent 循环的 `agent/step-start` / `agent/turn-end` 上；在跑时内置 /goal 起不来，收尾后放开。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rhai_plugin_runs_a_platform_goal_through_the_loop_hooks() {
+    let f = goal_flow(2, false).await;
+    let root = &f.root;
+    let goal = root.get::<Goal>(GOAL).unwrap();
+    let out = call(
+        root,
+        "pgoal_start",
+        serde_json::json!({ "objective": "hold 修登录页" }),
+    )
+    .await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(goal.external_owner().as_deref(), Some("pgoal"));
+    let refused = goal.start("内置目标").unwrap_err();
+    assert!(refused.contains("pgoal"), "{refused}");
+
+    f.release.notify_one();
+    wait_status(root, "main", "done|2|1").await;
+    assert_eq!(
+        *f.platform.calls.lock().unwrap(),
+        vec![("main".to_string(), 1), ("main".to_string(), 2)],
+        "每次想收尾都问一次平台"
+    );
+    let events = root.get::<Sessions>(SESSIONS).unwrap().events();
+    let reminders: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            LogEvent::SystemReminder(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reminders
+            .iter()
+            .any(|t| t.contains("平台目标：hold 修登录页")),
+        "一轮开头提醒了目标：{reminders:?}"
+    );
+    assert!(
+        reminders
+            .iter()
+            .any(|t| t.contains("验收没过：第 1 轮登录页还是 500")),
+        "带着验收意见接着跑：{reminders:?}"
+    );
+    let turn_ends = events
+        .iter()
+        .filter(|e| matches!(e, LogEvent::TurnEnd(_)))
+        .count();
+    assert_eq!(turn_ends, 1, "续跑在同一轮里，不另开一轮");
+    assert_eq!(goal.external_owner(), None, "收尾放开");
+    goal.start("内置目标").unwrap();
+}
+
+/// 到了验收次数上限还没过：判失败、放行结束、放开占用。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_platform_goal_fails_after_its_last_round() {
+    let f = goal_flow(99, false).await;
+    let root = &f.root;
+    call(
+        root,
+        "pgoal_start",
+        serde_json::json!({ "objective": "修登录页", "max_rounds": 2 }),
+    )
+    .await;
+    wait_status(root, "main", "failed|2|1").await;
+    assert_eq!(f.platform.calls.lock().unwrap().len(), 2);
+    assert_eq!(root.get::<Goal>(GOAL).unwrap().external_owner(), None);
+}
+
+/// 落盘恢复：续跑卡在中途时把插件重启（停掉时占用放开，重新跑起来时从落盘的状态重新占住），
+/// 新跑起来的那份照样接着验收到完成；插件停用时还占着的放开。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_platform_goal_survives_a_plugin_restart() {
+    let f = goal_flow(3, true).await;
+    let root = &f.root;
+    let goal = root.get::<Goal>(GOAL).unwrap();
+    call(
+        root,
+        "pgoal_start",
+        serde_json::json!({ "objective": "修登录页" }),
+    )
+    .await;
+    // 第 1 次没过，意见里带 hold：接着跑的那一步卡住。
+    wait_status(root, "main", "running|2|1").await;
+    let runner = root
+        .get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap();
+    let (spec, _) = dock_spine::find_disk(
+        "pgoal",
+        None,
+        &[(dock_spine::PersistScope::User, f.plugins.clone())],
+    )
+    .unwrap();
+    runner.reload_disk(&spec).await.unwrap();
+    assert_eq!(
+        goal.external_owner().as_deref(),
+        Some("pgoal"),
+        "重新跑起来后重新占住"
+    );
+    f.release.notify_one();
+    wait_status(root, "main", "running|3|2").await;
+    f.release.notify_one();
+    wait_status(root, "main", "done|3|2").await;
+    assert_eq!(goal.external_owner(), None);
+
+    call(
+        root,
+        "pgoal_start",
+        serde_json::json!({ "objective": "hold 再来一单" }),
+    )
+    .await;
+    assert_eq!(goal.external_owner().as_deref(), Some("pgoal"));
+    runner.disable_disk(&spec).await.unwrap();
+    assert_eq!(goal.external_owner(), None, "停用就放开");
+    f.release.notify_one();
+}
+
+/// 反过来：内置目标在跑时，插件占不了那一页。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_cannot_claim_a_page_with_a_builtin_goal() {
+    let f = goal_flow(1, false).await;
+    let root = &f.root;
+    root.get::<Goal>(GOAL).unwrap().start("内置目标").unwrap();
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    let dir = home.join("plugins2");
+    std::fs::create_dir_all(dir.join("claimer")).unwrap();
+    std::fs::write(
+        dir.join("claimer/source.rhai"),
+        r#"#{ inject: [], apply: |host| {
+            host.register_tool(#{ name: "claim_main", description: "x",
+                parameters: #{ type: "object", properties: #{} },
+                execute: |args| { host.goal_claim("main"); "claimed" } });
+        } }"#,
+    )
+    .unwrap();
+    root.get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .boot_disk_from(&[(dock_spine::PersistScope::User, dir)])
+        .await;
+    let out = call(root, "claim_main", serde_json::json!({})).await;
+    assert!(out.content.contains("内部目标"), "{}", out.content);
+    assert_eq!(root.get::<Goal>(GOAL).unwrap().external_owner(), None);
 }

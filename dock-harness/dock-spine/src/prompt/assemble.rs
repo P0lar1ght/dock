@@ -238,7 +238,7 @@ mod tests {
             .wait()
             .await
             .unwrap();
-        ctx.get::<Goal>(GOAL).unwrap().start("理解 TUI");
+        ctx.get::<Goal>(GOAL).unwrap().start("理解 TUI").unwrap();
         let system = SystemPrompt::fake(ctx.clone());
         let assembled = system.assemble();
         assert!(!assembled.contains("已设定目标：理解 TUI"), "{assembled}");
@@ -254,7 +254,7 @@ mod tests {
             .wait()
             .await
             .unwrap();
-        ctx.get::<Goal>(GOAL).unwrap().start("理解 TUI");
+        ctx.get::<Goal>(GOAL).unwrap().start("理解 TUI").unwrap();
         ctx.waterfall(
             PRE_STEP,
             PreStep::new("理解 TUI", true, crate::session::log::ROOT_IDENTITY),
