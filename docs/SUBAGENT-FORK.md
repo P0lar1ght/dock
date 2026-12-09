@@ -284,7 +284,8 @@ pub trait SpawnPort {
   同 id 的用户级（`~/.dock/plugins/<id>/`）/ 项目级盖住它。
 - **内置策略 `workspace`**：只读 → 不表态；git → `isolate: true`；非 git 能写 → 提醒共用目录。
   想换策略：同名插件盖住，或设置里停用。
-- 已知缺口：Dock 退出时还闲着的子代理不会收尾（树留在 `$DOCK_HOME/worktrees/` 下）；`/sandbox` 列不出这些树。
+- Dock 退出时（TUI / serve / serve --remote 都走 `main` 末尾）`Subagents::settle_worktrees` 把还挂着的树一起收尾，留下的分支打到 stderr。
+- 已知缺口：`/sandbox` 列不出这些树；进程被强杀（不走正常退出）时不收。
 
 ### 7.5 dock.1 投影
 

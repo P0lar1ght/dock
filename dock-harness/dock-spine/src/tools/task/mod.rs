@@ -412,6 +412,11 @@ impl Subagents {
             .await;
     }
 
+    /// Dock 退出前收掉所有子代理的隔离工作树（见 [`ChildStore::settle_all_isolated`]），回留下的分支。
+    pub fn settle_worktrees(&self) -> Vec<String> {
+        self.store.settle_all_isolated()
+    }
+
     /// Dispose idle children past the sweep TTL.
     pub fn sweep_idle(&self, ttl: Duration) -> Vec<String> {
         self.store.sweep_idle(ttl)

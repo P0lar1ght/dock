@@ -3138,3 +3138,62 @@ async fn a_forked_child_over_the_threshold_compacts_itself() {
         "压完接着干完、交回了结果"
     );
 }
+
+/// Dock 退出前收工作树：闲着的分支没改动，树和分支都删掉；有没合改动的留分支。
+#[tokio::test(flavor = "multi_thread")]
+async fn exiting_settles_the_worktrees_of_idle_children() {
+    use dock_spine::spawn_plan::{SpawnPlan, SESSION_SPAWN};
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("proj");
+    dirty_repo(&repo);
+    let _env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", home.path().join("dock-home"))
+        .cwd(&repo);
+    let h = boot(Arc::new(ForkScript {
+        seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        task_args: serde_json::json!({
+            "subagent_type": "self",
+            "prompt": "只看看",
+            "description": "reader",
+            "run_in_background": false,
+        }),
+        child_call: None,
+    }))
+    .await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let _d = h
+        .root
+        .on_waterfall(SESSION_SPAWN, |p: SpawnPlan, args| {
+            let mut next = args.next::<SpawnPlan>().unwrap_or(p);
+            next.isolate = next.git;
+            next
+        })
+        .unwrap();
+    h.root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("帮我看看这个项目")
+        .await
+        .unwrap();
+    let trees = home.path().join("dock-home").join("worktrees");
+    let count = || std::fs::read_dir(&trees).map(|d| d.count()).unwrap_or(0);
+    let branches = || git(&repo, &["branch", "--list", "dock/*"]);
+    assert_eq!(count(), 1, "闲着的孩子还挂着一棵树");
+    assert!(!branches().is_empty());
+
+    let kept = h
+        .root
+        .require::<Subagents>(SUBAGENTS)
+        .unwrap()
+        .settle_worktrees();
+    assert!(kept.is_empty(), "没改动不留：{kept:?}");
+    // 工作树在 `worktrees/<id>/<仓库名>/`：收掉后里面不剩东西。
+    let left: usize = std::fs::read_dir(&trees)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| std::fs::read_dir(e.path()).map(|d| d.count()).unwrap_or(0))
+        .sum();
+    assert_eq!(left, 0, "树删掉了");
+    assert!(branches().is_empty(), "没改动的分支删掉了");
+}

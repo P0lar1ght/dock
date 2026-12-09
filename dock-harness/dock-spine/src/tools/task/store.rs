@@ -1506,6 +1506,36 @@ impl ChildStore {
         mine.into_iter().map(|q| q.notice).collect()
     }
 
+    /// Dock 退出前：所有还挂着隔离工作树的孩子（闲着的、在跑的）一起收尾——没改动或已合回的删掉，
+    /// 还有没合的改动提交进它的分支留着。不然退出后这些树就一直留在 `$DOCK_HOME/worktrees/` 下。
+    /// 回留下来的分支。
+    pub fn settle_all_isolated(&self) -> Vec<String> {
+        let trees: Vec<(String, dock_sandbox::space::Isolated)> = self
+            .inner
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, slot)| {
+                slot.isolated
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .map(|iso| (id.clone(), iso))
+            })
+            .collect();
+        let mut kept = Vec::new();
+        for (id, iso) in trees {
+            match dock_sandbox::space::settle_isolated(&iso) {
+                Ok(s) if !s.removed => kept.push(s.branch),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(target: "dock::task", agent = %id, "退出时收工作树失败：{e}")
+                }
+            }
+        }
+        kept
+    }
+
     /// Dispose children that have been idle and unaddressed for longer than
     /// `ttl`. Their slot and transcript survive, so `resume_from` keeps
     /// working.
