@@ -2874,3 +2874,152 @@ async fn without_a_policy_a_fork_shares_the_workspace() {
         |e| matches!(e, LogEvent::ToolExecute { name, content, .. } if name == "task" && content.contains("[worktree]"))
     ));
 }
+
+// —— 到点提醒（P4，docs/SUBAGENT-FORK.md 第 5 节第 4 条）——————————————————————————————
+
+/// 父会话派一个 general-purpose 孩子；孩子连着调 `noop` 六次再收尾。记下孩子的每次请求。
+struct LongChild {
+    seen: Arc<std::sync::Mutex<Vec<PromptRequest>>>,
+}
+
+fn is_long_child(r: &PromptRequest) -> bool {
+    r.history
+        .iter()
+        .any(|e| matches!(e, LogEvent::User(m) if m.text.contains("checkin-task")))
+}
+
+impl Sampler for LongChild {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        let output = if is_long_child(&request) {
+            self.seen.lock().unwrap().push(request.clone());
+            let done = request
+                .history
+                .iter()
+                .filter(|e| matches!(e, LogEvent::ToolExecute { name, .. } if name == "noop"))
+                .count();
+            if done < 6 {
+                LlmOutput {
+                    tool_calls: vec![ToolCall {
+                        id: format!("n{done}"),
+                        name: "noop".into(),
+                        arguments: "{}".into(),
+                    }],
+                    ..LlmOutput::default()
+                }
+            } else {
+                LlmOutput {
+                    text: "全部做完".into(),
+                    ..LlmOutput::default()
+                }
+            }
+        } else if ran_tool(&request, "task") {
+            LlmOutput {
+                text: "收到".into(),
+                ..LlmOutput::default()
+            }
+        } else {
+            LlmOutput {
+                tool_calls: vec![ToolCall {
+                    id: "spawn".into(),
+                    name: "task".into(),
+                    arguments: serde_json::json!({
+                        "subagent_type": "general-purpose",
+                        "prompt": "checkin-task",
+                        "description": "long",
+                        "run_in_background": false,
+                    })
+                    .to_string(),
+                }],
+                ..LlmOutput::default()
+            }
+        };
+        Box::pin(async move { output })
+    }
+}
+
+/// 预设 `subagents.checkin.steps: 2`：孩子第 2、4、6 步前各收到一条提醒（写着步数、要它先汇报、
+/// 接着做），不被停下——照样跑完六次调用、交回结果。
+#[tokio::test]
+async fn a_long_running_child_is_reminded_to_report_but_not_stopped() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("code")).unwrap();
+    std::fs::write(
+        home.path().join("code/agent.yml"),
+        "id: code\nname: Code\nsubagents:\n  checkin:\n    steps: 2\n    minutes: 0\n    tokens: 0\n",
+    )
+    .unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let root = Context::new();
+    install_without_llm(&root).await.unwrap();
+    root.plugin(turn(), ()).unwrap().wait().await.unwrap();
+    root.provide(AGENT_PRESETS, AgentPresets::load(home.path().to_path_buf()))
+        .unwrap();
+    root.plugin(tool_task(), TaskConfig::default())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.provide(
+        LLM,
+        Llm::from_sampler(root.clone(), Arc::new(LongChild { seen: seen.clone() })),
+    )
+    .unwrap();
+    root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
+    let _noop = {
+        let tools = root.require::<Tools>(TOOLS).unwrap();
+        let body: dock_spine::ToolBody = Arc::new(|call: ToolCall| {
+            Box::pin(async move {
+                dock_spine::ToolResult {
+                    call_id: call.id,
+                    name: call.name,
+                    content: "ok".into(),
+                    ..Default::default()
+                }
+            })
+        });
+        tools
+            .register_dynamic(
+                dock_spine::ToolSpec {
+                    name: "noop".into(),
+                    description: "noop".into(),
+                    parameters_json: r#"{"type":"object","properties":{}}"#.into(),
+                },
+                body,
+            )
+            .unwrap()
+    };
+    root.require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("开始")
+        .await
+        .unwrap();
+
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 7, "六次调用 + 收尾，一次没少");
+    let checkins = |r: &PromptRequest| {
+        r.history
+            .iter()
+            .filter_map(|e| match e {
+                LogEvent::SystemReminder(t) if t.contains("Check-in") => Some(t.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(checkins(&seen[1]).is_empty(), "第 1 步之后还没到");
+    let last = checkins(seen.last().unwrap());
+    assert_eq!(last.len(), 3, "第 2、4、6 步各一条：{last:?}");
+    assert!(last[0].contains("2 steps"), "{}", last[0]);
+    assert!(last[2].contains("6 steps"), "{}", last[2]);
+    assert!(last[0].contains("not a stop signal"), "{}", last[0]);
+    let main = root.require::<Sessions>(SESSIONS).unwrap().events();
+    assert!(
+        main.iter().any(
+            |e| matches!(e, LogEvent::ToolExecute { name, content, .. } if name == "task" && content.contains("全部做完"))
+        ),
+        "孩子跑完交回了结果"
+    );
+}

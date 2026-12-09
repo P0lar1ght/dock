@@ -515,6 +515,10 @@ async fn run_dock_child(
             ));
         }
     }
+    // 到点提醒的间隔跟派它的那一页的预设走（P4）。
+    if let Some(presets) = parent_presets.as_deref() {
+        store.set_checkin(&id, presets.current().subagent_policy().checkin());
+    }
     // 工作区（docs/SUBAGENT-FORK.md 7.4）：问 `session/spawn` 策略要不要隔离、给什么提醒。
     // 复活接着聊的沿用原来那棵（还在槽位上），不再新建。
     if !run.request.revive && run.request.resume_from.is_none() && store.isolated(&id).is_none() {

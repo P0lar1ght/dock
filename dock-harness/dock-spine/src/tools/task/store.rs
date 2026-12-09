@@ -101,6 +101,11 @@ pub(super) struct ChildSlot {
     pub promoted_to: Mutex<Option<String>>,
     /// 给它隔离出的工作树（docs/SUBAGENT-FORK.md 7.4）；收掉时 [`ChildStore::dispose`] 收尾。
     pub isolated: Mutex<Option<dock_sandbox::space::Isolated>>,
+    /// 到点提醒的间隔（派它的那一页的预设 `subagents.checkin`，出生时定）和这一轮的计数。
+    pub(crate) checkin: Mutex<(
+        crate::agent::presets::CheckIn,
+        Option<super::checkin::Clock>,
+    )>,
 }
 
 impl ChildSlot {
@@ -510,6 +515,33 @@ impl ChildStore {
         self.write_meta(id);
     }
 
+    /// 定下它的到点提醒间隔。
+    pub fn set_checkin(&self, id: &str, cfg: crate::agent::presets::CheckIn) {
+        if let Some(slot) = self.get(id) {
+            *slot.checkin.lock().unwrap() = (cfg, None);
+        }
+    }
+
+    /// 它这一轮走到第 `step` 步、累计用掉 `tokens` 时该不该提醒汇报（`step == 0` 重新计）。
+    pub(crate) fn check_in(
+        &self,
+        id: &str,
+        step: u64,
+        tokens: u64,
+    ) -> Option<super::checkin::Progress> {
+        let slot = self.get(id)?;
+        let mut guard = slot.checkin.lock().unwrap();
+        let (cfg, clock) = &mut *guard;
+        let now = Instant::now();
+        if step == 0 || clock.is_none() {
+            *clock = Some(super::checkin::Clock::start(cfg, now, tokens));
+            if step == 0 {
+                return None;
+            }
+        }
+        clock.as_mut()?.tick(cfg, step, now, tokens)
+    }
+
     /// 记下给它隔离出的工作树（收掉时收尾）。
     pub fn set_isolated(&self, id: &str, iso: dock_sandbox::space::Isolated) {
         if let Some(slot) = self.get(id) {
@@ -676,6 +708,7 @@ impl ChildStore {
             merges: Mutex::new(Vec::new()),
             promoted_to: Mutex::new(None),
             isolated: Mutex::new(None),
+            checkin: Mutex::new((crate::agent::presets::CheckIn::DEFAULT, None)),
         });
         map.insert(id.to_owned(), slot.clone());
         drop(map);

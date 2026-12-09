@@ -13,8 +13,24 @@
 //! the service authorizes one adjacent edge (parent → direct child, child →
 //! the session that started it) from the caller's session identity.
 
+/// 跑着的是一个子代理、这一轮跑久了：提醒它先汇报、再接着做（[`checkin`]）。
+fn checkin_reminder(exec: &Context, sub: &Subagents, step: u64) -> Option<String> {
+    let sessions = exec.get::<Sessions>(SESSIONS)?;
+    let id = sessions.identity().to_string();
+    let slot = sub.store.get(&id)?;
+    let totals = sessions.ledger().totals;
+    let progress = sub
+        .store
+        .check_in(&id, step, totals.input_tokens + totals.output_tokens)?;
+    let can_send = exec
+        .get::<AgentPresets>(AGENT_PRESETS)
+        .is_some_and(|p| p.allows(control::SEND_TOOL_NAME));
+    Some(checkin::reminder(progress, &slot.parent, can_send))
+}
+
 pub mod admission;
 pub mod backend;
+mod checkin;
 mod control;
 pub mod coordinator;
 mod coordinator_state;
@@ -786,6 +802,12 @@ pub fn tool_task() -> Plugin {
                 if let Some(body) = ctx_step
                     .get::<Subagents>(SUBAGENTS)
                     .and_then(|sub| team_roster_reminder(&exec, &sub))
+                {
+                    next.remind(ORDER_STEP_START_ROSTER, body);
+                }
+                if let Some(body) = ctx_step
+                    .get::<Subagents>(SUBAGENTS)
+                    .and_then(|sub| checkin_reminder(&exec, &sub, next.step as u64))
                 {
                     next.remind(ORDER_STEP_START_ROSTER, body);
                 }

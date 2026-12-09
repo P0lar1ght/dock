@@ -159,7 +159,12 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
     };
 
     let depth = current_depth();
-    let max_depth = MAX_SUBAGENT_DEPTH;
+    // 嵌套深度跟发起调用的那一页的预设走（`subagents.max_depth`，子代理继承所属预设的）。
+    let max_depth = caller
+        .get::<AgentPresets>(AGENT_PRESETS)
+        .map_or(MAX_SUBAGENT_DEPTH, |p| {
+            p.current().subagent_policy().max_depth()
+        });
     if depth >= max_depth {
         return tool_result(
             call,

@@ -140,7 +140,7 @@ promoted: { time, by: user | model }   # 升格过才有
      （已有「只读子代理改东西直接拒」）。
 2. **② 走预设叠加**（2.1）：预设要换模型 / 推理档位时叠加做不到，退回 ① 并在结果里说明。
 3. **接近压缩阈值**：父会话已用超过窗口的 X%（默认 70%）时，`fork` 先压缩再分，或退为 `empty`，并在结果里说明。
-4. **深度 / 并发 / 预算**：嵌套深度**做成可配置（预设 `subagents.max_depth`），默认 1**；补上**子代理绝对止损**（步数、token、墙钟，三者任一超限就停并交回已有结论），这是熔断剩下的那一半。
+4. **深度 / 并发 / 预算**：嵌套深度**做成可配置（预设 `subagents.max_depth`），默认 1**；**不做绝对止损（12-09 改定）**：步数、用时、token 任一项过了预设 `subagents.checkin` 的间隔，只在下一步前追加一条系统提醒（当前三项的值），要它有进展先汇报、没做完先简短汇报再接着推进、做完把剩下的补上；之后每再过一个间隔再提醒，不停它。
 5. **工作流脚本**里写死的派发按脚本走，不交给模型选。
 
 **独立会话的确认**：模型提议 fork 成独立会话（或升格）时过权限门（`ask`，自动批准不算数），
@@ -178,6 +178,7 @@ subagents:
   detach: ask                           # ask | never：模型能不能提议分成独立会话
   fork_compact_at: 0.7                  # 第 5 节第 3 条的阈值
   max_depth: 1                          # 嵌套深度上限，默认 1（子代理不能再派 / fork）
+  checkin: { steps: 30, minutes: 10, tokens: 1000000 }   # 到点提醒汇报（不止损），0 = 关
 ```
 
 升格入口：GUI 子代理卡片上的「转为独立会话」；模型也能提议升格（控制面里加一个动作），**过权限门由用户确认**。
@@ -195,7 +196,7 @@ subagents:
 |---|---|---|
 | `task` 工具、fork / 派发、子代理生命周期（收结果、取消、组员互发） | 模型 | Harness |
 | `spawn` 原语、血缘记录 | 两层共用 | Harness，对外暴露 `SpawnPort` |
-| 循环内护栏：原地打转检测、子代理绝对止损 | 程序（循环内） | Harness |
+| 循环内护栏：原地打转检测、子代理到点提醒汇报 | 程序（循环内） | Harness |
 | 内部 `/goal`（见第 8 节） | 程序（单会话） | Harness，**先不动** |
 | 工作流宿主、跨会话排队 / 并发 / 预算、外部派单、会话树监管 | 程序 / 外部 | Orchestration |
 | 定时任务与触发（`dock-triggers`） | 事件 | Orchestration |
@@ -352,7 +353,7 @@ Rhai 插件宿主已有的能力够用：
 | P3a ✅ | **独立会话**：`task` 的 `detach`（只对 self，过权限门）分出平级新会话、记来源、送第一条任务；`/tab fork` 补记来源 | Harness | P2 |
 | P3b ✅ | **升格**：`task` 的 `promote`（过权限门）/ 网关 `subagent/promote`；来源加 `from` / `promoted`，子代理记 `promoted_to`、owner 清掉；角色叠加 | Harness | P3a |
 | P3c ✅ | **工作区策略**：`session/spawn` waterfall + **内置 Rhai 插件来源**（随 Dock 分发、不用首次确认，像内置技能）+ 内置工作区策略插件（git 建临时 worktree、非 git 提醒） | Harness（机制）+ 内置 Rhai（策略） | P3a |
-| P4 | **护栏**：子代理绝对止损（步数 / token / 墙钟）；压缩阈值退化；嵌套深度可配置 | Harness | P2 |
+| P4 | **护栏**：✅ 子代理到点提醒汇报（`subagents.checkin`，不止损，`tools/task/checkin.rs`）；✅ 嵌套深度可配置（`subagents.max_depth`）；压缩阈值退化 | Harness | P2 |
 | P5 | **多会话原语**：起会话、给会话发消息、列 / 停会话树、排队与预算，开放给工作流和 Rhai 插件 | Orchestration | P1、P2 |
 | P6 | **插件 goal 验证**：测试用 Rhai goal 插件（假模型 + 假平台）走完整流程；内部 / 插件 goal 互斥；补插件 API 缺口 | Orchestration | P5 |
 | P7 | **拆 `dock-orchestrator`**：工作流宿主、多会话原语搬过去；`install_app` 移出 spine（task / 子代理不动） | Orchestration | P5 |
