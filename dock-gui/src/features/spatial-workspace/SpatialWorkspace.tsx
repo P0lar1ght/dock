@@ -27,6 +27,7 @@ import {
 } from "@xyflow/react";
 import { ArrowLeft, X } from "lucide-react";
 import type { SessionSummary } from "../../model";
+import type { TodoStatus } from "../../components/tools/specs";
 import { focusGateway, gatewayStore, openGateway, store, useGatewayId } from "../../dock/store";
 import { SubagentPage } from "../../components/SubagentPage";
 import { ComposerMentionsContext, type ComposerMentions, type MentionItem, type WorkspaceModeProps } from "../registry";
@@ -38,7 +39,10 @@ import {
   CARD_H,
   CARD_W,
   cardKey,
-  DETAIL_GAP,
+  TODO_GAP,
+  TODO_H,
+  TODO_MAX,
+  TODO_X,
   handleOf,
   hostLabel,
   loadHidden,
@@ -57,16 +61,17 @@ import {
   ActionsContext,
   AgentCard,
   agentColor,
-  DetailCard,
+  TodoCard,
   FAR_ZOOM,
   hostColor,
-  INK,
+  liveOf,
   SessionCard,
   StatusPill,
   statusColor,
+  todoColor,
   TONES,
   type AgentNode,
-  type DetailNode,
+  type TodoNode,
   type SessionNode,
   type WorkspaceActions,
 } from "./nodes";
@@ -89,9 +94,9 @@ import {
   type Tool,
 } from "./chrome";
 
-const NODE_TYPES = { session: SessionCard, detail: DetailCard, agent: AgentCard };
+const NODE_TYPES = { session: SessionCard, todo: TodoCard, agent: AgentCard };
 const EDGE_TYPES = { rough: RoughEdge };
-type AnyNode = SessionNode | DetailNode | AgentNode;
+type AnyNode = SessionNode | TodoNode | AgentNode;
 
 /** 底部输入框占掉的高度：全景时让开。 */
 const HUD_SPACE = 250;
@@ -222,8 +227,6 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   const [minimap, setMinimap] = useState(false);
   const [help, setHelp] = useState(false);
   const [picker, setPicker] = useState(false);
-  /** 详情手动开 / 关（盖过自动）；这一轮跑完，手动关掉的回到自动。 */
-  const [detailOverride, setDetailOverride] = useState<Record<string, boolean>>({});
   const panning = tool === "hand" || spaceHeld;
 
   // 目标没了（移出、会话没了、主机断了）：取消。
@@ -231,26 +234,14 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     if (target && !groups.some((g) => g.host.id === target.host && g.sessions.some((s) => s.id === target.id))) setTarget(null);
   }, [groups, target]);
 
-  const runningKey = groups.flatMap((g) => g.sessions.filter((s) => g.host.app!.running.has(s.id)).map((s) => cardKey(g.host.id, s.id))).join("|");
-  useEffect(() => {
-    const running = new Set(runningKey ? runningKey.split("|") : []);
-    setDetailOverride((o) => {
-      const stale = Object.keys(o).filter((k) => o[k] === false && !running.has(k));
-      if (!stale.length) return o;
-      const next = { ...o };
-      for (const k of stale) delete next[k];
-      return next;
-    });
-  }, [runningKey]);
-  const autoDetail = useAutoDetail(groups);
-
   // ---- 节点 / 连线 ----
   const agents = useAgents(groups);
-  // 缩远了卡片只剩字：详情和子代理先收起来，画面只留会话和来源箭头。
+  const todos = useTodos(groups);
+  // 缩远了卡片只剩字：TODO 和子代理两个分叉先收起来，画面只留会话和来源箭头。
   const far = useViewportStore((v) => v.transform[2] < FAR_ZOOM);
   const desired = useMemo(
-    () => buildNodes(groups, snap.layout, target, far ? new Map() : agents, filter, (k) => !far && (detailOverride[k] ?? autoDetail.has(k))),
-    [groups, snap.layout, target, agents, filter, detailOverride, autoDetail, far],
+    () => buildNodes(groups, snap.layout, target, far ? new Map() : agents, far ? new Map() : todos, filter),
+    [groups, snap.layout, target, agents, todos, filter, far],
   );
   const edges = useMemo(() => buildEdges(desired), [desired]);
   const [nodes, setNodes] = useState<AnyNode[]>(() => desired);
@@ -352,7 +343,6 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           delete members[key];
           return { ...cur, members, hidden: { ...cur.hidden, [key]: updatedAt } };
         }),
-      setDetail: (host, id, open) => setDetailOverride((o) => ({ ...o, [cardKey(host, id)]: open })),
       openAgent: (host, id, agentId) => doOpen(host, id, agentId),
     }),
     [doTarget, doOpen, commit],
@@ -689,16 +679,16 @@ function foregroundId(): string {
   return store.client.gatewayId ?? "local";
 }
 
+type TodoItem = { status: TodoStatus; text: string };
+
 /**
- * 哪些卡片该自动展开详情：在跑、这一轮调过工具（或列过 TODO）。订阅各台 store，
- * 只有这个集合变了才出新 Set（流式增量不让画布重排）。
+ * 画布上各会话的 TODO（最近一次 todo_write 的结果，键 `cardKey`）。订阅各台 store，
+ * 只有哪个会话的清单变了才出新 Map（流式增量不让画布重排）。
  */
-function useAutoDetail(groups: Group[]): Set<string> {
-  const want = groups
-    .flatMap((g) => (g.host.app ? g.sessions.filter((s) => g.host.app!.running.has(s.id)).map((s) => `${g.host.id}/${s.id}`) : []))
-    .join(",");
+function useTodos(groups: Group[]): Map<string, TodoItem[]> {
+  const want = groups.flatMap((g) => (g.host.store ? g.sessions.map((s) => `${g.host.id}/${s.id}`) : [])).join(",");
   const hostKey = [...new Set(groups.map((g) => g.host.id))].join("\n");
-  const last = useRef<{ key: string; set: Set<string> } | null>(null);
+  const last = useRef<{ key: string; map: Map<string, TodoItem[]> } | null>(null);
   const subscribe = useCallback(
     (fn: () => void) => {
       const offs = hostKey ? hostKey.split("\n").map((id) => gatewayStore(id)?.subscribe(fn)) : [];
@@ -707,17 +697,17 @@ function useAutoDetail(groups: Group[]): Set<string> {
     [hostKey],
   );
   const snapshot = useCallback(() => {
-    const keys: string[] = [];
+    const map = new Map<string, TodoItem[]>();
     for (const item of want ? want.split(",") : []) {
       const [host, id] = item.split("/");
       const thread = gatewayStore(host)?.getThread(id);
-      const turn = thread?.turns[thread.turns.length - 1];
-      if (turn && turn.status === "running" && turn.items.some((it) => it.kind === "tool")) keys.push(cardKey(host, id));
+      const list = thread ? liveOf(thread).todos : [];
+      if (list.length) map.set(cardKey(host, id), list);
     }
-    const key = keys.join("|");
-    if (last.current?.key === key) return last.current.set;
-    last.current = { key, set: new Set(keys) };
-    return last.current.set;
+    const key = [...map].map(([k, l]) => `${k}:${l.map((t) => `${t.status}/${t.text}`).join("|")}`).join("\n");
+    if (last.current?.key === key) return last.current.map;
+    last.current = { key, map };
+    return map;
   }, [want]);
   return useSyncExternalStore(subscribe, snapshot);
 }
@@ -727,8 +717,8 @@ function buildNodes(
   layout: Layout,
   target: { host: string; id: string } | null,
   agents: Map<string, AgentChip[]>,
+  todos: Map<string, TodoItem[]>,
   filter: Filter,
-  detailOpen: (key: string) => boolean,
 ): AnyNode[] {
   const all = groups.flatMap((g) => g.sessions.map((s) => ({ g, s, key: cardKey(g.host.id, s.id) })));
   const at = placeCards(
@@ -740,7 +730,6 @@ function buildNodes(
     const host = g.host.id;
     const status = g.host.app ? statusOf(g.host.app, s.id) : "idle";
     const dimmed = filter !== "all" && status !== filter;
-    const open = detailOpen(key);
     const id = sessionNodeId(host, s.id);
     out.push({
       id,
@@ -761,20 +750,9 @@ function buildNodes(
         updatedAt: s.updatedAt,
         targeted: !!target && target.host === host && target.id === s.id,
         dimmed,
-        detailOpen: open,
       },
     });
-    if (open) {
-      out.push({
-        id: `detail:${host}:${s.id}`,
-        type: "detail",
-        parentId: id,
-        position: { x: CARD_W + DETAIL_GAP, y: 0 },
-        draggable: false,
-        zIndex: 2,
-        data: { host, sessionId: s.id, status, dimmed },
-      });
-    }
+    out.push(...todoNodes(host, s.id, todos.get(key) ?? [], dimmed));
     out.push(...agentNodes(host, s.id, agents.get(key) ?? [], dimmed));
   }
   return out;
@@ -804,7 +782,34 @@ function agentNodes(host: string, sessionId: string, chips: AgentChip[], dimmed:
 }
 
 /**
- * 三种手绘箭头：会话 → 子代理（子代理的状态色）；会话 → 详情（虚线）；父会话 → 从它分出来的会话
+ * 卡片右边分叉出去的 TODO：竖着排、上下对着卡片中线；在做的、等你的排前面，多了留最后一格「+N 项」。
+ */
+function todoNodes(host: string, sessionId: string, items: TodoItem[], dimmed: boolean): TodoNode[] {
+  if (items.length === 0) return [];
+  const rank: Record<TodoStatus, number> = { in_progress: 0, awaiting_user: 1, pending: 2, completed: 3, cancelled: 4 };
+  // 原来的顺序是计划顺序：只把在做 / 等你的往前提，其余保持原样。
+  const sorted = items.map((t, i) => ({ t, i })).sort((a, b) => Math.min(rank[a.t.status], 2) - Math.min(rank[b.t.status], 2) || a.i - b.i);
+  const shown = sorted.length > TODO_MAX ? sorted.slice(0, TODO_MAX - 1) : sorted;
+  const more = sorted.length - shown.length;
+  const rows = shown.length + (more > 0 ? 1 : 0);
+  const top = (CARD_H - (rows * TODO_H + (rows - 1) * TODO_GAP)) / 2;
+  const parentId = sessionNodeId(host, sessionId);
+  const node = (row: number, key: string, data: TodoNode["data"]): TodoNode => ({
+    id: `todo:${host}:${sessionId}:${key}`,
+    type: "todo",
+    parentId,
+    position: { x: TODO_X, y: top + row * (TODO_H + TODO_GAP) },
+    draggable: false,
+    zIndex: 1,
+    data,
+  });
+  const out = shown.map(({ t, i }, row) => node(row, String(i), { host, sessionId, text: t.text, status: t.status, more: 0, dimmed }));
+  if (more > 0) out.push(node(shown.length, "more", { host, sessionId, text: "", status: "pending", more, dimmed }));
+  return out;
+}
+
+/**
+ * 三种手绘箭头：会话 → 子代理、会话 → TODO（都是分叉，用它们的状态色）；父会话 → 从它分出来的会话
  * （虚线，线上写怎么分的）。来源线只连同一台主机上、两头都在画布上的。
  */
 function buildEdges(nodes: AnyNode[]): RoughEdgeType[] {
@@ -823,16 +828,16 @@ function buildEdges(nodes: AnyNode[]): RoughEdgeType[] {
         selectable: false,
         data: { color: n.data.agentId ? agentColor(n.data.status) : "#ced4da", width: 1.2 },
       });
-    } else if (n.type === "detail") {
+    } else if (n.type === "todo") {
       out.push({
         id: `e:${n.id}`,
         type: "rough",
         source: n.parentId!,
-        sourceHandle: "detail",
+        sourceHandle: "todos",
         target: n.id,
         targetHandle: "in",
         selectable: false,
-        data: { color: INK, dashed: true, width: 1.3 },
+        data: { color: n.data.more ? "#ced4da" : todoColor(n.data.status), width: 1.2 },
       });
     }
   }

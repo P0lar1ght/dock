@@ -14,19 +14,21 @@ export type Layout = Record<string, XY>;
 
 /** 会话卡固定宽高：内容变了也不跳。 */
 export const CARD_W = 320;
-export const CARD_H = 212;
+export const CARD_H = 192;
 /** 卡片下面挂子代理的那一排：椭圆的大小、离卡片的距离、一排最多几个。 */
 export const AGENT_W = 96;
 export const AGENT_H = 40;
 export const AGENT_GAP = 30;
 export const AGENT_MAX = 3;
-/** 卡片右边自动展开的详情（TODO + 工具 / 应用）。 */
-export const DETAIL_GAP = 56;
-export const DETAIL_W = 340;
-export const DETAIL_H = CARD_H + AGENT_GAP + AGENT_H;
-/** 一格：卡片 + 右边详情；卡片 + 下面子代理。详情展开时不压邻居。 */
-const CELL_W = CARD_W + DETAIL_GAP + DETAIL_W + 72;
-const CELL_H = DETAIL_H + 72;
+/** 卡片右边分叉出去的 TODO：每项一个小手绘框，竖着排，最多几项（多的收成「+N」）。 */
+export const TODO_X = CARD_W + 64;
+export const TODO_W = 232;
+export const TODO_H = 30;
+export const TODO_GAP = 10;
+export const TODO_MAX = 5;
+/** 一格：卡片 + 右边的 TODO 分叉；卡片 + 下面子代理。 */
+const CELL_W = TODO_X + TODO_W + 80;
+const CELL_H = CARD_H + AGENT_GAP + AGENT_H + 72;
 /** 新卡按几列铺。 */
 const COLS = 2;
 

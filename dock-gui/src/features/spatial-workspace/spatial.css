@@ -36,10 +36,6 @@
   cursor: grabbing;
 }
 
-.sw-flow .react-flow__node-detail {
-  cursor: default;
-}
-
 /* 抓手（工具栏选了、或按住空格）：画布和卡片都是抓手，点卡片不打开。 */
 .sw-flow.sw-panning .react-flow__pane,
 .sw-flow.sw-panning .react-flow__node {

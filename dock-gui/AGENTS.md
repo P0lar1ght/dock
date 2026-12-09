@@ -74,8 +74,10 @@
 - 不画主机框：卡片标 `@本机:s1` / `@vps:s2`（短名按主机编号，存 localStorage，编过不变）。
 - 画布上放哪些会话空间自己记（成员），和经典界面开着哪些页无关；在跑 / 等你 / 刚跑完的自动上来。
 - 数据只来自 gateways.ts（`gatewayStore` 取每台的 store），不改 dock.1。
-- 分层：2D 卡片 → 调工具时右边自动展开详情（TODO + 工具 / 应用）→ 点卡片进 1D 聊天（浮窗），Esc 退回。
-- 子代理（卡片下面的椭圆）也在 1D 浮窗里开（`SubagentPage`），不切回经典。
+- 分层：2D 卡片（最近 3 个动作）→ 点卡片进 1D 聊天（直接画在画布上），Esc 退回。
+- 分叉：子代理挂在卡片下面、TODO 挂在卡片右边，都是小手绘框 + 状态色箭头；新的分叉照这个样子。
+- 画布上的字、颜色、线都走 `theme.ts`，规则在 `features/spatial-workspace/STYLE.md`；不在组件里另写一套。
+- 子代理（卡片下面的椭圆）也在画布的 1D 里开（`SubagentPage`），不切回经典。
 - 打开 / 发给别的主机上的会话先 `focusGateway`：输入区、会话区都按前台 store 画。
 - 摆放、成员、移出一起进撤销栈（⌘Z）；快捷键照 Excalidraw（V / H / 空格 / ⇧1 / ⌘0 / ?）。
 - 输入框复用经典的 Composer / NewChat，Spatial 里只换皮：spatial.css 认 `data-composer*` 钩子，手绘外框由 frames.tsx 挂进去；

@@ -26,6 +26,7 @@ import type { Host } from "./hosts";
 import { hostLabel, mention } from "./layout";
 import { hostColor, statusColor, TONES } from "./nodes";
 import { RoughUnderline, seedOf } from "./rough";
+import { TYPE } from "./theme";
 import type { CardStatus } from "./hosts";
 
 export const ISLAND = "sw-island pointer-events-auto flex items-center rounded-[10px] bg-white";
@@ -83,7 +84,7 @@ export function TitleBlock({
 }) {
   return (
     <div className="pointer-events-auto flex flex-col">
-      <span className="sw-hand text-[26px] leading-[1.05] text-[#1e1e1e]" data-tauri-drag-region>
+      <span className={TYPE.handTitle} data-tauri-drag-region>
         Spatial Workspace
       </span>
       <RoughUnderline width={214} seed={seedOf("title")} />
