@@ -115,7 +115,7 @@ export function TitleBlock({
 /** 顶栏那一行：红绿灯 + 标题，整条能拖窗口。 */
 export function TopLeft({ children }: { children: ReactNode }) {
   return (
-    <div className="pointer-events-none absolute left-0 top-0 z-10 flex items-start gap-3 pl-5 pt-[10px]" data-tauri-drag-region>
+    <div data-sw-chrome className="pointer-events-none absolute left-0 top-0 z-10 flex items-start gap-3 pl-5 pt-[10px]" data-tauri-drag-region>
       <div className="pointer-events-auto pt-[2px]">
         <TrafficLights />
       </div>

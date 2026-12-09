@@ -64,12 +64,6 @@
   filter: drop-shadow(0 10px 28px rgba(0, 0, 0, 0.08));
 }
 
-/* 1D 视图后面的画布：淡掉、虚一点，看得出还在空间里。 */
-.sw-backdrop {
-  background: rgba(255, 255, 255, 0.55);
-  backdrop-filter: blur(3px);
-}
-
 /* 远近两档换着画时淡入一下（缩放过了门槛，卡片 ↔ 大字）。 */
 .sw-swap {
   animation: sw-swap 180ms cubic-bezier(0.2, 0, 0, 1) both;
@@ -80,4 +74,48 @@
     opacity: 0;
     transform: scale(0.97);
   }
+}
+
+/* 1D 聊天（sw-focus）：画布上别的东西淡出，只留点阵底子和这一段对话。
+   只过渡 opacity：React Flow 用 transform 摆节点，过渡 transform 会让拖动发黏。 */
+.sw-flow .react-flow__node,
+.sw-flow .react-flow__edge,
+.sw-flow [data-sw-chrome] {
+  transition: opacity 240ms ease-out;
+}
+
+.sw-flow.sw-focus .react-flow__node,
+.sw-flow.sw-focus .react-flow__edge,
+.sw-flow.sw-focus [data-sw-chrome] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 对话直接铺在画布上：会话区不铺底（子代理页也是）；中间那一列垫一层很淡的白，点阵不抢字。 */
+.sw-1d section.bg-pane,
+[data-material="glass"] .sw-1d section.glass-pane {
+  background-color: transparent;
+}
+
+/* 子代理页自带的面包屑头栏：不画分隔线，像写在画布上的一行。 */
+.sw-1d-body header {
+  border-bottom-color: transparent;
+}
+
+.sw-1d-body::before {
+  content: "";
+  position: absolute;
+  inset: 0 max(0px, calc(50% - 470px));
+  background: rgba(255, 255, 255, 0.72);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 72px, #000 calc(100% - 72px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 72px, #000 calc(100% - 72px), transparent);
+  pointer-events: none;
+  /* 垫在对话下面：不加的话定位过的伪元素会盖住字。 */
+  z-index: -1;
+}
+
+/* 点卡片 / Esc 回来后节点带着焦点：不要浏览器那圈蓝色焦点框（选中有自己的紫框）。 */
+.sw-flow .react-flow__node:focus,
+.sw-flow .react-flow__node:focus-visible {
+  outline: none;
 }

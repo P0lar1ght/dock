@@ -11,7 +11,7 @@
 
 import "@xyflow/react/dist/base.css";
 import "./spatial.css";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -25,7 +25,7 @@ import {
   type NodeMouseHandler,
   type OnNodeDrag,
 } from "@xyflow/react";
-import { X } from "lucide-react";
+import { ArrowLeft, X } from "lucide-react";
 import type { SessionSummary } from "../../model";
 import { focusGateway, gatewayStore, openGateway, store, useGatewayId } from "../../dock/store";
 import { SubagentPage } from "../../components/SubagentPage";
@@ -62,6 +62,7 @@ import {
   hostColor,
   INK,
   SessionCard,
+  StatusPill,
   statusColor,
   TONES,
   type AgentNode,
@@ -211,6 +212,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   /** 1D 视图：哪个会话（和子代理）、从卡片哪个位置放大出来。 */
   const [zoomed, setZoomed] = useState<{ host: string; id: string; agentId: string | null; from: DOMRect | null } | null>(null);
   const closeZoom = useRef<(() => void) | null>(null);
+  /** 1D 正在收回：卡片先淡回来，和收回动画同时进行。 */
+  const [leavingZoom, setLeavingZoom] = useState(false);
   const [tool, setTool] = useState<Tool>("select");
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
@@ -474,7 +477,10 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
 
   return (
     <ActionsContext.Provider value={actions}>
-      <div ref={containerRef} className={`sw-flow relative min-h-0 min-w-0 flex-1 ${panning ? "sw-panning" : ""}`}>
+      <div
+        ref={containerRef}
+        className={`sw-flow relative min-h-0 min-w-0 flex-1 ${panning ? "sw-panning" : ""} ${zoomed && !leavingZoom ? "sw-focus" : ""}`}
+      >
         <ReactFlow<AnyNode, RoughEdgeType>
           nodes={nodes}
           edges={edges}
@@ -540,7 +546,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         </div>
 
         {/* 顶部居中：工具栏（窄窗口挪到标题下面一行） */}
-        <div className="pointer-events-none absolute inset-x-0 top-[10px] z-10 flex justify-center max-[1120px]:top-[78px]">
+        <div data-sw-chrome className="pointer-events-none absolute inset-x-0 top-[10px] z-10 flex justify-center max-[1120px]:top-[78px]">
           <div className="pointer-events-auto relative">
             <Toolbar
               tool={tool}
@@ -572,7 +578,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         </div>
 
         {/* 左下：缩放 + 撤销 */}
-        <div className="pointer-events-none absolute bottom-4 left-4 z-10 flex gap-2">
+        <div data-sw-chrome className="pointer-events-none absolute bottom-4 left-4 z-10 flex gap-2">
           <ZoomIsland onFit={() => fitAll()} />
           <HistoryIsland canUndo={past.length > 0} canRedo={future.length > 0} onUndo={undo} onRedo={redo} />
         </div>
@@ -603,8 +609,14 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
             from={zoomed.from}
             mention={mention(zoomed.host, hosts.find((h) => h.id === zoomed.host)?.name ?? zoomed.host, zoomed.id)}
             color={hostColor(zoomed.host)}
+            title={zoomedSession.title || "新对话"}
+            status={statusAt(zoomed.host, zoomed.id)}
             agent={zoomed.agentId}
-            onClose={() => setZoomed(null)}
+            onLeave={() => setLeavingZoom(true)}
+            onClose={() => {
+              setLeavingZoom(false);
+              setZoomed(null);
+            }}
             closeRef={closeZoom}
           >
             {(close) =>
@@ -849,14 +861,17 @@ function EmptyHint() {
 }
 
 /**
- * 1D 聊天视图：从卡片的位置放大成浮在画布上的完整会话（画布还在后面，淡掉）；收起时反着缩回去。
- * 头上写着这是哪个会话、Esc 退回 2D。点后面的画布也退回。
+ * 1D 聊天：直接画在画布上——别的卡片淡出（sw-focus），点阵底子还在，对话铺在中间一列，没有窗口框。
+ * 字号固定（不跟画布缩放）。从被点的卡片位置放大出来，收回时缩回那张卡片；Esc / 「回到 2D」收回。
  */
 function OneD({
   from,
   mention,
   color,
+  title,
+  status,
   agent,
+  onLeave,
   onClose,
   closeRef,
   children,
@@ -864,44 +879,53 @@ function OneD({
   from: DOMRect | null;
   mention: string;
   color: string;
+  title: string;
+  status: CardStatus;
   agent: string | null;
+  onLeave: () => void;
   onClose: () => void;
   closeRef: { current: (() => void) | null };
   children: (close: () => void) => ReactNode;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const backdrop = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const head = useRef<HTMLDivElement>(null);
   const closing = useRef(false);
-  const flip = useCallback(
+  const play = useCallback(
     (reverse: boolean) => {
-      const el = ref.current;
+      const el = body.current;
       if (!el) return null;
-      backdrop.current?.animate([{ opacity: reverse ? 1 : 0 }, { opacity: reverse ? 0 : 1 }], { duration: 240, easing: "ease-out", fill: "forwards" });
-      const to = el.getBoundingClientRect();
-      const box = el.offsetParent?.getBoundingClientRect();
-      if (!from || !box || to.width === 0) {
-        return el.animate([{ opacity: reverse ? 1 : 0 }, { opacity: reverse ? 0 : 1 }], { duration: 180, easing: "ease-out" });
+      const dir = reverse ? "reverse" : "normal";
+      head.current?.animate([{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }], { duration: 260, easing: "ease-out", direction: dir, fill: "both" });
+      const box = el.getBoundingClientRect();
+      const parent = el.offsetParent?.getBoundingClientRect();
+      // 从卡片中心长出来：变换原点放在卡片中心（换算到这一层的坐标），缩放比按卡片宽度。
+      if (from && parent && box.width > 0) {
+        const ox = from.x + from.width / 2 - (box.x - parent.x);
+        const oy = from.y + from.height / 2 - (box.y - parent.y);
+        const k = Math.max(0.2, Math.min(1, from.width / box.width));
+        el.style.transformOrigin = `${ox}px ${oy}px`;
+        return el.animate([{ transform: `scale(${k})`, opacity: 0 }, { transform: "none", opacity: 1 }], {
+          duration: reverse ? 280 : 360,
+          easing: "cubic-bezier(0.2, 0, 0, 1)",
+          direction: dir,
+          fill: "both",
+        });
       }
-      const dx = from.x - (to.x - box.x);
-      const dy = from.y - (to.y - box.y);
-      const sx = from.width / to.width;
-      const sy = from.height / to.height;
-      const small = { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, opacity: 0.4 };
-      const full = { transform: "none", opacity: 1 };
-      return el.animate(reverse ? [full, small] : [small, full], { duration: 300, easing: "cubic-bezier(0.2, 0, 0, 1)" });
+      return el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease-out", direction: dir, fill: "both" });
     },
     [from],
   );
-  useEffect(() => {
-    flip(false);
-  }, [flip]);
+  useLayoutEffect(() => {
+    play(false);
+  }, [play]);
   const close = useCallback(() => {
     if (closing.current) return;
     closing.current = true;
-    const a = flip(true);
+    onLeave();
+    const a = play(true);
     if (a) a.onfinish = onClose;
     else onClose();
-  }, [flip, onClose]);
+  }, [play, onLeave, onClose]);
   useEffect(() => {
     closeRef.current = close;
     return () => {
@@ -909,30 +933,29 @@ function OneD({
     };
   }, [close, closeRef]);
   return (
-    <>
-      <div ref={backdrop} className="sw-backdrop absolute inset-0 z-20" onClick={close} />
-      <div className="pointer-events-none absolute inset-x-0 bottom-3 top-14 z-20 flex justify-center px-6">
-        <div ref={ref} className="pointer-events-auto relative flex h-full w-full max-w-[980px] origin-top-left flex-col">
-          {/* 头上的标签：这是哪个会话的 1D 视图、怎么回去 */}
-          <div className="flex h-9 shrink-0 items-center gap-2 px-2">
-            <span className="text-[12.5px] font-semibold text-ink-2">1D 聊天</span>
-            <span className="sw-hand text-[17px] leading-none" style={{ color }}>
-              {mention}
-            </span>
-            {agent && <span className="text-[12px] text-ink-4">· 子代理</span>}
-            <div className="flex-1" />
-            <button
-              type="button"
-              onClick={close}
-              className="sw-island motion-colors flex h-7 items-center gap-1.5 rounded-[8px] bg-white px-2.5 text-[12px] text-ink-2 hover:text-[#6965db]"
-            >
-              <kbd className="rounded border border-[#dee2e6] px-1 font-mono text-[10.5px] text-ink-4">Esc</kbd>
-              退回 2D
-            </button>
-          </div>
-          <div className="sw-island flex min-h-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[#1e1e1e26] bg-pane">{children(close)}</div>
-        </div>
+    <div className="sw-1d absolute inset-0 z-20 flex min-h-0 flex-col">
+      {/* 头：回到 2D、短名、标题、状态——手写在画布上，不是窗口标题栏 */}
+      <div ref={head} className="flex h-[52px] shrink-0 items-center gap-3 pl-[92px] pr-[200px] pt-1" data-tauri-drag-region>
+        <button
+          type="button"
+          title="回到 2D（Esc）"
+          onClick={close}
+          className="sw-island motion-colors flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] bg-white px-2.5 text-[12.5px] text-ink-2 hover:text-[#6965db]"
+        >
+          <ArrowLeft size={14} />
+          2D
+          <kbd className="rounded border border-[#dee2e6] px-1 font-mono text-[10px] text-ink-4">Esc</kbd>
+        </button>
+        <span className="sw-hand shrink-0 text-[22px] leading-none" style={{ color }}>
+          {mention}
+        </span>
+        <span className="min-w-0 truncate text-[17px] font-semibold text-ink">{title}</span>
+        {agent && <span className="shrink-0 text-[12.5px] text-ink-4">· 子代理</span>}
+        <StatusPill status={status} />
       </div>
-    </>
+      <div ref={body} className="sw-1d-body relative flex min-h-0 flex-1 flex-col">
+        {children(close)}
+      </div>
+    </div>
   );
 }

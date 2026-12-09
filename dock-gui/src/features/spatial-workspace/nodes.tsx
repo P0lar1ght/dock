@@ -191,7 +191,7 @@ function SelectionBox({ pad = 8 }: { pad?: number }) {
   );
 }
 
-function StatusPill({ status }: { status: CardStatus }) {
+export function StatusPill({ status }: { status: CardStatus }) {
   const tone = TONES[status];
   return (
     <span

@@ -1106,11 +1106,9 @@ export default function App() {
             )}
             renderSession={(session, onClose) => (
               <SessionPane
+                bare
                 session={session}
                 windowControls={null}
-                onDock={leaving(() => navigate(session.id))}
-                onClosePane={onClose}
-                closeLabel="缩回"
                 onDeleted={onClose}
                 showConnection={false}
                 onOpenSlot={leaving((slot: string) => featureHost.openPanel(surfaceKind(slot)))}
