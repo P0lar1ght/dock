@@ -76,7 +76,9 @@
 - 数据只来自 gateways.ts（`gatewayStore` 取每台的 store），不改 dock.1。
 - 分层：2D 卡片（最近 3 个动作）→ 点卡片进 1D 聊天（直接画在画布上），Esc 退回。
 - 分叉：子代理在卡片下面，TODO + 桌面 / 通用 MCP 卡在右边一列，浏览器卡（挂经典的 BrowserPanel，能操作）再右一列；
-  分叉卡能拖能关（位置 / 关掉记在 localStorage 的 branches，进撤销栈）；新的分叉照这个样子。
+  分叉卡能拖、能拉大小、能关（位置 / 大小 / 关掉记在 localStorage 的 branches，进撤销栈）；新的分叉照这个样子。
+- MCP App 界面在 Spatial 里画在画布卡片里：工具调用 → 面板 kind 走 registry 的 registerToolPanelResolver；
+  工作区模式开着时宿主开面板先问 `workspaceTakesPanel`（模式用 setWorkspacePanelHandler 接管）。
 - 画布上的字、颜色、线都走 `theme.ts`，规则在 `features/spatial-workspace/STYLE.md`；不在组件里另写一套。
 - 子代理（卡片下面的椭圆）也在画布的 1D 里开（`SubagentPage`），不切回经典。
 - 打开 / 发给别的主机上的会话先 `focusGateway`：输入区、会话区都按前台 store 画。

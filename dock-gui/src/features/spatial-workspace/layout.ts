@@ -35,6 +35,9 @@ export const APP_MAX = 3;
 /** 浏览器卡（能操作的真浏览器）：单独一列，在 TODO / 应用那一列右边。 */
 export const BROWSER_W = 560;
 export const BROWSER_H = 400;
+/** 带界面的 MCP App（白板这类）：界面直接挂进卡片，和浏览器卡一列。 */
+export const EMBED_W = 600;
+export const EMBED_H = 440;
 export const LANE_GAP = 44;
 /** 两张会话之间、一行之间留的空。 */
 const GAP_X = 96;
@@ -113,9 +116,9 @@ export function placeCards(keys: string[], layout: Layout, size: (key: string) =
 
 /**
  * 键 `cardKey + "\n" + 分叉键`（`todo:<文字>` / `agent:<id>` / `app:<种类>:<服务>`）。
- * `x / y` 是拖过的位置（相对会话卡）；`closed` 是关掉时的「签名」——签名变了（有新动静）就再出来。
+ * `x / y` 是拖过的位置（相对会话卡），`w / h` 是拉过的大小；`closed` 是关掉时的「签名」——签名变了（有新动静）就再出来。
  */
-export type Branches = Record<string, { x?: number; y?: number; closed?: string }>;
+export type Branches = Record<string, { x?: number; y?: number; w?: number; h?: number; closed?: string }>;
 export const loadBranches = (): Branches => read<Branches>("branches", {});
 export const saveBranches = (b: Branches) => write("branches", b);
 export const branchKey = (card: string, branch: string) => `${card}\n${branch}`;

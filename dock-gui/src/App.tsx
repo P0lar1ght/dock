@@ -7,7 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { IN_TAURI, IconButton } from "./components/chrome";
 import { ModeSwitch } from "./components/ModeSwitch";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { FeatureHostContext, navPageFor, panelFor, workspaceModeFor, type FeatureHost } from "./features/registry";
+import { FeatureHostContext, navPageFor, panelFor, workspaceModeFor, workspaceTakesPanel, type FeatureHost } from "./features/registry";
 import {
   focusGateway,
   gatewayArg,
@@ -521,6 +521,8 @@ export default function App() {
   const featureHost: FeatureHost = {
     // 插件面板已经开成独立窗：提到前面，别在右侧再开一份。
     openPanel: (kind) => {
+      // 工作区模式开着：它要自己画（Spatial 把 App 界面画在画布上）就不开右侧面板。
+      if (prefs.get().workspaceMode && workspaceTakesPanel(kind)) return;
       if (!IN_TAURI || !panelFor(kind)?.poppable) return addPanel(kind as SidePanel);
       void invoke<boolean>("focus_panel_window", { panel: kind, gateway: gatewayArg() }).then(
         (focused) => focused || addPanel(kind as SidePanel),

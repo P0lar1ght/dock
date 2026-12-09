@@ -4,7 +4,7 @@
 // 字、颜色、线全从 theme.ts 取（规则见 STYLE.md），这里不另写一套。
 
 import { createContext, memo, useContext, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
-import { Handle, Position, useViewportStore, type Node, type NodeProps } from "@xyflow/react";
+import { Handle, NodeResizer, Position, useViewportStore, type Node, type NodeProps } from "@xyflow/react";
 import { Brain, Check, GripHorizontal, Maximize2, MessageCircleQuestion, MessageSquareText, X } from "lucide-react";
 import { pendingItems, type PendingItem, type SubagentStatus, type ThreadState, type TurnItem } from "dock-core";
 import { basename, gatewayStore, type DockStore } from "../../dock/store";
@@ -12,11 +12,12 @@ import { calledTool } from "../../components/toolCall";
 import { specFor, todoItems, type TodoStatus } from "../../components/tools/specs";
 import { formatElapsed } from "../../components/chrome";
 import type { CardStatus } from "./hosts";
-import { AGENT_H, AGENT_W, APP_H, APP_W, BROWSER_H, BROWSER_W, CARD_H, CARD_W, CUA_H, TODO_H, TODO_W } from "./layout";
+import { AGENT_H, AGENT_W, APP_H, APP_W, BROWSER_H, BROWSER_W, CARD_H, CARD_W, CUA_H, EMBED_H, EMBED_W, TODO_H, TODO_W } from "./layout";
 import { BrowserPanel } from "../../components/BrowserPanel";
+import { panelFor } from "../registry";
 import { roughLine, RoughShape, seedOf } from "./rough";
 import { StampIcon, stampForTool, type StampId } from "./stamps";
-import { AGENT_TONES, APP_TONES, hostColor as hostColorOf, INK, LINE_SOFT, ROUGHNESS, STROKE, TODO_TONES, TONES, TYPE } from "./theme";
+import { AGENT_TONES, APP_TONES, hostColor as hostColorOf, INK, LINE_SOFT, PRIMARY, ROUGHNESS, STROKE, TODO_TONES, TONES, TYPE } from "./theme";
 
 export { INK, PRIMARY, TONES } from "./theme";
 
@@ -35,13 +36,33 @@ export interface WorkspaceActions {
   openAgent: (host: string, sessionId: string, agentId: string | null) => void;
   /** 关掉一张分叉出去的卡（`sig` 变了——有新动静——再出来）。 */
   closeBranch: (host: string, sessionId: string, branch: string, sig: string) => void;
+  /** 拉完一张分叉卡的大小（连同位置，左上角拉会挪位置）。 */
+  resizeBranch: (host: string, sessionId: string, branch: string, box: { x: number; y: number; width: number; height: number }) => void;
 }
 
 const noop = () => {};
-export const ActionsContext = createContext<WorkspaceActions>({ target: noop, open: noop, hide: noop, openAgent: noop, closeBranch: noop });
+export const ActionsContext = createContext<WorkspaceActions>({ target: noop, open: noop, hide: noop, openAgent: noop, closeBranch: noop, resizeBranch: noop });
 
 /** 分叉卡的共有字段：分叉键、关掉时记的签名。 */
 type BranchData = { host: string; sessionId: string; branch: string; sig: string };
+
+/**
+ * 拉大小的手柄（Excalidraw 那样的四角小方块，悬停才出来）：拉完记下大小和位置。
+ * 卡片里的东西跟着重排（浏览器 / App 界面按新大小铺满）。
+ */
+function Resizer({ data, minW, minH }: { data: BranchData; minW: number; minH: number }) {
+  const act = useActions();
+  return (
+    <NodeResizer
+      minWidth={minW}
+      minHeight={minH}
+      color={PRIMARY}
+      handleClassName="sw-resize-handle"
+      lineClassName="sw-resize-line"
+      onResizeEnd={(_e, p) => act.resizeBranch(data.host, data.sessionId, data.branch, p)}
+    />
+  );
+}
 
 /**
  * 分叉出去的卡片外面一层：悬停出来右上角一个 ×（关掉这张卡）。卡片本身能整张拖
@@ -485,9 +506,11 @@ function TodoMark({ status }: { status: TodoStatus }) {
   return <span className={`size-2 shrink-0 rounded-full ${status === "in_progress" ? "animate-pulse" : ""}`} style={{ background: color }} />;
 }
 
-export const TodoCard = memo(function TodoCard({ data }: NodeProps<TodoNode>) {
+export const TodoCard = memo(function TodoCard({ data, width, height }: NodeProps<TodoNode>) {
   const act = useActions();
   const tone = TODO_TONES[data.status];
+  const w = width ?? TODO_W;
+  const h = height ?? TODO_H;
   return (
     <Closable data={data}>
     <button
@@ -498,11 +521,12 @@ export const TodoCard = memo(function TodoCard({ data }: NodeProps<TodoNode>) {
         act.open(data.host, data.sessionId);
       }}
       className={`relative flex items-center gap-2 px-2.5 text-left transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
-      style={{ width: TODO_W, height: TODO_H }}
+      style={{ width: w, height: h }}
     >
+      <Resizer data={data} minW={120} minH={26} />
       <RoughShape
-        width={TODO_W}
-        height={TODO_H}
+        width={w}
+        height={h}
         seed={seedOf(`${data.sessionId}/todo/${data.text || data.more}`)}
         stroke={data.more ? LINE_SOFT : tone.stroke}
         strokeWidth={STROKE.branch}
@@ -539,6 +563,8 @@ export type AppNodeData = BranchData & {
   dimmed: boolean;
   /** 这台是前台网关：浏览器卡才能挂真浏览器（浏览器面板认前台 store）。 */
   foreground: boolean;
+  /** 带界面的 MCP App：它的面板 kind（`mcp-app:<server>:<uri>`），卡片里直接挂那个界面。 */
+  panel: string | null;
 };
 export type AppNode = Node<AppNodeData, "app">;
 
@@ -648,7 +674,7 @@ function DesktopScreen({ host, sessionId, fallback }: { host: string; sessionId:
   );
 }
 
-export const AppCard = memo(function AppCard({ data }: NodeProps<AppNode>) {
+export const AppCard = memo(function AppCard({ data, width, height }: NodeProps<AppNode>) {
   const act = useActions();
   const use = data.use;
   const open = (e: MouseEvent) => {
@@ -666,18 +692,21 @@ export const AppCard = memo(function AppCard({ data }: NodeProps<AppNode>) {
       </Closable>
     );
   }
-  if (use.kind === "browser") return <BrowserBranch data={data} use={use} />;
+  if (use.kind === "browser") return <BrowserBranch data={data} use={use} w={width ?? BROWSER_W} h={height ?? BROWSER_H} />;
+  if (data.panel && data.foreground) return <EmbedBranch data={data} use={use} kind={data.panel} w={width ?? EMBED_W} h={height ?? EMBED_H} />;
   const tone = APP_TONES[use.kind];
-  const h = use.kind === "cua" ? CUA_H : APP_H;
+  const w = width ?? APP_W;
+  const h = height ?? (use.kind === "cua" ? CUA_H : APP_H);
   return (
     <Closable data={data}>
       <div
         title={use.kind === "cua" ? "桌面画面（只看）" : `${use.server} · ${use.calls} 次调用 · 双击看对话`}
         onDoubleClick={open}
         className={`relative flex flex-col gap-1.5 rounded-[10px] bg-white px-2.5 pb-2.5 pt-2 shadow-[0_4px_14px_rgba(0,0,0,0.05)] transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
-        style={{ width: APP_W, height: h }}
+        style={{ width: w, height: h }}
       >
-        <RoughShape width={APP_W} height={h} seed={seedOf(`${data.sessionId}/app/${use.kind}/${use.server}`)} stroke={tone.stroke} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={10} />
+        <Resizer data={data} minW={160} minH={use.kind === "cua" ? 110 : 90} />
+        <RoughShape width={w} height={h} seed={seedOf(`${data.sessionId}/app/${use.kind}/${use.server}`)} stroke={tone.stroke} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={10} />
         <Handle type="target" position={Position.Left} id="in" isConnectable={false} className={HIDE_HANDLE} />
         <AppHead use={use} />
         {use.kind === "cua" ? (
@@ -711,19 +740,58 @@ export const AppCard = memo(function AppCard({ data }: NodeProps<AppNode>) {
 });
 
 /**
+ * 带界面的 MCP App 卡（白板这类）：卡片里挂的就是那个 App 的界面（和经典右侧面板同一个组件，
+ * 面板自带的头栏藏掉，换成画布的手绘头），能直接在里面画、改；同一项目里 Agent 的调用照样送进来。
+ * 只有头上一条是拖手，里面 nodrag / nopan / nowheel 留给界面。
+ */
+function EmbedBranch({ data, use, kind, w, h }: { data: AppNodeData; use: AppUse; kind: string; w: number; h: number }) {
+  const act = useActions();
+  const Panel = panelFor(kind)?.Panel;
+  const close = () => act.closeBranch(data.host, data.sessionId, data.branch, data.sig);
+  const tone = APP_TONES.mcp;
+  return (
+    <div
+      className={`relative flex flex-col gap-1.5 rounded-[12px] bg-white p-2 shadow-[0_8px_24px_rgba(0,0,0,0.07)] transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
+      style={{ width: w, height: h }}
+    >
+      <Resizer data={data} minW={320} minH={240} />
+      <RoughShape width={w} height={h} seed={seedOf(`${data.sessionId}/embed/${kind}`)} stroke={tone.stroke} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={12} />
+      <Handle type="target" position={Position.Left} id="in" isConnectable={false} className={HIDE_HANDLE} />
+      <div className="flex items-center gap-1 px-1">
+        <div className="min-w-0 flex-1">
+          <AppHead use={use} drag extra={<GripHorizontal size={13} className="text-ink-5" />} />
+        </div>
+        <button
+          type="button"
+          title="关掉这张卡"
+          onClick={close}
+          className="nodrag nopan motion-colors flex size-5 shrink-0 items-center justify-center rounded text-ink-4 hover:bg-[#f1f0ff] hover:text-[#6965db]"
+        >
+          <X size={12} />
+        </button>
+      </div>
+      <div className="sw-embed nodrag nopan nowheel relative flex min-h-0 flex-1 overflow-hidden rounded-[8px] border border-[#1e1e1e1f]">
+        {Panel ? <Panel kind={kind} sessionId={data.sessionId} onClose={close} lead={null} controls={null} /> : null}
+      </div>
+    </div>
+  );
+}
+
+/**
  * 浏览器卡：里面挂的就是经典界面的浏览器面板（实时画面、地址栏、接手操作、标签页），能直接点能打字；
  * 只有头上那条是拖手（nodrag / nopan / nowheel 把里面的指针、滚轮都留给网页）。
  * 浏览器面板认前台网关：别的主机上的会话先放最新截图，点「切过去」再操作。
  */
-function BrowserBranch({ data, use }: { data: AppNodeData; use: AppUse }) {
+function BrowserBranch({ data, use, w, h }: { data: AppNodeData; use: AppUse; w: number; h: number }) {
   const act = useActions();
   const tone = APP_TONES.browser;
   return (
     <div
       className={`relative flex flex-col gap-1.5 rounded-[12px] bg-white p-2 shadow-[0_8px_24px_rgba(0,0,0,0.07)] transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
-      style={{ width: BROWSER_W, height: BROWSER_H }}
+      style={{ width: w, height: h }}
     >
-      <RoughShape width={BROWSER_W} height={BROWSER_H} seed={seedOf(`${data.sessionId}/browser`)} stroke={tone.stroke} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={12} />
+      <Resizer data={data} minW={360} minH={260} />
+      <RoughShape width={w} height={h} seed={seedOf(`${data.sessionId}/browser`)} stroke={tone.stroke} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={12} />
       <Handle type="target" position={Position.Left} id="in" isConnectable={false} className={HIDE_HANDLE} />
       <div className="px-1">
         <AppHead use={use} drag extra={<GripHorizontal size={13} className="text-ink-5" />} />
@@ -763,7 +831,9 @@ export type AgentNodeData = BranchData & {
 };
 export type AgentNode = Node<AgentNodeData, "agent">;
 
-export const AgentCard = memo(function AgentCard({ data }: NodeProps<AgentNode>) {
+export const AgentCard = memo(function AgentCard({ data, width, height }: NodeProps<AgentNode>) {
+  const w = width ?? AGENT_W;
+  const h = height ?? AGENT_H;
   const act = useActions();
   const tone = AGENT_TONES[data.status];
   const title =
@@ -780,12 +850,13 @@ export const AgentCard = memo(function AgentCard({ data }: NodeProps<AgentNode>)
         act.openAgent(data.host, data.sessionId, data.agentId);
       }}
       className={`relative flex flex-col items-center justify-center px-3 text-center transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
-      style={{ width: AGENT_W, height: AGENT_H }}
+      style={{ width: w, height: h }}
     >
+      <Resizer data={data} minW={72} minH={32} />
       <RoughShape
         shape="ellipse"
-        width={AGENT_W}
-        height={AGENT_H}
+        width={w}
+        height={h}
         seed={seedOf(`${data.sessionId}/${data.agentId ?? "more"}`)}
         stroke={tone.stroke}
         strokeWidth={STROKE.branch}

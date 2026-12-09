@@ -214,3 +214,35 @@
 .sw-flow [data-composer-option][aria-selected="true"] [data-composer-label].font-mono {
   color: #030064;
 }
+
+/* 画布卡片里挂的 App 界面（经典面板同一个组件）：面板自己的头栏藏掉，头由卡片画；不铺面板底色。 */
+.sw-embed > aside > .panel-header {
+  display: none;
+}
+
+.sw-embed > aside {
+  background: transparent;
+}
+
+/* 拉大小的手柄：Excalidraw 的四角小方块，悬停那张卡才出来；边线不画（还能拉）。 */
+.sw-flow .react-flow__resize-control {
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+
+.sw-flow .react-flow__node:hover .react-flow__resize-control,
+.sw-flow .react-flow__node.resizing .react-flow__resize-control {
+  opacity: 1;
+}
+
+.sw-flow .react-flow__resize-control.handle.sw-resize-handle {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  border: 1px solid #6965db;
+  background: #ffffff;
+}
+
+.sw-flow .react-flow__resize-control.line.sw-resize-line {
+  border-color: transparent;
+}

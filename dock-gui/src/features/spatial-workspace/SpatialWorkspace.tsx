@@ -30,7 +30,15 @@ import type { SessionSummary } from "../../model";
 import type { TodoStatus } from "../../components/tools/specs";
 import { focusGateway, gatewayStore, openGateway, store, useGatewayId } from "../../dock/store";
 import { SubagentPage } from "../../components/SubagentPage";
-import { ComposerMentionsContext, type ComposerMentions, type MentionItem, type WorkspaceModeProps } from "../registry";
+import {
+  ComposerMentionsContext,
+  setWorkspacePanelHandler,
+  toolPanelFor,
+  useToolPanelVersion,
+  type ComposerMentions,
+  type MentionItem,
+  type WorkspaceModeProps,
+} from "../registry";
 import { statusOf, useAgents, useHosts, visibleSessions, type AgentChip, type CardStatus, type Host } from "./hosts";
 import {
   AGENT_GAP,
@@ -47,6 +55,8 @@ import {
   APP_W,
   BROWSER_H,
   BROWSER_W,
+  EMBED_H,
+  EMBED_W,
   branchKey,
   CUA_H,
   LANE_GAP,
@@ -242,6 +252,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   /** 1D 视图：哪个会话（和子代理）、从卡片哪个位置放大出来。 */
   const [zoomed, setZoomed] = useState<{ host: string; id: string; agentId: string | null; from: DOMRect | null } | null>(null);
   const closeZoom = useRef<(() => void) | null>(null);
+  /** 在画布上「打开」过的 App 界面（会话 → 面板 kind）：Agent / 工具卡要开面板时，改开在画布上。 */
+  const [opened, setOpened] = useState<Record<string, string[]>>({});
   /** 1D 正在收回：卡片先淡回来，和收回动画同时进行。 */
   const [leavingZoom, setLeavingZoom] = useState(false);
   const [tool, setTool] = useState<Tool>("select");
@@ -260,11 +272,14 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   // ---- 节点 / 连线 ----
   const agents = useAgents(groups);
   const forks = useForks(groups);
+  const panelVersion = useToolPanelVersion();
   // 缩远了卡片只剩字：TODO 和子代理两个分叉先收起来，画面只留会话和来源箭头。
   const far = useViewportStore((v) => v.transform[2] < FAR_ZOOM);
   const desired = useMemo(
-    () => buildNodes(groups, snap.layout, target, far ? new Map() : agents, far ? NO_FORKS : forks, filter, snap.branches, fg),
-    [groups, snap.layout, target, agents, forks, filter, far, snap.branches, fg],
+    () => buildNodes(groups, snap.layout, target, far ? new Map() : agents, far ? NO_FORKS : forks, filter, snap.branches, fg, opened),
+    // panelVersion：MCP App 的工具表到了 / 变了，哪些调用有界面跟着变。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [groups, snap.layout, target, agents, forks, filter, far, snap.branches, fg, opened, panelVersion],
   );
   const edges = useMemo(() => buildEdges(desired), [desired]);
   const [nodes, setNodes] = useState<AnyNode[]>(() => desired);
@@ -275,6 +290,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
       return desired.map((n) => {
         const was = old.get(n.id);
         if (!was) return n;
+        // 正在拖 / 正在拉大小的：位置、大小用它手上的，别被数据刷新弹回去。
+        if (was.resizing) return { ...was, ...n, measured: was.measured, resizing: true, position: was.position, width: was.width, height: was.height } as AnyNode;
         return { ...was, ...n, measured: was.measured, dragging: was.dragging, position: was.dragging ? was.position : n.position } as AnyNode;
       });
     });
@@ -362,6 +379,44 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     window.setTimeout(tryFocus, 0);
   }, []);
 
+  // 要开 MCP App 面板时（工具卡「在面板打开」、Agent 调白板时跟过去）：界面改开在画布上，
+  // 挂在正在看的会话（1D 里的 / 输入框目标，都没有就用经典界面那边的）下面；别的面板照旧交给经典界面。
+  const focusRef = useRef<{ host: string; id: string } | null>(null);
+  focusRef.current = zoomed ? { host: zoomed.host, id: zoomed.id } : target;
+  const sessionForServer = useRef<(server: string) => { host: string; id: string } | null>(() => null);
+  sessionForServer.current = (server) => {
+    for (const [key, uses] of forks.apps) if (uses.some((u) => u.kind === "mcp" && u.server === server)) {
+      const [host, id] = key.split("\n");
+      return { host, id };
+    }
+    const latest = groups.flatMap((g) => g.sessions.map((s) => ({ host: g.host.id, s }))).sort((a, b) => b.s.updatedAt - a.s.updatedAt)[0];
+    return latest ? { host: latest.host, id: latest.s.id } : null;
+  };
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  useEffect(
+    () =>
+      setWorkspacePanelHandler((kind) => {
+        if (!kind.startsWith("mcp-app:")) return false;
+        // 挂到哪个会话：正在看的；没有就找画布上用过这个服务的会话；再没有就最近有动静的那个。
+        const server0 = decodeURIComponent(kind.split(":")[1] ?? "");
+        const at = focusRef.current ?? sessionForServer.current(server0);
+        if (!at) return false;
+        const key = cardKey(at.host, at.id);
+        setOpened((o) => (o[key]?.includes(kind) ? o : { ...o, [key]: [...(o[key] ?? []), kind] }));
+        // 关掉过就重新放出来。
+        const server = decodeURIComponent(kind.split(":")[1] ?? "");
+        commitRef.current((cur) => {
+          const k = branchKey(key, `app:mcp:${server}`);
+          if (!cur.branches[k]?.closed) return cur;
+          const { closed: _closed, ...rest } = cur.branches[k];
+          return { ...cur, branches: { ...cur.branches, [k]: rest } };
+        }, false);
+        return true;
+      }),
+    [],
+  );
+
   const actions: WorkspaceActions = useMemo(
     () => ({
       target: doTarget,
@@ -374,11 +429,23 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           return { ...cur, members, hidden: { ...cur.hidden, [key]: updatedAt } };
         }),
       openAgent: (host, id, agentId) => doOpen(host, id, agentId),
-      closeBranch: (host, id, branch, sig) =>
+      resizeBranch: (host, id, branch, box) =>
+        commit((cur) => {
+          const k = branchKey(cardKey(host, id), branch);
+          const next = { ...cur.branches[k], x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) };
+          return { ...cur, branches: { ...cur.branches, [k]: next } };
+        }),
+      closeBranch: (host, id, branch, sig) => {
+        if (branch.startsWith("app:mcp:")) {
+          const key = cardKey(host, id);
+          const server = branch.slice("app:mcp:".length);
+          setOpened((o) => (o[key] ? { ...o, [key]: o[key].filter((k) => decodeURIComponent(k.split(":")[1] ?? "") !== server) } : o));
+        }
         commit((cur) => {
           const k = branchKey(cardKey(host, id), branch);
           return { ...cur, branches: { ...cur.branches, [k]: { ...cur.branches[k], closed: sig } } };
-        }),
+        });
+      },
     }),
     [doTarget, doOpen, commit],
   );
@@ -765,6 +832,7 @@ function sizeOf(n: TodoNode | AppNode | AgentNode): { w: number; h: number } {
     const use = n.data.use;
     if (!use) return { w: 88, h: 40 };
     if (use.kind === "browser") return { w: BROWSER_W, h: BROWSER_H };
+    if (n.data.panel && n.data.foreground) return { w: EMBED_W, h: EMBED_H };
     return { w: APP_W, h: use.kind === "cua" ? CUA_H : APP_H };
   }
   return { w: AGENT_W, h: AGENT_H };
@@ -779,6 +847,7 @@ function buildNodes(
   filter: Filter,
   saved: BranchState,
   fg: string,
+  opened: Record<string, string[]>,
 ): AnyNode[] {
   const all = groups.flatMap((g) => g.sessions.map((s) => ({ g, s, key: cardKey(g.host.id, s.id) })));
   // 先排好每张会话分叉出去的卡（默认位置），按它们算出这张会话的占地，再摆会话。
@@ -789,7 +858,7 @@ function buildNodes(
     const status = g.host.app ? statusOf(g.host.app, s.id) : "idle";
     const dimmed = filter !== "all" && status !== filter;
     const kids: (TodoNode | AppNode | AgentNode)[] = [
-      ...forkNodes(host, s.id, forks.todos.get(key) ?? [], forks.apps.get(key) ?? [], dimmed, host === fg),
+      ...forkNodes(host, s.id, forks.todos.get(key) ?? [], forks.apps.get(key) ?? [], dimmed, host === fg, opened[key] ?? []),
       ...agentNodes(host, s.id, agents.get(key) ?? [], dimmed),
     ].filter((n) => saved[branchKey(key, n.data.branch)]?.closed !== n.data.sig);
     let w = CARD_W;
@@ -804,8 +873,11 @@ function buildNodes(
     kidsOf.set(
       key,
       kids.map((n) => {
+        // 拉过的大小也照拉过的；没拉过用默认大小（卡片里按节点的 width / height 铺）。
         const at = saved[branchKey(key, n.data.branch)];
-        return at && at.x !== undefined && at.y !== undefined ? { ...n, position: { x: at.x, y: at.y } } : n;
+        const sz = sizeOf(n);
+        const sized = { ...n, width: at?.w ?? sz.w, height: at?.h ?? sz.h };
+        return at && at.x !== undefined && at.y !== undefined ? { ...sized, position: { x: at.x, y: at.y } } : sized;
       }),
     );
   }
@@ -888,7 +960,15 @@ function agentNodes(host: string, sessionId: string, chips: AgentChip[], dimmed:
  * - 第二列：浏览器卡（大，能操作）。
  * 应用最近用的在前，多了收成「+N 个」。
  */
-function forkNodes(host: string, sessionId: string, items: TodoItem[], uses: AppUse[], dimmed: boolean, foreground: boolean): (TodoNode | AppNode)[] {
+function forkNodes(
+  host: string,
+  sessionId: string,
+  items: TodoItem[],
+  uses: AppUse[],
+  dimmed: boolean,
+  foreground: boolean,
+  opened: string[],
+): (TodoNode | AppNode)[] {
   const parentId = sessionNodeId(host, sessionId);
   const out: (TodoNode | AppNode)[] = [];
   let y = 0;
@@ -907,30 +987,48 @@ function forkNodes(host: string, sessionId: string, items: TodoItem[], uses: App
     if (more > 0) out.push(todo({ host, sessionId, branch: "todo:+", sig: String(more), text: "", status: "pending", more, dimmed }));
     y += 14;
   }
-  const shownApps = uses.length > APP_MAX ? uses.slice(0, APP_MAX - 1) : uses;
-  const moreApps = uses.length - shownApps.length;
-  const browser = shownApps.find((u) => u.kind === "browser");
-  const lane = shownApps.filter((u) => u.kind !== "browser");
-  const app = (use: AppUse | null, pos: { x: number; y: number }, more = 0): AppNode => {
+  // 用过的应用 + 这个会话在画布上「打开」过的 App 界面（还没调用过也有卡）。
+  const panelOf = (u: AppUse) => (u.kind === "mcp" ? (u.recent.map((it) => toolPanelFor(it.name, it.arguments)).find(Boolean) ?? null) : null);
+  const all: { use: AppUse; panel: string | null }[] = uses.map((u) => ({ use: u, panel: panelOf(u) }));
+  for (const kind of opened) {
+    if (all.some((a) => a.panel === kind)) continue;
+    const server = decodeURIComponent(kind.split(":")[1] ?? "");
+    const at = all.findIndex((a) => a.use.kind === "mcp" && a.use.server === server);
+    if (at >= 0) all[at] = { ...all[at], panel: kind };
+    else all.unshift({ use: { kind: "mcp", server, calls: 0, running: false, recent: [], url: null, shot: null, at: Date.now() }, panel: kind });
+  }
+  const shownApps = all.length > APP_MAX ? all.slice(0, APP_MAX - 1) : all;
+  const moreApps = all.length - shownApps.length;
+  // 大卡（能操作的：浏览器、带界面的 App）放第二列，小卡（桌面、通用 MCP）接在 TODO 下面。
+  const isBig = (a: { use: AppUse; panel: string | null }) => a.use.kind === "browser" || (!!a.panel && foreground);
+  const big = shownApps.filter(isBig);
+  const lane = shownApps.filter((a) => !isBig(a));
+  const app = (a: { use: AppUse; panel: string | null } | null, pos: { x: number; y: number }, more = 0): AppNode => {
+    const use = a?.use ?? null;
     const branch = use ? `app:${use.kind}:${use.server}` : "app:+";
+    const bigCard = !!a && isBig(a);
     return {
       id: `app:${host}:${sessionId}:${branch}`,
       type: "app",
       parentId,
       position: pos,
-      zIndex: use?.kind === "browser" ? 2 : 1,
-      // 浏览器卡里面要留给网页操作：只认头上那条拖手。
-      ...(use?.kind === "browser" ? { dragHandle: ".sw-drag" } : {}),
-      data: { host, sessionId, branch, sig: use ? String(use.calls) : String(more), use, more, dimmed, foreground },
+      zIndex: bigCard ? 2 : 1,
+      // 浏览器 / App 界面里面要留给操作：只认头上那条拖手。
+      ...(bigCard ? { dragHandle: ".sw-drag" } : {}),
+      data: { host, sessionId, branch, sig: use ? String(use.calls) : String(more), use, more, dimmed, foreground, panel: a?.panel ?? null },
     };
   };
-  for (const use of lane) {
-    out.push(app(use, { x: TODO_X, y }));
-    y += (use.kind === "cua" ? CUA_H : APP_H) + APP_GAP;
+  for (const a of lane) {
+    out.push(app(a, { x: TODO_X, y }));
+    y += (a.use.kind === "cua" ? CUA_H : APP_H) + APP_GAP;
   }
   if (moreApps > 0) out.push(app(null, { x: TODO_X, y }, moreApps));
-  const laneUsed = out.length > 0;
-  if (browser) out.push(app(browser, { x: laneUsed ? TODO_X + APP_W + LANE_GAP : TODO_X, y: 0 }));
+  const x2 = out.length > 0 ? TODO_X + APP_W + LANE_GAP : TODO_X;
+  let y2 = 0;
+  for (const a of big) {
+    out.push(app(a, { x: x2, y: y2 }));
+    y2 += (a.use.kind === "browser" ? BROWSER_H : EMBED_H) + APP_GAP * 2;
+  }
   return out;
 }
 
