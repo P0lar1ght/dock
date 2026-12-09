@@ -49,7 +49,7 @@ pub struct GatewayInner {
     /// 远程模式（`dock serve --remote`）：只认设备令牌，不开配对 HTTP，端口不顺延。
     remote: bool,
     /// `thread/start` 开出来、还没说过话的页：分页身份 → 从什么时候起没有连接订阅它
-    /// （`None` = 有人订阅着 / 还没量过）。见 `GatewayHandle::reap_drafts`。
+    /// （`None` = 有人订阅着）。开出来那一刻就开始算。见 `GatewayHandle::reap_drafts`。
     drafts: Mutex<HashMap<String, Option<std::time::Instant>>>,
     /// 每页有几条连接订阅着（分页身份 → 条数），`thread/subscribe` / 退订 / 断线时增减。
     watchers: Mutex<HashMap<String, usize>>,
@@ -209,13 +209,14 @@ impl GatewayHandle {
     // 一直没说话、又没有连接订阅它超过 [`DRAFT_GRACE`]，就关掉（空会话不落盘，日常聊天的
     // 空目录一起收）。说过一句就不再管；别处开的页（终端、分叉、子代理转来的）不管。
 
-    /// 记下 `thread/start` 开的这一页（见上）。
+    /// 记下 `thread/start` 开的这一页（见上）。从现在起算：开了一直没人订阅，宽限一到就收，
+    /// 不等下一次扫描才开始计时。
     pub(crate) fn mark_draft(&self, identity: &str) {
         self.inner
             .drafts
             .lock()
             .unwrap()
-            .insert(identity.to_string(), None);
+            .insert(identity.to_string(), Some(std::time::Instant::now()));
     }
 
     /// 一条连接订阅了这一页。
@@ -279,12 +280,13 @@ impl GatewayHandle {
             if now.duration_since(since) < grace {
                 continue;
             }
-            forget();
+            // 关成了才从表里拿掉：关失败（分页服务一时不在之类）下一轮再试。
             let id = page.session_id();
             if crate::handlers::thread::close_page(self, page)
                 .await
                 .is_ok()
             {
+                forget();
                 closed.push(id);
             }
         }
