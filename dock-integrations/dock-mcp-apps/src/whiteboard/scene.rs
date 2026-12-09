@@ -2422,12 +2422,20 @@ fn reorder_elements(next: &mut Scene, order: &[usize]) {
     next.elements = live.into_iter().chain(tombs).collect();
 }
 
-/// 估算文字占位：中文约 1em 宽；padding 左右各 16、上下各 12。
+/// 估算文字占位：中文约 1em 宽，ASCII 约 0.62em（同 `estimate_stamp_text_dims`）；
+/// padding 左右各 16、上下各 12。
 fn estimate_text_box(text: &str, font_size: f64) -> (f64, f64) {
     let lines: Vec<&str> = text.lines().collect();
     let lines = if lines.is_empty() { vec![""] } else { lines };
-    let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as f64;
-    let width = (max_chars * font_size).max(font_size) + 32.0;
+    let max_ems = lines
+        .iter()
+        .map(|l| {
+            l.chars()
+                .map(|c| if c.is_ascii() { 0.62 } else { 1.0 })
+                .sum::<f64>()
+        })
+        .fold(0.0, f64::max);
+    let width = (max_ems * font_size).max(font_size) + 32.0;
     let height = lines.len() as f64 * font_size * 1.25 + 24.0;
     (width, height)
 }
@@ -2658,7 +2666,7 @@ fn decrement_integer(x: &str) -> Option<String> {
     }
 }
 
-/// 两个键之间的中点（npm 版同款）。
+/// 两个键之间的中点（npm 版同款）。npm 的 `slice` 越界回空串，这里用 `get(..).unwrap_or("")` 对齐。
 fn midpoint(a: &str, b: Option<&str>) -> String {
     let zero = BASE62[0];
     if let Some(b) = b {
@@ -2674,7 +2682,11 @@ fn midpoint(a: &str, b: Option<&str>) -> String {
             n += 1;
         }
         if n > 0 {
-            return format!("{}{}", &b[..n], midpoint(&a[n..], Some(&b[n..])));
+            return format!(
+                "{}{}",
+                &b[..n],
+                midpoint(a.get(n..).unwrap_or(""), Some(&b[n..]))
+            );
         }
     }
     let digit_a = if a.is_empty() {
@@ -2695,7 +2707,11 @@ fn midpoint(a: &str, b: Option<&str>) -> String {
             return b[..1].to_string();
         }
     }
-    format!("{}{}", BASE62[digit_a] as char, midpoint(&a[1..], None))
+    format!(
+        "{}{}",
+        BASE62[digit_a] as char,
+        midpoint(a.get(1..).unwrap_or(""), None)
+    )
 }
 
 /// `a` 与 `b` 之间的键（`a < b`，端点可为 None）。
@@ -5915,6 +5931,43 @@ mod tests {
         assert!(s.pending.is_empty(), "只改尺寸不该重连箭头");
     }
 
+    /// 英文 / 数字约半个中文宽：fit_text 不能按 1em 一字把英文标签撑宽一倍。
+    #[test]
+    fn fit_text_measures_ascii_narrower_than_cjk() {
+        let mut s = Scene {
+            elements: vec![
+                full("en", "rectangle", 0.0, 1),
+                full("zh", "rectangle", 400.0, 1),
+            ],
+            ..Default::default()
+        };
+        let en = "Cargo.toml + check-layers.py"; // 28 个 ASCII 字符
+        let zh = "插件树与命名服务在运行时自省出来的结构总览图示意文字内容"; // 28 个中文
+        apply_edit(
+            &mut s,
+            &json!({ "update": [
+                { "id": "en", "text": en },
+                { "id": "zh", "text": zh },
+            ] }),
+        )
+        .unwrap();
+        apply_fit_text(&mut s, &json!({ "ids": ["en", "zh"] })).unwrap();
+        let w = |id: &str| num(s.elements.iter().find(|e| e["id"] == id).unwrap(), "width");
+        // 默认字号 20。中文仍按约 1em：28 × 20 + 左右 padding 32。
+        assert_eq!(w("zh"), 28.0 * 20.0 + 32.0);
+        // 英文不超过 0.7em 一个字。
+        assert!(
+            w("en") <= 28.0 * 20.0 * 0.7 + 32.0,
+            "英文标签宽 {}",
+            w("en")
+        );
+        assert!(
+            w("en") >= 28.0 * 20.0 * 0.5 + 32.0,
+            "英文标签宽 {}",
+            w("en")
+        );
+    }
+
     /// 新图排到已有内容右边，不压在上面。
     #[test]
     fn graph_places_new_diagram_beside_existing_content() {
@@ -6243,6 +6296,9 @@ mod tests {
         assert_eq!(key_between(Some("a0V"), Some("a1")).unwrap(), "a0l");
         assert_eq!(key_between(Some("Zz"), Some("a0")).unwrap(), "ZzV");
         assert!(key_between(Some("a0"), Some("Zz")).is_none());
+        // 小数部分 `a` 比 `b` 短：npm 的 `slice` 越界回空串，这里不能 panic。
+        assert_eq!(key_between(Some("a0"), Some("a01")).unwrap(), "a00V");
+        assert_eq!(key_between(Some("a0"), Some("a00V")).unwrap(), "a00G");
     }
 
     /// layer 同时改 `index` 和数组顺序（界面按数组顺序画）。
