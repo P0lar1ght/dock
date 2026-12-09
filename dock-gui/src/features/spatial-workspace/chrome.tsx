@@ -1,0 +1,424 @@
+// 画布上浮着的零件（Excalidraw 的「岛」）：左上标题 + 统计，顶部居中工具栏，右上主机栏，
+// 左下缩放 + 撤销，右下帮助，底部输入框上面的快捷提及。都是白底小圆角 + 一圈很淡的影子。
+
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useReactFlow, useViewportStore } from "@xyflow/react";
+import {
+  CircleHelp,
+  Hand,
+  LayoutGrid,
+  Map as MapIcon,
+  Minus,
+  MousePointer2,
+  Plus,
+  PlugZap,
+  Redo2,
+  Scan,
+  Search,
+  SquarePlus,
+  Undo2,
+  X,
+} from "lucide-react";
+import type { SessionSummary } from "../../model";
+import { basename } from "../../dock/store";
+import { IconButton, TrafficLights } from "../../components/chrome";
+import type { Host } from "./hosts";
+import { hostLabel, mention } from "./layout";
+import { hostColor, statusColor, TONES } from "./nodes";
+import { RoughUnderline, seedOf } from "./rough";
+import type { CardStatus } from "./hosts";
+
+export const ISLAND = "sw-island pointer-events-auto flex items-center rounded-[10px] bg-white";
+
+export type Tool = "select" | "hand";
+export type Filter = "all" | "running" | "waiting";
+
+function ToolBtn({
+  active,
+  title,
+  hint,
+  onClick,
+  children,
+  disabled,
+}: {
+  active?: boolean;
+  title: string;
+  hint?: string;
+  onClick: () => void;
+  children: ReactNode;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      disabled={disabled}
+      onClick={onClick}
+      className={`motion-colors relative flex size-9 items-center justify-center rounded-[8px] disabled:opacity-35 ${
+        active ? "bg-[#e0dfff] text-[#030064]" : "text-[#1b1b1f] hover:bg-[#f1f0ff]"
+      }`}
+    >
+      {children}
+      {hint && <span className="absolute bottom-[2px] right-[4px] text-[9px] leading-none text-[#b0b0b8]">{hint}</span>}
+    </button>
+  );
+}
+
+const Sep = () => <span className="mx-1 h-6 w-px bg-[#e9ecef]" />;
+
+// ---- 左上：标题 + 统计 ----
+
+export function TitleBlock({
+  hosts,
+  running,
+  waiting,
+  onConnect,
+  onNewChat,
+}: {
+  hosts: Host[];
+  running: number;
+  waiting: number;
+  onConnect: (id: string) => void;
+  onNewChat: (id: string) => void;
+}) {
+  return (
+    <div className="pointer-events-auto flex flex-col">
+      <span className="sw-hand text-[26px] leading-[1.05] text-[#1e1e1e]" data-tauri-drag-region>
+        Spatial Workspace
+      </span>
+      <RoughUnderline width={214} seed={seedOf("title")} />
+      {/* 统计 + 主机写在标题下面一行：点主机在那台开新对话，没连上的点了连接。 */}
+      <span className="mt-1 flex items-center gap-1.5 text-[12px] text-ink-3">
+        <span className={`size-2 rounded-full ${running ? "animate-pulse" : ""}`} style={{ background: running ? TONES.running.stroke : "#adb5bd" }} />
+        {running} 个在跑
+        {waiting > 0 && <span className="font-medium text-[#b45309]">· {waiting} 个等你</span>}
+        <span className="text-ink-5">·</span>
+        {hosts.map((h) => (
+          <button
+            key={h.id}
+            type="button"
+            title={h.connected ? `在 ${h.name} 上开新对话${h.where ? `（${h.where}）` : ""}` : `连接 ${h.name}${h.where ? `（${h.where}）` : ""}`}
+            onClick={() => (h.connected ? onNewChat(h.id) : onConnect(h.id))}
+            className="motion-colors flex items-center gap-0.5 rounded px-1 hover:bg-[#f1f0ff]"
+          >
+            <span className="sw-hand text-[14px] leading-none" style={{ color: h.connected ? hostColor(h.id) : "#adb5bd" }}>
+              @{hostLabel(h.id, h.name)}
+            </span>
+            {!h.connected && <PlugZap size={11} className="text-[#6965db]" />}
+          </button>
+        ))}
+      </span>
+    </div>
+  );
+}
+
+/** 顶栏那一行：红绿灯 + 标题，整条能拖窗口。 */
+export function TopLeft({ children }: { children: ReactNode }) {
+  return (
+    <div className="pointer-events-none absolute left-0 top-0 z-10 flex items-start gap-3 pl-5 pt-[10px]" data-tauri-drag-region>
+      <div className="pointer-events-auto pt-[2px]">
+        <TrafficLights />
+      </div>
+      {children}
+    </div>
+  );
+}
+
+// ---- 顶部居中：工具栏 ----
+
+export function Toolbar({
+  tool,
+  onTool,
+  filter,
+  onFilter,
+  counts,
+  onNewChat,
+  onPick,
+  onTidy,
+  minimap,
+  onMinimap,
+}: {
+  tool: Tool;
+  onTool: (t: Tool) => void;
+  filter: Filter;
+  onFilter: (f: Filter) => void;
+  counts: { running: number; waiting: number };
+  onNewChat: () => void;
+  onPick: () => void;
+  onTidy: () => void;
+  minimap: boolean;
+  onMinimap: () => void;
+}) {
+  const chip = (f: Filter, label: string, n: number | null, color?: string) => (
+    <button
+      type="button"
+      onClick={() => onFilter(filter === f ? "all" : f)}
+      title={f === "all" ? "显示全部" : `只突出${label}的（其余淡掉）`}
+      className={`motion-colors flex h-9 items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] ${
+        filter === f ? "bg-[#e0dfff] font-medium text-[#030064]" : "text-ink-2 hover:bg-[#f1f0ff]"
+      }`}
+    >
+      {color && <span className="size-2 rounded-full" style={{ background: color }} />}
+      {label}
+      {n !== null && n > 0 && <span className="tabular-nums text-ink-4">{n}</span>}
+    </button>
+  );
+  return (
+    <div className={`${ISLAND} gap-0.5 p-1`}>
+      <ToolBtn active={tool === "select"} title="选择 · 拖卡片（V）" hint="V" onClick={() => onTool("select")}>
+        <MousePointer2 size={16} />
+      </ToolBtn>
+      <ToolBtn active={tool === "hand"} title="抓手 · 拖画布（H，或按住空格）" hint="H" onClick={() => onTool("hand")}>
+        <Hand size={16} />
+      </ToolBtn>
+      <Sep />
+      {chip("all", "全部", null)}
+      {chip("running", "在跑", counts.running, TONES.running.stroke)}
+      {chip("waiting", "等你", counts.waiting, TONES.waiting.stroke)}
+      <Sep />
+      <ToolBtn title="新对话（N）：底部输入框换成新对话" hint="N" onClick={onNewChat}>
+        <Plus size={17} />
+      </ToolBtn>
+      <ToolBtn title="放入会话：把已有的会话摆到空间里" onClick={onPick}>
+        <SquarePlus size={16} />
+      </ToolBtn>
+      <ToolBtn title="整理：按网格重新排开（⌘Z 能撤销）" onClick={onTidy}>
+        <LayoutGrid size={16} />
+      </ToolBtn>
+      <ToolBtn active={minimap} title="小地图（M）" hint="M" onClick={onMinimap}>
+        <MapIcon size={16} />
+      </ToolBtn>
+    </div>
+  );
+}
+
+// ---- 左下：缩放 + 撤销 ----
+
+export function ZoomIsland({ onFit }: { onFit: () => void }) {
+  const flow = useReactFlow();
+  const zoom = useViewportStore((s) => Math.round(s.transform[2] * 100));
+  return (
+    <div className={`${ISLAND} p-0.5`}>
+      <ToolBtn title="缩小（⌘-）" onClick={() => void flow.zoomOut({ duration: 160 })}>
+        <Minus size={15} />
+      </ToolBtn>
+      <button
+        type="button"
+        title="回到 100%（⌘0）"
+        onClick={() => void flow.zoomTo(1, { duration: 200 })}
+        className="motion-colors h-9 w-12 rounded-[8px] text-center text-[12.5px] tabular-nums text-ink-2 hover:bg-[#f1f0ff]"
+      >
+        {zoom}%
+      </button>
+      <ToolBtn title="放大（⌘+）" onClick={() => void flow.zoomIn({ duration: 160 })}>
+        <Plus size={15} />
+      </ToolBtn>
+      <ToolBtn title="全景：全部放进视野（⇧1）" onClick={onFit}>
+        <Scan size={15} />
+      </ToolBtn>
+    </div>
+  );
+}
+
+export function HistoryIsland({ canUndo, canRedo, onUndo, onRedo }: { canUndo: boolean; canRedo: boolean; onUndo: () => void; onRedo: () => void }) {
+  return (
+    <div className={`${ISLAND} p-0.5`}>
+      <ToolBtn title="撤销摆放（⌘Z）" disabled={!canUndo} onClick={onUndo}>
+        <Undo2 size={15} />
+      </ToolBtn>
+      <ToolBtn title="重做（⇧⌘Z）" disabled={!canRedo} onClick={onRedo}>
+        <Redo2 size={15} />
+      </ToolBtn>
+    </div>
+  );
+}
+
+// ---- 右下：帮助 ----
+
+const KEYS: [string, string][] = [
+  ["点卡片", "打开 1D 聊天"],
+  ["⇧ 点卡片", "设为输入框的目标"],
+  ["Esc", "退回 2D / 取消目标"],
+  ["V / H", "选择 / 抓手"],
+  ["按住空格", "临时拖画布"],
+  ["N", "新对话"],
+  ["⇧1", "全景"],
+  ["⌘+ / ⌘- / ⌘0", "放大 / 缩小 / 100%"],
+  ["⌘Z / ⇧⌘Z", "撤销 / 重做摆放"],
+  ["M", "小地图"],
+  ["?", "这张表"],
+];
+
+/** 右上角的「?」：和经典界面的侧边面板按钮同一个尺寸、同一个位置；快捷键表往下弹。 */
+export function HelpButton({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <div className="relative">
+      <IconButton icon={CircleHelp} label="快捷键（?）" size={15} onClick={onToggle} className={`size-7 ${open ? "bg-[#e0dfff]! text-[#030064]!" : ""}`} />
+      {open && (
+        <div className="sw-island enter-fade absolute right-0 top-9 w-[280px] rounded-[12px] bg-white p-3">
+          <div className="sw-hand mb-2 text-[18px] text-[#1e1e1e]">快捷键</div>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12px]">
+            {KEYS.map(([k, v]) => (
+              <div key={k} className="contents">
+                <dt className="font-mono text-[11.5px] text-[#4a47b1]">{k}</dt>
+                <dd className="text-ink-2">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---- 输入框上面：快捷提及 ----
+
+export interface MentionTarget {
+  host: string;
+  sessionId: string;
+  title: string;
+  status: CardStatus;
+}
+
+/**
+ * 「快捷提及：@本机 @vps @本机:s1 …」：点主机 = 在那台开新对话，点会话 = 发给那个会话。
+ * 当前的目标高亮；会话按「等你 > 在跑 > 其余」排，最多露 6 个。
+ */
+export function MentionBar({
+  hosts,
+  sessions,
+  target,
+  newChatHost,
+  onHost,
+  onSession,
+  onClear,
+}: {
+  hosts: Host[];
+  sessions: MentionTarget[];
+  target: { host: string; id: string } | null;
+  /** 没有目标时，新对话在哪台。 */
+  newChatHost: string;
+  onHost: (id: string) => void;
+  onSession: (host: string, id: string) => void;
+  onClear: () => void;
+}) {
+  const order: Record<CardStatus, number> = { waiting: 0, running: 1, failed: 2, done: 3, idle: 4 };
+  const shown = [...sessions].sort((a, b) => order[a.status] - order[b.status]).slice(0, 6);
+  const name = (id: string) => hosts.find((h) => h.id === id)?.name ?? id;
+  const pill = (active: boolean) =>
+    `motion-colors flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[12px] ${
+      active ? "border-[#6965db] bg-[#e0dfff] text-[#030064]" : "border-transparent bg-white/80 hover:border-[#d0bfff]"
+    }`;
+  return (
+    <div className="pointer-events-auto mx-4 mb-1.5 flex min-w-0 items-center gap-1 overflow-x-auto text-[12px] text-ink-4 [scrollbar-width:none]">
+      <span className="shrink-0 pr-0.5">提及</span>
+      {hosts
+        .filter((h) => h.connected)
+        .map((h) => (
+          <button key={h.id} type="button" title={`在 ${h.name} 上开新对话`} onClick={() => onHost(h.id)} className={pill(!target && newChatHost === h.id)}>
+            <span className="sw-hand text-[14px] leading-none" style={{ color: hostColor(h.id) }}>
+              @{hostLabel(h.id, h.name)}
+            </span>
+          </button>
+        ))}
+      {shown.length > 0 && <span className="mx-0.5 h-3.5 w-px shrink-0 bg-[#dee2e6]" />}
+      {shown.map((s) => {
+        const active = !!target && target.host === s.host && target.id === s.sessionId;
+        return (
+          <button
+            key={`${s.host}/${s.sessionId}`}
+            type="button"
+            title={`发给「${s.title || "新对话"}」`}
+            onClick={() => (active ? onClear() : onSession(s.host, s.sessionId))}
+            className={pill(active)}
+          >
+            <span className="size-1.5 rounded-full" style={{ background: statusColor(s.status) }} />
+            <span className="sw-hand text-[14px] leading-none" style={{ color: hostColor(s.host) }}>
+              {mention(s.host, name(s.host), s.sessionId)}
+            </span>
+            <span className="max-w-[110px] truncate text-ink-3">{s.title || "新对话"}</span>
+            {active && <X size={11} className="text-[#4a47b1]" />}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---- 放入会话 ----
+
+/** 各台主机上还没放进空间的会话：搜标题 / 项目，点了放进来。 */
+export function SessionPicker({
+  hosts,
+  onCanvas,
+  onPick,
+  onClose,
+}: {
+  hosts: Host[];
+  onCanvas: (host: string, id: string) => boolean;
+  onPick: (host: string, s: SessionSummary) => void;
+  onClose: () => void;
+}) {
+  const [q, setQ] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => input.current?.focus(), []);
+  const groups = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return hosts
+      .filter((h) => h.app)
+      .map((h) => ({
+        host: h,
+        sessions: h
+          .app!.sessions.filter((s) => !onCanvas(h.id, s.id))
+          .filter((s) => !needle || `${s.title} ${basename(s.home)} ${s.preset}`.toLowerCase().includes(needle))
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, 30),
+      }))
+      .filter((g) => g.sessions.length > 0);
+  }, [hosts, q, onCanvas]);
+  return (
+    <div className="sw-island enter-fade pointer-events-auto flex max-h-[420px] w-[380px] flex-col overflow-hidden rounded-[12px] bg-white">
+      <div className="flex items-center gap-2 border-b border-[#f1f3f5] px-3 py-2">
+        <Search size={14} className="text-ink-4" />
+        <input
+          ref={input}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              onClose();
+            }
+          }}
+          placeholder="搜会话，放进空间"
+          className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-ink-4"
+        />
+        <button type="button" onClick={onClose} className="motion-colors flex size-6 items-center justify-center rounded text-ink-4 hover:bg-hover">
+          <X size={13} />
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto py-1">
+        {groups.length === 0 && <div className="px-3 py-6 text-center text-[12.5px] text-ink-4">没有别的会话了</div>}
+        {groups.map((g) => (
+          <div key={g.host.id}>
+            <div className="sw-hand px-3 pb-0.5 pt-2 text-[14px]" style={{ color: hostColor(g.host.id) }}>
+              @{hostLabel(g.host.id, g.host.name)}
+            </div>
+            {g.sessions.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => onPick(g.host.id, s)}
+                className="motion-colors flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left hover:bg-[#f1f0ff]"
+              >
+                <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{s.title || "新对话"}</span>
+                <span className="shrink-0 truncate text-[11.5px] text-ink-4">{basename(s.home) || "日常聊天"}</span>
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+

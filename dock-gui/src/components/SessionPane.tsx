@@ -195,7 +195,7 @@ export function SessionPane(props: SessionPaneProps) {
 
 /**
  * 会话区底部的输入区：排队、待处理卡（权限 / 提问 / 计划 / elicitation）、目标条、后台任务、输入框。
- * 经典会话区和矢量工作台的底部共用；用的是前台网关的 store。
+ * 经典会话区和 Spatial Workspace 的底部共用；用的是前台网关的 store。
  * 输入区和对话流同一列宽：输入框两侧 mx-4，所以比阅读列宽 32px。
  * 最多占会话区 75%：问答卡题多、字长时被压矮（卡内滚动），头栏、对话流和「提交」都留在视野里。
  */

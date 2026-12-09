@@ -5,6 +5,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { IN_TAURI, IconButton } from "./components/chrome";
+import { ModeSwitch } from "./components/ModeSwitch";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { FeatureHostContext, navPageFor, panelFor, workspaceModeFor, type FeatureHost } from "./features/registry";
 import {
@@ -566,21 +567,61 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [toggleSidebar, toggleTerminal, toggleBrowser, toggleDesktop, toggleCanvas, toggleSideChat]);
 
+  // 工作区模式（features/registry 的 registerWorkspaceMode）：开着时盖住整个窗口，经典界面照旧挂着。
+  // 侧栏里去别处（会话、新对话、整页、通知）先回经典界面，免得跳到被盖住的那层看不见。
+  // 切换走右上角的模式开关（ModeSwitch）：两边画在同一个位置，盖层从开关那里圆形展开 / 收回去。
+  const workspaceModeId = usePrefs().workspaceMode;
+  const WorkspaceMode = workspaceModeFor(workspaceModeId);
+  /** 这次切换从哪展开 / 收回（开关中心，视口坐标）；启动时恢复上次的模式不做动画。 */
+  const modeOrigin = useRef<{ x: number; y: number } | null>(null);
+  const setWorkspaceMode = useCallback((id: string) => {
+    const el = [...document.querySelectorAll<HTMLElement>("[data-mode-switch]")].find(
+      (e) => !e.closest("[inert]") && e.getBoundingClientRect().width > 0,
+    );
+    const r = el?.getBoundingClientRect();
+    modeOrigin.current = r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : { x: window.innerWidth - 90, y: 22 };
+    prefs.set("workspaceMode", id);
+  }, []);
+  /** 挂着的模式层：收回动画放完才卸。 */
+  const [modeLayer, setModeLayer] = useState(WorkspaceMode);
+  const modeLayerRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const o = modeOrigin.current;
+    if (WorkspaceMode && modeLayer !== WorkspaceMode) {
+      setModeLayer(WorkspaceMode); // 先挂上，下一次再做展开
+      return;
+    }
+    modeOrigin.current = null;
+    const el = modeLayerRef.current;
+    const animate = !!el && !!o && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (WorkspaceMode) {
+      if (animate) revealFrom(el!, o!, false);
+    } else if (modeLayer) {
+      if (animate) revealFrom(el!, o!, true).onfinish = () => setModeLayer(undefined);
+      else setModeLayer(undefined);
+    }
+  }, [WorkspaceMode, modeLayer]);
+  const modeSwitch = <ModeSwitch mode={WorkspaceMode?.id ?? ""} onPick={setWorkspaceMode} />;
+
   /**
    * 折叠右侧这一栏的按钮：展开时它在右侧面板的头栏最右（跟分屏 / 新窗口 / 关闭同一组、同一基线），
    * 收起时它在会话顶栏右端 —— 两处都在窗口右上角同一个位置。
    */
+  // 模式开关挨着它（左边）：两样都钉在窗口右上角。
   const sideToggle = useMemo(
     () => (
-      <IconButton
-        icon={PanelRight}
-        label={panelOpen ? "收起侧边面板" : "展开侧边面板"}
-        size={15}
-        onClick={() => setPanelOpen((v) => !v)}
-        className="size-7"
-      />
+      <div className="flex shrink-0 items-center gap-2">
+        {modeSwitch}
+        <IconButton
+          icon={PanelRight}
+          label={panelOpen ? "收起侧边面板" : "展开侧边面板"}
+          size={15}
+          onClick={() => setPanelOpen((v) => !v)}
+          className="size-7"
+        />
+      </div>
     ),
-    [panelOpen],
+    [panelOpen, WorkspaceMode, setWorkspaceMode],
   );
 
   /** 这一页能不能开成独立窗口：内置面板都能，功能面板要 Rust 侧认这种 kind（登记时说了 poppable）。 */
@@ -656,11 +697,6 @@ export default function App() {
   // 连接状态画在会话区顶部的横条里（ConnectionBanner）；侧栏只报连上之后的错误。
   const status = dock.connection === "open" ? dock.error : null;
 
-  // 工作区模式（features/registry 的 registerWorkspaceMode）：开着时盖住会话列 + 右栏，经典界面照旧挂着。
-  // 侧栏里去别处（会话、新对话、整页、通知）先回经典界面，免得跳到被盖住的那层看不见。
-  const workspaceModeId = usePrefs().workspaceMode;
-  const WorkspaceMode = workspaceModeFor(workspaceModeId);
-  const setWorkspaceMode = (id: string) => prefs.set("workspaceMode", id);
   const leaving =
     <A extends unknown[]>(fn: (...args: A) => void) =>
     (...args: A) => {
@@ -738,8 +774,6 @@ export default function App() {
       const cwd = activeSession?.cwd ?? lastCwd ?? prProjects[0]?.path;
       if (page === "pull-requests" && cwd) prefetchPrList(cwd);
     },
-    workspaceMode: WorkspaceMode?.id ?? "",
-    onWorkspaceMode: setWorkspaceMode,
     searching,
     onSearch: (open) => {
       if (open) setSidebarCollapsed(false);
@@ -1038,14 +1072,18 @@ export default function App() {
       </div>
       {/* 工作区模式盖住整个窗口（侧栏也盖住）：经典界面照旧挂在下面，切回来什么都不丢。
           不在按网关换 key 的 Fragment 里，模式里换主机不重挂。设置页（z-40）仍在它上面。 */}
-      {WorkspaceMode && (
-        <div className="glass-pane glass-page enter-fade absolute inset-0 z-30 flex min-h-0 min-w-0 bg-pane">
-          <WorkspaceMode.Mode
+      {modeLayer && (
+        <div
+          ref={modeLayerRef}
+          inert={!WorkspaceMode}
+          className="glass-pane glass-page absolute inset-0 z-30 flex min-h-0 min-w-0 bg-pane"
+        >
+          <modeLayer.Mode
             renderNewChat={(onStarted) => (
               <NewChat
                 key={gw}
                 bare
-                draftScope={`workspace:${WorkspaceMode.id}`}
+                draftScope={`workspace:${modeLayer.id}`}
                 presets={dock.presets}
                 defaultPreset={newChatPreset}
                 chatPreset={chatPreset}
@@ -1159,5 +1197,25 @@ function PoppingOverlay() {
         </span>
       </div>
     </>
+  );
+}
+
+/**
+ * 工作区模式层的圆形展开（`reverse` = 收回）：圆心是右上角模式开关，半径到窗口最远的角。
+ * 展开稍慢、收回稍快，都用减速曲线。
+ */
+function revealFrom(el: HTMLElement, origin: { x: number; y: number }, reverse: boolean): Animation {
+  const box = el.getBoundingClientRect();
+  const x = origin.x - box.x;
+  const y = origin.y - box.y;
+  const r = Math.hypot(Math.max(x, box.width - x), Math.max(y, box.height - y));
+  const small = `circle(14px at ${x}px ${y}px)`;
+  const big = `circle(${Math.ceil(r)}px at ${x}px ${y}px)`;
+  return el.animate(
+    [
+      { clipPath: small, opacity: 0.6 },
+      { clipPath: big, opacity: 1 },
+    ],
+    { duration: reverse ? 420 : 560, easing: "cubic-bezier(0.2, 0, 0, 1)", direction: reverse ? "reverse" : "normal", fill: "both" },
   );
 }

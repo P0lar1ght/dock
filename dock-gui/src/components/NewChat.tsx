@@ -69,9 +69,9 @@ export function NewChat({
   onStarted: (id: string) => void;
   /** 去「Agent 预设」整页。 */
   onManagePresets: () => void;
-  /** 只画输入框那一块（在哪跑 / 项目 / 预设 + 输入框），不画欢迎语和开场示例：矢量工作台底部用。 */
+  /** 只画输入框那一块（在哪跑 / 项目 / 预设 + 输入框），不画欢迎语和开场示例：Spatial Workspace 底部用。 */
   bare?: boolean;
-  /** 草稿按什么存：经典新对话页是 `new-chat`；同时挂着的另一份（矢量工作台）要另起一个，免得互相盖。 */
+  /** 草稿按什么存：经典新对话页是 `new-chat`；同时挂着的另一份（Spatial Workspace）要另起一个，免得互相盖。 */
   draftScope?: string;
 }) {
   const [cwd, setCwd] = useState<string | null>(initialCwd);

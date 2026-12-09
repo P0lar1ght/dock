@@ -114,6 +114,8 @@ const KEY = "dock-gui.prefs";
 function load(): Prefs {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    // 「矢量工作台」改名 Spatial Workspace（模式 id vector → spatial）：老偏好接着认。
+    if (raw && raw.workspaceMode === "vector") raw.workspaceMode = "spatial";
     return { ...DEFAULT_PREFS, ...(raw && typeof raw === "object" ? raw : {}) };
   } catch {
     return { ...DEFAULT_PREFS };

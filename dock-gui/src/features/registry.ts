@@ -86,6 +86,8 @@ export interface WorkspaceModeEntry {
   /** 存进偏好 `workspaceMode` 的 id。 */
   id: string;
   label: string;
+  /** 右上角模式开关里写的短名（不给用 `label`）。 */
+  short?: string;
   icon: LucideIcon;
   Mode: ComponentType<WorkspaceModeProps>;
 }

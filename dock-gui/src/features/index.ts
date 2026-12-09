@@ -11,4 +11,4 @@ import "./turn-changes";
 import "./plugin-cards";
 import "./memory-graph";
 import "./sandbox-trace";
-import "./vector-workspace";
+import "./spatial-workspace";

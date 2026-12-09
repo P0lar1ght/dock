@@ -1,12 +1,13 @@
-// 画布上的主机：本机 + 打开着的远程（各一份 DockStore，gateways.ts 维护），
-// 再加上配置过、还没连上的远程（只画一个空框，点「连接」再打开）。
+// 空间里的主机：本机 + 打开着的远程（各一份 DockStore，gateways.ts 维护），
+// 再加上配置过、还没连上的远程（只在主机栏里列着，点「连接」再打开）。画布上不画主机框，
+// 卡片自己标 `@主机:s1`。
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { SubagentActivity, SubagentStatus } from "dock-core";
 import type { SessionSummary } from "../../model";
 import { gatewayStore, useGateways, type AppState, type DockStore, type GatewayAttention } from "../../dock/store";
 import { remoteList, remoteWhere } from "../../dock/remote";
-import { cardKey } from "./layout";
+import { cardKey, type Hidden, type Members } from "./layout";
 
 export interface Host {
   /** `"local"` 或远程连接 id。 */
@@ -32,15 +33,16 @@ export function statusOf(app: AppState, id: string): CardStatus {
 }
 
 /**
- * 画布上画哪些会话：开着页的、在跑的、在等你的、刚跑完的。手动移出的（`hidden` 记着移出时的
- * `updatedAt`）不画，直到它又有了新动静（`updatedAt` 变大）。
+ * 画布上画哪些会话：空间里放着的（`members`，和经典界面开着哪些页无关），加上在跑的、
+ * 在等你的、刚跑完的（自动上来）。手动移出的（`hidden` 记着移出时的 `updatedAt`）不画，
+ * 直到它又有了新动静（`updatedAt` 变大）。
  */
-export function visibleSessions(host: string, app: AppState, hidden: Record<string, number>): SessionSummary[] {
+export function visibleSessions(host: string, app: AppState, members: Members, hidden: Hidden): SessionSummary[] {
   return app.sessions.filter((s) => {
-    const live = s.open || app.running.has(s.id) || app.waiting.has(s.id) || app.finished.has(s.id);
-    if (!live) return false;
-    const at = hidden[cardKey(host, s.id)];
-    return at === undefined || s.updatedAt > at;
+    const key = cardKey(host, s.id);
+    const at = hidden[key];
+    if (at !== undefined && s.updatedAt <= at) return false;
+    return key in members || app.running.has(s.id) || app.waiting.has(s.id) || app.finished.has(s.id);
   });
 }
 

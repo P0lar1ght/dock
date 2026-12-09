@@ -1,0 +1,938 @@
+// Spatial Workspace：把整个窗口换成一张 Excalidraw 风格的无限画布。会话是画布上的手绘卡片，
+// 不按主机圈框——卡片自己标 `@本机:s1` / `@vps:s2`。画布上放哪些会话由空间自己记（和经典界面
+// 开着哪些页无关）；在跑 / 等你的自动上来。
+//
+// 分层：2D 是卡片（Thinking / Tools Call），调工具时右边自动展开详情（TODO + 工具 / 应用）；
+// 点卡片进 1D 聊天视图（浮在画布上的完整会话），Esc 退回 2D。子代理也在这里打开，不跳经典界面。
+// 底部固定一个输入框：有目标（⇧点卡片 / 点提及）就是那个会话的输入区，没有就是新对话。
+//
+// 数据全来自 GUI 现有的 gateways.ts（每台一份 DockStore），不改 dock.1、不改网关。
+// 打开 / 发给别的主机上的会话时，前台网关切过去（输入区、会话区都按前台 store 画）。
+
+import "@xyflow/react/dist/base.css";
+import "./spatial.css";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  Background,
+  BackgroundVariant,
+  MiniMap,
+  ReactFlow,
+  ReactFlowProvider,
+  useNodesInitialized,
+  useReactFlow,
+  useViewportStore,
+  type NodeChangeset,
+  type NodeMouseHandler,
+  type OnNodeDrag,
+} from "@xyflow/react";
+import { X } from "lucide-react";
+import type { SessionSummary } from "../../model";
+import { focusGateway, gatewayStore, openGateway, store, useGatewayId } from "../../dock/store";
+import { SubagentPage } from "../../components/SubagentPage";
+import type { WorkspaceModeProps } from "../registry";
+import { statusOf, useAgents, useHosts, visibleSessions, type AgentChip, type CardStatus, type Host } from "./hosts";
+import {
+  AGENT_GAP,
+  AGENT_MAX,
+  AGENT_W,
+  CARD_H,
+  CARD_W,
+  cardKey,
+  DETAIL_GAP,
+  handleOf,
+  hostLabel,
+  loadHidden,
+  loadLayout,
+  loadMembers,
+  mention,
+  placeCards,
+  saveHidden,
+  saveLayout,
+  saveMembers,
+  type Hidden,
+  type Layout,
+  type Members,
+} from "./layout";
+import {
+  ActionsContext,
+  AgentCard,
+  agentColor,
+  DetailCard,
+  FAR_ZOOM,
+  hostColor,
+  INK,
+  SessionCard,
+  statusColor,
+  TONES,
+  type AgentNode,
+  type DetailNode,
+  type SessionNode,
+  type WorkspaceActions,
+} from "./nodes";
+import { RoughEdge, type RoughEdgeType } from "./edges";
+import { lineageLabel, originOf } from "./origin";
+import { ModeSwitch } from "../../components/ModeSwitch";
+import { StampIcon } from "./stamps";
+import {
+  HelpButton,
+  HistoryIsland,
+  MentionBar,
+  SessionPicker,
+  TitleBlock,
+  Toolbar,
+  TopLeft,
+  ZoomIsland,
+  type Filter,
+  type MentionTarget,
+  type Tool,
+} from "./chrome";
+
+const NODE_TYPES = { session: SessionCard, detail: DetailCard, agent: AgentCard };
+const EDGE_TYPES = { rough: RoughEdge };
+type AnyNode = SessionNode | DetailNode | AgentNode;
+
+/** 底部输入框占掉的高度：全景时让开。 */
+const HUD_SPACE = 250;
+const FIT = {
+  padding: { top: "96px", left: "64px", right: "64px", bottom: `${HUD_SPACE}px` },
+  maxZoom: 1,
+} as const;
+
+export function SpatialWorkspace(props: WorkspaceModeProps) {
+  return (
+    <ReactFlowProvider>
+      <Workspace {...props} />
+    </ReactFlowProvider>
+  );
+}
+
+const sessionNodeId = (host: string, id: string) => `session:${host}:${id}`;
+
+/** 正在敲字（输入框、可编辑区）时快捷键归它们自己。 */
+const editing = (t: EventTarget | null) =>
+  t instanceof HTMLElement && (t.isContentEditable || t.closest("textarea, input, select, [contenteditable='true']") !== null);
+
+/** 撤销 / 重做的一格：摆放、成员、移出一起记（移出一张卡也能撤销）。 */
+interface Snapshot {
+  layout: Layout;
+  members: Members;
+  hidden: Hidden;
+}
+
+type Group = { host: Host; sessions: SessionSummary[] };
+
+function Workspace({ renderNewChat, renderSessionInput, renderSession, openClassic }: WorkspaceModeProps) {
+  const hosts = useHosts();
+  const fg = useGatewayId();
+  const flow = useReactFlow<AnyNode>();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const hudRef = useRef<HTMLDivElement>(null);
+
+  // ---- 本地状态：摆放 / 成员 / 移出，带撤销 ----
+  const [snap, setSnap] = useState<Snapshot>(() => ({ layout: loadLayout(), members: loadMembers() ?? {}, hidden: loadHidden() }));
+  const [past, setPast] = useState<Snapshot[]>([]);
+  const [future, setFuture] = useState<Snapshot[]>([]);
+  const commit = useCallback((next: (s: Snapshot) => Snapshot, undoable = true) => {
+    setSnap((cur) => {
+      const n = next(cur);
+      if (n === cur) return cur;
+      if (undoable) {
+        setPast((p) => [...p.slice(-49), cur]);
+        setFuture([]);
+      }
+      if (n.layout !== cur.layout) saveLayout(n.layout);
+      if (n.members !== cur.members) saveMembers(n.members);
+      if (n.hidden !== cur.hidden) saveHidden(n.hidden);
+      return n;
+    });
+  }, []);
+  const restore = useCallback((to: Snapshot) => {
+    saveLayout(to.layout);
+    saveMembers(to.members);
+    saveHidden(to.hidden);
+    setSnap(to);
+  }, []);
+  const undo = useCallback(() => {
+    if (!past.length) return;
+    setFuture((f) => [snap, ...f]);
+    setPast((p) => p.slice(0, -1));
+    restore(past[past.length - 1]);
+  }, [past, snap, restore]);
+  const redo = useCallback(() => {
+    if (!future.length) return;
+    setPast((p) => [...p, snap]);
+    setFuture((f) => f.slice(1));
+    restore(future[0]);
+  }, [future, snap, restore]);
+
+  // 第一次进空间（没存过成员）：拿各台当时开着的会话垫一次底，之后就各管各的。
+  const seeded = useRef(loadMembers() !== null);
+  useEffect(() => {
+    if (seeded.current) return;
+    const ready = hosts.filter((h) => h.connected && h.app && h.app.sessions.length > 0);
+    if (!ready.length) return;
+    seeded.current = true;
+    const members: Members = {};
+    // 还没落盘的页（新对话输入框预开的空会话，updatedAt 是占位的最大值）不算。
+    const now = Date.now();
+    for (const h of ready) for (const s of h.app!.sessions) if (s.open && s.updatedAt <= now) members[cardKey(h.id, s.id)] = now;
+    commit((cur) => ({ ...cur, members }), false);
+  }, [hosts, commit]);
+
+  // ---- 画哪些会话 ----
+  const groups: Group[] = useMemo(
+    () => hosts.filter((h) => h.app).map((h) => ({ host: h, sessions: visibleSessions(h.id, h.app!, snap.members, snap.hidden) })),
+    [hosts, snap.members, snap.hidden],
+  );
+  const sessionOf = useCallback(
+    (host: string, id: string): SessionSummary | null => hosts.find((h) => h.id === host)?.app?.sessions.find((s) => s.id === id) ?? null,
+    [hosts],
+  );
+  const statusAt = useCallback(
+    (host: string, id: string): CardStatus => {
+      const app = hosts.find((h) => h.id === host)?.app;
+      return app ? statusOf(app, id) : "idle";
+    },
+    [hosts],
+  );
+
+  // 画布上的会话都盯着（订阅推送、拉一次历史）：卡片才看得到这一轮在干嘛、能直接批准。
+  const watchKey = groups.flatMap((g) => g.sessions.filter((s) => s.open).map((s) => `${g.host.id}/${s.id}`)).join(",");
+  useEffect(() => {
+    for (const item of watchKey ? watchKey.split(",") : []) {
+      const [host, id] = item.split("/");
+      gatewayStore(host)?.watch(id);
+    }
+  }, [watchKey]);
+
+  // ---- 交互状态 ----
+  /** 底部输入框的目标（发给这个会话）。 */
+  const [target, setTarget] = useState<{ host: string; id: string } | null>(null);
+  /** 1D 视图：哪个会话（和子代理）、从卡片哪个位置放大出来。 */
+  const [zoomed, setZoomed] = useState<{ host: string; id: string; agentId: string | null; from: DOMRect | null } | null>(null);
+  const closeZoom = useRef<(() => void) | null>(null);
+  const [tool, setTool] = useState<Tool>("select");
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [minimap, setMinimap] = useState(false);
+  const [help, setHelp] = useState(false);
+  const [picker, setPicker] = useState(false);
+  /** 详情手动开 / 关（盖过自动）；这一轮跑完，手动关掉的回到自动。 */
+  const [detailOverride, setDetailOverride] = useState<Record<string, boolean>>({});
+  const panning = tool === "hand" || spaceHeld;
+
+  // 目标没了（移出、会话没了、主机断了）：取消。
+  useEffect(() => {
+    if (target && !groups.some((g) => g.host.id === target.host && g.sessions.some((s) => s.id === target.id))) setTarget(null);
+  }, [groups, target]);
+
+  const runningKey = groups.flatMap((g) => g.sessions.filter((s) => g.host.app!.running.has(s.id)).map((s) => cardKey(g.host.id, s.id))).join("|");
+  useEffect(() => {
+    const running = new Set(runningKey ? runningKey.split("|") : []);
+    setDetailOverride((o) => {
+      const stale = Object.keys(o).filter((k) => o[k] === false && !running.has(k));
+      if (!stale.length) return o;
+      const next = { ...o };
+      for (const k of stale) delete next[k];
+      return next;
+    });
+  }, [runningKey]);
+  const autoDetail = useAutoDetail(groups);
+
+  // ---- 节点 / 连线 ----
+  const agents = useAgents(groups);
+  // 缩远了卡片只剩字：详情和子代理先收起来，画面只留会话和来源箭头。
+  const far = useViewportStore((v) => v.transform[2] < FAR_ZOOM);
+  const desired = useMemo(
+    () => buildNodes(groups, snap.layout, target, far ? new Map() : agents, filter, (k) => !far && (detailOverride[k] ?? autoDetail.has(k))),
+    [groups, snap.layout, target, agents, filter, detailOverride, autoDetail, far],
+  );
+  const edges = useMemo(() => buildEdges(desired), [desired]);
+  const [nodes, setNodes] = useState<AnyNode[]>(() => desired);
+  useEffect(() => {
+    // 换数据时保留 React Flow 量好的尺寸、拖动中的状态。
+    setNodes((prev) => {
+      const old = new Map(prev.map((n) => [n.id, n]));
+      return desired.map((n) => {
+        const was = old.get(n.id);
+        if (!was) return n;
+        return { ...was, ...n, measured: was.measured, dragging: was.dragging, position: was.dragging ? was.position : n.position } as AnyNode;
+      });
+    });
+  }, [desired]);
+  const onNodesChange = useCallback((changes: NodeChangeset<AnyNode>) => setNodes((ns) => changes.applyTo(ns)), []);
+
+  const onNodeDragStop: OnNodeDrag<AnyNode> = useCallback(
+    (_e, _node, dragged) => {
+      const moved = dragged.filter((n): n is SessionNode => n.type === "session");
+      if (!moved.length) return;
+      commit((cur) => {
+        const layout = { ...cur.layout };
+        for (const n of moved) layout[cardKey(n.data.host, n.data.sessionId)] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+        return { ...cur, layout };
+      });
+    },
+    [commit],
+  );
+
+  // 全景：把全部放进视野，上下给标题和输入框让出来。
+  const fitAll = useCallback((duration = 280) => void flow.fitView({ ...FIT, duration }), [flow]);
+  // 自己没动过视口之前，卡片数一变就重新铺全景（刚连上时会话列表还没到）。
+  // 用户拖过 / 缩放过（带事件的 move）就不再替他挪。视口没就绪（onInit 之前）调了也不生效。
+  const initialized = useNodesInitialized();
+  const [viewportReady, setViewportReady] = useState(false);
+  const userMoved = useRef(false);
+  const fittedCount = useRef(-1);
+  const cardCount = nodes.filter((n) => n.type === "session").length;
+  useEffect(() => {
+    if (!viewportReady || !initialized || userMoved.current || cardCount === fittedCount.current) return;
+    const t = window.setTimeout(() => {
+      const first = fittedCount.current === -1;
+      fittedCount.current = cardCount;
+      fitAll(first ? 0 : 280);
+    }, 50);
+    return () => window.clearTimeout(t);
+  }, [viewportReady, initialized, cardCount, fitAll]);
+
+  // ---- 动作 ----
+  const focusHost = (host: string) => {
+    if (host !== foregroundId()) focusGateway(host);
+  };
+  const addMember = useCallback(
+    (host: string, id: string, undoable = true) =>
+      commit((cur) => {
+        const key = cardKey(host, id);
+        if (key in cur.members && !(key in cur.hidden)) return cur;
+        const hidden = { ...cur.hidden };
+        delete hidden[key];
+        return { ...cur, members: { ...cur.members, [key]: Date.now() }, hidden };
+      }, undoable),
+    [commit],
+  );
+  const doTarget = useCallback((host: string, id: string) => {
+    focusHost(host);
+    gatewayStore(host)?.select(id);
+    setTarget({ host, id });
+  }, []);
+  const doOpen = useCallback((host: string, id: string, agentId: string | null = null) => {
+    focusHost(host);
+    gatewayStore(host)?.select(id);
+    setTarget({ host, id });
+    const el = containerRef.current?.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(sessionNodeId(host, id))}"]`);
+    const box = containerRef.current?.getBoundingClientRect();
+    const r = el?.getBoundingClientRect();
+    setZoomed({ host, id, agentId, from: r && box ? new DOMRect(r.x - box.x, r.y - box.y, r.width, r.height) : null });
+  }, []);
+  const focusNewChat = useCallback((host: string) => {
+    setTarget(null);
+    focusHost(host);
+    // 新对话输入框要等 Dock 开出会话才挂上（换主机还会整个重挂）：出现了再聚焦，最多等 2 秒。
+    const until = Date.now() + 2000;
+    const tryFocus = () => {
+      const ta = hudRef.current?.querySelector<HTMLTextAreaElement>("textarea");
+      if (ta && !ta.closest("[data-session-input]")) ta.focus();
+      else if (Date.now() < until) window.setTimeout(tryFocus, 50);
+    };
+    window.setTimeout(tryFocus, 0);
+  }, []);
+
+  const actions: WorkspaceActions = useMemo(
+    () => ({
+      target: doTarget,
+      open: (host, id) => doOpen(host, id),
+      hide: (host, id, updatedAt) =>
+        commit((cur) => {
+          const key = cardKey(host, id);
+          const members = { ...cur.members };
+          delete members[key];
+          return { ...cur, members, hidden: { ...cur.hidden, [key]: updatedAt } };
+        }),
+      setDetail: (host, id, open) => setDetailOverride((o) => ({ ...o, [cardKey(host, id)]: open })),
+      openAgent: (host, id, agentId) => doOpen(host, id, agentId),
+    }),
+    [doTarget, doOpen, commit],
+  );
+
+  const onNodeClick: NodeMouseHandler<AnyNode> = useCallback(
+    (e, node) => {
+      if (panning || node.type !== "session") return;
+      if (e.shiftKey) doTarget(node.data.host, node.data.sessionId);
+      else doOpen(node.data.host, node.data.sessionId);
+    },
+    [panning, doTarget, doOpen],
+  );
+
+  const tidy = useCallback(() => {
+    commit((cur) => ({ ...cur, layout: {} }));
+    window.setTimeout(() => fitAll(), 60);
+  }, [commit, fitAll]);
+
+  // ---- 快捷键（Excalidraw 那一套） ----
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const typing = editing(e.target);
+      if (e.key === "Escape") {
+        if (help || picker) {
+          setHelp(false);
+          setPicker(false);
+        } else if (zoomed) closeZoom.current?.();
+        // 输入框里按 Esc 不该把它换成新对话。
+        else if (target && !typing) setTarget(null);
+        return;
+      }
+      // 1D 视图开着时画布的快捷键都不管（那是对话的地盘）。
+      if (typing || zoomed) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        void flow.zoomIn({ duration: 160 });
+      } else if (mod && e.key === "-") {
+        e.preventDefault();
+        void flow.zoomOut({ duration: 160 });
+      } else if (mod && e.key === "0") {
+        e.preventDefault();
+        void flow.zoomTo(1, { duration: 200 });
+      } else if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if (mod || e.altKey) {
+        return;
+      } else if (e.shiftKey && e.code === "Digit1") {
+        e.preventDefault();
+        fitAll();
+      } else if (e.key === " ") {
+        e.preventDefault();
+        setSpaceHeld(true);
+      } else if (e.key === "v" || e.key === "V") setTool("select");
+      else if (e.key === "h" || e.key === "H") setTool("hand");
+      else if (e.key === "m" || e.key === "M") setMinimap((m) => !m);
+      else if (e.key === "?") setHelp((h) => !h);
+      else if (e.key === "n" || e.key === "N") {
+        e.preventDefault();
+        focusNewChat(foregroundId());
+      }
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.key === " ") setSpaceHeld(false);
+    };
+    const onBlur = () => setSpaceHeld(false);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keyup", onUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [zoomed, target, help, picker, flow, undo, redo, fitAll, focusNewChat]);
+
+  // ---- 底部输入框 ----
+  const targetSession = target ? sessionOf(target.host, target.id) : null;
+  const targetHost = target ? hosts.find((h) => h.id === target.host) : null;
+  let hud: ReactNode;
+  if (target && targetSession && target.host === fg) {
+    hud = (
+      <>
+        <HudChip
+          mention={mention(target.host, targetHost?.name ?? target.host, target.id)}
+          color={hostColor(target.host)}
+          title={targetSession.title || "新对话"}
+          status={statusAt(target.host, target.id)}
+          onOpen={() => doOpen(target.host, target.id)}
+          onClear={() => setTarget(null)}
+        />
+        <div data-session-input className="flex min-h-0 flex-col">
+          {renderSessionInput(targetSession)}
+        </div>
+      </>
+    );
+  } else {
+    hud = renderNewChat((id) => {
+      addMember(fg, id, false);
+      doTarget(fg, id);
+    });
+  }
+
+  const zoomedSession = zoomed && zoomed.host === fg ? sessionOf(zoomed.host, zoomed.id) : null;
+  // 1D 视图自己带输入框：底部那份先卸掉，同一个会话不挂两个输入框（草稿会互相盖）。
+  if (zoomedSession) hud = null;
+
+  const mentionTargets: MentionTarget[] = groups.flatMap((g) =>
+    g.sessions.map((s) => ({ host: g.host.id, sessionId: s.id, title: s.title, status: g.host.app ? statusOf(g.host.app, s.id) : "idle" })),
+  );
+  const counts = mentionTargets.reduce(
+    (n, t) => ({ running: n.running + (t.status === "running" ? 1 : 0), waiting: n.waiting + (t.status === "waiting" ? 1 : 0) }),
+    { running: 0, waiting: 0 },
+  );
+  const onCanvas = useCallback(
+    (host: string, id: string) => groups.some((g) => g.host.id === host && g.sessions.some((s) => s.id === id)),
+    [groups],
+  );
+  const empty = groups.every((g) => g.sessions.length === 0);
+
+  return (
+    <ActionsContext.Provider value={actions}>
+      <div ref={containerRef} className={`sw-flow relative min-h-0 min-w-0 flex-1 ${panning ? "sw-panning" : ""}`}>
+        <ReactFlow<AnyNode, RoughEdgeType>
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
+          onNodesChange={onNodesChange}
+          onInit={() => setViewportReady(true)}
+          onMoveStart={(e) => {
+            if (e) userMoved.current = true;
+          }}
+          onNodeDragStop={onNodeDragStop}
+          onNodeClick={onNodeClick}
+          onPaneClick={() => {
+            setPicker(false);
+            setHelp(false);
+          }}
+          nodesDraggable={!panning}
+          elementsSelectable={false}
+          nodesConnectable={false}
+          zoomOnDoubleClick={false}
+          minZoom={0.15}
+          maxZoom={2}
+          noDragClassName="nodrag"
+          noPanClassName="nopan"
+          proOptions={{ hideAttribution: true }}
+        >
+          <Background variant={BackgroundVariant.Dots} gap={24} size={1.2} color="#dcdce2" />
+          {minimap && (
+            <MiniMap
+              position="bottom-right"
+              pannable
+              zoomable
+              nodeColor={(n) =>
+                n.type === "session"
+                  ? statusColor((n as SessionNode).data.status)
+                  : n.type === "agent"
+                    ? agentColor((n as AgentNode).data.status)
+                    : "rgba(173,181,189,0.35)"
+              }
+              nodeStrokeWidth={0}
+              maskColor="rgba(248,249,250,0.7)"
+              style={{ width: 180, height: 116, marginBottom: 64 }}
+            />
+          )}
+        </ReactFlow>
+
+        {/* 左上：红绿灯 + 标题 + 统计 / 主机（整条能拖窗口） */}
+        <TopLeft>
+          <TitleBlock
+            hosts={hosts}
+            running={counts.running}
+            waiting={counts.waiting}
+            onConnect={(id) => void openGateway(id).catch((e) => store.reportError(e))}
+            onNewChat={focusNewChat}
+          />
+        </TopLeft>
+        {/* 整条顶栏都能拖窗口；岛自己接指针。 */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-[5] h-12" data-tauri-drag-region />
+        {/* 右上：模式开关 + 帮助。和经典界面的「模式开关 + 侧边面板按钮」同一个位置，切换时开关不挪。 */}
+        <div className="absolute right-3 top-2 z-30 flex items-center gap-2">
+          <ModeSwitch mode="spatial" from="" onPick={(id) => id === "" && openClassic(null)} />
+          <HelpButton open={help} onToggle={() => setHelp((h) => !h)} />
+        </div>
+
+        {/* 顶部居中：工具栏（窄窗口挪到标题下面一行） */}
+        <div className="pointer-events-none absolute inset-x-0 top-[10px] z-10 flex justify-center max-[1120px]:top-[78px]">
+          <div className="pointer-events-auto relative">
+            <Toolbar
+              tool={tool}
+              onTool={setTool}
+              filter={filter}
+              onFilter={setFilter}
+              counts={counts}
+              onNewChat={() => focusNewChat(foregroundId())}
+              onPick={() => setPicker((p) => !p)}
+              onTidy={tidy}
+              minimap={minimap}
+              onMinimap={() => setMinimap((m) => !m)}
+            />
+            {picker && (
+              <div className="absolute left-1/2 top-12 -translate-x-1/2">
+                <SessionPicker
+                  hosts={hosts}
+                  onCanvas={onCanvas}
+                  onPick={(host, s) => {
+                    addMember(host, s.id);
+                    setPicker(false);
+                    userMoved.current = false;
+                  }}
+                  onClose={() => setPicker(false)}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 左下：缩放 + 撤销 */}
+        <div className="pointer-events-none absolute bottom-4 left-4 z-10 flex gap-2">
+          <ZoomIsland onFit={() => fitAll()} />
+          <HistoryIsland canUndo={past.length > 0} canRedo={future.length > 0} onUndo={undo} onRedo={redo} />
+        </div>
+
+        {empty && <EmptyHint />}
+
+        {/* 底部固定的输入框：画布怎么缩放都 1:1 待在这。上面一行快捷提及。 */}
+        {hud && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-6 pb-1">
+            <div ref={hudRef} className="sw-hud pointer-events-auto flex max-h-[70%] w-full max-w-[780px] flex-col">
+              <MentionBar
+                hosts={hosts}
+                sessions={mentionTargets}
+                target={target}
+                newChatHost={fg}
+                onHost={focusNewChat}
+                onSession={doTarget}
+                onClear={() => setTarget(null)}
+              />
+              {hud}
+            </div>
+          </div>
+        )}
+
+        {zoomed && zoomedSession && (
+          <OneD
+            key={`${zoomed.host}/${zoomed.id}/${zoomed.agentId ?? ""}`}
+            from={zoomed.from}
+            mention={mention(zoomed.host, hosts.find((h) => h.id === zoomed.host)?.name ?? zoomed.host, zoomed.id)}
+            color={hostColor(zoomed.host)}
+            agent={zoomed.agentId}
+            onClose={() => setZoomed(null)}
+            closeRef={closeZoom}
+          >
+            {(close) =>
+              zoomed.agentId ? (
+                <SubagentPage session={zoomedSession} agentId={zoomed.agentId} onBack={() => setZoomed({ ...zoomed, agentId: null, from: null })} windowControls={null} />
+              ) : (
+                renderSession(zoomedSession, close)
+              )
+            }
+          </OneD>
+        )}
+      </div>
+    </ActionsContext.Provider>
+  );
+}
+
+/** 打开 / 发给时要和「当前前台」比，但回调里不想因为前台变了就重建：直接读一次。 */
+function foregroundId(): string {
+  return store.client.gatewayId ?? "local";
+}
+
+/**
+ * 哪些卡片该自动展开详情：在跑、这一轮调过工具（或列过 TODO）。订阅各台 store，
+ * 只有这个集合变了才出新 Set（流式增量不让画布重排）。
+ */
+function useAutoDetail(groups: Group[]): Set<string> {
+  const want = groups
+    .flatMap((g) => (g.host.app ? g.sessions.filter((s) => g.host.app!.running.has(s.id)).map((s) => `${g.host.id}/${s.id}`) : []))
+    .join(",");
+  const hostKey = [...new Set(groups.map((g) => g.host.id))].join("\n");
+  const last = useRef<{ key: string; set: Set<string> } | null>(null);
+  const subscribe = useCallback(
+    (fn: () => void) => {
+      const offs = hostKey ? hostKey.split("\n").map((id) => gatewayStore(id)?.subscribe(fn)) : [];
+      return () => offs.forEach((off) => off?.());
+    },
+    [hostKey],
+  );
+  const snapshot = useCallback(() => {
+    const keys: string[] = [];
+    for (const item of want ? want.split(",") : []) {
+      const [host, id] = item.split("/");
+      const thread = gatewayStore(host)?.getThread(id);
+      const turn = thread?.turns[thread.turns.length - 1];
+      if (turn && turn.status === "running" && turn.items.some((it) => it.kind === "tool")) keys.push(cardKey(host, id));
+    }
+    const key = keys.join("|");
+    if (last.current?.key === key) return last.current.set;
+    last.current = { key, set: new Set(keys) };
+    return last.current.set;
+  }, [want]);
+  return useSyncExternalStore(subscribe, snapshot);
+}
+
+function buildNodes(
+  groups: Group[],
+  layout: Layout,
+  target: { host: string; id: string } | null,
+  agents: Map<string, AgentChip[]>,
+  filter: Filter,
+  detailOpen: (key: string) => boolean,
+): AnyNode[] {
+  const all = groups.flatMap((g) => g.sessions.map((s) => ({ g, s, key: cardKey(g.host.id, s.id) })));
+  const at = placeCards(
+    all.map((c) => c.key),
+    layout,
+  );
+  const out: AnyNode[] = [];
+  for (const { g, s, key } of all) {
+    const host = g.host.id;
+    const status = g.host.app ? statusOf(g.host.app, s.id) : "idle";
+    const dimmed = filter !== "all" && status !== filter;
+    const open = detailOpen(key);
+    const id = sessionNodeId(host, s.id);
+    out.push({
+      id,
+      type: "session",
+      position: at.get(key)!,
+      zIndex: 1,
+      data: {
+        host,
+        sessionId: s.id,
+        mention: `@${hostLabel(host, g.host.name)}:${handleOf(host, s.id)}`,
+        status,
+        title: s.title,
+        preset: s.preset,
+        presetId: s.presetId,
+        home: s.chat ? "" : s.home,
+        origin: originOf(s, g.sessions),
+        subagents: s.subagentsRunning,
+        updatedAt: s.updatedAt,
+        targeted: !!target && target.host === host && target.id === s.id,
+        dimmed,
+        detailOpen: open,
+      },
+    });
+    if (open) {
+      out.push({
+        id: `detail:${host}:${s.id}`,
+        type: "detail",
+        parentId: id,
+        position: { x: CARD_W + DETAIL_GAP, y: 0 },
+        draggable: false,
+        zIndex: 2,
+        data: { host, sessionId: s.id, status, dimmed },
+      });
+    }
+    out.push(...agentNodes(host, s.id, agents.get(key) ?? [], dimmed));
+  }
+  return out;
+}
+
+/** 会话卡下面那一排子代理：在跑的在前，放不下就留最后一格写「+N」（点开看那个会话）。 */
+function agentNodes(host: string, sessionId: string, chips: AgentChip[], dimmed: boolean): AgentNode[] {
+  if (chips.length === 0) return [];
+  const shown = chips.length > AGENT_MAX ? chips.slice(0, AGENT_MAX - 1) : chips;
+  const more = chips.length - shown.length;
+  const step = AGENT_W + (CARD_W - AGENT_MAX * AGENT_W) / (AGENT_MAX - 1);
+  const parentId = sessionNodeId(host, sessionId);
+  const node = (i: number, data: AgentNode["data"]): AgentNode => ({
+    id: `agent:${host}:${sessionId}:${data.agentId ?? "more"}`,
+    type: "agent",
+    parentId,
+    position: { x: i * step, y: CARD_H + AGENT_GAP },
+    draggable: false,
+    zIndex: 1,
+    data,
+  });
+  const out = shown.map((c, i) =>
+    node(i, { host, sessionId, agentId: c.agentId, role: c.role, description: c.description, status: c.status, doing: c.doing, more: 0, dimmed }),
+  );
+  if (more > 0) out.push(node(shown.length, { host, sessionId, agentId: null, role: "", description: "", status: "idle", doing: null, more, dimmed }));
+  return out;
+}
+
+/**
+ * 三种手绘箭头：会话 → 子代理（子代理的状态色）；会话 → 详情（虚线）；父会话 → 从它分出来的会话
+ * （虚线，线上写怎么分的）。来源线只连同一台主机上、两头都在画布上的。
+ */
+function buildEdges(nodes: AnyNode[]): RoughEdgeType[] {
+  const out: RoughEdgeType[] = [];
+  const sessions = new Map<string, SessionNode>();
+  for (const n of nodes) if (n.type === "session") sessions.set(n.id, n);
+  for (const n of nodes) {
+    if (n.type === "agent") {
+      out.push({
+        id: `e:${n.id}`,
+        type: "rough",
+        source: n.parentId!,
+        sourceHandle: "agents",
+        target: n.id,
+        targetHandle: "in",
+        selectable: false,
+        data: { color: n.data.agentId ? agentColor(n.data.status) : "#ced4da", width: 1.2 },
+      });
+    } else if (n.type === "detail") {
+      out.push({
+        id: `e:${n.id}`,
+        type: "rough",
+        source: n.parentId!,
+        sourceHandle: "detail",
+        target: n.id,
+        targetHandle: "in",
+        selectable: false,
+        data: { color: INK, dashed: true, width: 1.3 },
+      });
+    }
+  }
+  for (const s of sessions.values()) {
+    const host = s.data.host;
+    const sum = gatewayStore(host)?.getApp().sessions.find((x) => x.id === s.data.sessionId);
+    const l = sum?.lineage;
+    if (!l) continue;
+    const parent = sessionNodeId(host, l.parent);
+    if (!sessions.has(parent)) continue;
+    out.push({
+      id: `lineage:${host}:${s.data.sessionId}`,
+      type: "rough",
+      source: parent,
+      sourceHandle: "out",
+      target: s.id,
+      targetHandle: "in",
+      selectable: false,
+      data: { color: "#868e96", dashed: true, width: 1.4, label: lineageLabel(l) },
+    });
+  }
+  return out;
+}
+
+// ---- 零件 ----
+
+function HudChip({
+  mention,
+  color,
+  title,
+  status,
+  onOpen,
+  onClear,
+}: {
+  mention: string;
+  color: string;
+  title: string;
+  status: CardStatus;
+  onOpen: () => void;
+  onClear: () => void;
+}) {
+  return (
+    <div className="enter-fade mx-7 -mb-1 flex items-center gap-2 self-start rounded-t-[12px] border border-b-0 border-[#d0bfff] bg-[#f3f0ff] px-3 pb-2 pt-1.5 text-[12px]">
+      <span className="size-2 rounded-full" style={{ background: statusColor(status) }} />
+      <span className="text-ink-3">发给</span>
+      <span className="sw-hand text-[15px] leading-none" style={{ color }}>
+        {mention}
+      </span>
+      <span className="max-w-[300px] truncate font-medium text-ink-2">{title}</span>
+      <span className="text-ink-4">· {TONES[status].label}</span>
+      <button type="button" onClick={onOpen} className="motion-colors rounded px-1.5 text-[#6965db] hover:bg-[#e0dfff]">
+        打开 1D
+      </button>
+      <button type="button" title="取消目标（Esc）" onClick={onClear} className="motion-colors flex size-5 items-center justify-center rounded text-ink-4 hover:bg-hover hover:text-ink">
+        <X size={12} />
+      </button>
+    </div>
+  );
+}
+
+/** 空画布：Excalidraw 欢迎页那样，手写字 + 手绘小人，指着下面的输入框。 */
+function EmptyHint() {
+  return (
+    <div className="pointer-events-none absolute inset-0 z-[1] flex items-center justify-center pb-24">
+      <div className="flex flex-col items-center gap-3 text-center">
+        <div className="flex items-end gap-5 opacity-80">
+          <StampIcon id="logo/terminal" height={46} />
+          <StampIcon id="person/happy" height={92} />
+          <StampIcon id="arch/web-globe" height={46} />
+        </div>
+        <div className="sw-hand text-[34px] leading-none text-[#b5b5c0]">Spatial Workspace</div>
+        <div className="text-[13.5px] text-[#a5a5b0]">每个会话是一张卡片，标着它在哪台 Dock 上（@本机:s1、@vps:s2）</div>
+        <div className="text-[13px] text-[#a5a5b0]">在下面输入开新对话，或用工具栏的「放入会话」把已有的会话摆进来</div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 1D 聊天视图：从卡片的位置放大成浮在画布上的完整会话（画布还在后面，淡掉）；收起时反着缩回去。
+ * 头上写着这是哪个会话、Esc 退回 2D。点后面的画布也退回。
+ */
+function OneD({
+  from,
+  mention,
+  color,
+  agent,
+  onClose,
+  closeRef,
+  children,
+}: {
+  from: DOMRect | null;
+  mention: string;
+  color: string;
+  agent: string | null;
+  onClose: () => void;
+  closeRef: { current: (() => void) | null };
+  children: (close: () => void) => ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const closing = useRef(false);
+  const flip = useCallback(
+    (reverse: boolean) => {
+      const el = ref.current;
+      if (!el) return null;
+      backdrop.current?.animate([{ opacity: reverse ? 1 : 0 }, { opacity: reverse ? 0 : 1 }], { duration: 240, easing: "ease-out", fill: "forwards" });
+      const to = el.getBoundingClientRect();
+      const box = el.offsetParent?.getBoundingClientRect();
+      if (!from || !box || to.width === 0) {
+        return el.animate([{ opacity: reverse ? 1 : 0 }, { opacity: reverse ? 0 : 1 }], { duration: 180, easing: "ease-out" });
+      }
+      const dx = from.x - (to.x - box.x);
+      const dy = from.y - (to.y - box.y);
+      const sx = from.width / to.width;
+      const sy = from.height / to.height;
+      const small = { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, opacity: 0.4 };
+      const full = { transform: "none", opacity: 1 };
+      return el.animate(reverse ? [full, small] : [small, full], { duration: 300, easing: "cubic-bezier(0.2, 0, 0, 1)" });
+    },
+    [from],
+  );
+  useEffect(() => {
+    flip(false);
+  }, [flip]);
+  const close = useCallback(() => {
+    if (closing.current) return;
+    closing.current = true;
+    const a = flip(true);
+    if (a) a.onfinish = onClose;
+    else onClose();
+  }, [flip, onClose]);
+  useEffect(() => {
+    closeRef.current = close;
+    return () => {
+      if (closeRef.current === close) closeRef.current = null;
+    };
+  }, [close, closeRef]);
+  return (
+    <>
+      <div ref={backdrop} className="sw-backdrop absolute inset-0 z-20" onClick={close} />
+      <div className="pointer-events-none absolute inset-x-0 bottom-3 top-14 z-20 flex justify-center px-6">
+        <div ref={ref} className="pointer-events-auto relative flex h-full w-full max-w-[980px] origin-top-left flex-col">
+          {/* 头上的标签：这是哪个会话的 1D 视图、怎么回去 */}
+          <div className="flex h-9 shrink-0 items-center gap-2 px-2">
+            <span className="text-[12.5px] font-semibold text-ink-2">1D 聊天</span>
+            <span className="sw-hand text-[17px] leading-none" style={{ color }}>
+              {mention}
+            </span>
+            {agent && <span className="text-[12px] text-ink-4">· 子代理</span>}
+            <div className="flex-1" />
+            <button
+              type="button"
+              onClick={close}
+              className="sw-island motion-colors flex h-7 items-center gap-1.5 rounded-[8px] bg-white px-2.5 text-[12px] text-ink-2 hover:text-[#6965db]"
+            >
+              <kbd className="rounded border border-[#dee2e6] px-1 font-mono text-[10.5px] text-ink-4">Esc</kbd>
+              退回 2D
+            </button>
+          </div>
+          <div className="sw-island flex min-h-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-[#1e1e1e26] bg-pane">{children(close)}</div>
+        </div>
+      </div>
+    </>
+  );
+}

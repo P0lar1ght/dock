@@ -1,0 +1,83 @@
+/* Spatial Workspace：Excalidraw 的观感。React Flow 的默认样式之外只补这几条
+   （节点自己画手绘边，不要库自带的框和选中描边）。 */
+
+/* Excalidraw 的手写体 Excalifont（OFL-1.1，见 fonts/README.md）：只带拉丁子集，中文落到系统字体。 */
+@font-face {
+  font-family: "Excalifont";
+  src: url("./fonts/Excalifont-Latin.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+20-7E, U+A0-A3, U+A5-A6, U+A8-AB, U+AD-B1, U+B4, U+B6-B8, U+BA-FF, U+131, U+152-153, U+2BC, U+2C6, U+2DA,
+    U+2DC, U+304, U+308, U+2013-2014, U+2018-201A, U+201C-201E, U+2020, U+2022, U+2024-2026, U+2030, U+2039-203A, U+20AC,
+    U+2122, U+2212;
+}
+
+.sw-hand {
+  font-family: "Excalifont", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  letter-spacing: 0.01em;
+}
+
+/* 浮着的「岛」：白底、一圈很淡的描边 + 软影子（Excalidraw 的 --shadow-island）。 */
+.sw-island {
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.06),
+    0 1px 3px rgba(0, 0, 0, 0.05),
+    0 8px 20px rgba(0, 0, 0, 0.06);
+}
+
+.sw-flow {
+  background: #ffffff;
+}
+
+.sw-flow .react-flow__node {
+  cursor: pointer;
+}
+
+.sw-flow .react-flow__node.dragging {
+  cursor: grabbing;
+}
+
+.sw-flow .react-flow__node-detail {
+  cursor: default;
+}
+
+/* 抓手（工具栏选了、或按住空格）：画布和卡片都是抓手，点卡片不打开。 */
+.sw-flow.sw-panning .react-flow__pane,
+.sw-flow.sw-panning .react-flow__node {
+  cursor: grab;
+}
+
+.sw-flow.sw-panning .react-flow__node {
+  pointer-events: none;
+}
+
+.sw-flow .react-flow__minimap {
+  overflow: hidden;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.06),
+    0 8px 20px rgba(0, 0, 0, 0.06);
+}
+
+/* 底部输入框浮在画布上：给它一点托底，免得和卡片糊在一起。 */
+.sw-hud {
+  filter: drop-shadow(0 10px 28px rgba(0, 0, 0, 0.08));
+}
+
+/* 1D 视图后面的画布：淡掉、虚一点，看得出还在空间里。 */
+.sw-backdrop {
+  background: rgba(255, 255, 255, 0.55);
+  backdrop-filter: blur(3px);
+}
+
+/* 远近两档换着画时淡入一下（缩放过了门槛，卡片 ↔ 大字）。 */
+.sw-swap {
+  animation: sw-swap 180ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+@keyframes sw-swap {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
