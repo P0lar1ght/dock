@@ -3,16 +3,17 @@
 // 缩放分级：缩到 FAR_ZOOM 以下只剩放大的字（短名、标题、状态），不画框；往上是完整卡。
 // 字、颜色、线全从 theme.ts 取（规则见 STYLE.md），这里不另写一套。
 
-import { createContext, memo, useContext, useEffect, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { Handle, Position, useViewportStore, type Node, type NodeProps } from "@xyflow/react";
-import { Brain, Check, Maximize2, MessageCircleQuestion, MessageSquareText, X } from "lucide-react";
+import { Brain, Check, GripHorizontal, Maximize2, MessageCircleQuestion, MessageSquareText, X } from "lucide-react";
 import { pendingItems, type PendingItem, type SubagentStatus, type ThreadState, type TurnItem } from "dock-core";
 import { basename, gatewayStore, type DockStore } from "../../dock/store";
 import { calledTool } from "../../components/toolCall";
 import { specFor, todoItems, type TodoStatus } from "../../components/tools/specs";
 import { formatElapsed } from "../../components/chrome";
 import type { CardStatus } from "./hosts";
-import { AGENT_H, AGENT_W, APP_H, APP_W, CARD_H, CARD_W, TODO_H, TODO_W } from "./layout";
+import { AGENT_H, AGENT_W, APP_H, APP_W, BROWSER_H, BROWSER_W, CARD_H, CARD_W, CUA_H, TODO_H, TODO_W } from "./layout";
+import { BrowserPanel } from "../../components/BrowserPanel";
 import { roughLine, RoughShape, seedOf } from "./rough";
 import { StampIcon, stampForTool, type StampId } from "./stamps";
 import { AGENT_TONES, APP_TONES, hostColor as hostColorOf, INK, LINE_SOFT, ROUGHNESS, STROKE, TODO_TONES, TONES, TYPE } from "./theme";
@@ -32,10 +33,39 @@ export interface WorkspaceActions {
   hide: (host: string, sessionId: string, updatedAt: number) => void;
   /** 在 1D 视图里打开一个子代理（`agentId` 为 null = 那个会话本身）。 */
   openAgent: (host: string, sessionId: string, agentId: string | null) => void;
+  /** 关掉一张分叉出去的卡（`sig` 变了——有新动静——再出来）。 */
+  closeBranch: (host: string, sessionId: string, branch: string, sig: string) => void;
 }
 
 const noop = () => {};
-export const ActionsContext = createContext<WorkspaceActions>({ target: noop, open: noop, hide: noop, openAgent: noop });
+export const ActionsContext = createContext<WorkspaceActions>({ target: noop, open: noop, hide: noop, openAgent: noop, closeBranch: noop });
+
+/** 分叉卡的共有字段：分叉键、关掉时记的签名。 */
+type BranchData = { host: string; sessionId: string; branch: string; sig: string };
+
+/**
+ * 分叉出去的卡片外面一层：悬停出来右上角一个 ×（关掉这张卡）。卡片本身能整张拖
+ * （浏览器卡只认头上那条拖手，里面要留给网页操作）。
+ */
+function Closable({ data, children }: { data: BranchData; children: ReactNode }) {
+  const act = useActions();
+  return (
+    <div className="group/branch relative">
+      {children}
+      <button
+        type="button"
+        title="关掉这张卡（有新动静会再出来）"
+        onClick={(e) => {
+          e.stopPropagation();
+          act.closeBranch(data.host, data.sessionId, data.branch, data.sig);
+        }}
+        className="nodrag nopan motion-colors absolute -right-2 -top-2 z-10 flex size-5 items-center justify-center rounded-full border border-[#1e1e1e33] bg-white text-ink-4 opacity-0 shadow-sm transition-opacity hover:border-[#6965db] hover:text-[#6965db] group-hover/branch:opacity-100"
+      >
+        <X size={11} />
+      </button>
+    </div>
+  );
+}
 const useActions = () => useContext(ActionsContext);
 
 export const statusColor = (s: CardStatus) => TONES[s].stroke;
@@ -438,9 +468,7 @@ function IconBtn({ title, onClick, children }: { title: string; onClick: () => v
 
 // ---- TODO（卡片右边分叉出去，一项一个小手绘框） ----
 
-export type TodoNodeData = {
-  host: string;
-  sessionId: string;
+export type TodoNodeData = BranchData & {
   text: string;
   status: TodoStatus;
   /** 「还有 N 项」那个（text 为空）。 */
@@ -461,6 +489,7 @@ export const TodoCard = memo(function TodoCard({ data }: NodeProps<TodoNode>) {
   const act = useActions();
   const tone = TODO_TONES[data.status];
   return (
+    <Closable data={data}>
     <button
       type="button"
       title={data.more ? `还有 ${data.more} 项，点开看对话` : `${tone.label}：${data.text}`}
@@ -468,7 +497,7 @@ export const TodoCard = memo(function TodoCard({ data }: NodeProps<TodoNode>) {
         e.stopPropagation();
         act.open(data.host, data.sessionId);
       }}
-      className={`nodrag relative flex items-center gap-2 px-2.5 text-left transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
+      className={`relative flex items-center gap-2 px-2.5 text-left transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
       style={{ width: TODO_W, height: TODO_H }}
     >
       <RoughShape
@@ -497,25 +526,26 @@ export const TodoCard = memo(function TodoCard({ data }: NodeProps<TodoNode>) {
         </>
       )}
     </button>
+    </Closable>
   );
 });
 
 // ---- 应用卡（右下分叉：浏览器、桌面各一张定制的，别的 MCP 服务一张通用的） ----
 
-export type AppNodeData = {
-  host: string;
-  sessionId: string;
+export type AppNodeData = BranchData & {
   /** `null` = 「还有 N 个应用」那张。 */
   use: AppUse | null;
   more: number;
   dimmed: boolean;
+  /** 这台是前台网关：浏览器卡才能挂真浏览器（浏览器面板认前台 store）。 */
+  foreground: boolean;
 };
 export type AppNode = Node<AppNodeData, "app">;
 
 const shotCache = new Map<string, string>();
 
 /** 工具结果里的截图（按需取像素，按 主机 / 会话 / 调用 / 第几张 缓存）。取不到就不画。 */
-function Shot({ host, sessionId, shot }: { host: string; sessionId: string; shot: NonNullable<AppUse["shot"]> }) {
+function Shot({ host, sessionId, shot, fit = "cover" }: { host: string; sessionId: string; shot: NonNullable<AppUse["shot"]>; fit?: "cover" | "contain" }) {
   const key = `${host}\u0000${sessionId}\u0000${shot.itemId}\u0000${shot.index}`;
   const [src, setSrc] = useState<string | null>(() => shotCache.get(key) ?? null);
   useEffect(() => {
@@ -533,7 +563,11 @@ function Shot({ host, sessionId, shot }: { host: string; sessionId: string; shot
       alive = false;
     };
   }, [key, host, sessionId, shot.itemId, shot.index]);
-  return src ? <img src={src} alt="" className="enter-fade size-full object-cover object-top" /> : <span className="size-full bg-[#f1f3f5]" />;
+  return src ? (
+    <img src={src} alt="" className={`enter-fade size-full ${fit === "cover" ? "object-cover object-top" : "object-contain"}`} />
+  ) : (
+    <span className="block size-full bg-[#f1f3f5]" />
+  );
 }
 
 /** 一次调用写成一行：动词 + 内容。 */
@@ -548,6 +582,72 @@ function CallLine({ item, strong = false }: { item: ToolItem; strong?: boolean }
   );
 }
 
+/** 分叉卡的头：手绘图标、手写名字、调用次数、在跑 / 出错点。`drag` = 这一条是拖手。 */
+function AppHead({ use, drag = false, extra }: { use: AppUse; drag?: boolean; extra?: ReactNode }) {
+  const tone = APP_TONES[use.kind];
+  const name = use.kind === "mcp" ? use.server : tone.label;
+  return (
+    <div className={`relative flex h-5 min-w-0 shrink-0 items-center gap-1.5 ${drag ? "sw-drag cursor-grab active:cursor-grabbing" : ""}`}>
+      <StampIcon id={tone.stamp} height={18} />
+      <span className={`min-w-0 truncate ${TYPE.handLabel}`} style={{ color: tone.stroke }}>
+        {name}
+      </span>
+      <span className="flex-1" />
+      {extra}
+      <span className={TYPE.meta}>{use.calls} 次</span>
+      {use.running ? (
+        <span className="size-1.5 animate-pulse rounded-full" style={{ background: TONES.running.stroke }} />
+      ) : (
+        use.recent[0]?.status === "failed" && <span title="最近一次调用出错了" className="size-1.5 rounded-full" style={{ background: TONES.failed.stroke }} />
+      )}
+    </div>
+  );
+}
+
+/**
+ * 桌面的实时画面（desktop/view，和桌面面板同一个接口）：只看不操作。
+ * 网关不支持 / 连不上就退回最新一张截图。
+ */
+function DesktopScreen({ host, sessionId, fallback }: { host: string; sessionId: string; fallback: ReactNode }) {
+  const img = useRef<HTMLImageElement>(null);
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    const client = gatewayStore(host)?.client;
+    if (!client || !client.capabilities.desktopView) return;
+    let alive = true;
+    let viewId: string | null = null;
+    let got = false;
+    const off = client.onNotification((n) => {
+      if (n.method !== "desktop/view/frame") return;
+      const p = n.params as Record<string, unknown>;
+      if (p.threadId !== sessionId || (viewId && p.viewId !== viewId)) return;
+      if (img.current) img.current.src = `data:${typeof p.mime === "string" ? p.mime : "image/png"};base64,${p.data}`;
+      if (!got) {
+        got = true;
+        setLive(true);
+      }
+    });
+    client.call<{ viewId: string }>("desktop/view/open", { threadId: sessionId, maxDimension: 720 }).then(
+      (r) => {
+        if (!alive) client.call("desktop/view/close", { viewId: r.viewId }).catch(() => {});
+        else viewId = r.viewId;
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+      off();
+      if (viewId) client.call("desktop/view/close", { viewId }).catch(() => {});
+    };
+  }, [host, sessionId]);
+  return (
+    <div className="relative size-full bg-[#1e1e1e]">
+      <img ref={img} alt="" className={`size-full object-contain ${live ? "" : "hidden"}`} />
+      {!live && fallback}
+    </div>
+  );
+}
+
 export const AppCard = memo(function AppCard({ data }: NodeProps<AppNode>) {
   const act = useActions();
   const use = data.use;
@@ -557,88 +657,100 @@ export const AppCard = memo(function AppCard({ data }: NodeProps<AppNode>) {
   };
   if (!use) {
     return (
-      <button type="button" onClick={open} className={`nodrag relative flex items-center justify-center ${data.dimmed ? "opacity-30" : ""}`} style={{ width: 88, height: 40 }}>
-        <RoughShape width={88} height={40} seed={seedOf(`${data.sessionId}/apps/more`)} stroke={LINE_SOFT} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={8} />
-        <Handle type="target" position={Position.Top} id="in" isConnectable={false} className={HIDE_HANDLE} />
-        <span className={`relative ${TYPE.handLabel}`}>+{data.more} 个</span>
-      </button>
+      <Closable data={data}>
+        <button type="button" onClick={open} className={`relative flex items-center justify-center ${data.dimmed ? "opacity-30" : ""}`} style={{ width: 88, height: 40 }}>
+          <RoughShape width={88} height={40} seed={seedOf(`${data.sessionId}/apps/more`)} stroke={LINE_SOFT} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={8} />
+          <Handle type="target" position={Position.Top} id="in" isConnectable={false} className={HIDE_HANDLE} />
+          <span className={`relative ${TYPE.handLabel}`}>+{data.more} 个</span>
+        </button>
+      </Closable>
     );
   }
+  if (use.kind === "browser") return <BrowserBranch data={data} use={use} />;
   const tone = APP_TONES[use.kind];
-  const name = use.kind === "mcp" ? use.server : tone.label;
-  const shot = use.shot && use.kind !== "mcp" ? use.shot : null;
+  const h = use.kind === "cua" ? CUA_H : APP_H;
   return (
-    <button
-      type="button"
-      title={`${name} · ${use.calls} 次调用 · 点开看对话`}
-      onClick={open}
-      className={`nodrag relative flex flex-col gap-1.5 rounded-[10px] bg-white px-2.5 pb-2 pt-2 text-left shadow-[0_4px_14px_rgba(0,0,0,0.05)] transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
-      style={{ width: APP_W, height: APP_H }}
-    >
-      <RoughShape width={APP_W} height={APP_H} seed={seedOf(`${data.sessionId}/app/${use.kind}/${use.server}`)} stroke={tone.stroke} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={10} />
-      <Handle type="target" position={Position.Top} id="in" isConnectable={false} className={HIDE_HANDLE} />
-
-      {/* 头：手绘图标、名字、调用次数、在跑点 */}
-      <div className="relative flex h-5 min-w-0 items-center gap-1.5">
-        <StampIcon id={tone.stamp} height={18} />
-        <span className={`min-w-0 truncate ${TYPE.handLabel}`} style={{ color: tone.stroke }}>
-          {name}
-        </span>
-        <span className="flex-1" />
-        <span className={TYPE.meta}>{use.calls} 次</span>
-        {use.running ? (
-          <span className="size-1.5 animate-pulse rounded-full" style={{ background: TONES.running.stroke }} />
+    <Closable data={data}>
+      <div
+        title={use.kind === "cua" ? "桌面画面（只看）" : `${use.server} · ${use.calls} 次调用 · 双击看对话`}
+        onDoubleClick={open}
+        className={`relative flex flex-col gap-1.5 rounded-[10px] bg-white px-2.5 pb-2.5 pt-2 shadow-[0_4px_14px_rgba(0,0,0,0.05)] transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
+        style={{ width: APP_W, height: h }}
+      >
+        <RoughShape width={APP_W} height={h} seed={seedOf(`${data.sessionId}/app/${use.kind}/${use.server}`)} stroke={tone.stroke} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={10} />
+        <Handle type="target" position={Position.Left} id="in" isConnectable={false} className={HIDE_HANDLE} />
+        <AppHead use={use} />
+        {use.kind === "cua" ? (
+          // 桌面：只放画面（实时，退回最新截图），不放操作。
+          <div className="relative min-h-0 flex-1 overflow-hidden rounded-[6px] border-2 border-[#1e1e1e]">
+            <DesktopScreen
+              host={data.host}
+              sessionId={data.sessionId}
+              fallback={
+                use.shot ? (
+                  <Shot host={data.host} sessionId={data.sessionId} shot={use.shot} fit="contain" />
+                ) : (
+                  <span className="flex size-full items-center justify-center text-[11px] text-white/60">还没有画面</span>
+                )
+              }
+            />
+          </div>
         ) : (
-          use.recent[0]?.status === "failed" && <span title="最近一次调用出错了" className="size-1.5 rounded-full" style={{ background: TONES.failed.stroke }} />
+          // 别的 MCP：最近两次调用，一行一个。
+          <div className="relative flex min-h-0 flex-1 flex-col justify-center gap-1.5 rounded-[6px] px-0.5" style={{ background: tone.soft }}>
+            {use.recent.map((it, i) => (
+              <div key={it.id} className={`px-1.5 ${i ? "opacity-55" : ""}`}>
+                <CallLine item={it} strong={i === 0} />
+              </div>
+            ))}
+          </div>
         )}
       </div>
-
-      {use.kind === "browser" && (
-        // 浏览器：一个小窗口——地址栏 + 最新截图（没截图就写最后一步）。
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[6px] border border-[#1e1e1e26]">
-          <div className="flex h-[18px] shrink-0 items-center gap-1 border-b border-[#1e1e1e1a] bg-[#f8f9fa] px-1.5">
-            <span className="size-[5px] rounded-full bg-[#ff8787]" />
-            <span className="size-[5px] rounded-full bg-[#ffd43b]" />
-            <span className="size-[5px] rounded-full bg-[#69db7c]" />
-            <span className={`ml-1 min-w-0 truncate ${TYPE.mono} text-[10px]`}>{use.url ?? "about:blank"}</span>
-          </div>
-          <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-2">
-            {shot ? <Shot host={data.host} sessionId={data.sessionId} shot={shot} /> : <CallLine item={use.recent[0]} />}
-          </div>
-        </div>
-      )}
-
-      {use.kind === "cua" && (
-        // 桌面：一块屏幕——最新截图，下面一行最后一步。
-        <>
-          <div className="relative min-h-0 flex-1 overflow-hidden rounded-[6px] border-2 border-[#1e1e1e]">
-            {shot ? <Shot host={data.host} sessionId={data.sessionId} shot={shot} /> : <span className="flex size-full items-center justify-center bg-[#f8f0fc] text-[11px] text-ink-4">还没截图</span>}
-          </div>
-          <div className="relative">
-            <CallLine item={use.recent[0]} strong />
-          </div>
-        </>
-      )}
-
-      {use.kind === "mcp" && (
-        // 别的 MCP：最近两次调用，一行一个。
-        <div className="relative flex min-h-0 flex-1 flex-col justify-center gap-1.5 rounded-[6px] px-0.5" style={{ background: tone.soft }}>
-          {use.recent.map((it, i) => (
-            <div key={it.id} className={`px-1.5 ${i ? "opacity-55" : ""}`}>
-              <CallLine item={it} strong={i === 0} />
-            </div>
-          ))}
-        </div>
-      )}
-    </button>
+    </Closable>
   );
 });
 
+/**
+ * 浏览器卡：里面挂的就是经典界面的浏览器面板（实时画面、地址栏、接手操作、标签页），能直接点能打字；
+ * 只有头上那条是拖手（nodrag / nopan / nowheel 把里面的指针、滚轮都留给网页）。
+ * 浏览器面板认前台网关：别的主机上的会话先放最新截图，点「切过去」再操作。
+ */
+function BrowserBranch({ data, use }: { data: AppNodeData; use: AppUse }) {
+  const act = useActions();
+  const tone = APP_TONES.browser;
+  return (
+    <div
+      className={`relative flex flex-col gap-1.5 rounded-[12px] bg-white p-2 shadow-[0_8px_24px_rgba(0,0,0,0.07)] transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
+      style={{ width: BROWSER_W, height: BROWSER_H }}
+    >
+      <RoughShape width={BROWSER_W} height={BROWSER_H} seed={seedOf(`${data.sessionId}/browser`)} stroke={tone.stroke} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={12} />
+      <Handle type="target" position={Position.Left} id="in" isConnectable={false} className={HIDE_HANDLE} />
+      <div className="px-1">
+        <AppHead use={use} drag extra={<GripHorizontal size={13} className="text-ink-5" />} />
+      </div>
+      <div className="nodrag nopan nowheel relative flex min-h-0 flex-1 overflow-hidden rounded-[8px] border border-[#1e1e1e26] bg-white">
+        {data.foreground ? (
+          <BrowserPanel sessionId={data.sessionId} onClose={() => act.closeBranch(data.host, data.sessionId, data.branch, data.sig)} />
+        ) : (
+          <div className="relative flex size-full flex-col">
+            {use.shot ? <Shot host={data.host} sessionId={data.sessionId} shot={use.shot} /> : <span className="flex-1 bg-[#f8f9fa]" />}
+            <button
+              type="button"
+              onClick={() => act.target(data.host, data.sessionId)}
+              className="sw-island motion-colors absolute bottom-3 left-1/2 -translate-x-1/2 rounded-[8px] bg-white px-3 py-1.5 text-[12px] text-ink-2 hover:text-[#6965db]"
+            >
+              切到这台 Dock 再操作
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ---- 子代理（卡片下面一排手绘椭圆，和 TODO 同一套样式） ----
 
-export type AgentNodeData = {
-  host: string;
-  sessionId: string;
+export type AgentNodeData = BranchData & {
   /** `null` = 「还有 N 个」那个。 */
   agentId: string | null;
   role: string;
@@ -659,6 +771,7 @@ export const AgentCard = memo(function AgentCard({ data }: NodeProps<AgentNode>)
       ? `还有 ${data.more} 个子代理，点开看全部`
       : `${data.role}（${tone.label}）${data.description ? `：${data.description}` : ""}${data.doing ? ` · ${data.doing}` : ""}`;
   return (
+    <Closable data={data}>
     <button
       type="button"
       title={title}
@@ -666,7 +779,7 @@ export const AgentCard = memo(function AgentCard({ data }: NodeProps<AgentNode>)
         e.stopPropagation();
         act.openAgent(data.host, data.sessionId, data.agentId);
       }}
-      className={`nodrag relative flex flex-col items-center justify-center px-3 text-center transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
+      className={`relative flex flex-col items-center justify-center px-3 text-center transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
       style={{ width: AGENT_W, height: AGENT_H }}
     >
       <RoughShape
@@ -690,6 +803,7 @@ export const AgentCard = memo(function AgentCard({ data }: NodeProps<AgentNode>)
         </>
       )}
     </button>
+    </Closable>
   );
 });
 

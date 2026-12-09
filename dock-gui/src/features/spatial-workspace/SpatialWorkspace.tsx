@@ -40,9 +40,20 @@ import {
   CARD_W,
   cardKey,
   TODO_GAP,
+  AGENT_H,
   APP_GAP,
+  APP_H,
   APP_MAX,
   APP_W,
+  BROWSER_H,
+  BROWSER_W,
+  branchKey,
+  CUA_H,
+  LANE_GAP,
+  loadBranches,
+  saveBranches,
+  TODO_W,
+  type Branches as BranchState,
   TODO_H,
   TODO_MAX,
   TODO_X,
@@ -102,7 +113,7 @@ import {
 } from "./chrome";
 
 const NODE_TYPES = { session: SessionCard, todo: TodoCard, app: AppCard, agent: AgentCard };
-const NO_BRANCHES = { todos: new Map(), apps: new Map() };
+const NO_FORKS: Forks = { todos: new Map(), apps: new Map() };
 const EDGE_TYPES = { rough: RoughEdge };
 type AnyNode = SessionNode | TodoNode | AppNode | AgentNode;
 
@@ -132,6 +143,8 @@ interface Snapshot {
   layout: Layout;
   members: Members;
   hidden: Hidden;
+  /** 分叉出去的卡片：拖过的位置、关掉的。 */
+  branches: BranchState;
 }
 
 type Group = { host: Host; sessions: SessionSummary[] };
@@ -145,7 +158,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   const hudRef = useRef<HTMLDivElement>(null);
 
   // ---- 本地状态：摆放 / 成员 / 移出，带撤销 ----
-  const [snap, setSnap] = useState<Snapshot>(() => ({ layout: loadLayout(), members: loadMembers() ?? {}, hidden: loadHidden() }));
+  const [snap, setSnap] = useState<Snapshot>(() => ({ layout: loadLayout(), members: loadMembers() ?? {}, hidden: loadHidden(), branches: loadBranches() }));
   const [past, setPast] = useState<Snapshot[]>([]);
   const [future, setFuture] = useState<Snapshot[]>([]);
   const commit = useCallback((next: (s: Snapshot) => Snapshot, undoable = true) => {
@@ -159,6 +172,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
       if (n.layout !== cur.layout) saveLayout(n.layout);
       if (n.members !== cur.members) saveMembers(n.members);
       if (n.hidden !== cur.hidden) saveHidden(n.hidden);
+      if (n.branches !== cur.branches) saveBranches(n.branches);
       return n;
     });
   }, []);
@@ -166,6 +180,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     saveLayout(to.layout);
     saveMembers(to.members);
     saveHidden(to.hidden);
+    saveBranches(to.branches);
     setSnap(to);
   }, []);
   const undo = useCallback(() => {
@@ -244,12 +259,12 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
 
   // ---- 节点 / 连线 ----
   const agents = useAgents(groups);
-  const branches = useBranches(groups);
+  const forks = useForks(groups);
   // 缩远了卡片只剩字：TODO 和子代理两个分叉先收起来，画面只留会话和来源箭头。
   const far = useViewportStore((v) => v.transform[2] < FAR_ZOOM);
   const desired = useMemo(
-    () => buildNodes(groups, snap.layout, target, far ? new Map() : agents, far ? NO_BRANCHES : branches, filter),
-    [groups, snap.layout, target, agents, branches, filter, far],
+    () => buildNodes(groups, snap.layout, target, far ? new Map() : agents, far ? NO_FORKS : forks, filter, snap.branches, fg),
+    [groups, snap.layout, target, agents, forks, filter, far, snap.branches, fg],
   );
   const edges = useMemo(() => buildEdges(desired), [desired]);
   const [nodes, setNodes] = useState<AnyNode[]>(() => desired);
@@ -269,11 +284,18 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   const onNodeDragStop: OnNodeDrag<AnyNode> = useCallback(
     (_e, _node, dragged) => {
       const moved = dragged.filter((n): n is SessionNode => n.type === "session");
-      if (!moved.length) return;
+      // 分叉出去的卡片拖过就记下（相对会话卡），以后照这个位置摆。
+      const forked = dragged.filter((n): n is TodoNode | AppNode | AgentNode => n.type !== "session");
+      if (!moved.length && !forked.length) return;
       commit((cur) => {
-        const layout = { ...cur.layout };
+        const layout = moved.length ? { ...cur.layout } : cur.layout;
         for (const n of moved) layout[cardKey(n.data.host, n.data.sessionId)] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
-        return { ...cur, layout };
+        const branches = forked.length ? { ...cur.branches } : cur.branches;
+        for (const n of forked) {
+          const k = branchKey(cardKey(n.data.host, n.data.sessionId), n.data.branch);
+          branches[k] = { ...branches[k], x: Math.round(n.position.x), y: Math.round(n.position.y) };
+        }
+        return { ...cur, layout, branches };
       });
     },
     [commit],
@@ -352,6 +374,11 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           return { ...cur, members, hidden: { ...cur.hidden, [key]: updatedAt } };
         }),
       openAgent: (host, id, agentId) => doOpen(host, id, agentId),
+      closeBranch: (host, id, branch, sig) =>
+        commit((cur) => {
+          const k = branchKey(cardKey(host, id), branch);
+          return { ...cur, branches: { ...cur.branches, [k]: { ...cur.branches[k], closed: sig } } };
+        }),
     }),
     [doTarget, doOpen, commit],
   );
@@ -688,16 +715,16 @@ function foregroundId(): string {
 }
 
 type TodoItem = { status: TodoStatus; text: string };
-type Branches = { todos: Map<string, TodoItem[]>; apps: Map<string, AppUse[]> };
+type Forks = { todos: Map<string, TodoItem[]>; apps: Map<string, AppUse[]> };
 
 /**
  * 画布上各会话分叉出去的东西（键 `cardKey`）：TODO（最近一次 todo_write）和用过的应用。
  * 订阅各台 store，只有哪个会话的清单 / 应用变了才出新对象（流式增量不让画布重排）。
  */
-function useBranches(groups: Group[]): Branches {
+function useForks(groups: Group[]): Forks {
   const want = groups.flatMap((g) => (g.host.store ? g.sessions.map((s) => `${g.host.id}/${s.id}`) : [])).join(",");
   const hostKey = [...new Set(groups.map((g) => g.host.id))].join("\n");
-  const last = useRef<{ key: string; value: Branches } | null>(null);
+  const last = useRef<{ key: string; value: Forks } | null>(null);
   const subscribe = useCallback(
     (fn: () => void) => {
       const offs = hostKey ? hostKey.split("\n").map((id) => gatewayStore(id)?.subscribe(fn)) : [];
@@ -731,27 +758,69 @@ function useBranches(groups: Group[]): Branches {
   return useSyncExternalStore(subscribe, snapshot);
 }
 
+/** 分叉卡的大小（摆放、算占地用）。 */
+function sizeOf(n: TodoNode | AppNode | AgentNode): { w: number; h: number } {
+  if (n.type === "todo") return { w: TODO_W, h: TODO_H };
+  if (n.type === "app") {
+    const use = n.data.use;
+    if (!use) return { w: 88, h: 40 };
+    if (use.kind === "browser") return { w: BROWSER_W, h: BROWSER_H };
+    return { w: APP_W, h: use.kind === "cua" ? CUA_H : APP_H };
+  }
+  return { w: AGENT_W, h: AGENT_H };
+}
+
 function buildNodes(
   groups: Group[],
   layout: Layout,
   target: { host: string; id: string } | null,
   agents: Map<string, AgentChip[]>,
-  branches: Branches,
+  forks: Forks,
   filter: Filter,
+  saved: BranchState,
+  fg: string,
 ): AnyNode[] {
   const all = groups.flatMap((g) => g.sessions.map((s) => ({ g, s, key: cardKey(g.host.id, s.id) })));
+  // 先排好每张会话分叉出去的卡（默认位置），按它们算出这张会话的占地，再摆会话。
+  const kidsOf = new Map<string, (TodoNode | AppNode | AgentNode)[]>();
+  const footprint = new Map<string, { w: number; h: number }>();
+  for (const { g, s, key } of all) {
+    const host = g.host.id;
+    const status = g.host.app ? statusOf(g.host.app, s.id) : "idle";
+    const dimmed = filter !== "all" && status !== filter;
+    const kids: (TodoNode | AppNode | AgentNode)[] = [
+      ...forkNodes(host, s.id, forks.todos.get(key) ?? [], forks.apps.get(key) ?? [], dimmed, host === fg),
+      ...agentNodes(host, s.id, agents.get(key) ?? [], dimmed),
+    ].filter((n) => saved[branchKey(key, n.data.branch)]?.closed !== n.data.sig);
+    let w = CARD_W;
+    let h = CARD_H;
+    for (const n of kids) {
+      const sz = sizeOf(n);
+      w = Math.max(w, n.position.x + sz.w);
+      h = Math.max(h, n.position.y + sz.h);
+    }
+    footprint.set(key, { w, h });
+    // 拖过的分叉卡照拖过的位置（不算进占地：默认摆放不跟着它跳）。
+    kidsOf.set(
+      key,
+      kids.map((n) => {
+        const at = saved[branchKey(key, n.data.branch)];
+        return at && at.x !== undefined && at.y !== undefined ? { ...n, position: { x: at.x, y: at.y } } : n;
+      }),
+    );
+  }
   const at = placeCards(
     all.map((c) => c.key),
     layout,
+    (k) => footprint.get(k) ?? { w: CARD_W, h: CARD_H },
   );
   const out: AnyNode[] = [];
   for (const { g, s, key } of all) {
     const host = g.host.id;
     const status = g.host.app ? statusOf(g.host.app, s.id) : "idle";
     const dimmed = filter !== "all" && status !== filter;
-    const id = sessionNodeId(host, s.id);
     out.push({
-      id,
+      id: sessionNodeId(host, s.id),
       type: "session",
       position: at.get(key)!,
       zIndex: 1,
@@ -771,9 +840,7 @@ function buildNodes(
         dimmed,
       },
     });
-    out.push(...todoNodes(host, s.id, branches.todos.get(key) ?? [], dimmed));
-    out.push(...appNodes(host, s.id, branches.apps.get(key) ?? [], dimmed));
-    out.push(...agentNodes(host, s.id, agents.get(key) ?? [], dimmed));
+    out.push(...(kidsOf.get(key) ?? []));
   }
   return out;
 }
@@ -786,73 +853,84 @@ function agentNodes(host: string, sessionId: string, chips: AgentChip[], dimmed:
   const step = AGENT_W + (CARD_W - AGENT_MAX * AGENT_W) / (AGENT_MAX - 1);
   const parentId = sessionNodeId(host, sessionId);
   const node = (i: number, data: AgentNode["data"]): AgentNode => ({
-    id: `agent:${host}:${sessionId}:${data.agentId ?? "more"}`,
+    id: `agent:${host}:${sessionId}:${data.branch}`,
     type: "agent",
     parentId,
     position: { x: i * step, y: CARD_H + AGENT_GAP },
-    draggable: false,
     zIndex: 1,
     data,
   });
   const out = shown.map((c, i) =>
-    node(i, { host, sessionId, agentId: c.agentId, role: c.role, description: c.description, status: c.status, doing: c.doing, more: 0, dimmed }),
+    node(i, {
+      host,
+      sessionId,
+      branch: `agent:${c.agentId}`,
+      sig: c.status,
+      agentId: c.agentId,
+      role: c.role,
+      description: c.description,
+      status: c.status,
+      doing: c.doing,
+      more: 0,
+      dimmed,
+    }),
   );
-  if (more > 0) out.push(node(shown.length, { host, sessionId, agentId: null, role: "", description: "", status: "idle", doing: null, more, dimmed }));
+  if (more > 0)
+    out.push(
+      node(shown.length, { host, sessionId, branch: "agent:+", sig: String(more), agentId: null, role: "", description: "", status: "idle", doing: null, more, dimmed }),
+    );
   return out;
 }
 
 /**
- * 卡片右边分叉出去的 TODO：从卡片顶上往下排（下面留给应用卡）；在做的、等你的排前面，多了留最后一格「+N 项」。
+ * 卡片右边分叉出去的东西，排成两列：
+ * - 第一列（紧挨卡片）：TODO 从顶上往下排（在做 / 等你的提前，多了收成「+N 项」），下面接着桌面卡、别的 MCP 卡；
+ * - 第二列：浏览器卡（大，能操作）。
+ * 应用最近用的在前，多了收成「+N 个」。
  */
-function todoNodes(host: string, sessionId: string, items: TodoItem[], dimmed: boolean): TodoNode[] {
-  if (items.length === 0) return [];
-  const rank: Record<TodoStatus, number> = { in_progress: 0, awaiting_user: 1, pending: 2, completed: 3, cancelled: 4 };
-  // 原来的顺序是计划顺序：只把在做 / 等你的往前提，其余保持原样。
-  const sorted = items.map((t, i) => ({ t, i })).sort((a, b) => Math.min(rank[a.t.status], 2) - Math.min(rank[b.t.status], 2) || a.i - b.i);
-  const shown = sorted.length > TODO_MAX ? sorted.slice(0, TODO_MAX - 1) : sorted;
-  const more = sorted.length - shown.length;
+function forkNodes(host: string, sessionId: string, items: TodoItem[], uses: AppUse[], dimmed: boolean, foreground: boolean): (TodoNode | AppNode)[] {
   const parentId = sessionNodeId(host, sessionId);
-  const node = (row: number, key: string, data: TodoNode["data"]): TodoNode => ({
-    id: `todo:${host}:${sessionId}:${key}`,
-    type: "todo",
-    parentId,
-    position: { x: TODO_X, y: row * (TODO_H + TODO_GAP) },
-    draggable: false,
-    zIndex: 1,
-    data,
-  });
-  const out = shown.map(({ t, i }, row) => node(row, String(i), { host, sessionId, text: t.text, status: t.status, more: 0, dimmed }));
-  if (more > 0) out.push(node(shown.length, "more", { host, sessionId, text: "", status: "pending", more, dimmed }));
-  return out;
-}
-
-/** 卡片右下分叉出去的应用卡：在 TODO 那一列下面横着排，最近用的在前，多了留一格「+N 个」。 */
-function appNodes(host: string, sessionId: string, uses: AppUse[], dimmed: boolean): AppNode[] {
-  if (uses.length === 0) return [];
-  const shown = uses.length > APP_MAX ? uses.slice(0, APP_MAX - 1) : uses;
-  const more = uses.length - shown.length;
-  const parentId = sessionNodeId(host, sessionId);
-  const y = CARD_H + AGENT_GAP;
-  const out: AppNode[] = shown.map((use, i) => ({
-    id: `app:${host}:${sessionId}:${use.kind}:${use.server}`,
-    type: "app",
-    parentId,
-    position: { x: TODO_X + i * (APP_W + APP_GAP), y },
-    draggable: false,
-    zIndex: 1,
-    data: { host, sessionId, use, more: 0, dimmed },
-  }));
-  if (more > 0) {
-    out.push({
-      id: `app:${host}:${sessionId}:more`,
+  const out: (TodoNode | AppNode)[] = [];
+  let y = 0;
+  if (items.length) {
+    const rank: Record<TodoStatus, number> = { in_progress: 0, awaiting_user: 1, pending: 2, completed: 3, cancelled: 4 };
+    // 原来的顺序是计划顺序：只把在做 / 等你的往前提，其余保持原样。
+    const sorted = items.map((t, i) => ({ t, i })).sort((a, b) => Math.min(rank[a.t.status], 2) - Math.min(rank[b.t.status], 2) || a.i - b.i);
+    const shown = sorted.length > TODO_MAX ? sorted.slice(0, TODO_MAX - 1) : sorted;
+    const more = sorted.length - shown.length;
+    const todo = (data: TodoNode["data"]): TodoNode => {
+      const n: TodoNode = { id: `todo:${host}:${sessionId}:${data.branch}`, type: "todo", parentId, position: { x: TODO_X, y }, zIndex: 1, data };
+      y += TODO_H + TODO_GAP;
+      return n;
+    };
+    for (const { t } of shown) out.push(todo({ host, sessionId, branch: `todo:${t.text}`, sig: t.status, text: t.text, status: t.status, more: 0, dimmed }));
+    if (more > 0) out.push(todo({ host, sessionId, branch: "todo:+", sig: String(more), text: "", status: "pending", more, dimmed }));
+    y += 14;
+  }
+  const shownApps = uses.length > APP_MAX ? uses.slice(0, APP_MAX - 1) : uses;
+  const moreApps = uses.length - shownApps.length;
+  const browser = shownApps.find((u) => u.kind === "browser");
+  const lane = shownApps.filter((u) => u.kind !== "browser");
+  const app = (use: AppUse | null, pos: { x: number; y: number }, more = 0): AppNode => {
+    const branch = use ? `app:${use.kind}:${use.server}` : "app:+";
+    return {
+      id: `app:${host}:${sessionId}:${branch}`,
       type: "app",
       parentId,
-      position: { x: TODO_X + shown.length * (APP_W + APP_GAP), y },
-      draggable: false,
-      zIndex: 1,
-      data: { host, sessionId, use: null, more, dimmed },
-    });
+      position: pos,
+      zIndex: use?.kind === "browser" ? 2 : 1,
+      // 浏览器卡里面要留给网页操作：只认头上那条拖手。
+      ...(use?.kind === "browser" ? { dragHandle: ".sw-drag" } : {}),
+      data: { host, sessionId, branch, sig: use ? String(use.calls) : String(more), use, more, dimmed, foreground },
+    };
+  };
+  for (const use of lane) {
+    out.push(app(use, { x: TODO_X, y }));
+    y += (use.kind === "cua" ? CUA_H : APP_H) + APP_GAP;
   }
+  if (moreApps > 0) out.push(app(null, { x: TODO_X, y }, moreApps));
+  const laneUsed = out.length > 0;
+  if (browser) out.push(app(browser, { x: laneUsed ? TODO_X + APP_W + LANE_GAP : TODO_X, y: 0 }));
   return out;
 }
 

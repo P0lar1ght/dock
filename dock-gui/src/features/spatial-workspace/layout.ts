@@ -26,17 +26,27 @@ export const TODO_W = 232;
 export const TODO_H = 30;
 export const TODO_GAP = 10;
 export const TODO_MAX = 5;
-/** 右下分叉出去的应用卡（浏览器 / 桌面 / 别的 MCP）：在 TODO 那一列下面横着排，最多几张。 */
-export const APP_W = 192;
+/** 分叉出去的应用卡：桌面（只有画面）、别的 MCP（通用卡）在 TODO 那一列里往下接着排。 */
+export const APP_W = 232;
 export const APP_H = 128;
-export const APP_GAP = 16;
+export const CUA_H = 168;
+export const APP_GAP = 14;
 export const APP_MAX = 3;
-/** 一格：卡片 + 右边 TODO / 应用卡；卡片 + 下面子代理 / 应用卡。 */
-const CELL_W = TODO_X + Math.max(TODO_W, APP_MAX * APP_W + (APP_MAX - 1) * APP_GAP) + 80;
-const CELL_H = CARD_H + AGENT_GAP + Math.max(AGENT_H, APP_H) + 72;
-/** 新卡按几列铺。 */
-const COLS = 2;
+/** 浏览器卡（能操作的真浏览器）：单独一列，在 TODO / 应用那一列右边。 */
+export const BROWSER_W = 560;
+export const BROWSER_H = 400;
+export const LANE_GAP = 44;
+/** 两张会话之间、一行之间留的空。 */
+const GAP_X = 96;
+const GAP_Y = 80;
+/** 一行最宽多少（画布坐标）：超了换行。 */
+const ROW_W = 2200;
 
+/** 一张会话连同它分叉出去的东西占多大（默认摆放、避让都按它）。 */
+export interface Footprint {
+  w: number;
+  h: number;
+}
 const PREFIX = "dock-gui.spatialWorkspace.";
 const OLD_PREFIX = "dock-gui.vectorWorkspace.";
 
@@ -57,34 +67,58 @@ const write = (key: string, value: unknown) => localStorage.setItem(PREFIX + key
 export const loadLayout = (): Layout => read<Layout>("layout", {});
 export const saveLayout = (layout: Layout) => write("layout", layout);
 
-const overlaps = (a: XY, b: XY) => a.x < b.x + CELL_W - 8 && b.x < a.x + CELL_W - 8 && a.y < b.y + CELL_H - 8 && b.y < a.y + CELL_H - 8;
+type Rect = { x: number; y: number; w: number; h: number };
+const hits = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
-/** 每张卡的位置：摆过的照旧，新来的放进第一个不压别人的格子（按行从左到右）。 */
-export function placeCards(keys: string[], layout: Layout): Map<string, XY> {
+/**
+ * 每张卡的位置：摆过的照旧；新来的按行排（一行排满 ROW_W 换行），每张按它自己的占地大小，
+ * 不压已经摆好的。占地变了（多了浏览器卡）没摆过的会跟着重排。
+ */
+export function placeCards(keys: string[], layout: Layout, size: (key: string) => Footprint): Map<string, XY> {
   const out = new Map<string, XY>();
-  const taken: XY[] = [];
+  const taken: Rect[] = [];
   for (const k of keys) {
     const at = layout[k];
-    if (at) {
-      out.set(k, at);
-      taken.push(at);
-    }
+    if (!at) continue;
+    out.set(k, at);
+    const f = size(k);
+    taken.push({ x: at.x, y: at.y, w: f.w, h: f.h });
   }
-  let slot = 0;
+  let x = 0;
+  let y = 0;
+  let rowH = 0;
   for (const k of keys) {
     if (out.has(k)) continue;
-    for (;;) {
-      const at = { x: (slot % COLS) * CELL_W, y: Math.floor(slot / COLS) * CELL_H };
-      slot += 1;
-      if (!taken.some((t) => overlaps(t, at))) {
-        out.set(k, at);
-        taken.push(at);
-        break;
+    const f = size(k);
+    for (let guard = 0; guard < 400; guard++) {
+      if (x > 0 && x + f.w > ROW_W) {
+        x = 0;
+        y += rowH + GAP_Y;
+        rowH = 0;
       }
+      const r = { x, y, w: f.w, h: f.h };
+      const hit = taken.find((t) => hits(r, t));
+      if (!hit) break;
+      x = hit.x + hit.w + GAP_X;
     }
+    out.set(k, { x, y });
+    taken.push({ x, y, w: f.w, h: f.h });
+    x += f.w + GAP_X;
+    rowH = Math.max(rowH, f.h);
   }
   return out;
 }
+
+// ---- 分叉出去的卡片：拖过的位置、关掉的 ----
+
+/**
+ * 键 `cardKey + "\n" + 分叉键`（`todo:<文字>` / `agent:<id>` / `app:<种类>:<服务>`）。
+ * `x / y` 是拖过的位置（相对会话卡）；`closed` 是关掉时的「签名」——签名变了（有新动静）就再出来。
+ */
+export type Branches = Record<string, { x?: number; y?: number; closed?: string }>;
+export const loadBranches = (): Branches => read<Branches>("branches", {});
+export const saveBranches = (b: Branches) => write("branches", b);
+export const branchKey = (card: string, branch: string) => `${card}\n${branch}`;
 
 // ---- 成员 / 移出 ----
 
