@@ -1,0 +1,14 @@
+[package]
+name = "dock-orchestrator"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "Dock orchestration control plane: multi-session primitives (start / send / list / stop session trees, concurrency queue) and their Rhai host bindings"
+license = "Apache-2.0"
+
+[dependencies]
+cordis = { path = "../../dock-bus/cordis" }
+dock-spine = { path = "../../dock-harness/dock-spine" }
+indexmap = "2"
+rhai = { version = "1.25", features = ["serde", "sync", "internals"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync"] }

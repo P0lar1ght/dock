@@ -355,9 +355,9 @@ Rhai 插件宿主已有的能力够用：
 | P3b ✅ | **升格**：`task` 的 `promote`（过权限门）/ 网关 `subagent/promote`；来源加 `from` / `promoted`，子代理记 `promoted_to`、owner 清掉；角色叠加 | Harness | P3a |
 | P3c ✅ | **工作区策略**：`session/spawn` waterfall + **内置 Rhai 插件来源**（随 Dock 分发、不用首次确认，像内置技能）+ 内置工作区策略插件（git 建临时 worktree、非 git 提醒） | Harness（机制）+ 内置 Rhai（策略） | P3a |
 | P4 | **护栏**：✅ 子代理到点提醒汇报（`subagents.checkin`，不止损，`tools/task/checkin.rs`）；✅ 嵌套深度可配置（`subagents.max_depth`）；✅ fork 后子代理自己到门槛压缩（不在分出前压、不退 empty） | Harness | P2 |
-| P5 | ✅ **多会话原语**（`host/orchestrator.rs` + Rhai `host.session_*`）：起会话（`by: plugin`）、发消息（排队不打断）、列 / 停会话树（按来源连）、并发上限排队；预算只报 token 不管。`SpawnPort` 先是共用函数 `detach::open_independent`（`task` 的 detach 和原语都走它），P7 拆 crate 时再抽成接口。**工作流接入未做**（引擎按日志回放，有副作用的调用要先进日志） | Orchestration | P1、P2 |
+| P5 | ✅ **多会话原语**（现在在 `dock-orchestrator` + Rhai `host.session_*`）：起会话（`by: plugin`）、发消息（排队不打断）、列 / 停会话树（按来源连）、并发上限排队；预算只报 token 不管。`SpawnPort` 先是共用函数 `detach::open_independent`（`task` 的 detach 和原语都走它），P7 拆 crate 时再抽成接口。**工作流接入未做**（引擎按日志回放，有副作用的调用要先进日志） | Orchestration | P1、P2 |
 | P6 | ✅ **插件 goal 验证**：测试插件 `dock-cli/tests/fixtures/platform-goal/source.rhai` **只挂 agent 循环自己的环节**（`agent/step-start` 提醒目标、`agent/turn-end` 问平台验收、没过把意见交回循环同一轮里续跑、过了 / 到上限放行收尾），不碰内置 `/goal` 的实现；状态 `host.save` 落盘，重启插件接着管。互斥：`"goal"` 加外部占用（`host.goal_claim` / `goal_release`，插件停了自动放开），占着时内置 `/goal` 和网关起目标都拒绝；补的 API 缺口：`goal_claim` / `goal_release`、`session_list` 带 `identity` | Orchestration | P5 |
-| P7 | **拆 `dock-orchestrator`**：工作流宿主、多会话原语搬过去；`install_app` 移出 spine（task / 子代理不动） | Orchestration | P5 |
+| P7 | ✅（第一步）**拆 `dock-orchestrator`**：多会话原语搬进 `dock-orchestration/dock-orchestrator`（插件 crate，`check-layers` 名单加上、spine 不得依赖它），Rhai 绑定经 spine 新加的宿主扩展点 `"rhaiExtensions"` 登记，`dock-cli` 组装时挂。**工作流宿主和 `install_app` 还在 spine**：spine 的压缩 / 上下文占用 / inspect / task 并发配置直接调工作流，要先改成 named service 接口再搬 | Orchestration | P5 |
 | P8 | **界面**：侧栏树、来源链接、分叉点标记、卡片上的转为独立会话 | 接入 | P1 起可并行 |
 
 每阶段一个（或几个）PR；P2 要拿真实会话量一次 fork 前后的缓存命中（`DOCK_CACHE_DEBUG`）。

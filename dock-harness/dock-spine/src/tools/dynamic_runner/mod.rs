@@ -8,6 +8,7 @@
 //! 不再有模型工具直接调它们——和 DSH 退役 define/run 模型工具的理由一样：
 //! 两套生命周期让模型在「会话插件」和「磁盘插件」之间来回搬，id 也跟着分裂。
 
+pub mod extend;
 mod factories;
 mod lifecycle;
 mod path_bytes;

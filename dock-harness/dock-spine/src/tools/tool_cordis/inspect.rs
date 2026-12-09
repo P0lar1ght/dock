@@ -55,7 +55,13 @@ pub fn render_inspect(
         "plugins" => section("plugins", describe_plugins(runner, roots)),
         "services" => section("services", describe_services(ctx, runner)),
         "tools" => section("tools", describe_tools(tools)),
-        "builtins" => section("builtins", builtins_lines()),
+        "builtins" => section("builtins", {
+            let mut lines = builtins_lines();
+            lines.extend(crate::tools::dynamic_runner::extend::extension_builtins(
+                ctx,
+            ));
+            lines
+        }),
         "events" => section("events", describe_events()),
         "slots" => section("slots", describe_slots(ctx)),
         other => format!(

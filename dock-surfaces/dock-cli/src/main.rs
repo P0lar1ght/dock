@@ -392,6 +392,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let root = cordis::Context::new();
     install_app(&root).await?;
+    // Orchestration 层：多会话原语（插件的 host.session_*）。spine 不依赖它，由组合根挂。
+    root.plugin(dock_orchestrator::orchestrator(), ())?
+        .wait()
+        .await?;
     if let Some(sessions) = root.get::<Sessions>(SESSIONS) {
         sessions.attach_disk();
         if let Some(presets) = root.get::<AgentPresets>(AGENT_PRESETS) {

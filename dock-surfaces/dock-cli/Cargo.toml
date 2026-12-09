@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 cordis = { path = "../../dock-bus/cordis" }
 dock-spine = { path = "../../dock-harness/dock-spine" }
+dock-orchestrator = { path = "../../dock-orchestration/dock-orchestrator" }
 dock-tui = { path = "../dock-tui" }
 dock-gateway = { path = "../dock-gateway" }
 dock-browser = { path = "../../dock-integrations/dock-browser" }

@@ -1,4 +1,6 @@
-//! 多会话原语（docs/SUBAGENT-FORK.md 第 7 节「Orchestration」，P5）：起会话、给会话发消息、
+//! `dock-orchestrator`：Orchestration 层的多会话控制面（docs/SUBAGENT-FORK.md 第 7 节，P5 / P7）。
+//!
+//! 多会话原语：起会话、给会话发消息、
 //! 列出 / 停掉会话树、排队。**只是机制**——什么时候起、发什么、停哪棵，由插件（Rhai）定，
 //! 所有插件都能用（`host.session_*`，见 `tools/dynamic_runner/rhai_host.rs`）。
 //!
@@ -10,7 +12,10 @@
 //!   （和子代理「到点提醒不止损」同一个思路）。
 //! - **树**：按来源（`lineage.parent`）连起来；停一棵就是停它和它下面所有开着的会话。
 //!
-//! 只认开着的会话（分页里的）；关掉的会话要先打开。P7 会把这里搬进 `dock-orchestrator`。
+//! 只认开着的会话（分页里的）；关掉的会话要先打开。
+//!
+//! 依赖方向：这里依赖 `dock-spine`（Harness），spine 不知道这里。Rhai 的 `host.session_*` 经 spine 的
+//! 宿主扩展点（`"rhaiExtensions"`）登记，见 [`rhai`]。
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -19,12 +24,16 @@ use std::sync::{Arc, Mutex};
 use cordis::{plugin, Context, Inject, Plugin};
 use indexmap::IndexMap;
 
-use crate::host::session_port::SessionRef;
-use crate::host::tabs::Tabs;
-use crate::names::{ORCHESTRATOR, SESSIONS, SESSION_PORT, SESSION_TURN_END, TABS};
-use crate::session::lineage::{Origin, Seed};
-use crate::session::log::{PageTurnEnd, Sessions};
-use crate::tools::task::detach::{open_independent, Open};
+use dock_spine::lineage::{Origin, Seed};
+use dock_spine::{
+    open_independent, OpenIndependent as Open, PageTurnEnd, SessionRef, Sessions, Tabs, SESSIONS,
+    SESSION_PORT, SESSION_TURN_END, TABS,
+};
+
+mod rhai;
+
+/// Named `"orchestrator"`：[`Orchestrator`]。
+pub const ORCHESTRATOR: &str = "orchestrator";
 
 /// 经这里起的会话同时在跑的上限。
 pub const DEFAULT_MAX_RUNNING: usize = 4;
@@ -394,26 +403,37 @@ fn running(inner: &Inner) -> usize {
         .count()
 }
 
-/// 挂 `"orchestrator"`，并盯着各页的回合结束（放排着的会话出去）。
+/// 挂 `"orchestrator"`，盯着各页的回合结束（放排着的会话出去），并把 `host.session_*` 登记进
+/// Rhai 宿主的扩展点。
 pub fn orchestrator() -> Plugin {
-    plugin("orchestrator", Inject::new(), |ctx, _: &()| {
-        let orch = Orchestrator::new(ctx.clone());
-        let d = ctx.provide(ORCHESTRATOR, orch)?;
-        let root = ctx.clone();
-        let listen = ctx.on(SESSION_TURN_END, move |end: &PageTurnEnd| {
-            // 别在发事件的那一拍回头去锁各页的会话：放到下一拍。
-            let root = root.clone();
-            let page = end.page.to_string();
-            tokio::spawn(async move {
-                if let Some(orch) = root.get::<Orchestrator>(ORCHESTRATOR) {
-                    orch.on_turn_end(&page);
+    plugin(
+        "orchestrator",
+        Inject::from([dock_spine::RHAI_EXTENSIONS]),
+        |ctx, _: &()| {
+            let orch = Orchestrator::new(ctx.clone());
+            let d = ctx.provide(ORCHESTRATOR, orch)?;
+            let root = ctx.clone();
+            let listen = ctx.on(SESSION_TURN_END, move |end: &PageTurnEnd| {
+                // 别在发事件的那一拍回头去锁各页的会话：放到下一拍。
+                let root = root.clone();
+                let page = end.page.to_string();
+                tokio::spawn(async move {
+                    if let Some(orch) = root.get::<Orchestrator>(ORCHESTRATOR) {
+                        orch.on_turn_end(&page);
+                    }
+                });
+            })?;
+            let ext = ctx
+                .get::<dock_spine::RhaiExtensions>(dock_spine::RHAI_EXTENSIONS)
+                .map(|e| e.add(rhai::extension()));
+            ctx.effect("orchestrator.turn-end", |scope| {
+                scope.own(listen);
+                if let Some(ext) = ext {
+                    scope.own(ext);
                 }
-            });
-        })?;
-        ctx.effect("orchestrator.turn-end", |scope| {
-            scope.own(listen);
-            Ok(())
-        })?;
-        Ok(Some(d))
-    })
+                Ok(())
+            })?;
+            Ok(Some(d))
+        },
+    )
 }

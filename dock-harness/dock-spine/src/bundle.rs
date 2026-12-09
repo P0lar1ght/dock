@@ -58,6 +58,8 @@ pub async fn install_core(ctx: &Context) -> Result<()> {
         ctx.plugin(context(), ())?,
         ctx.plugin(system_prompt(), ())?,
         ctx.plugin(agents(), ())?,
+        // Rhai 宿主的扩展点（spine 之外的 crate 往插件的 `host` 上加函数）。
+        ctx.plugin(crate::tools::dynamic_runner::extend::rhai_extensions(), ())?,
     ];
     for fiber in fibers {
         fiber.wait().await?;
@@ -136,10 +138,6 @@ pub async fn install_offline(ctx: &Context) -> Result<()> {
     ctx.plugin(tool_jobs(), ())?.wait().await?;
     ctx.plugin(tool_scheduler(), ())?.wait().await?;
     ctx.plugin(tool_task(), TaskConfig::default())?
-        .wait()
-        .await?;
-    // 多会话原语（起会话、发消息、列 / 停会话树、排队），给插件用。
-    ctx.plugin(crate::host::orchestrator::orchestrator(), ())?
         .wait()
         .await?;
     ctx.plugin(tool_memory(), ())?.wait().await?;

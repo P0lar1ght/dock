@@ -81,7 +81,7 @@ async fn boot_with_llm(sampler: Option<std::sync::Arc<dyn dock_spine::Sampler>>)
                 .unwrap();
         }
     }
-    root.plugin(dock_spine::orchestrator(), ())
+    root.plugin(dock_orchestrator::orchestrator(), ())
         .unwrap()
         .wait()
         .await
@@ -1999,8 +1999,8 @@ impl dock_spine::Sampler for Held {
     }
 }
 
-fn orch(root: &Context) -> std::sync::Arc<dock_spine::Orchestrator> {
-    root.get::<dock_spine::Orchestrator>(dock_spine::ORCHESTRATOR)
+fn orch(root: &Context) -> std::sync::Arc<dock_orchestrator::Orchestrator> {
+    root.get::<dock_orchestrator::Orchestrator>(dock_orchestrator::ORCHESTRATOR)
         .unwrap()
 }
 
@@ -2025,8 +2025,8 @@ fn answered(s: &Sessions, text: &str) -> bool {
         .any(|e| matches!(e, LogEvent::LlmStream(o) if o.text == format!("done: {text}")))
 }
 
-fn spec(prompt: &str) -> dock_spine::StartSpec {
-    dock_spine::StartSpec {
+fn spec(prompt: &str) -> dock_orchestrator::StartSpec {
+    dock_orchestrator::StartSpec {
         prompt: prompt.into(),
         by: "flow".into(),
         ..Default::default()
@@ -2069,7 +2069,7 @@ async fn a_plugin_starts_a_session_with_its_lineage() {
     let forked = orch(&root)
         .start(
             &root,
-            dock_spine::StartSpec {
+            dock_orchestrator::StartSpec {
                 context: dock_spine::lineage::Seed::Fork,
                 ..spec("接着主线")
             },
@@ -2131,7 +2131,7 @@ async fn stopping_a_tree_stops_its_branches_only() {
     let c = o
         .start(
             &root,
-            dock_spine::StartSpec {
+            dock_orchestrator::StartSpec {
                 from: Some(a.clone()),
                 ..spec("hold c")
             },

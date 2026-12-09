@@ -84,7 +84,6 @@ pub use host::mcp_app_views::{
     mcp_app_views, McpAppViews, ViewCall, ViewExpose, ViewTool, APP_VIEW_TOOL_PREFIX,
     VIEW_CALL_TIMEOUT,
 };
-pub use host::orchestrator::{orchestrator, Orchestrator, SessionInfo, StartSpec};
 pub use host::permissions::{
     permissions, permissions_on, Decision, GateHost, PermissionPrompt, Permissions, RunApproval,
 };
@@ -124,9 +123,9 @@ pub use names::{
     AGENTS, AGENT_LOOP, AGENT_PRESETS, ASK, ASK_EVENT, AUTH, AUTH_CHANGED, BROWSER, COMPACT,
     COMPUTER, CONTEXT, CRON, DYNAMIC_CORDIS_RUNNER, GATEWAY, GATEWAY_PAIRING, GOAL, JOBS,
     JOB_CHANGED, JOB_FINISHED, JOB_REPORTED, LLM, LLM_FINISHED, LLM_STREAM, LSP, MCP,
-    MCP_APP_CONTEXT_STORE, MCP_APP_VIEWS, MCP_APP_VIEW_CALL, MCP_ELICIT_EVENT, MEMORY,
-    ORCHESTRATOR, PAGE, PERMISSIONS, PERMISSION_EVENT, PLUGIN_SETTINGS, PLUGIN_SETTINGS_CHANGED,
-    PRE_STEP, PROMPT_ASSEMBLE, RHAI_BAGS, ROSTER, SCHEDULE_CHANGED, SESSION, SESSIONS,
+    MCP_APP_CONTEXT_STORE, MCP_APP_VIEWS, MCP_APP_VIEW_CALL, MCP_ELICIT_EVENT, MEMORY, PAGE,
+    PERMISSIONS, PERMISSION_EVENT, PLUGIN_SETTINGS, PLUGIN_SETTINGS_CHANGED, PRE_STEP,
+    PROMPT_ASSEMBLE, RHAI_BAGS, RHAI_EXTENSIONS, ROSTER, SCHEDULE_CHANGED, SESSION, SESSIONS,
     SESSION_CHILD_EVENT, SESSION_COMPACTION, SESSION_EVENT, SESSION_PAGE_EVENT, SESSION_PORT,
     SESSION_RESET, SESSION_TOOL_INPUT, SESSION_TURN_END, SETTINGS, SKILLS, SLASH, STATUS_CHANGED,
     STATUS_ITEMS, STEP_START, SUBAGENTS, SUBAGENT_CHANGED, SYSTEM_PROMPT, TABS, TABS_PAGE_CLOSED,
@@ -187,6 +186,7 @@ pub use tools::cron::{
     DEFAULT_CHECK_EVERY, DEFAULT_FILES_DEBOUNCE, HISTORY_LEN, MAX_SCHEDULED_TASKS, MIN_CHECK_EVERY,
     MISSED_GRACE, RECURRING_TASK_TTL_DAYS, SCHEDULES_FILE,
 };
+pub use tools::dynamic_runner::extend::{rhai_extensions, RhaiExtension, RhaiExtensions, RhaiHost};
 pub use tools::dynamic_runner::{
     builtins_lines, bundled_root, delete_secret, dynamic_runner, find_disk, persist_root,
     plugin_roots, project_root, secret_names, set_secret, DisableReceipt, DiskPluginView, DiskSpec,
@@ -233,6 +233,7 @@ pub use tools::skills::{
     scan_all_with_shadowed, skills, tool_skills, SkillInfo, SkillScope, Skills,
 };
 pub use tools::task::admission::SubagentLimits;
+pub use tools::task::detach::{open_independent, Open as OpenIndependent};
 pub use tools::task::detach::{promote as promote_subagent, spawn_independent};
 pub use tools::task::types::ForkSeed;
 pub use tools::task::{

@@ -42,6 +42,7 @@ dock-harness/                Harness：agent 循环 + 提示词 / 上下文工�
 dock-orchestration/          Orchestrator + Triggers：多会话控制面（机制），策略用 Rhai 写
   dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
   dock-triggers/             定时任务引擎（六种触发、schedules.json、跨进程认领）；spine 的 tools/cron.rs 挂成 "cron"
+  dock-orchestrator/         多会话原语（起会话、发消息、列 / 停会话树、并发排队）+ Rhai host.session_*；插件 crate，dock-cli 挂
 dock-integrations/           集成：独立进程的 MCP 服务（`dock mcp <名>` 拉起，按 MCP 接进来；spine 不链接）
   dock-browser/              浏览器 MCP 服务（chromiumoxide CDP）
   dock-mcp-apps/             内置 MCP Apps（白板）
@@ -99,16 +100,20 @@ goal 有两种：内部 `/goal`（spine `tools/goal`，单会话，属 Harness�
 
 还在 `dock-spine` 里、后续拆出去的：
 
-- Orchestrator：工作流宿主 `tools/workflow`、多会话原语 → `dock-orchestrator`（插件 crate，依赖 spine 的
-  `SpawnPort`；顺带把 `install_app` 移出 spine）。子代理 `tools/task` 和内部 goal 留在 Harness。
+- 工作流宿主 `tools/workflow` → `dock-orchestrator`：spine 的压缩、上下文占用、`cordis_inspect`、`task` 并发配置还直接调
+  它的目录和服务，先改成 named service 接口再搬；`install_app` 跟着移出 spine。子代理 `tools/task` 和内部 goal 留在 Harness。
+
+已经拆出去的：多会话原语在 `dock-orchestration/dock-orchestrator`（插件 crate，依赖 spine，由 `dock-cli` 组装时挂）。
+它的 Rhai `host.session_*` 经 spine 的宿主扩展点 `"rhaiExtensions"`（`tools/dynamic_runner/extend.rs`）登记：
+spine 跑插件时 live-lookup 扩展、注册进那个插件的引擎，不知道扩展方是谁。
 
 留在 spine 的：`/loop` 与 `scheduler_*` 工具（`tools/sched`）、插件运行时 `tools/dynamic_runner`、上下文压缩 `llm/compact`（提示词 / 上下文工程，属 Harness），和会话、页面耦合深。
 
 **依赖方向**（`scripts/check-layers.py`，CI lint 任务里跑）：
 
 - 库 crate 不含插件：不依赖内核 `cordis`，也不依赖插件 crate。能力由 `dock-spine` 接成插件。
-- 插件 crate 只有 `dock-spine`、`dock-gateway`、`dock-tui`、`dock-cli`。新增插件 crate 要改脚本里的名单。
-- `dock-spine` 不依赖接入层；`dock-gateway` 与 `dock-tui` 互不依赖，由 `dock-cli` 组装；谁都不依赖 `dock-cli`。
+- 插件 crate 只有 `dock-spine`、`dock-orchestrator`、`dock-gateway`、`dock-tui`、`dock-cli`。新增插件 crate 要改脚本里的名单。
+- `dock-spine` 不依赖接入层，也不依赖 `dock-orchestrator`（Orchestration → Harness 单向）；`dock-orchestrator` 不依赖接入层；`dock-gateway` 与 `dock-tui` 互不依赖，由 `dock-cli` 组装；谁都不依赖 `dock-cli`。
 
 目录分层表达「属于架构图里哪一块」，依赖规则守「插件边界」，两件事分开：比如 `dock-sandbox`
 （infra）依赖 `dock-render/third_party` 的 `mermaid-to-svg` 画审计链路图，两边都是库，合规。

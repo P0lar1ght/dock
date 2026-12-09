@@ -91,8 +91,8 @@ pub const TOOLS_EXECUTE: &str = "tools/execute";
 /// 分出一个 agent（子代理 / 独立会话）之前问策略：要不要隔离工作树、给什么提醒。
 /// 载荷 [`crate::session::spawn_plan::SpawnPlan`]（docs/SUBAGENT-FORK.md 7.4）。
 pub const SESSION_SPAWN: &str = "session/spawn";
-/// 多会话原语 [`crate::host::orchestrator::Orchestrator`]（起会话、发消息、列 / 停会话树、排队）。
-pub const ORCHESTRATOR: &str = "orchestrator";
+/// spine 之外往 Rhai `host` 上加函数的扩展点 [`crate::tools::dynamic_runner::extend::RhaiExtensions`]。
+pub const RHAI_EXTENSIONS: &str = "rhaiExtensions";
 pub const SESSION_EVENT: &str = "session/event";
 /// 同一条会话事件，再带上发出它的**页**（`main` / `main#N`，载荷
 /// [`crate::PageLogEvent`]）。`session/event` 不分 realm、载荷也不带身份，任何一页
