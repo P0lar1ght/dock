@@ -3023,3 +3023,118 @@ async fn a_long_running_child_is_reminded_to_report_but_not_stopped() {
         "孩子跑完交回了结果"
     );
 }
+
+// —— fork 之后自己压缩（P4，docs/SUBAGENT-FORK.md 第 5 节第 3 条）——————————————————————
+
+/// 摘要请求（不带工具表）回一段够长的摘要并记下来；其余照 [`ForkScript`]。
+struct ForkThenCompact {
+    inner: ForkScript,
+    summaries: Arc<std::sync::Mutex<Vec<PromptRequest>>>,
+    /// 父会话只派一次（它自己压缩之后历史里看不到那次 `task` 了）。
+    spawned: AtomicBool,
+}
+
+impl Sampler for ForkThenCompact {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        if request.tools.is_empty() {
+            self.summaries.lock().unwrap().push(request);
+            let text = "摘要".repeat(300);
+            return Box::pin(async move {
+                LlmOutput {
+                    text,
+                    ..LlmOutput::default()
+                }
+            });
+        }
+        if !is_child(&request) && self.spawned.swap(true, Ordering::SeqCst) {
+            self.inner.seen.lock().unwrap().push(request);
+            return Box::pin(async {
+                LlmOutput {
+                    text: "主线收尾".into(),
+                    ..LlmOutput::default()
+                }
+            });
+        }
+        self.inner.sample(request, on_delta)
+    }
+}
+
+/// 不在分出前替它压缩：父会话没到门槛照常 fork，子代理带着整段对话加上一大段任务过了门槛，
+/// 第一步之前**自己**压缩（窗口跟父会话的走）。摘要请求带的是冻结的请求头——系统提示和历史前缀
+/// 还是父会话那一份（角色叠加时也一样），上游前缀缓存照样命中。压完接着把活干完。
+#[tokio::test]
+async fn a_forked_child_over_the_threshold_compacts_itself() {
+    let home = tempfile::tempdir().unwrap();
+    let _env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", home.path().join("dock-home"))
+        .cwd(home.path());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let summaries = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h = boot(Arc::new(ForkThenCompact {
+        inner: ForkScript {
+            seen: seen.clone(),
+            task_args: serde_json::json!({
+                "subagent_type": "general-purpose",
+                "context": "fork",
+                "prompt": "z".repeat(40_000),
+                "description": "big",
+                "run_in_background": false,
+            }),
+            child_call: None,
+        },
+        summaries: summaries.clone(),
+        spawned: AtomicBool::new(false),
+    }))
+    .await;
+    h.root
+        .plugin(dock_spine::compact(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let main = h.root.require::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.set_window(8_000);
+    h.root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("帮我看看这个项目")
+        .await
+        .unwrap();
+
+    let seen = seen.lock().unwrap().clone();
+    let parent = seen.iter().find(|r| !is_child(r)).cloned().unwrap();
+    let summary = summaries
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| is_child(r))
+        .cloned()
+        .expect("子代理自己压缩了一次");
+    assert_eq!(summary.system, parent.system, "摘要请求用冻结的系统提示");
+    // `PreStep` / `Prompt` 是日志里的标记，三条 wire 都不发；比上线的那部分。
+    let wire = |h: &[LogEvent]| {
+        h.iter()
+            .filter(|e| !matches!(e, LogEvent::PreStep | LogEvent::Prompt(_)))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let (parent_wire, summary_wire) = (wire(&parent.history), wire(&summary.history));
+    let n = parent_wire.len();
+    assert_eq!(
+        summary_wire[..n],
+        parent_wire[..],
+        "摘要请求的历史前缀还是父会话那一份"
+    );
+    let events = main.events();
+    assert!(
+        events.iter().any(
+            |e| matches!(e, LogEvent::ToolExecute { name, content, .. } if name == "task" && content.contains("分支做完了"))
+        ),
+        "压完接着干完、交回了结果"
+    );
+}

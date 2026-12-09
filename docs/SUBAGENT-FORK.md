@@ -139,7 +139,9 @@ promoted: { time, by: user | model }   # 升格过才有
    - **能力收窄走权限门，不删工具**：只读子代理照样看得见 `write_file`，权限门对它一律拒绝
      （已有「只读子代理改东西直接拒」）。
 2. **② 走预设叠加**（2.1）：预设要换模型 / 推理档位时叠加做不到，退回 ① 并在结果里说明。
-3. **接近压缩阈值**：父会话已用超过窗口的 X%（默认 70%）时，`fork` 先压缩再分，或退为 `empty`，并在结果里说明。
+3. **接近压缩阈值（12-09 改定）**：分出前**不替它压缩、也不退为 `empty`**，照常带着整段对话 fork；子代理到了自动压缩的门槛
+   （和主会话同一把尺）就**自己压缩**。窗口跟父会话的走（第一步之前就判得了）；摘要请求带冻结的系统提示，系统提示和
+   历史前缀还是父会话那一份，前缀缓存照样命中；压缩后冻结的请求头和角色叠加一起并回（2.1）。
 4. **深度 / 并发 / 预算**：嵌套深度**做成可配置（预设 `subagents.max_depth`），默认 1**；**不做绝对止损（12-09 改定）**：步数、用时、token 任一项过了预设 `subagents.checkin` 的间隔，只在下一步前追加一条系统提醒（当前三项的值），要它有进展先汇报、没做完先简短汇报再接着推进、做完把剩下的补上；之后每再过一个间隔再提醒，不停它。
 5. **工作流脚本**里写死的派发按脚本走，不交给模型选。
 
@@ -176,7 +178,6 @@ subagents:
   allow: [dispatch, fork, fork_empty]   # 允许的出生方式，缺省全部
   default: dispatch                     # 不写 agent 时用哪种
   detach: ask                           # ask | never：模型能不能提议分成独立会话
-  fork_compact_at: 0.7                  # 第 5 节第 3 条的阈值
   max_depth: 1                          # 嵌套深度上限，默认 1（子代理不能再派 / fork）
   checkin: { steps: 30, minutes: 10, tokens: 1000000 }   # 到点提醒汇报（不止损），0 = 关
 ```
@@ -353,7 +354,7 @@ Rhai 插件宿主已有的能力够用：
 | P3a ✅ | **独立会话**：`task` 的 `detach`（只对 self，过权限门）分出平级新会话、记来源、送第一条任务；`/tab fork` 补记来源 | Harness | P2 |
 | P3b ✅ | **升格**：`task` 的 `promote`（过权限门）/ 网关 `subagent/promote`；来源加 `from` / `promoted`，子代理记 `promoted_to`、owner 清掉；角色叠加 | Harness | P3a |
 | P3c ✅ | **工作区策略**：`session/spawn` waterfall + **内置 Rhai 插件来源**（随 Dock 分发、不用首次确认，像内置技能）+ 内置工作区策略插件（git 建临时 worktree、非 git 提醒） | Harness（机制）+ 内置 Rhai（策略） | P3a |
-| P4 | **护栏**：✅ 子代理到点提醒汇报（`subagents.checkin`，不止损，`tools/task/checkin.rs`）；✅ 嵌套深度可配置（`subagents.max_depth`）；压缩阈值退化 | Harness | P2 |
+| P4 | **护栏**：✅ 子代理到点提醒汇报（`subagents.checkin`，不止损，`tools/task/checkin.rs`）；✅ 嵌套深度可配置（`subagents.max_depth`）；✅ fork 后子代理自己到门槛压缩（不在分出前压、不退 empty） | Harness | P2 |
 | P5 | **多会话原语**：起会话、给会话发消息、列 / 停会话树、排队与预算，开放给工作流和 Rhai 插件 | Orchestration | P1、P2 |
 | P6 | **插件 goal 验证**：测试用 Rhai goal 插件（假模型 + 假平台）走完整流程；内部 / 插件 goal 互斥；补插件 API 缺口 | Orchestration | P5 |
 | P7 | **拆 `dock-orchestrator`**：工作流宿主、多会话原语搬过去；`install_app` 移出 spine（task / 子代理不动） | Orchestration | P5 |
@@ -368,7 +369,7 @@ Rhai 插件宿主已有的能力够用：
 1. ~~默认出生方式~~：**已定**，内置预设默认 `dispatch`；fork 换预设走预设叠加（2.1）。
 2. ~~嵌套深度~~：**已定**，可配置，默认 1。
 3. ~~独立会话的工作区~~：**已定**，默认当前工作区；git 项目由内置 Rhai 插件在临时目录建 worktree，非 git 靠系统提醒（7.4）。
-4. **压缩阈值**：70% 是否合适，压缩后再 fork 还是直接退 `empty`。
+4. ~~压缩阈值~~：**已定**，分出前不压，子代理自己到门槛压缩（第 5 节第 3 条）。
 5. ~~升格入口~~：**已定**，界面 + 模型可提议（要用户确认）。
 6. ~~内部 / 插件 goal 并存~~：**已定**，互斥。
 7. ~~插件 goal 的投影~~：**已定**，先只做测试用插件验证流程，不做协议和界面。

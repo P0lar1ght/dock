@@ -15,6 +15,7 @@ Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"session
 - **独立会话**（`detach: true`，只对 `self`）：先过权限门（`request_strict`，自动批准不算数）让用户点头，再分出一个平级的新会话（`tools/task/detach.rs` 的 `spawn_independent`）：fork 带这一页最近一次请求的历史、empty 空白起步，用这一页此刻的预设和工作目录，来源记成模型分的、没有 owner，第一条消息说明不用交回再接任务。不交回结果，用户在它的页面里接着推进。
 - **升格**（`promote: "<agent_id>"`）：把这一页派的一个停下的子代理转成独立会话（`detach::promote`），模型提议的先过权限门；用户在界面上点走网关 `subagent/promote`。新会话带它的对话，原来是角色的叠加角色说明；来源另记 `from` / `promoted`，子代理那边记 `promoted_to`、`owner` 清掉、收掉；在跑的、转过的不让转。
 - **工作区**（[7.4](../SUBAGENT-FORK.md)）：子代理（角色解析完后）和独立会话（开页前）先过 `session/spawn` waterfall 问策略。内置插件 `workspace`（`$DOCK_HOME/bundled/plugins/workspace/`）的默认：git 项目里能写的隔离进自己的工作树（`$DOCK_HOME/worktrees/` 下，分支 `dock/…`，带上父会话没提交的改动），只读的共用目录，非 git 能写的共用并提醒。隔离的子代理每轮结束时结果后面带 `[worktree]` 一段（分支、改动统计、合回命令），不自动合回；收掉 / 会话删掉时没改动或已经合回的树删掉，还有没合的留着。
+- **压缩**（P4）：fork 不在分出前替它压缩，子代理带着整段对话起步，到了自动压缩门槛自己压（窗口跟父会话的走，摘要请求带冻结的系统提示，前缀缓存照样命中）。
 - **到点提醒**（P4）：子代理一轮里步数 / 用时 / token 过了预设 `subagents.checkin` 的间隔（默认 30 步 / 10 分钟 / 100 万），`agent/step-start` 上追加一条 `Check-in` 提醒，要它先 `send_message` 汇报进展、没做完接着做、做完补上剩下的；不停它。嵌套深度看发起页预设的 `subagents.max_depth`（默认 1）。见 [agent-presets](agent-presets.md)「子代理规矩」。
 - **限制**：fork 不能和 `resume_from` 一起用；这一页还没发出过请求（没有可抄的头）时 fork 回错，换角色 + `context: empty`。`self` 分支复活时用这一页此刻的请求头，对话从它自己的记录接上。界面上 `self` 的角色名显示「分支」。来源记成 `context: fork|empty`、`agent: self|<角色>`（见 [P1 血缘](../SUBAGENT-FORK.md)）。
 

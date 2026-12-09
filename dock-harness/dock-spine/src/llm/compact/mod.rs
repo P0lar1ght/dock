@@ -81,10 +81,7 @@ impl Compact {
         if sessions.auto_compact_suppressed() {
             return Ok(false);
         }
-        let system = ctx
-            .get::<SystemPrompt>(SYSTEM_PROMPT)
-            .map(|p| p.assemble_on(ctx))
-            .unwrap_or_default();
+        let system = request_system(ctx, &sessions);
         let used = context_tokens_used(ctx, &system);
         let window = context_window(ctx, &sessions);
         if !exceeds_threshold(used, window, DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT) {
@@ -139,6 +136,19 @@ pub(crate) fn context_window(ctx: &Context, sessions: &Sessions) -> u64 {
     crate::llm::http::request_window(ctx).unwrap_or_else(|| sessions.usage().window)
 }
 
+/// 下一次请求真会发的系统提示：fork 出来的子代理、中途换过预设的会话用冻结的那一份
+/// （`Sessions::fixed_head`），别的照常拼。占用按它算才准；摘要请求也带它，fork 的子代理
+/// 压缩时系统提示和历史前缀还是父会话那一份，上游的前缀缓存照样命中。
+fn request_system(ctx: &Context, sessions: &Sessions) -> String {
+    match sessions.fixed_head() {
+        Some((system, _)) => system,
+        None => ctx
+            .get::<SystemPrompt>(SYSTEM_PROMPT)
+            .map(|p| p.assemble_on(ctx))
+            .unwrap_or_default(),
+    }
+}
+
 pub fn compact() -> Plugin {
     plugin("compact", Inject::from([SESSIONS, LLM]), |ctx, _: &()| {
         Ok(Some(ctx.provide(COMPACT, Compact)?))
@@ -158,10 +168,7 @@ async fn compact_session(
     if !sessions.try_begin_compact() {
         return Err(Error::Compact("正在压缩上下文。".into()));
     }
-    let system = ctx
-        .get::<SystemPrompt>(SYSTEM_PROMPT)
-        .map(|p| p.assemble_on(ctx))
-        .unwrap_or_default();
+    let system = request_system(ctx, &sessions);
     sessions.compaction_start(trigger, cfg.max_attempts, context_tokens_used(ctx, &system));
     let result = compact_session_locked(ctx, &sessions, extra, &cfg, &system).await;
     let (status, after) = match &result {
@@ -717,6 +724,23 @@ mod tests {
         .unwrap();
         root.plugin(compact(), ()).unwrap().wait().await.unwrap();
         assert!(root.get::<Compact>(COMPACT).is_some());
+    }
+
+    /// fork 出来的子代理（冻结了请求头）压缩时，摘要请求带冻结的那份系统提示，不重新拼——
+    /// 和父会话的前缀一致，缓存才命中；占用也按它算。
+    #[tokio::test]
+    async fn a_frozen_head_compacts_with_its_own_system_prompt() {
+        let root = Context::new();
+        let sessions = Sessions::new(root.clone());
+        sessions.set_fixed_head("FROZEN SYSTEM".into(), Vec::new());
+        sessions.set_window(80);
+        sessions.append(LogEvent::User("x".repeat(4_000).into()));
+        sessions.append(filler_reminder());
+        let _s = root.provide(SESSIONS, sessions.clone()).unwrap();
+        let requests = with_recording_summary(&root);
+        assert!(Compact.maybe_auto(&root).await.unwrap());
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests[0].system, "FROZEN SYSTEM");
     }
 
     #[tokio::test]

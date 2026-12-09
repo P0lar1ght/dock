@@ -504,6 +504,15 @@ async fn run_dock_child(
     if let Some(seed) = &fork {
         sessions.set_fixed_head(seed.system.clone(), seed.tools.clone());
         sessions.lock_prefix();
+        // 窗口跟父会话的走：fork 带着父会话的整段对话，第一步之前就要能判断该不该压缩
+        // （P4：不在分出前替它压，到了门槛它自己压，见 `Compact::maybe_auto`）。
+        if let Some(window) = parent
+            .get::<Sessions>(SESSIONS)
+            .map(|s| s.usage().window)
+            .filter(|w| *w > 0)
+        {
+            sessions.set_window(window);
+        }
         // 复活接着聊的（`revive`）对话从它自己的记录接上，不再抄父会话的。
         if !seed.history.is_empty() && !run.request.revive && run.request.resume_from.is_none() {
             sessions.seed_with_times(seed.history.clone(), Vec::new());
