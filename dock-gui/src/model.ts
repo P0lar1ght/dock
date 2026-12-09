@@ -21,6 +21,8 @@ export interface SessionSummary {
   subagentsRunning: number;
   /** 日常聊天：没选项目开的（目录是 Dock 给它建的空目录）。 */
   chat: boolean;
+  /** 从哪分出来的（docs/SUBAGENT-FORK.md 第 4 节）；根会话、老 Dock 是 `null`。 */
+  lineage: import("dock-core").Lineage | null;
 }
 
 export interface Project {

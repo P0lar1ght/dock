@@ -6,7 +6,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { invoke } from "@tauri-apps/api/core";
 import { IN_TAURI, IconButton } from "./components/chrome";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { FeatureHostContext, navPageFor, panelFor, type FeatureHost } from "./features/registry";
+import { FeatureHostContext, navPageFor, panelFor, workspaceModeFor, type FeatureHost } from "./features/registry";
 import {
   focusGateway,
   gatewayArg,
@@ -35,7 +35,7 @@ import { DeleteConfirm, RemoveProjectConfirm } from "./components/SessionMenu";
 import { CreateProject } from "./components/CreateProject";
 import { SubagentPage } from "./components/SubagentPage";
 import type { SubagentTarget } from "./components/SubagentRows";
-import { SessionPane } from "./components/SessionPane";
+import { SessionInput, SessionPane } from "./components/SessionPane";
 import { Workbench } from "./components/Workbench";
 import { NewChat } from "./components/NewChat";
 import { NotificationMenu } from "./components/NotificationMenu";
@@ -656,6 +656,18 @@ export default function App() {
   // 连接状态画在会话区顶部的横条里（ConnectionBanner）；侧栏只报连上之后的错误。
   const status = dock.connection === "open" ? dock.error : null;
 
+  // 工作区模式（features/registry 的 registerWorkspaceMode）：开着时盖住会话列 + 右栏，经典界面照旧挂着。
+  // 侧栏里去别处（会话、新对话、整页、通知）先回经典界面，免得跳到被盖住的那层看不见。
+  const workspaceModeId = usePrefs().workspaceMode;
+  const WorkspaceMode = workspaceModeFor(workspaceModeId);
+  const setWorkspaceMode = (id: string) => prefs.set("workspaceMode", id);
+  const leaving =
+    <A extends unknown[]>(fn: (...args: A) => void) =>
+    (...args: A) => {
+      if (WorkspaceMode) setWorkspaceMode("");
+      fn(...args);
+    };
+
   const sidebarProps: SidebarProps = {
     groups: dock.groups,
     activeSessionId,
@@ -667,27 +679,27 @@ export default function App() {
     presets: dock.presets,
     newChatPreset,
     onSetNewChatPreset: pickNewChatPreset,
-    notifications: (rail) => <NotificationMenu app={dock} onOpen={navigate} rail={rail} />,
+    notifications: (rail) => <NotificationMenu app={dock} onOpen={leaving(navigate)} rail={rail} />,
     canGoBack: history.index > 0,
     canGoForward: history.index < history.stack.length - 1,
     onToggleSidebar: toggleSidebar,
     onBack: () => goto(Math.max(0, history.index - 1)),
     onForward: () => goto(Math.min(history.stack.length - 1, history.index + 1)),
-    onNewChat: () => {
+    onNewChat: leaving(() => {
       setNewChatSeed(null);
       navigate(null);
-    },
+    }),
     onToggle: toggle,
-    onSelectSession: (id, asSplit) => (asSplit ? openSplit(id) : navigate(id)),
+    onSelectSession: leaving((id: string, asSplit?: boolean) => (asSplit ? openSplit(id) : navigate(id))),
     activeSubagent: subagentView,
-    onSelectSubagent: (target) => {
+    onSelectSubagent: leaving((target: SubagentTarget) => {
       navigate(target.threadId);
       setSubagentView(target);
-    },
+    }),
     onSessionAction: (id, action) => {
       const session = dock.sessions.find((s) => s.id === id);
-      if (action === "open") navigate(id);
-      else if (action === "split") openSplit(id);
+      if (action === "open") leaving(navigate)(id);
+      else if (action === "split") leaving(openSplit)(id);
       else if (action === "detach") {
         store.select(id);
         detach(id);
@@ -714,18 +726,20 @@ export default function App() {
       else if (action === "disconnect-all") for (const m of project.members) void store.disconnectProject(m.project.id);
       else if (action === "remove") setRemovingProject(project);
     },
-    onNewChatIn: newChatIn,
+    onNewChatIn: leaving(newChatIn),
     splitSessionId: split,
     onOpenSettings: () => setSettings("general"),
-    onOpenPage: (page) => {
+    onOpenPage: leaving((page: NavPage) => {
       setBenchOpen(false);
       setNavPage(page);
-    },
+    }),
     activePage: navPage,
     onPrefetchPage: (page) => {
       const cwd = activeSession?.cwd ?? lastCwd ?? prProjects[0]?.path;
       if (page === "pull-requests" && cwd) prefetchPrList(cwd);
     },
+    workspaceMode: WorkspaceMode?.id ?? "",
+    onWorkspaceMode: setWorkspaceMode,
     searching,
     onSearch: (open) => {
       if (open) setSidebarCollapsed(false);
@@ -752,7 +766,7 @@ export default function App() {
       {/* 侧栏：折叠 = 整列收起（宽度过渡到 0），收起的部分不再参与交互（inert）。
           收起后左上角只剩 App 固定画的那组窗口按钮（见 FloatingWindowControls）。 */}
       <div
-        inert={sidebarCollapsed}
+        inert={sidebarCollapsed || !!WorkspaceMode}
         aria-hidden={sidebarCollapsed || undefined}
         className={`shrink-0 overflow-hidden transition-[width] duration-[var(--dur-slow)] ease-[var(--ease-out)] ${
           sidebarCollapsed ? "w-0" : "w-[248px]"
@@ -760,7 +774,7 @@ export default function App() {
       >
         <Sidebar {...sidebarProps} />
       </div>
-      {sidebarCollapsed && <FloatingWindowControls {...sidebarProps} />}
+      {sidebarCollapsed && !WorkspaceMode && <FloatingWindowControls {...sidebarProps} />}
       {/* 第一次连 Dock 慢时盖住整窗；本机一般连得快，根本不出现。 */}
       <LaunchSplash app={dock} />
       {creatingProject && (
@@ -809,7 +823,7 @@ export default function App() {
       {/* 右侧那一栏以外是会话列：上面是会话区 / 整页 / 工作台，下面是底部终端。终端只在这一列下面，
           不横穿右侧那一栏（右栏整列高）。终端在 gw 的 Fragment 外面：换网关、开关工作台都不卸载，shell 不断。 */}
       <div ref={rowRef} className="relative flex min-h-0 min-w-0 flex-1">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div inert={!!WorkspaceMode} className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative flex min-h-0 min-w-0 flex-1">
           <Fragment key={gw}>
           {navPage === "pull-requests" && (
@@ -958,7 +972,7 @@ export default function App() {
               内容淡出（窗口右上角那个「侧边面板」按钮统一管，见 docs/MOTION.md「面板」）。 */}
           {!benchOpen && (
             <div
-              inert={!sideShown}
+              inert={!sideShown || !!WorkspaceMode}
               aria-hidden={!sideShown || undefined}
               className={`flex min-w-0 shrink-0 overflow-hidden ${
                 fullPage ? "" : "transition-[width] duration-[var(--dur-slow)] ease-[var(--ease-out)]"
@@ -1022,6 +1036,56 @@ export default function App() {
           )}
         </Fragment>
       </div>
+      {/* 工作区模式盖住整个窗口（侧栏也盖住）：经典界面照旧挂在下面，切回来什么都不丢。
+          不在按网关换 key 的 Fragment 里，模式里换主机不重挂。设置页（z-40）仍在它上面。 */}
+      {WorkspaceMode && (
+        <div className="glass-pane glass-page enter-fade absolute inset-0 z-30 flex min-h-0 min-w-0 bg-pane">
+          <WorkspaceMode.Mode
+            renderNewChat={(onStarted) => (
+              <NewChat
+                key={gw}
+                bare
+                draftScope={`workspace:${WorkspaceMode.id}`}
+                presets={dock.presets}
+                defaultPreset={newChatPreset}
+                chatPreset={chatPreset}
+                projects={dirProjects}
+                initialCwd={projectDir || null}
+                initialPreset={null}
+                remoteName={dock.remote?.name ?? null}
+                onPickComputer={pickComputer}
+                canChat={dock.connection !== "open" || store.canChat()}
+                onStarted={onStarted}
+                onManagePresets={leaving(() => window.dispatchEvent(new CustomEvent("dock:open-presets", { detail: {} })))}
+              />
+            )}
+            renderSessionInput={(session) => (
+              <SessionInput
+                session={session}
+                onOpenSlot={leaving((slot: string) => featureHost.openPanel(surfaceKind(slot)))}
+                className="flex min-h-0 w-full flex-col"
+              />
+            )}
+            renderSession={(session, onClose) => (
+              <SessionPane
+                session={session}
+                windowControls={null}
+                onDock={leaving(() => navigate(session.id))}
+                onClosePane={onClose}
+                closeLabel="缩回"
+                onDeleted={onClose}
+                showConnection={false}
+                onOpenSlot={leaving((slot: string) => featureHost.openPanel(surfaceKind(slot)))}
+                empty={null}
+              />
+            )}
+            openClassic={(sessionId) => {
+              setWorkspaceMode("");
+              if (sessionId) navigate(sessionId);
+            }}
+          />
+        </div>
+      )}
     </div>
     </FeatureHostContext.Provider>
   );

@@ -64,6 +64,17 @@
 - 轮次脚注插槽（registerTurnFooter）：一轮结束后、回复操作行上面；每轮改动卡用它（features/turn-changes）。
 - 会话后台插槽（registerThreadWatcher）：跟着当前会话、不画东西；MCP App 面板跟着流式参数走用它（features/mcp-apps/LiveInputs.tsx）。
 - 侧栏整页插槽（registerNavPage）：导航里多一项，key 是 `feature:<id>`；记忆页用它（features/memory-graph）。
+- 工作区模式插槽（registerWorkspaceMode）：侧栏品牌行多一个开关，选中的模式存在偏好 `workspaceMode`。
+- 模式画面盖住整个窗口（含侧栏），经典界面照旧挂着、设成 inert，切回来什么都不丢。
+- 模式里侧栏去别处（会话、整页、新对话、通知）先回经典界面（App 的 `leaving`）。
+- 模式要的会话区零件由宿主画好递进来（新对话输入框、会话输入区、完整会话区）：功能目录不认识 App 的状态。
+- 会话输入区是 SessionPane.tsx 的 `SessionInput`（经典和模式共用）；新对话输入框是 `NewChat bare`。
+- 矢量工作台用它（features/vector-workspace）：React Flow 画布 + roughjs 手绘描边。
+- 矢量工作台的数据只来自 gateways.ts（`gatewayStore` 取每台的 store），不改 dock.1。
+- 矢量工作台画所有 agent：会话卡下面一排是它的子代理（读 store 的子代理状态，派过的拉 `subagent/list`），
+  点了切回经典、子代理面板翻到它；会话之间按 `lineage.parent` 连虚线，子卡片写「分自〈标题〉· 怎么分的」。
+- 选中 / 放大别的主机上的会话先 `focusGateway`：输入区、会话区都按前台 store 画。
+- 画布初次铺全景要等视口就绪（onInit）+ 节点量完；用户拖过 / 缩放过就不再自动挪。
 - 登记都在启动时完成：工具卡的 `useIcon` 是 hook，宿主按固定顺序调。
 - 老组件碰到再迁，不搬家式重构。
 - 登记的面板 `poppable: true` 才能弹出：Rust 侧 open_panel_window 也要认那种 kind。

@@ -17,6 +17,7 @@
 import { createContext, useContext, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { ToolStatus } from "dock-core";
+import type { SessionSummary } from "../model";
 
 /** 宿主给功能用的能力（App 提供）。 */
 export interface FeatureHost {
@@ -63,6 +64,43 @@ export const navPageEntries = () => navPages;
 export function navPageFor(key: string | null): NavPageEntry | undefined {
   if (!key?.startsWith("feature:")) return undefined;
   return navPages.find((p) => `feature:${p.id}` === key);
+}
+
+// ---- 工作区模式 ----
+// 侧栏品牌行多一个开关：点了这个模式的画面盖住整个窗口（侧栏也盖住；经典界面照旧挂着不卸载，
+// 切回来什么都不丢）。左上角的系统红绿灯由模式自己让开（components/chrome 的 TrafficLights）。
+// 模式要的会话区零件由宿主按需画好递进来：功能目录不认识 App 的状态。
+
+export interface WorkspaceModeProps {
+  /** 不带欢迎语的新对话输入框（在哪跑 / 项目 / 预设 + 输入框）；发出第一条后回调新会话 id。 */
+  renderNewChat: (onStarted: (sessionId: string) => void) => ReactNode;
+  /** 前台网关上一个会话的输入区（排队、待处理卡、目标条、后台任务、输入框）。 */
+  renderSessionInput: (session: SessionSummary) => ReactNode;
+  /** 前台网关上一个会话的完整会话区（头栏 + 对话流 + 输入区）。 */
+  renderSession: (session: SessionSummary, onClose: () => void) => ReactNode;
+  /** 切回经典界面；给了会话就在主面板打开它（前台网关上的）。 */
+  openClassic: (sessionId: string | null) => void;
+}
+
+export interface WorkspaceModeEntry {
+  /** 存进偏好 `workspaceMode` 的 id。 */
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  Mode: ComponentType<WorkspaceModeProps>;
+}
+
+const workspaceModes: WorkspaceModeEntry[] = [];
+
+export function registerWorkspaceMode(entry: WorkspaceModeEntry) {
+  workspaceModes.push(entry);
+}
+
+export const workspaceModeEntries = () => workspaceModes;
+
+/** 偏好里存的模式 id 对应的登记；空串 / 没登记（功能被拿掉了）回 `undefined` = 经典界面。 */
+export function workspaceModeFor(id: string): WorkspaceModeEntry | undefined {
+  return id ? workspaceModes.find((m) => m.id === id) : undefined;
 }
 
 // ---- 右侧面板 ----
