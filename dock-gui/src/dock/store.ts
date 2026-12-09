@@ -1894,6 +1894,7 @@ export {
   useGateways,
   useForegroundStore,
   foregroundStore,
+  gatewayStore,
   subscribeHost,
   focusGateway,
   openGateway,

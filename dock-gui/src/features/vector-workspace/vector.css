@@ -1,0 +1,36 @@
+/* 矢量工作台：React Flow 的默认样式之外只补这几条（节点自己画手绘边，不要库自带的框和选中描边）。 */
+
+.vw-flow .react-flow__node {
+  cursor: default;
+}
+
+.vw-flow .react-flow__node.draggable {
+  cursor: grab;
+}
+
+.vw-flow .react-flow__node.dragging {
+  cursor: grabbing;
+}
+
+/* 主机框只能从头栏拖：框里空白处照常拖动画布。 */
+.vw-flow .react-flow__node-host {
+  pointer-events: none;
+}
+
+.vw-flow .react-flow__node-host .vw-host-drag,
+.vw-flow .react-flow__node-host button {
+  pointer-events: auto;
+}
+
+.vw-flow .react-flow__minimap {
+  overflow: hidden;
+  border: 1px solid var(--color-line-strong, #e5e5ea);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.06);
+}
+
+/* 底部输入框浮在画布上：给它一点托底，免得和卡片糊在一起。 */
+.vw-hud {
+  filter: drop-shadow(0 10px 28px rgba(0, 0, 0, 0.08));
+}

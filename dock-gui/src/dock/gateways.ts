@@ -128,6 +128,11 @@ export function foregroundStore(): DockStore {
   return currentStore();
 }
 
+/** 某一台开着的网关的 store（不管是不是前台）；没开着是 `null`。矢量工作台按主机画会话用。 */
+export function gatewayStore(id: string): DockStore | null {
+  return entries.get(!id || id === "local" ? "local" : id)?.store ?? null;
+}
+
 function bind(entry: Entry) {
   bindCurrentStore(entry.store);
   bindForegroundClient(() => entry.client);
