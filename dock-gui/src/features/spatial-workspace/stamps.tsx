@@ -1,5 +1,5 @@
 // 手绘素材：白板 MCP App 内置的开源 Excalidraw 素材库（dock-mcp-apps/assets/stamps.json，#349 引入）
-// 挑了 20 个（火柴人、工具图标）放进 stamps.json，这里用 roughjs 按 Excalidraw 的元素画成 SVG。
+// 挑了 22 个（火柴人、工具图标）放进 stamps.json，这里用 roughjs 按 Excalidraw 的元素画成 SVG。
 // 只认素材里出现的几种元素：矩形、椭圆、菱形、线、自由笔、文字。seed 按素材 id + 序号定死，重画不抖。
 
 import { memo } from "react";

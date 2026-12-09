@@ -1,9 +1,9 @@
-// 画布上的三种节点：会话卡、卡片右边分叉出去的 TODO、卡片下面的子代理椭圆。
+// 画布上的节点：会话卡，和从它分叉出去的 TODO（右）、应用卡（右下：浏览器 / 桌面 / MCP）、子代理（下）。
 // 节点自己订阅它那一台 store 里这个会话的派生值：流式增量只让这一张卡重画。
 // 缩放分级：缩到 FAR_ZOOM 以下只剩放大的字（短名、标题、状态），不画框；往上是完整卡。
 // 字、颜色、线全从 theme.ts 取（规则见 STYLE.md），这里不另写一套。
 
-import { createContext, memo, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { Handle, Position, useViewportStore, type Node, type NodeProps } from "@xyflow/react";
 import { Brain, Check, Maximize2, MessageCircleQuestion, MessageSquareText, X } from "lucide-react";
 import { pendingItems, type PendingItem, type SubagentStatus, type ThreadState, type TurnItem } from "dock-core";
@@ -12,10 +12,10 @@ import { calledTool } from "../../components/toolCall";
 import { specFor, todoItems, type TodoStatus } from "../../components/tools/specs";
 import { formatElapsed } from "../../components/chrome";
 import type { CardStatus } from "./hosts";
-import { AGENT_H, AGENT_W, CARD_H, CARD_W, TODO_H, TODO_W } from "./layout";
+import { AGENT_H, AGENT_W, APP_H, APP_W, CARD_H, CARD_W, TODO_H, TODO_W } from "./layout";
 import { roughLine, RoughShape, seedOf } from "./rough";
 import { StampIcon, stampForTool, type StampId } from "./stamps";
-import { AGENT_TONES, hostColor as hostColorOf, INK, LINE_SOFT, ROUGHNESS, STROKE, TODO_TONES, TONES, TYPE } from "./theme";
+import { AGENT_TONES, APP_TONES, hostColor as hostColorOf, INK, LINE_SOFT, ROUGHNESS, STROKE, TODO_TONES, TONES, TYPE } from "./theme";
 
 export { INK, PRIMARY, TONES } from "./theme";
 
@@ -42,6 +42,7 @@ export const statusColor = (s: CardStatus) => TONES[s].stroke;
 export const hostColor = (host: string) => hostColorOf(host, seedOf);
 export const agentColor = (s: SubagentStatus) => AGENT_TONES[s].stroke;
 export const todoColor = (s: TodoStatus) => TODO_TONES[s].stroke;
+export const appColor = (k: AppKind) => APP_TONES[k].stroke;
 
 // ---- 这一轮在干嘛 ----
 
@@ -59,6 +60,61 @@ interface Live {
   actions: Action[];
   pending: PendingItem | null;
   todos: { status: TodoStatus; text: string }[];
+  /** 用过的应用（浏览器 / 桌面 / 每个别的 MCP 服务一项），最近用的在前。 */
+  apps: AppUse[];
+}
+
+export type AppKind = "browser" | "cua" | "mcp";
+
+/** 一个会话用过的一种应用：最近两次调用、最新截图、浏览器的当前地址。 */
+export interface AppUse {
+  kind: AppKind;
+  /** MCP 服务名（浏览器 / 桌面也填，方便显示）。 */
+  server: string;
+  calls: number;
+  running: boolean;
+  /** 最近两次调用，新的在前。 */
+  recent: ToolItem[];
+  /** 浏览器最后到的地址。 */
+  url: string | null;
+  /** 最新一张截图（哪次调用的第几张）。 */
+  shot: { itemId: string; index: number; width: number; height: number } | null;
+  /** 最近一次调用的开始时间（排序用）。 */
+  at: number;
+}
+
+/** 工具名 → 属于哪种应用；不是 MCP / 浏览器 / 桌面的回 null。 */
+export function appOf(name: string): { kind: AppKind; server: string } | null {
+  if (name.startsWith("browser_") || name.startsWith("mcp_browser__")) return { kind: "browser", server: "browser" };
+  if (name === "computer" || name.startsWith("mcp_cua-driver__")) return { kind: "cua", server: "cua-driver" };
+  const m = name.match(/^mcp_(.+?)__/);
+  return m ? { kind: "mcp", server: m[1] } : null;
+}
+
+function appsOf(thread: ThreadState): AppUse[] {
+  const map = new Map<string, AppUse>();
+  for (const turn of thread.turns) {
+    for (const it of turn.items) {
+      if (it.kind !== "tool") continue;
+      const call = calledTool(it);
+      const app = appOf(call.name);
+      if (!app) continue;
+      const key = `${app.kind}:${app.server}`;
+      const use = map.get(key) ?? { ...app, calls: 0, running: false, recent: [], url: null, shot: null, at: 0 };
+      use.calls += 1;
+      use.running = it.status === "running";
+      use.recent = [it, ...use.recent].slice(0, 2);
+      use.at = it.startedAt;
+      if (app.kind === "browser") {
+        const url = typeof call.args.url === "string" ? call.args.url : it.output.match(/(?:opened|navigated(?: back)? to) (\S+)/)?.[1];
+        if (url) use.url = url;
+      }
+      const img = it.images[it.images.length - 1];
+      if (img) use.shot = { itemId: it.id, index: img.index, width: img.width, height: img.height };
+      map.set(key, use);
+    }
+  }
+  return [...map.values()].sort((a, b) => b.at - a.at);
 }
 
 const liveCache = new WeakMap<ThreadState, Live>();
@@ -97,12 +153,13 @@ export function liveOf(thread: ThreadState): Live {
     actions,
     pending: pendingItems(thread)[0] ?? null,
     todos,
+    apps: appsOf(thread),
   };
   liveCache.set(thread, live);
   return live;
 }
 
-const EMPTY_LIVE: Live = { loaded: false, startedAt: null, steps: 0, actions: [], pending: null, todos: [] };
+const EMPTY_LIVE: Live = { loaded: false, startedAt: null, steps: 0, actions: [], pending: null, todos: [], apps: [] };
 
 export function useLive(store: DockStore | null, id: string): Live {
   return useSyncExternalStore(store ? store.subscribe : subscribeNothing, () => (store ? liveOf(store.getThread(id)) : EMPTY_LIVE));
@@ -138,7 +195,7 @@ function ago(at: number): string {
 
 const HIDE_HANDLE = "!pointer-events-none !min-h-0 !min-w-0 !border-0 !bg-transparent !opacity-0";
 
-/** 连线的挂点（看不见、不能手拉）：来源线从左进右出，TODO 从右边分叉，子代理从底下分叉。 */
+/** 连线的挂点（看不见、不能手拉）：来源线从左进右出，TODO 从右边、应用从右下、子代理从底下分叉。 */
 function Anchors() {
   return (
     <>
@@ -146,6 +203,7 @@ function Anchors() {
       <Handle type="source" position={Position.Right} id="out" isConnectable={false} className={HIDE_HANDLE} />
       <Handle type="source" position={Position.Right} id="todos" isConnectable={false} className={HIDE_HANDLE} />
       <Handle type="source" position={Position.Bottom} id="agents" isConnectable={false} className={HIDE_HANDLE} />
+      <Handle type="source" position={Position.Right} id="apps" isConnectable={false} className={HIDE_HANDLE} style={{ top: CARD_H - 28 }} />
     </>
   );
 }
@@ -437,6 +495,140 @@ export const TodoCard = memo(function TodoCard({ data }: NodeProps<TodoNode>) {
             {data.text}
           </span>
         </>
+      )}
+    </button>
+  );
+});
+
+// ---- 应用卡（右下分叉：浏览器、桌面各一张定制的，别的 MCP 服务一张通用的） ----
+
+export type AppNodeData = {
+  host: string;
+  sessionId: string;
+  /** `null` = 「还有 N 个应用」那张。 */
+  use: AppUse | null;
+  more: number;
+  dimmed: boolean;
+};
+export type AppNode = Node<AppNodeData, "app">;
+
+const shotCache = new Map<string, string>();
+
+/** 工具结果里的截图（按需取像素，按 主机 / 会话 / 调用 / 第几张 缓存）。取不到就不画。 */
+function Shot({ host, sessionId, shot }: { host: string; sessionId: string; shot: NonNullable<AppUse["shot"]> }) {
+  const key = `${host}\u0000${sessionId}\u0000${shot.itemId}\u0000${shot.index}`;
+  const [src, setSrc] = useState<string | null>(() => shotCache.get(key) ?? null);
+  useEffect(() => {
+    if (shotCache.has(key)) return setSrc(shotCache.get(key)!);
+    let alive = true;
+    gatewayStore(host)
+      ?.client.call<{ mimeType: string; data: string }>("item/image", { threadId: sessionId, itemId: shot.itemId, index: shot.index })
+      .then((r) => {
+        const url = `data:${r.mimeType};base64,${r.data}`;
+        shotCache.set(key, url);
+        if (alive) setSrc(url);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [key, host, sessionId, shot.itemId, shot.index]);
+  return src ? <img src={src} alt="" className="enter-fade size-full object-cover object-top" /> : <span className="size-full bg-[#f1f3f5]" />;
+}
+
+/** 一次调用写成一行：动词 + 内容。 */
+function CallLine({ item, strong = false }: { item: ToolItem; strong?: boolean }) {
+  const call = calledTool(item);
+  const spec = specFor(call.name, call.args, item.output);
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <span className={`shrink-0 ${strong ? TYPE.bodyStrong : TYPE.body}`}>{spec.verb}</span>
+      <span className={`min-w-0 truncate ${spec.summary ? TYPE.body : TYPE.mono}`}>{spec.summary ?? spec.detail}</span>
+    </span>
+  );
+}
+
+export const AppCard = memo(function AppCard({ data }: NodeProps<AppNode>) {
+  const act = useActions();
+  const use = data.use;
+  const open = (e: MouseEvent) => {
+    e.stopPropagation();
+    act.open(data.host, data.sessionId);
+  };
+  if (!use) {
+    return (
+      <button type="button" onClick={open} className={`nodrag relative flex items-center justify-center ${data.dimmed ? "opacity-30" : ""}`} style={{ width: 88, height: 40 }}>
+        <RoughShape width={88} height={40} seed={seedOf(`${data.sessionId}/apps/more`)} stroke={LINE_SOFT} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={8} />
+        <Handle type="target" position={Position.Top} id="in" isConnectable={false} className={HIDE_HANDLE} />
+        <span className={`relative ${TYPE.handLabel}`}>+{data.more} 个</span>
+      </button>
+    );
+  }
+  const tone = APP_TONES[use.kind];
+  const name = use.kind === "mcp" ? use.server : tone.label;
+  const shot = use.shot && use.kind !== "mcp" ? use.shot : null;
+  return (
+    <button
+      type="button"
+      title={`${name} · ${use.calls} 次调用 · 点开看对话`}
+      onClick={open}
+      className={`nodrag relative flex flex-col gap-1.5 rounded-[10px] bg-white px-2.5 pb-2 pt-2 text-left shadow-[0_4px_14px_rgba(0,0,0,0.05)] transition-opacity ${data.dimmed ? "opacity-30" : ""}`}
+      style={{ width: APP_W, height: APP_H }}
+    >
+      <RoughShape width={APP_W} height={APP_H} seed={seedOf(`${data.sessionId}/app/${use.kind}/${use.server}`)} stroke={tone.stroke} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={10} />
+      <Handle type="target" position={Position.Top} id="in" isConnectable={false} className={HIDE_HANDLE} />
+
+      {/* 头：手绘图标、名字、调用次数、在跑点 */}
+      <div className="relative flex h-5 min-w-0 items-center gap-1.5">
+        <StampIcon id={tone.stamp} height={18} />
+        <span className={`min-w-0 truncate ${TYPE.handLabel}`} style={{ color: tone.stroke }}>
+          {name}
+        </span>
+        <span className="flex-1" />
+        <span className={TYPE.meta}>{use.calls} 次</span>
+        {use.running ? (
+          <span className="size-1.5 animate-pulse rounded-full" style={{ background: TONES.running.stroke }} />
+        ) : (
+          use.recent[0]?.status === "failed" && <span title="最近一次调用出错了" className="size-1.5 rounded-full" style={{ background: TONES.failed.stroke }} />
+        )}
+      </div>
+
+      {use.kind === "browser" && (
+        // 浏览器：一个小窗口——地址栏 + 最新截图（没截图就写最后一步）。
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[6px] border border-[#1e1e1e26]">
+          <div className="flex h-[18px] shrink-0 items-center gap-1 border-b border-[#1e1e1e1a] bg-[#f8f9fa] px-1.5">
+            <span className="size-[5px] rounded-full bg-[#ff8787]" />
+            <span className="size-[5px] rounded-full bg-[#ffd43b]" />
+            <span className="size-[5px] rounded-full bg-[#69db7c]" />
+            <span className={`ml-1 min-w-0 truncate ${TYPE.mono} text-[10px]`}>{use.url ?? "about:blank"}</span>
+          </div>
+          <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-2">
+            {shot ? <Shot host={data.host} sessionId={data.sessionId} shot={shot} /> : <CallLine item={use.recent[0]} />}
+          </div>
+        </div>
+      )}
+
+      {use.kind === "cua" && (
+        // 桌面：一块屏幕——最新截图，下面一行最后一步。
+        <>
+          <div className="relative min-h-0 flex-1 overflow-hidden rounded-[6px] border-2 border-[#1e1e1e]">
+            {shot ? <Shot host={data.host} sessionId={data.sessionId} shot={shot} /> : <span className="flex size-full items-center justify-center bg-[#f8f0fc] text-[11px] text-ink-4">还没截图</span>}
+          </div>
+          <div className="relative">
+            <CallLine item={use.recent[0]} strong />
+          </div>
+        </>
+      )}
+
+      {use.kind === "mcp" && (
+        // 别的 MCP：最近两次调用，一行一个。
+        <div className="relative flex min-h-0 flex-1 flex-col justify-center gap-1.5 rounded-[6px] px-0.5" style={{ background: tone.soft }}>
+          {use.recent.map((it, i) => (
+            <div key={it.id} className={`px-1.5 ${i ? "opacity-55" : ""}`}>
+              <CallLine item={it} strong={i === 0} />
+            </div>
+          ))}
+        </div>
       )}
     </button>
   );

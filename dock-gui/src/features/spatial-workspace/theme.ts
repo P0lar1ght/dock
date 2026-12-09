@@ -90,6 +90,13 @@ export const TODO_TONES: Record<TodoStatus, { stroke: string; label: string; hac
   cancelled: { stroke: "#adb5bd", label: "不做了", done: true, dashed: true },
 };
 
+/** 应用卡（分叉出去的工具）：浏览器蓝、桌面紫、别的 MCP 青；手绘图标见 stamps。 */
+export const APP_TONES = {
+  browser: { label: "浏览器", stroke: "#1971c2", soft: "#e7f5ff", stamp: "arch/web-globe" },
+  cua: { label: "桌面", stroke: "#9c36b5", soft: "#f8f0fc", stamp: "logo/terminal" },
+  mcp: { label: "MCP", stroke: "#0c8599", soft: "#e3fafc", stamp: "logo/server-rack" },
+} as const;
+
 /** 主机色：短名按主机着色，一眼分得出是哪台。 */
 const HOST_COLORS = ["#1971c2", "#0c8599", "#9c36b5", "#e8590c", "#2f9e44", "#c2255c"];
 export function hostColor(host: string, seed: (s: string) => number): string {

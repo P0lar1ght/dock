@@ -40,6 +40,9 @@ import {
   CARD_W,
   cardKey,
   TODO_GAP,
+  APP_GAP,
+  APP_MAX,
+  APP_W,
   TODO_H,
   TODO_MAX,
   TODO_X,
@@ -62,6 +65,10 @@ import {
   AgentCard,
   agentColor,
   TodoCard,
+  AppCard,
+  appColor,
+  type AppNode,
+  type AppUse,
   FAR_ZOOM,
   hostColor,
   liveOf,
@@ -94,9 +101,10 @@ import {
   type Tool,
 } from "./chrome";
 
-const NODE_TYPES = { session: SessionCard, todo: TodoCard, agent: AgentCard };
+const NODE_TYPES = { session: SessionCard, todo: TodoCard, app: AppCard, agent: AgentCard };
+const NO_BRANCHES = { todos: new Map(), apps: new Map() };
 const EDGE_TYPES = { rough: RoughEdge };
-type AnyNode = SessionNode | TodoNode | AgentNode;
+type AnyNode = SessionNode | TodoNode | AppNode | AgentNode;
 
 /** 底部输入框占掉的高度：全景时让开。 */
 const HUD_SPACE = 250;
@@ -236,12 +244,12 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
 
   // ---- 节点 / 连线 ----
   const agents = useAgents(groups);
-  const todos = useTodos(groups);
+  const branches = useBranches(groups);
   // 缩远了卡片只剩字：TODO 和子代理两个分叉先收起来，画面只留会话和来源箭头。
   const far = useViewportStore((v) => v.transform[2] < FAR_ZOOM);
   const desired = useMemo(
-    () => buildNodes(groups, snap.layout, target, far ? new Map() : agents, far ? new Map() : todos, filter),
-    [groups, snap.layout, target, agents, todos, filter, far],
+    () => buildNodes(groups, snap.layout, target, far ? new Map() : agents, far ? NO_BRANCHES : branches, filter),
+    [groups, snap.layout, target, agents, branches, filter, far],
   );
   const edges = useMemo(() => buildEdges(desired), [desired]);
   const [nodes, setNodes] = useState<AnyNode[]>(() => desired);
@@ -680,15 +688,16 @@ function foregroundId(): string {
 }
 
 type TodoItem = { status: TodoStatus; text: string };
+type Branches = { todos: Map<string, TodoItem[]>; apps: Map<string, AppUse[]> };
 
 /**
- * 画布上各会话的 TODO（最近一次 todo_write 的结果，键 `cardKey`）。订阅各台 store，
- * 只有哪个会话的清单变了才出新 Map（流式增量不让画布重排）。
+ * 画布上各会话分叉出去的东西（键 `cardKey`）：TODO（最近一次 todo_write）和用过的应用。
+ * 订阅各台 store，只有哪个会话的清单 / 应用变了才出新对象（流式增量不让画布重排）。
  */
-function useTodos(groups: Group[]): Map<string, TodoItem[]> {
+function useBranches(groups: Group[]): Branches {
   const want = groups.flatMap((g) => (g.host.store ? g.sessions.map((s) => `${g.host.id}/${s.id}`) : [])).join(",");
   const hostKey = [...new Set(groups.map((g) => g.host.id))].join("\n");
-  const last = useRef<{ key: string; map: Map<string, TodoItem[]> } | null>(null);
+  const last = useRef<{ key: string; value: Branches } | null>(null);
   const subscribe = useCallback(
     (fn: () => void) => {
       const offs = hostKey ? hostKey.split("\n").map((id) => gatewayStore(id)?.subscribe(fn)) : [];
@@ -697,17 +706,27 @@ function useTodos(groups: Group[]): Map<string, TodoItem[]> {
     [hostKey],
   );
   const snapshot = useCallback(() => {
-    const map = new Map<string, TodoItem[]>();
+    const todos = new Map<string, TodoItem[]>();
+    const apps = new Map<string, AppUse[]>();
+    const parts: string[] = [];
     for (const item of want ? want.split(",") : []) {
       const [host, id] = item.split("/");
       const thread = gatewayStore(host)?.getThread(id);
-      const list = thread ? liveOf(thread).todos : [];
-      if (list.length) map.set(cardKey(host, id), list);
+      if (!thread) continue;
+      const live = liveOf(thread);
+      const k = cardKey(host, id);
+      if (live.todos.length) todos.set(k, live.todos);
+      if (live.apps.length) apps.set(k, live.apps);
+      parts.push(
+        `${k}:${live.todos.map((t) => `${t.status}/${t.text}`).join("|")}#${live.apps
+          .map((a) => `${a.kind}/${a.server}/${a.calls}/${a.running}/${a.recent[0]?.id}/${a.recent[0]?.status}/${a.url}/${a.shot?.itemId}`)
+          .join("|")}`,
+      );
     }
-    const key = [...map].map(([k, l]) => `${k}:${l.map((t) => `${t.status}/${t.text}`).join("|")}`).join("\n");
-    if (last.current?.key === key) return last.current.map;
-    last.current = { key, map };
-    return map;
+    const key = parts.join("\n");
+    if (last.current?.key === key) return last.current.value;
+    last.current = { key, value: { todos, apps } };
+    return last.current.value;
   }, [want]);
   return useSyncExternalStore(subscribe, snapshot);
 }
@@ -717,7 +736,7 @@ function buildNodes(
   layout: Layout,
   target: { host: string; id: string } | null,
   agents: Map<string, AgentChip[]>,
-  todos: Map<string, TodoItem[]>,
+  branches: Branches,
   filter: Filter,
 ): AnyNode[] {
   const all = groups.flatMap((g) => g.sessions.map((s) => ({ g, s, key: cardKey(g.host.id, s.id) })));
@@ -752,7 +771,8 @@ function buildNodes(
         dimmed,
       },
     });
-    out.push(...todoNodes(host, s.id, todos.get(key) ?? [], dimmed));
+    out.push(...todoNodes(host, s.id, branches.todos.get(key) ?? [], dimmed));
+    out.push(...appNodes(host, s.id, branches.apps.get(key) ?? [], dimmed));
     out.push(...agentNodes(host, s.id, agents.get(key) ?? [], dimmed));
   }
   return out;
@@ -782,7 +802,7 @@ function agentNodes(host: string, sessionId: string, chips: AgentChip[], dimmed:
 }
 
 /**
- * 卡片右边分叉出去的 TODO：竖着排、上下对着卡片中线；在做的、等你的排前面，多了留最后一格「+N 项」。
+ * 卡片右边分叉出去的 TODO：从卡片顶上往下排（下面留给应用卡）；在做的、等你的排前面，多了留最后一格「+N 项」。
  */
 function todoNodes(host: string, sessionId: string, items: TodoItem[], dimmed: boolean): TodoNode[] {
   if (items.length === 0) return [];
@@ -791,14 +811,12 @@ function todoNodes(host: string, sessionId: string, items: TodoItem[], dimmed: b
   const sorted = items.map((t, i) => ({ t, i })).sort((a, b) => Math.min(rank[a.t.status], 2) - Math.min(rank[b.t.status], 2) || a.i - b.i);
   const shown = sorted.length > TODO_MAX ? sorted.slice(0, TODO_MAX - 1) : sorted;
   const more = sorted.length - shown.length;
-  const rows = shown.length + (more > 0 ? 1 : 0);
-  const top = (CARD_H - (rows * TODO_H + (rows - 1) * TODO_GAP)) / 2;
   const parentId = sessionNodeId(host, sessionId);
   const node = (row: number, key: string, data: TodoNode["data"]): TodoNode => ({
     id: `todo:${host}:${sessionId}:${key}`,
     type: "todo",
     parentId,
-    position: { x: TODO_X, y: top + row * (TODO_H + TODO_GAP) },
+    position: { x: TODO_X, y: row * (TODO_H + TODO_GAP) },
     draggable: false,
     zIndex: 1,
     data,
@@ -808,8 +826,38 @@ function todoNodes(host: string, sessionId: string, items: TodoItem[], dimmed: b
   return out;
 }
 
+/** 卡片右下分叉出去的应用卡：在 TODO 那一列下面横着排，最近用的在前，多了留一格「+N 个」。 */
+function appNodes(host: string, sessionId: string, uses: AppUse[], dimmed: boolean): AppNode[] {
+  if (uses.length === 0) return [];
+  const shown = uses.length > APP_MAX ? uses.slice(0, APP_MAX - 1) : uses;
+  const more = uses.length - shown.length;
+  const parentId = sessionNodeId(host, sessionId);
+  const y = CARD_H + AGENT_GAP;
+  const out: AppNode[] = shown.map((use, i) => ({
+    id: `app:${host}:${sessionId}:${use.kind}:${use.server}`,
+    type: "app",
+    parentId,
+    position: { x: TODO_X + i * (APP_W + APP_GAP), y },
+    draggable: false,
+    zIndex: 1,
+    data: { host, sessionId, use, more: 0, dimmed },
+  }));
+  if (more > 0) {
+    out.push({
+      id: `app:${host}:${sessionId}:more`,
+      type: "app",
+      parentId,
+      position: { x: TODO_X + shown.length * (APP_W + APP_GAP), y },
+      draggable: false,
+      zIndex: 1,
+      data: { host, sessionId, use: null, more, dimmed },
+    });
+  }
+  return out;
+}
+
 /**
- * 三种手绘箭头：会话 → 子代理、会话 → TODO（都是分叉，用它们的状态色）；父会话 → 从它分出来的会话
+ * 手绘箭头：会话 → 子代理 / TODO / 应用卡（都是分叉，用它们的状态色 / 应用色）；父会话 → 从它分出来的会话
  * （虚线，线上写怎么分的）。来源线只连同一台主机上、两头都在画布上的。
  */
 function buildEdges(nodes: AnyNode[]): RoughEdgeType[] {
@@ -827,6 +875,17 @@ function buildEdges(nodes: AnyNode[]): RoughEdgeType[] {
         targetHandle: "in",
         selectable: false,
         data: { color: n.data.agentId ? agentColor(n.data.status) : "#ced4da", width: 1.2 },
+      });
+    } else if (n.type === "app") {
+      out.push({
+        id: `e:${n.id}`,
+        type: "rough",
+        source: n.parentId!,
+        sourceHandle: "apps",
+        target: n.id,
+        targetHandle: "in",
+        selectable: false,
+        data: { color: n.data.use ? appColor(n.data.use.kind) : "#ced4da", width: 1.2 },
       });
     } else if (n.type === "todo") {
       out.push({

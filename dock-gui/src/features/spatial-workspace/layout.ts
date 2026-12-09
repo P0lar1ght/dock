@@ -20,15 +20,20 @@ export const AGENT_W = 96;
 export const AGENT_H = 40;
 export const AGENT_GAP = 30;
 export const AGENT_MAX = 3;
-/** 卡片右边分叉出去的 TODO：每项一个小手绘框，竖着排，最多几项（多的收成「+N」）。 */
+/** 卡片右边分叉出去的 TODO：每项一个小手绘框，从卡片顶上往下排，最多几项（多的收成「+N」）。 */
 export const TODO_X = CARD_W + 64;
 export const TODO_W = 232;
 export const TODO_H = 30;
 export const TODO_GAP = 10;
 export const TODO_MAX = 5;
-/** 一格：卡片 + 右边的 TODO 分叉；卡片 + 下面子代理。 */
-const CELL_W = TODO_X + TODO_W + 80;
-const CELL_H = CARD_H + AGENT_GAP + AGENT_H + 72;
+/** 右下分叉出去的应用卡（浏览器 / 桌面 / 别的 MCP）：在 TODO 那一列下面横着排，最多几张。 */
+export const APP_W = 192;
+export const APP_H = 128;
+export const APP_GAP = 16;
+export const APP_MAX = 3;
+/** 一格：卡片 + 右边 TODO / 应用卡；卡片 + 下面子代理 / 应用卡。 */
+const CELL_W = TODO_X + Math.max(TODO_W, APP_MAX * APP_W + (APP_MAX - 1) * APP_GAP) + 80;
+const CELL_H = CARD_H + AGENT_GAP + Math.max(AGENT_H, APP_H) + 72;
 /** 新卡按几列铺。 */
 const COLS = 2;
 
