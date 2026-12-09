@@ -580,8 +580,9 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [mentionTargets.map((t) => `${t.host}/${t.sessionId}/${t.status}/${t.title}`).join("|"), hosts],
   );
+  // 那个会话的输入框可能还没挂上：store 会先存着，挂上时再填。
   const carry = (host: string, id: string, rest: string) => {
-    if (rest) window.setTimeout(() => gatewayStore(host)?.fillComposer(id, rest), 60);
+    if (rest) gatewayStore(host)?.fillComposer(id, rest);
   };
   const hudMentions = useMemo<ComposerMentions>(
     () => ({
@@ -992,7 +993,14 @@ function forkNodes(
       y += TODO_H + TODO_GAP;
       return n;
     };
-    for (const { t } of shown) out.push(todo({ host, sessionId, branch: `todo:${t.text}`, sig: t.status, text: t.text, status: t.status, more: 0, dimmed }));
+    // 分叉键用正文 + 第几次出现：同一会话里两条一样的 TODO 也各是各的（拖、关互不牵连）。
+    const seen = new Map<string, number>();
+    for (const { t } of shown) {
+      const n = (seen.get(t.text) ?? 0) + 1;
+      seen.set(t.text, n);
+      const branch = n === 1 ? `todo:${t.text}` : `todo:${t.text}#${n}`;
+      out.push(todo({ host, sessionId, branch, sig: t.status, text: t.text, status: t.status, more: 0, dimmed }));
+    }
     if (more > 0) out.push(todo({ host, sessionId, branch: "todo:+", sig: String(more), text: "", status: "pending", more, dimmed }));
     y += 14;
   }

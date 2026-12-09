@@ -590,20 +590,29 @@ export default function App() {
   /** 挂着的模式层：收回动画放完才卸。 */
   const [modeLayer, setModeLayer] = useState(WorkspaceMode);
   const modeLayerRef = useRef<HTMLDivElement>(null);
+  /** 正在放的展开 / 收回动画：再切一次先停掉它（收回放到一半又切回来，不能等它放完把层卸了）。 */
+  const modeAnim = useRef<Animation | null>(null);
   useLayoutEffect(() => {
     const o = modeOrigin.current;
     if (WorkspaceMode && modeLayer !== WorkspaceMode) {
-      setModeLayer(WorkspaceMode); // 先挂上，下一次再做展开
+      setModeLayer(WorkspaceMode); // 先挂上，下一次再做展开（圆心留着给那一次）
       return;
     }
     modeOrigin.current = null;
+    modeAnim.current?.cancel();
+    modeAnim.current = null;
     const el = modeLayerRef.current;
     const animate = !!el && !!o && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (WorkspaceMode) {
-      if (animate) revealFrom(el!, o!, false);
+      if (animate) modeAnim.current = revealFrom(el!, o!, false);
     } else if (modeLayer) {
-      if (animate) revealFrom(el!, o!, true).onfinish = () => setModeLayer(undefined);
-      else setModeLayer(undefined);
+      if (!animate) return setModeLayer(undefined);
+      const a = revealFrom(el!, o!, true);
+      modeAnim.current = a;
+      // 放完时还在经典界面才卸（中途又切回模式的话，这次动画已经被上面 cancel 掉，不会走到这）。
+      a.onfinish = () => {
+        if (modeAnim.current === a && !prefs.get().workspaceMode) setModeLayer(undefined);
+      };
     }
   }, [WorkspaceMode, modeLayer]);
   const modeSwitch = <ModeSwitch mode={WorkspaceMode?.id ?? ""} onPick={setWorkspaceMode} />;

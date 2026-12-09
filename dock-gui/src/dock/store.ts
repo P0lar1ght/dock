@@ -437,6 +437,8 @@ export class DockStore {
   private started = false;
   /** 别的面板要往某个会话的输入框里填字（浏览器面板的示例）。 */
   private fills = new Map<string, Set<ComposerFill>>();
+  /** 输入框还没挂上时送来的填充（见 fillComposer）。 */
+  private pendingFills = new Map<string, { text: string; mode: "replace" | "append"; images?: ImageInput[]; at: number }>();
   private canvasOpeners = new Set<(threadId: string, canvasId: string | null) => void>();
   /** 要切到某个会话（分叉出来的新会话）：App 在听。 */
   private threadOpeners = new Set<(threadId: string) => void>();
@@ -482,13 +484,25 @@ export class DockStore {
    * 往会话的输入框填一段话（不发送）：`replace` 换掉草稿，`append` 接在后面。给了 `images` 就连图一起换掉
    * （撤回消息时）。没有输入框在听就什么也不做。
    */
-  fillComposer = (id: string, text: string, mode: "replace" | "append" = "replace", images?: ImageInput[]) =>
-    this.fills.get(id)?.forEach((fn) => fn(text, mode, images));
+  /**
+   * 填这个会话的输入框。输入框还没挂上（刚切过去、会话还在开页）就先存着，挂上登记时再交给它；
+   * 存的只留最近一次、5 秒内有效，免得很久以后打开会话冒出一段旧话。
+   */
+  fillComposer = (id: string, text: string, mode: "replace" | "append" = "replace", images?: ImageInput[]) => {
+    const set = this.fills.get(id);
+    if (set?.size) return set.forEach((fn) => fn(text, mode, images));
+    this.pendingFills.set(id, { text, mode, images, at: Date.now() });
+  };
 
   onFill = (id: string, fn: ComposerFill) => {
     const set = this.fills.get(id) ?? new Set();
     set.add(fn);
     this.fills.set(id, set);
+    const pending = this.pendingFills.get(id);
+    if (pending) {
+      this.pendingFills.delete(id);
+      if (Date.now() - pending.at < 5000) fn(pending.text, pending.mode, pending.images);
+    }
     return () => {
       set.delete(fn);
       if (set.size === 0) this.fills.delete(id);
