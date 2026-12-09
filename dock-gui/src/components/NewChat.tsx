@@ -45,6 +45,8 @@ export function NewChat({
   canChat,
   onStarted,
   onManagePresets,
+  bare = false,
+  draftScope = "new-chat",
 }: {
   presets: PresetOption[];
   /** 选了项目时默认用的预设（品牌行 / 设置里的「默认预设」）。 */
@@ -67,6 +69,10 @@ export function NewChat({
   onStarted: (id: string) => void;
   /** 去「Agent 预设」整页。 */
   onManagePresets: () => void;
+  /** 只画输入框那一块（在哪跑 / 项目 / 预设 + 输入框），不画欢迎语和开场示例：矢量工作台底部用。 */
+  bare?: boolean;
+  /** 草稿按什么存：经典新对话页是 `new-chat`；同时挂着的另一份（矢量工作台）要另起一个，免得互相盖。 */
+  draftScope?: string;
 }) {
   const [cwd, setCwd] = useState<string | null>(initialCwd);
   const [picked, setPicked] = useState<string | null>(initialPreset);
@@ -145,47 +151,49 @@ export function NewChat({
   }, [threadId]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6">
-        <HeroMark />
-        <h1 key={project ?? "chat"} className="enter-up text-center text-[26px] font-semibold tracking-[-0.4px] text-ink">
-          {project ? `在 ${project} 里做点什么？` : "想聊点什么？"}
-        </h1>
-        <p className="enter-fade max-w-[420px] text-center text-xs leading-[1.6] text-ink-4">
-          {project
-            ? "会话归到这个项目，在它的目录里读写、跑命令。"
-            : canChat
-              ? "不选项目就是日常聊天：适合先头脑风暴、理清需求，Dock 给它单独建一个目录。"
-              : "这个 Dock 版本还不支持日常聊天，先在下面选一个项目。"}
-        </p>
-        {starters.length > 0 && (
-          <div key={presetId} className="enter-up flex max-w-[560px] flex-wrap justify-center gap-1.5 pt-1">
-            {starters.map((t, i) => (
-              <button
-                key={i}
-                type="button"
-                title="填进输入框，可以先改再发"
-                onClick={() => {
-                  if (threadId) store.fillComposer(threadId, t.trim(), "replace");
-                  else draft = t.trim();
-                }}
-                className="motion-colors max-w-[360px] truncate rounded-full border border-line-strong bg-white px-3 py-1.5 text-xs text-ink-2 shadow-sm hover:border-accent hover:text-accent"
-              >
-                {t.trim()}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+    <div className={bare ? "flex flex-col" : "flex min-h-0 flex-1 flex-col"}>
+      {!bare && (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6">
+          <HeroMark />
+          <h1 key={project ?? "chat"} className="enter-up text-center text-[26px] font-semibold tracking-[-0.4px] text-ink">
+            {project ? `在 ${project} 里做点什么？` : "想聊点什么？"}
+          </h1>
+          <p className="enter-fade max-w-[420px] text-center text-xs leading-[1.6] text-ink-4">
+            {project
+              ? "会话归到这个项目，在它的目录里读写、跑命令。"
+              : canChat
+                ? "不选项目就是日常聊天：适合先头脑风暴、理清需求，Dock 给它单独建一个目录。"
+                : "这个 Dock 版本还不支持日常聊天，先在下面选一个项目。"}
+          </p>
+          {starters.length > 0 && (
+            <div key={presetId} className="enter-up flex max-w-[560px] flex-wrap justify-center gap-1.5 pt-1">
+              {starters.map((t, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  title="填进输入框，可以先改再发"
+                  onClick={() => {
+                    if (threadId) store.fillComposer(threadId, t.trim(), "replace");
+                    else draft = t.trim();
+                  }}
+                  className="motion-colors max-w-[360px] truncate rounded-full border border-line-strong bg-white px-3 py-1.5 text-xs text-ink-2 shadow-sm hover:border-accent hover:text-accent"
+                >
+                  {t.trim()}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
-      <div className={`mx-auto flex w-full shrink-0 flex-col ${COMPOSER_WIDTH}`}>
+      <div className={bare ? "flex w-full shrink-0 flex-col" : `mx-auto flex w-full shrink-0 flex-col ${COMPOSER_WIDTH}`}>
         {/* 输入框上面那一行：在哪跑 + 项目 + 预设。底下垫一块灰，输入框压在它下沿上。 */}
         <div className="glass-tile mx-7 -mb-4 flex items-center gap-1 rounded-t-[18px] bg-[#f5f5f7] px-2.5 pb-5 pt-1.5">
           <ComputerPicker
             current={gw}
             name={remoteName ?? "此计算机"}
             onPick={(id) => {
-              carryDraft(gw, id, "new-chat");
+              carryDraft(gw, id, draftScope);
               onPickComputer(id);
             }}
           />
@@ -222,7 +230,7 @@ export function NewChat({
         {threadId ? (
           <Composer
             threadId={threadId}
-            draftScope="new-chat"
+            draftScope={draftScope}
             settings={env}
             running={running}
             stopping={stopping}
@@ -234,7 +242,7 @@ export function NewChat({
                 return false;
               }
               draft = "";
-              forgetDraft(gw, "new-chat");
+              forgetDraft(gw, draftScope);
               await store.revealPending(threadId);
               onStarted(threadId);
               return true;
@@ -253,7 +261,7 @@ export function NewChat({
                 return false;
               }
               draft = "";
-              forgetDraft(gw, "new-chat");
+              forgetDraft(gw, draftScope);
               await store.revealPending(threadId);
               onStarted(threadId);
               return true;

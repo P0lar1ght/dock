@@ -82,6 +82,8 @@ fn list_all(gateway: &GatewayHandle) -> Result<Value, RpcError> {
         item["sandbox"] = json!(session_space(&page.ctx));
         item["open"] = json!(true);
         item["presetId"] = page_preset(&page);
+        // 同 `open_summary`：从哪分出来的，根会话是 null。
+        item["lineage"] = json!(sessions.lineage());
         stamp_chat(&mut item);
         if page.is_root() {
             item["alias"] = json!(LIVE_THREAD_ID);

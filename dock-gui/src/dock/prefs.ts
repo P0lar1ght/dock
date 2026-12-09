@@ -73,6 +73,8 @@ export interface Prefs {
   profileName: string;
   /** 头像：缩到 128px 的 data URL。空 = 名字首字。 */
   avatar: string;
+  /** 工作区模式（features/registry 的 registerWorkspaceMode）。空 = 经典界面。 */
+  workspaceMode: string;
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -101,6 +103,7 @@ export const DEFAULT_PREFS: Prefs = {
   shortcuts: {},
   profileName: "",
   avatar: "",
+  workspaceMode: "",
 };
 
 /** 界面上显示的名字。 */

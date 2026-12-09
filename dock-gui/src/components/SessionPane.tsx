@@ -55,14 +55,11 @@ export interface SessionPaneProps {
 export function SessionPane(props: SessionPaneProps) {
   const { session } = props;
   const id = session?.id ?? null;
-  const env = useEnv(id);
   const app = useApp();
-  const stopping = app.stopping.has(id ?? "");
   const running = useThreadSelector(id, isRunning);
   const subagents = useSubagents(session?.id ?? null);
   const subagentsRunning = subagents.order.filter((id) => subagents.byId[id].info.status === "running").length;
   const startedAt = useThreadSelector(id, runningSince);
-  const pending = useThreadSelector(id, firstPending);
   const PresetIcon = presetIcon(session?.presetId);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -182,65 +179,7 @@ export function SessionPane(props: SessionPaneProps) {
         props.empty
       )}
 
-      {/* 输入区和对话流同一列宽：输入框两侧 mx-4，所以比阅读列宽 32px。
-          最多占会话区 75%：问答卡题多、字长时被压矮（卡内滚动），头栏、对话流和「提交」都留在视野里。 */}
-      <div className={`mx-auto flex max-h-[75%] min-h-0 w-full flex-col ${COMPOSER_WIDTH}`}>
-        {id && app.queued.get(id) && (
-          <Queued
-            threadId={id}
-            items={app.queued.get(id)!}
-            canSteer={store.canSteer()}
-            onSteer={(q) => store.steerQueued(id, q)}
-            onCancel={(q) => store.unqueue(id, q)}
-          />
-        )}
-
-        {id && pending && (
-          <Pending
-            key={pending.id}
-            item={pending}
-            subagentRole={
-              pending.kind === "permission" && pending.agentId ? subagents.byId[pending.agentId]?.info.role : null
-            }
-            onPermission={(allow, always) => store.resolvePermission(id, allow, always)}
-            onAnswer={(answers) => store.answer(id, answers)}
-            onElicit={(action) => store.resolveElicit(id, action)}
-            onElicitOpen={() => store.openElicit(id)}
-          />
-        )}
-
-        {id && (
-          <GoalBar
-            goal={env.goal}
-            onPause={() => store.pauseGoal(id)}
-            onResume={() => store.resumeGoal(id)}
-            onClear={() => store.clearGoal(id)}
-            onEdit={(content) => store.editGoal(id, content)}
-          />
-        )}
-
-        {id && <BackgroundTasks threadId={id} />}
-
-        {id && (
-          <Composer
-            threadId={id}
-            settings={env}
-            running={running}
-            stopping={stopping}
-            onSend={(text, images, mode) => store.send(id, text, images, mode)}
-            onStop={() => store.cancel(id)}
-            onSetModel={(m) => store.setModel(id, m)}
-            onSetApproval={(mode) => store.setApproval(id, mode)}
-            onSetReasoning={(effort) => store.setReasoning(id, effort)}
-            loadSlash={store.slashCommands}
-            onSlash={(text) => store.runSlash(id, text)}
-            onOpenSlot={props.onOpenSlot}
-            onStartGoal={(text, images) => store.startGoal(id, text, images)}
-            loadContext={() => store.contextBreakdown(id)}
-            onCompact={() => void store.compact(id)}
-          />
-        )}
-      </div>
+      {session && <SessionInput session={session} onOpenSlot={props.onOpenSlot} />}
       {session && deleting && (
         <DeleteConfirm
           onCancel={() => setDeleting(false)}
@@ -251,6 +190,83 @@ export function SessionPane(props: SessionPaneProps) {
         />
       )}
     </section>
+  );
+}
+
+/**
+ * 会话区底部的输入区：排队、待处理卡（权限 / 提问 / 计划 / elicitation）、目标条、后台任务、输入框。
+ * 经典会话区和矢量工作台的底部共用；用的是前台网关的 store。
+ * 输入区和对话流同一列宽：输入框两侧 mx-4，所以比阅读列宽 32px。
+ * 最多占会话区 75%：问答卡题多、字长时被压矮（卡内滚动），头栏、对话流和「提交」都留在视野里。
+ */
+export function SessionInput({
+  session,
+  onOpenSlot,
+  className = `mx-auto flex max-h-[75%] min-h-0 w-full flex-col ${COMPOSER_WIDTH}`,
+}: {
+  session: SessionSummary;
+  onOpenSlot?: (slot: string) => void;
+  className?: string;
+}) {
+  const id = session.id;
+  const env = useEnv(id);
+  const app = useApp();
+  const stopping = app.stopping.has(id);
+  const running = useThreadSelector(id, isRunning);
+  const subagents = useSubagents(id);
+  const pending = useThreadSelector(id, firstPending);
+  return (
+    <div className={className}>
+      {app.queued.get(id) && (
+        <Queued
+          threadId={id}
+          items={app.queued.get(id)!}
+          canSteer={store.canSteer()}
+          onSteer={(q) => store.steerQueued(id, q)}
+          onCancel={(q) => store.unqueue(id, q)}
+        />
+      )}
+
+      {pending && (
+        <Pending
+          key={pending.id}
+          item={pending}
+          subagentRole={pending.kind === "permission" && pending.agentId ? subagents.byId[pending.agentId]?.info.role : null}
+          onPermission={(allow, always) => store.resolvePermission(id, allow, always)}
+          onAnswer={(answers) => store.answer(id, answers)}
+          onElicit={(action) => store.resolveElicit(id, action)}
+          onElicitOpen={() => store.openElicit(id)}
+        />
+      )}
+
+      <GoalBar
+        goal={env.goal}
+        onPause={() => store.pauseGoal(id)}
+        onResume={() => store.resumeGoal(id)}
+        onClear={() => store.clearGoal(id)}
+        onEdit={(content) => store.editGoal(id, content)}
+      />
+
+      <BackgroundTasks threadId={id} />
+
+      <Composer
+        threadId={id}
+        settings={env}
+        running={running}
+        stopping={stopping}
+        onSend={(text, images, mode) => store.send(id, text, images, mode)}
+        onStop={() => store.cancel(id)}
+        onSetModel={(m) => store.setModel(id, m)}
+        onSetApproval={(mode) => store.setApproval(id, mode)}
+        onSetReasoning={(effort) => store.setReasoning(id, effort)}
+        loadSlash={store.slashCommands}
+        onSlash={(text) => store.runSlash(id, text)}
+        onOpenSlot={onOpenSlot}
+        onStartGoal={(text, images) => store.startGoal(id, text, images)}
+        loadContext={() => store.contextBreakdown(id)}
+        onCompact={() => void store.compact(id)}
+      />
+    </div>
   );
 }
 

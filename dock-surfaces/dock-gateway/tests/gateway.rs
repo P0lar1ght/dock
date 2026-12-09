@@ -1896,6 +1896,19 @@ async fn thread_fork_copies_history_up_to_a_turn_and_leaves_the_source_alone() {
     assert_eq!(grand_lineage["parent"], json!(fork), "{grand}");
     assert_eq!(grand_lineage["root"], json!(source), "{grand}");
 
+    // 开着的时候列表里也带来源（GUI 的会话列表 / 矢量工作台的来源线读它）：
+    // `thread/list { scope: "all" }` 给开着的页另拼一份摘要，不能漏了这一项。
+    let all = rpc.call("thread/list", json!({ "scope": "all" })).await;
+    let open_fork = all["result"]["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == json!(fork))
+        .cloned()
+        .unwrap_or_else(|| panic!("列表里有开着的分叉：{all}"));
+    assert_eq!(open_fork["open"], true, "{open_fork}");
+    assert_eq!(open_fork["lineage"]["parent"], json!(source), "{open_fork}");
+
     // 落盘：关掉再读（从磁盘）还是那份，列表里也有它。
     let closed = rpc.call("thread/close", json!({ "threadId": fork })).await;
     assert!(closed.get("error").is_none(), "{closed}");

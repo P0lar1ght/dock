@@ -14,6 +14,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  parseLineage,
   EMPTY_SUBAGENTS,
   EMPTY_THREAD,
   EMPTY_WORKFLOWS,
@@ -843,6 +844,8 @@ export class DockStore {
         subagentCount: t.subagentCount ?? 0,
         subagentsRunning: t.subagentsRunning ?? 0,
         chat: !!t.chat,
+        // 线上的原样 JSON：按 dock-core 的规矩解析（缺字段补默认，老 Dock 没有就是 null）。
+        lineage: parseLineage(t.lineage),
       }));
     this.setApp({ sessions, groups: groupSessions(sessions, this.app.presets, {
         projects: this.projects,
@@ -1894,6 +1897,7 @@ export {
   useGateways,
   useForegroundStore,
   foregroundStore,
+  gatewayStore,
   subscribeHost,
   focusGateway,
   openGateway,
