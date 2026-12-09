@@ -205,13 +205,21 @@ async fn grok_sample_loop(
                 cache_key = key;
                 system = system_prompt.assemble_on(ctx);
             }
+            overlay_preset_switch(ctx, sessions);
+            // fork 出来的子代理、中途换过预设的会话用冻结的请求头（前缀不动）；别的照常拼。
+            let (sys, specs) = match sessions.fixed_head() {
+                Some(head) => head,
+                None => (system.clone(), tools.specs_for_model_on(ctx)),
+            };
+            let history = sessions.model_history();
+            sessions.remember_head(&sys, &specs, history.len());
             let output = llm
                 .stream_on(
                     ctx,
                     PromptRequest {
-                        system: system.clone(),
-                        history: sessions.model_history(),
-                        tools: tools.specs_for_model_on(ctx),
+                        system: sys,
+                        history,
+                        tools: specs,
                     },
                 )
                 .await;
@@ -590,6 +598,39 @@ fn drain_steers(ctx: &Context, sessions: &Sessions) {
     }
     for steer in sessions.take_steers() {
         sessions.append_steer(steer);
+    }
+}
+
+/// 中途换了预设（`/preset`、界面上切）：不重拼请求头（缓存全失效），冻结上一次发出的那份，
+/// 把新预设的说明追加在历史后面（docs/SUBAGENT-FORK.md 2.1）。新预设工具集外的调用照样由
+/// 它在执行时挡掉。压缩时并回系统提示（`Sessions::replace_compacted`）。还没发过请求的会话
+/// 照旧重拼——没有可保的缓存。
+fn overlay_preset_switch(ctx: &Context, sessions: &Sessions) {
+    let Some(presets) = ctx.get::<AgentPresets>(AGENT_PRESETS) else {
+        return;
+    };
+    let now = presets.current_id();
+    match sessions.active_preset() {
+        None => sessions.set_active_preset(Some(now)),
+        Some(prev) if prev != now => {
+            if let Some(head) = sessions.last_head() {
+                if sessions.fixed_head().is_none() {
+                    sessions.set_fixed_head(head.system, head.tools);
+                }
+                let preset = presets.current();
+                sessions.append(LogEvent::SystemReminder(
+                    crate::agent::presets::overlay_text(
+                        &format!(
+                            "Preset overlay: this session switched to the {} preset ({now}); from here on work under it instead of the earlier one.",
+                            preset.name
+                        ),
+                        &preset,
+                    ),
+                ));
+            }
+            sessions.set_active_preset(Some(now));
+        }
+        Some(_) => {}
     }
 }
 

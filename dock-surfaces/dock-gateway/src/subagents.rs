@@ -53,8 +53,13 @@ pub fn info(snap: &SubagentSnap, events: &[LogEvent], role: Option<String>) -> V
         "effort": snap.effort,
         // 来源 / 主从 / 回流（docs/SUBAGENT-FORK.md 第 4 节）。子代理归派它的会话管。
         "lineage": snap.lineage,
-        "owner": snap.lineage.as_ref().map(|l| l.parent.clone()),
+        "owner": if snap.promoted_to.is_some() {
+            None
+        } else {
+            snap.lineage.as_ref().map(|l| l.parent.clone())
+        },
         "merges": snap.merges,
+        "promotedTo": snap.promoted_to,
     });
     if snap.running() {
         if let Some(activity) = activity(events) {
@@ -104,6 +109,7 @@ pub fn persisted_info(meta: &dock_spine::SubagentMeta, role: Option<String>) -> 
         "lineage": meta.lineage,
         "owner": meta.owner,
         "merges": meta.merges,
+        "promotedTo": meta.promoted_to,
     });
     if status == "failed" && !output.is_empty() {
         v["error"] = json!(output.strip_prefix("failed: ").unwrap_or(output));
@@ -148,6 +154,9 @@ pub fn role_label_at(
     preset_id: Option<&str>,
     subagent_type: &str,
 ) -> Option<String> {
+    if subagent_type == "self" {
+        return Some("分支".into());
+    }
     let presets = ctx.get::<AgentPresets>(AGENT_PRESETS)?;
     let from_session = preset_id
         .and_then(|id| presets.get_at(cwd, id))
@@ -276,6 +285,7 @@ mod tests {
             effort: None,
             lineage: None,
             merges: Vec::new(),
+            promoted_to: None,
         }
     }
 

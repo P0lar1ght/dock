@@ -191,12 +191,72 @@ impl SubagentDef {
             starters: Vec::new(),
             teams: None,
             shared_state: None,
+            subagents: None,
             agents: IndexMap::new(),
             broken: None,
             origin: PresetOrigin::User,
             is_role: true,
         }
     }
+}
+
+/// 预设 YAML 的 `subagents:`。
+///
+/// ```yaml
+/// subagents:
+///   max_depth: 1          # 子代理还能不能再派（1 = 不能）
+///   checkin:              # 到点提醒：任一项到了就提醒它先汇报、再接着做；0 = 这一项不看
+///     steps: 30
+///     minutes: 10
+///     tokens: 1000000
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkin: Option<CheckIn>,
+}
+
+impl SubagentPolicy {
+    pub fn max_depth(&self) -> u32 {
+        self.max_depth
+            .unwrap_or(crate::tools::task::MAX_SUBAGENT_DEPTH)
+    }
+
+    pub fn checkin(&self) -> CheckIn {
+        let d = CheckIn::DEFAULT;
+        let c = self.checkin.clone().unwrap_or_default();
+        CheckIn {
+            steps: c.steps.or(d.steps),
+            minutes: c.minutes.or(d.minutes),
+            tokens: c.tokens.or(d.tokens),
+        }
+    }
+}
+
+/// 子代理一轮跑久了的提醒间隔（不是止损：到了只提醒它汇报进展、接着做）。每过一个间隔
+/// 提醒一次；三项各自数，哪项先到就提醒，提醒里写着三项的当前值。没写的项取 [`Self::DEFAULT`]，
+/// 写 0 关掉这一项。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckIn {
+    /// 这一轮的采样步数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u64>,
+    /// 这一轮跑了多少分钟。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u64>,
+    /// 这一轮用掉的 token（输入 + 输出）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+}
+
+impl CheckIn {
+    pub const DEFAULT: CheckIn = CheckIn {
+        steps: Some(30),
+        minutes: Some(10),
+        tokens: Some(1_000_000),
+    };
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -270,6 +330,10 @@ pub struct AgentPreset {
     /// 大家都看的共享状态（工作区文件 / 记忆笔记）和谁来写。`None` / `[]` 同 [`Self::teams`]。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_state: Option<Vec<SharedState>>,
+    /// 子代理的规矩（docs/SUBAGENT-FORK.md 第 6 节 `subagents:`）：嵌套深度、到点提醒汇报。
+    /// `None` = 没写（覆盖内置预设时沿用内置的；都没有就是默认值）。子代理继承。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<SubagentPolicy>,
     /// Child roster. Stored in `agents/*.yml`, not in `agent.yml`.
     #[serde(default, skip_serializing)]
     pub agents: IndexMap<String, SubagentDef>,
@@ -306,6 +370,7 @@ impl AgentPreset {
             starters: Vec::new(),
             teams: None,
             shared_state: None,
+            subagents: None,
             agents: IndexMap::new(),
             broken: None,
             origin: PresetOrigin::User,
@@ -321,6 +386,12 @@ impl AgentPreset {
         self.hooks = parent.hooks;
         self.teams = parent.teams.clone();
         self.shared_state = parent.shared_state.clone();
+        self.subagents = parent.subagents.clone();
+    }
+
+    /// 这份预设的子代理规矩（没写的项取默认值）。
+    pub fn subagent_policy(&self) -> SubagentPolicy {
+        self.subagents.clone().unwrap_or_default()
     }
 
     pub fn builtin(&self) -> bool {
@@ -1215,6 +1286,10 @@ impl AgentPresets {
 
     /// Display name for a roster role (`agents/<id>.yml` `name:`).
     pub fn role_label(&self, type_id: &str) -> Option<String> {
+        // `task` 的 `subagent_type: self`：分出来的自己，不在名册上（docs/SUBAGENT-FORK.md 第 2 节）。
+        if type_id == "self" {
+            return Some("分支".into());
+        }
         let preset = self.current();
         let def = preset.agents.get(type_id)?;
         let name = def.name.trim();
@@ -1341,10 +1416,10 @@ impl AgentPresets {
             return;
         }
         let roster = self.current_roster();
-        if roster.is_empty() {
-            return;
-        }
-        let ids: Vec<String> = roster.keys().cloned().collect();
+        // `self`（分出自己）总能用，名册空着也一样。
+        let ids: Vec<String> = std::iter::once("self".to_string())
+            .chain(roster.keys().cloned())
+            .collect();
         if let Some(json) = inject_subagent_type_enum(&spec.parameters_json, &ids) {
             spec.parameters_json = json;
         }
@@ -2300,6 +2375,9 @@ fn absorb_mode_overlay(
         if overlay.shared_state.is_none() {
             overlay.shared_state = base.shared_state.clone();
         }
+        if overlay.subagents.is_none() {
+            overlay.subagents = base.subagents.clone();
+        }
         let mut merged = base.agents.clone();
         for (k, v) in overlay.agents {
             let key = canonical_agent_type_id(id, &k);
@@ -2690,6 +2768,29 @@ fn mint_role_id(agents: &IndexMap<String, SubagentDef>) -> String {
         }
     }
     format!("role-{}", uuid::Uuid::now_v7().as_simple())
+}
+
+/// 预设叠加的说明（docs/SUBAGENT-FORK.md 2.1）：`intro` 一句说明为什么叠加，接着是人设和可用工具。
+/// 追加在历史后面，不动前缀；工具的硬约束不靠它，由预设在执行时卡。
+pub fn overlay_text(intro: &str, preset: &AgentPreset) -> String {
+    let mut text = format!("<system-reminder>\n{intro}");
+    if !preset.persona.trim().is_empty() {
+        text.push_str("\n\n");
+        text.push_str(preset.persona.trim());
+    }
+    match &preset.tools {
+        Some(tools) => {
+            text.push_str("\n\nTools you may use from now on: ");
+            text.push_str(&tools.join(", "));
+            text.push_str(". Calls to any other tool are refused.");
+        }
+        None => text.push_str("\n\nYou may use every tool you see."),
+    }
+    if preset.read_only {
+        text.push_str(" You are read-only from now on: do not modify files or state.");
+    }
+    text.push_str("\n</system-reminder>");
+    text
 }
 
 fn inject_subagent_type_enum(parameters_json: &str, ids: &[String]) -> Option<String> {
@@ -4544,5 +4645,40 @@ shared_state: []
         for bad in ["*", "can*vas", "search_tool", "use_*", "s*"] {
             assert!(check_on_demand(vec![bad.into()]).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod subagent_policy_tests {
+    use super::*;
+
+    #[test]
+    fn subagents_keys_parse_and_missing_items_take_defaults() {
+        let p: AgentPreset = serde_yaml::from_str(
+            "id: x\nname: X\nsubagents:\n  max_depth: 2\n  checkin:\n    steps: 5\n    tokens: 0\n",
+        )
+        .unwrap();
+        let policy = p.subagent_policy();
+        assert_eq!(policy.max_depth(), 2);
+        let c = policy.checkin();
+        assert_eq!(c.steps, Some(5));
+        assert_eq!(c.minutes, CheckIn::DEFAULT.minutes, "没写的取默认");
+        assert_eq!(c.tokens, Some(0), "写 0 是关掉");
+
+        let bare = AgentPreset::new("y").subagent_policy();
+        assert_eq!(bare.max_depth(), crate::tools::task::MAX_SUBAGENT_DEPTH);
+        assert_eq!(bare.checkin(), CheckIn::DEFAULT);
+    }
+
+    #[test]
+    fn a_role_inherits_its_presets_subagent_policy() {
+        let mut parent = AgentPreset::new("p");
+        parent.subagents = Some(SubagentPolicy {
+            max_depth: Some(3),
+            checkin: None,
+        });
+        let mut role = AgentPreset::new("r");
+        role.inherit_scope(&parent);
+        assert_eq!(role.subagent_policy().max_depth(), 3);
     }
 }

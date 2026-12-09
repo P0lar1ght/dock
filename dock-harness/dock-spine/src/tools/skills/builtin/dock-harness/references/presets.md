@@ -85,6 +85,7 @@
 | `starters` | 开场示例（字符串列表） | 没有 |
 | `teams` | 子代理分组（见下） | 不分组（覆盖内置时沿用内置的） |
 | `shared_state` | 共享状态（见下） | 没有（同上） |
+| `subagents` | 子代理规矩：`max_depth`（嵌套深度）、`checkin`（`steps` / `minutes` / `tokens`，到点提醒子代理汇报进展、接着做，不止损；0 = 关） | 深度 1；提醒 30 步 / 10 分钟 / 100 万 token |
 
 名单类字段（`tools` `skills` `mcp_servers` `plugins`）三种写法：
 

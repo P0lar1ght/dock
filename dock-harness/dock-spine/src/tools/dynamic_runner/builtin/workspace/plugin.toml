@@ -1,0 +1,2 @@
+name = "工作区策略"
+purpose = "分出 agent 时决定工作区：git 项目里能写的子代理和独立会话各自隔离进临时工作树，只读的和非 git 项目共用当前目录并提醒（docs/SUBAGENT-FORK.md 7.4）"

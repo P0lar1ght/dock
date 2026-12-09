@@ -392,6 +392,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let root = cordis::Context::new();
     install_app(&root).await?;
+    // Orchestration 层：多会话原语（插件的 host.session_*）。spine 不依赖它，由组合根挂。
+    root.plugin(dock_orchestrator::orchestrator(), ())?
+        .wait()
+        .await?;
     if let Some(sessions) = root.get::<Sessions>(SESSIONS) {
         sessions.attach_disk();
         if let Some(presets) = root.get::<AgentPresets>(AGENT_PRESETS) {
@@ -474,6 +478,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         | Mode::Doctor
         | Mode::Upgrade(_) => {
             unreachable!("handled before install_app")
+        }
+    }
+    // 退出前收掉子代理的隔离工作树（docs/SUBAGENT-FORK.md 7.4）：没改动的删掉，有没合改动的留分支。
+    if let Some(sub) = root.get::<dock_spine::Subagents>(dock_spine::SUBAGENTS) {
+        for branch in sub.settle_worktrees() {
+            eprintln!("dock: 子代理工作树还有没合回去的改动，留在分支 {branch}");
         }
     }
     Ok(())

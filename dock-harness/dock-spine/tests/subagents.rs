@@ -2348,3 +2348,906 @@ async fn a_foreground_result_is_recorded_as_a_merge() {
     assert_eq!(meta.merges[0].session, parent_id);
     assert_eq!(meta.lineage.map(|l| l.task), Some(Some("fg".to_string())));
 }
+
+/// fork 测试用的假模型：记下每一次请求。父会话第一次采样派一个子代理（参数照给定的），
+/// 之后回正文；子代理（历史里有 `[fork]` 那条任务）第一次按 `child_call` 调一颗工具（给了的话），
+/// 之后回正文。
+struct ForkScript {
+    seen: Arc<std::sync::Mutex<Vec<PromptRequest>>>,
+    task_args: serde_json::Value,
+    child_call: Option<(String, String)>,
+}
+
+fn is_child(request: &PromptRequest) -> bool {
+    request
+        .history
+        .iter()
+        .any(|e| matches!(e, LogEvent::User(m) if m.text.contains("[fork]")))
+}
+
+fn ran_tool(request: &PromptRequest, name: &str) -> bool {
+    request
+        .history
+        .iter()
+        .any(|e| matches!(e, LogEvent::ToolExecute { name: n, .. } if n == name))
+}
+
+impl Sampler for ForkScript {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        self.seen.lock().unwrap().push(request.clone());
+        let output = if is_child(&request) {
+            match &self.child_call {
+                Some((name, args)) if !ran_tool(&request, name) => LlmOutput {
+                    tool_calls: vec![ToolCall {
+                        id: "child-call".into(),
+                        name: name.clone(),
+                        arguments: args.clone(),
+                    }],
+                    ..LlmOutput::default()
+                },
+                _ => LlmOutput {
+                    text: "分支做完了".into(),
+                    ..LlmOutput::default()
+                },
+            }
+        } else if ran_tool(&request, "task") {
+            LlmOutput {
+                text: "主线收尾".into(),
+                ..LlmOutput::default()
+            }
+        } else {
+            LlmOutput {
+                tool_calls: vec![ToolCall {
+                    id: "fork-call".into(),
+                    name: "task".into(),
+                    arguments: self.task_args.to_string(),
+                }],
+                ..LlmOutput::default()
+            }
+        };
+        Box::pin(async move { output })
+    }
+}
+
+/// 跑一轮父会话，回 (父会话派子代理的那次请求, 子代理的第一次请求)。
+async fn fork_turn(
+    task_args: serde_json::Value,
+    child_call: Option<(String, String)>,
+) -> (
+    PromptRequest,
+    PromptRequest,
+    Harness,
+    dock_base::test_env::EnvScope,
+) {
+    // 父会话落盘才有会话 id，来源（lineage）才记得下。
+    let home = tempfile::tempdir().unwrap();
+    let env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", home.path().join("dock-home"))
+        .cwd(home.path());
+    std::mem::forget(home);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h = boot(Arc::new(ForkScript {
+        seen: seen.clone(),
+        task_args,
+        child_call,
+    }))
+    .await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let page = h
+        .root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap();
+    page.run("帮我看看这个项目").await.unwrap();
+    let seen = seen.lock().unwrap().clone();
+    let parent = seen
+        .iter()
+        .find(|r| !is_child(r))
+        .cloned()
+        .expect("父会话采样过");
+    let child = seen
+        .iter()
+        .find(|r| is_child(r))
+        .cloned()
+        .unwrap_or_else(|| panic!("子代理没采样：{} 次请求", seen.len()));
+    (parent, child, h, env)
+}
+
+/// P2 的核心（docs/SUBAGENT-FORK.md 2、7.2）：`self` + fork 出来的子代理，第一次请求的系统提示、
+/// 工具表和父会话派它的那次请求**逐字节一致**，历史是那次请求的历史原样打头、后面才是分支任务。
+/// 前缀一致，上游的前缀缓存才命中。来源记成 fork / self。
+#[tokio::test]
+async fn a_self_fork_reuses_the_parents_request_prefix() {
+    let (parent, child, h, _env) = fork_turn(
+        serde_json::json!({
+            "subagent_type": "self",
+            "prompt": "去查一下 README",
+            "description": "branch",
+            "run_in_background": false,
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(child.system, parent.system, "系统提示照抄父会话");
+    assert_eq!(child.tools, parent.tools, "工具表照抄父会话");
+    let n = parent.history.len();
+    assert!(n > 0);
+    assert_eq!(
+        child.history[..n],
+        parent.history[..],
+        "历史前缀和父会话那次请求一样"
+    );
+    let LogEvent::User(task) = &child.history[n] else {
+        panic!("前缀之后紧跟分支任务：{:?}", child.history[n]);
+    };
+    assert!(task.text.contains("去查一下 README"), "{}", task.text);
+    assert!(
+        task.text.contains("forked from the main session"),
+        "{}",
+        task.text
+    );
+
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let snap = sub
+        .list()
+        .into_iter()
+        .find(|s| s.subagent_type == "self")
+        .expect("有一个 self 分支");
+    let lineage = snap.lineage.expect("记了来源");
+    assert_eq!(lineage.context, dock_spine::lineage::Seed::Fork);
+    assert_eq!(lineage.agent, "self");
+}
+
+/// `self` + empty：不带父会话的对话，但系统提示和工具表照抄（这两段缓存照样命中）。
+#[tokio::test]
+async fn a_blank_self_fork_still_shares_the_prompt_and_tools() {
+    let (parent, child, _h, _env) = fork_turn(
+        serde_json::json!({
+            "subagent_type": "self",
+            "context": "empty",
+            "prompt": "单独查一件事",
+            "description": "blank branch",
+            "run_in_background": false,
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(child.system, parent.system);
+    assert_eq!(child.tools, parent.tools);
+    assert!(
+        !child
+            .history
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(m) if m.text == "帮我看看这个项目")),
+        "空白起步看不到父会话的对话：{:?}",
+        child.history
+    );
+}
+
+/// 角色 + fork = 预设叠加（docs/SUBAGENT-FORK.md 2.1）：前缀照抄父会话（系统提示、工具表、
+/// 历史），角色说明追加在后面；角色工具集外的工具 schema 里看得见，但执行时被挡掉。
+#[tokio::test]
+async fn a_role_fork_overlays_the_role_without_touching_the_prefix() {
+    let (parent, child, h, _env) = fork_turn(
+        serde_json::json!({
+            "subagent_type": "explore",
+            "context": "fork",
+            "prompt": "只读地看一下",
+            "description": "overlay",
+            "run_in_background": false,
+        }),
+        Some((
+            "write_file".into(),
+            serde_json::json!({ "target_file": "x.txt", "contents": "hi" }).to_string(),
+        )),
+    )
+    .await;
+    assert_eq!(child.system, parent.system, "叠加不动系统提示");
+    assert_eq!(child.tools, parent.tools, "叠加不删工具");
+    let n = parent.history.len();
+    assert_eq!(child.history[..n], parent.history[..]);
+    assert!(
+        matches!(&child.history[n], LogEvent::SystemReminder(t) if t.contains("Role overlay")),
+        "前缀之后先是角色叠加：{:?}",
+        child.history[n]
+    );
+
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let snap = sub
+        .list()
+        .into_iter()
+        .find(|s| s.subagent_type == "explore")
+        .expect("有一个 explore 分支");
+    let events = sub.events(&snap.id);
+    let refused = events.iter().any(
+        |e| matches!(e, LogEvent::ToolExecute { name, is_error: true, .. } if name == "write_file"),
+    );
+    assert!(refused, "只读角色调 write_file 被挡：{events:?}");
+    assert!(!std::path::Path::new("x.txt").exists(), "没真写出文件");
+    let lineage = snap.lineage.expect("记了来源");
+    assert_eq!(lineage.context, dock_spine::lineage::Seed::Fork);
+    assert_eq!(lineage.agent, "explore");
+}
+
+/// 记下每次请求、回一句正文的假模型。
+struct Recorder(Arc<std::sync::Mutex<Vec<PromptRequest>>>);
+
+impl Sampler for Recorder {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        self.0.lock().unwrap().push(request);
+        Box::pin(async {
+            LlmOutput {
+                text: "好".into(),
+                ..LlmOutput::default()
+            }
+        })
+    }
+}
+
+/// 中途换预设走叠加（docs/SUBAGENT-FORK.md 2.1）：换了之后的请求头和换之前**一样**（缓存不丢），
+/// 新预设的说明追加在历史后面；压缩之后并回系统提示（按新预设重拼）。
+#[tokio::test]
+async fn switching_presets_mid_session_overlays_instead_of_rebuilding_the_prompt() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h = boot(Arc::new(Recorder(seen.clone()))).await;
+    let page = h
+        .root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap();
+    let presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
+    presets.apply("code").unwrap();
+    page.run("第一轮").await.unwrap();
+    let first = seen.lock().unwrap().last().cloned().unwrap();
+
+    presets.apply("minimal").unwrap();
+    page.run("第二轮").await.unwrap();
+    let second = seen.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(second.system, first.system, "请求头冻结，不重拼");
+    assert_eq!(second.tools, first.tools, "工具表也不变");
+    assert_eq!(
+        second.history[..first.history.len()],
+        first.history[..],
+        "前缀和上一轮一样"
+    );
+    assert!(
+        second.history.iter().any(|e| matches!(
+            e,
+            LogEvent::SystemReminder(t) if t.contains("Preset overlay") && t.contains("minimal")
+        )),
+        "叠加了新预设的说明：{:?}",
+        second.history
+    );
+
+    // 再按一次同一个预设不再叠加。
+    page.run("第三轮").await.unwrap();
+    let third = seen.lock().unwrap().last().cloned().unwrap();
+    let overlays = |r: &PromptRequest| {
+        r.history
+            .iter()
+            .filter(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("Preset overlay")))
+            .count()
+    };
+    assert_eq!(overlays(&third), 1);
+
+    // 压缩：并回系统提示，下一步按当前预设（minimal）重拼。
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.replace_compacted(vec![LogEvent::User("前情提要".into())]);
+    page.run("第四轮").await.unwrap();
+    let fourth = seen.lock().unwrap().last().cloned().unwrap();
+    assert_ne!(
+        fourth.tools, first.tools,
+        "压缩后按新预设（minimal）重拼工具表"
+    );
+    assert_eq!(overlays(&fourth), 0, "叠加并回去了");
+}
+
+/// `detach` 只分得出自己：角色是子代理定义，不是一份完整的预设。
+#[tokio::test]
+async fn detach_is_only_for_self() {
+    let h = boot(Arc::new(LastUser)).await;
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let out = tools
+        .execute(ToolCall {
+            id: "d1".into(),
+            name: "task".into(),
+            arguments: serde_json::json!({
+                "prompt": "去干",
+                "description": "detach role",
+                "subagent_type": "explore",
+                "detach": true,
+            })
+            .to_string(),
+        })
+        .await;
+    assert!(out.content.contains("只能分出自己"), "{}", out.content);
+}
+
+// —— 工作区隔离（docs/SUBAGENT-FORK.md 7.4）————————————————————————————————————
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// 一个有提交、还有没提交改动的 git 项目。
+fn dirty_repo(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q"]);
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-qm", "init"]);
+    std::fs::write(dir.join("a.txt"), "one\ndirty\n").unwrap();
+}
+
+/// 在当前 agent 的工作目录下写 `new.txt`（内容取参数 `text`）——看它到底在哪个目录干活。
+fn touch_tool(tools: &Tools) -> cordis::Disposable {
+    let body: dock_spine::ToolBody = Arc::new(|call: ToolCall| {
+        Box::pin(async move {
+            let v: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+            let text = v["text"].as_str().unwrap_or_default().to_string();
+            let path = dock_spine::current_cwd().join("new.txt");
+            std::fs::write(&path, text).unwrap();
+            dock_spine::ToolResult {
+                call_id: call.id,
+                name: call.name,
+                content: format!("wrote {}", path.display()),
+                ..Default::default()
+            }
+        })
+    });
+    tools
+        .register_dynamic(
+            dock_spine::ToolSpec {
+                name: "touch".into(),
+                description: "write new.txt".into(),
+                parameters_json: r#"{"type":"object","properties":{"text":{"type":"string"}}}"#
+                    .into(),
+            },
+            body,
+        )
+        .unwrap()
+}
+
+/// 策略说隔离：git 项目里能写的分支在自己的工作树里干活（带着父会话没提交的改动），原项目不动；
+/// 结果里带分支和改动统计、合回命令；收掉时还有没合的改动，工作树和分支留着。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writing_fork_works_in_its_own_worktree() {
+    use dock_spine::spawn_plan::{SpawnPlan, SESSION_SPAWN};
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("proj");
+    dirty_repo(&repo);
+    let _env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", home.path().join("dock-home"))
+        .cwd(&repo);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h = boot(Arc::new(ForkScript {
+        seen: seen.clone(),
+        task_args: serde_json::json!({
+            "subagent_type": "self",
+            "prompt": "加个文件",
+            "description": "writer",
+            "run_in_background": false,
+        }),
+        child_call: Some((
+            "touch".into(),
+            serde_json::json!({ "text": "from the branch\n" }).to_string(),
+        )),
+    }))
+    .await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let _touch = touch_tool(&h.root.require::<Tools>(TOOLS).unwrap());
+    let _d = h
+        .root
+        .on_waterfall(SESSION_SPAWN, |p: SpawnPlan, args| {
+            let mut next = args.next::<SpawnPlan>().unwrap_or(p);
+            next.isolate = next.git && !next.read_only;
+            next
+        })
+        .unwrap();
+    let page = h
+        .root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap();
+    page.run("帮我看看这个项目").await.unwrap();
+
+    assert!(!repo.join("new.txt").exists(), "原项目不动");
+    let events = h.root.require::<Sessions>(SESSIONS).unwrap().events();
+    let result = events
+        .iter()
+        .find_map(|e| match e {
+            LogEvent::ToolExecute { name, content, .. } if name == "task" => Some(content.clone()),
+            _ => None,
+        })
+        .expect("task 交回了结果");
+    assert!(result.contains("[worktree]"), "{result}");
+    assert!(result.contains("new.txt"), "改动统计：{result}");
+    assert!(result.contains("apply --3way"), "合回命令：{result}");
+    let branch = result
+        .split_whitespace()
+        .find(|w| w.starts_with("dock/"))
+        .expect("报了分支")
+        .to_string();
+    assert_eq!(
+        git(&repo, &["show", &format!("{branch}:new.txt")]),
+        "from the branch"
+    );
+    assert_eq!(
+        git(&repo, &["show", &format!("{branch}:a.txt")]),
+        "one\ndirty",
+        "带着父会话没提交的改动"
+    );
+    let child = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| is_child(r))
+        .cloned()
+        .unwrap();
+    assert!(
+        child.history.iter().any(
+            |e| matches!(e, LogEvent::SystemReminder(t) if t.contains("isolated git worktree"))
+        ),
+        "告诉了它在工作树里"
+    );
+
+    // 收掉：改动还没合回去，留着。
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let id = sub
+        .list()
+        .into_iter()
+        .find(|s| s.subagent_type == "self")
+        .unwrap()
+        .id;
+    sub.kill(&id);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while sub.snapshot(&id).is_some_and(|s| s.running()) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        git(&repo, &["branch", "--list", &branch]).contains(&branch),
+        "没合的分支留着"
+    );
+}
+
+/// 没人说隔离（没装策略）：共用父会话的目录，结果里没有工作树报告。
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_policy_a_fork_shares_the_workspace() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("proj");
+    dirty_repo(&repo);
+    let _env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", home.path().join("dock-home"))
+        .cwd(&repo);
+    let h = boot(Arc::new(ForkScript {
+        seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        task_args: serde_json::json!({
+            "subagent_type": "self",
+            "prompt": "加个文件",
+            "description": "writer",
+            "run_in_background": false,
+        }),
+        child_call: Some((
+            "touch".into(),
+            serde_json::json!({ "text": "shared\n" }).to_string(),
+        )),
+    }))
+    .await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let _touch = touch_tool(&h.root.require::<Tools>(TOOLS).unwrap());
+    let page = h
+        .root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap();
+    page.run("帮我看看这个项目").await.unwrap();
+    let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let id = sub
+        .list()
+        .into_iter()
+        .find(|s| s.subagent_type == "self")
+        .unwrap()
+        .id;
+    assert!(
+        repo.join("new.txt").exists(),
+        "写进了共用目录：{:?}",
+        sub.events(&id)
+    );
+    let events = h.root.require::<Sessions>(SESSIONS).unwrap().events();
+    assert!(!events.iter().any(
+        |e| matches!(e, LogEvent::ToolExecute { name, content, .. } if name == "task" && content.contains("[worktree]"))
+    ));
+}
+
+// —— 到点提醒（P4，docs/SUBAGENT-FORK.md 第 5 节第 4 条）——————————————————————————————
+
+/// 父会话派一个 general-purpose 孩子；孩子连着调 `noop` 六次再收尾。记下孩子的每次请求。
+struct LongChild {
+    seen: Arc<std::sync::Mutex<Vec<PromptRequest>>>,
+}
+
+fn is_long_child(r: &PromptRequest) -> bool {
+    r.history
+        .iter()
+        .any(|e| matches!(e, LogEvent::User(m) if m.text.contains("checkin-task")))
+}
+
+impl Sampler for LongChild {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        let output = if is_long_child(&request) {
+            self.seen.lock().unwrap().push(request.clone());
+            let done = request
+                .history
+                .iter()
+                .filter(|e| matches!(e, LogEvent::ToolExecute { name, .. } if name == "noop"))
+                .count();
+            if done < 6 {
+                LlmOutput {
+                    tool_calls: vec![ToolCall {
+                        id: format!("n{done}"),
+                        name: "noop".into(),
+                        arguments: "{}".into(),
+                    }],
+                    ..LlmOutput::default()
+                }
+            } else {
+                LlmOutput {
+                    text: "全部做完".into(),
+                    ..LlmOutput::default()
+                }
+            }
+        } else if ran_tool(&request, "task") {
+            LlmOutput {
+                text: "收到".into(),
+                ..LlmOutput::default()
+            }
+        } else {
+            LlmOutput {
+                tool_calls: vec![ToolCall {
+                    id: "spawn".into(),
+                    name: "task".into(),
+                    arguments: serde_json::json!({
+                        "subagent_type": "general-purpose",
+                        "prompt": "checkin-task",
+                        "description": "long",
+                        "run_in_background": false,
+                    })
+                    .to_string(),
+                }],
+                ..LlmOutput::default()
+            }
+        };
+        Box::pin(async move { output })
+    }
+}
+
+/// 预设 `subagents.checkin.steps: 2`：孩子第 2、4、6 步前各收到一条提醒（写着步数、要它先汇报、
+/// 接着做），不被停下——照样跑完六次调用、交回结果。
+#[tokio::test]
+async fn a_long_running_child_is_reminded_to_report_but_not_stopped() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("code")).unwrap();
+    std::fs::write(
+        home.path().join("code/agent.yml"),
+        "id: code\nname: Code\nsubagents:\n  checkin:\n    steps: 2\n    minutes: 0\n    tokens: 0\n",
+    )
+    .unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let root = Context::new();
+    install_without_llm(&root).await.unwrap();
+    root.plugin(turn(), ()).unwrap().wait().await.unwrap();
+    root.provide(AGENT_PRESETS, AgentPresets::load(home.path().to_path_buf()))
+        .unwrap();
+    root.plugin(tool_task(), TaskConfig::default())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.provide(
+        LLM,
+        Llm::from_sampler(root.clone(), Arc::new(LongChild { seen: seen.clone() })),
+    )
+    .unwrap();
+    root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
+    let _noop = {
+        let tools = root.require::<Tools>(TOOLS).unwrap();
+        let body: dock_spine::ToolBody = Arc::new(|call: ToolCall| {
+            Box::pin(async move {
+                dock_spine::ToolResult {
+                    call_id: call.id,
+                    name: call.name,
+                    content: "ok".into(),
+                    ..Default::default()
+                }
+            })
+        });
+        tools
+            .register_dynamic(
+                dock_spine::ToolSpec {
+                    name: "noop".into(),
+                    description: "noop".into(),
+                    parameters_json: r#"{"type":"object","properties":{}}"#.into(),
+                },
+                body,
+            )
+            .unwrap()
+    };
+    root.require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("开始")
+        .await
+        .unwrap();
+
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 7, "六次调用 + 收尾，一次没少");
+    let checkins = |r: &PromptRequest| {
+        r.history
+            .iter()
+            .filter_map(|e| match e {
+                LogEvent::SystemReminder(t) if t.contains("Check-in") => Some(t.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(checkins(&seen[1]).is_empty(), "第 1 步之后还没到");
+    let last = checkins(seen.last().unwrap());
+    assert_eq!(last.len(), 3, "第 2、4、6 步各一条：{last:?}");
+    assert!(last[0].contains("2 steps"), "{}", last[0]);
+    assert!(last[2].contains("6 steps"), "{}", last[2]);
+    assert!(last[0].contains("not a stop signal"), "{}", last[0]);
+    let main = root.require::<Sessions>(SESSIONS).unwrap().events();
+    assert!(
+        main.iter().any(
+            |e| matches!(e, LogEvent::ToolExecute { name, content, .. } if name == "task" && content.contains("全部做完"))
+        ),
+        "孩子跑完交回了结果"
+    );
+}
+
+// —— fork 之后自己压缩（P4，docs/SUBAGENT-FORK.md 第 5 节第 3 条）——————————————————————
+
+/// 摘要请求（不带工具表）回一段够长的摘要并记下来；其余照 [`ForkScript`]。
+struct ForkThenCompact {
+    inner: ForkScript,
+    summaries: Arc<std::sync::Mutex<Vec<PromptRequest>>>,
+    /// 父会话只派一次（它自己压缩之后历史里看不到那次 `task` 了）。
+    spawned: AtomicBool,
+}
+
+impl Sampler for ForkThenCompact {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        if request.tools.is_empty() {
+            self.summaries.lock().unwrap().push(request);
+            let text = "摘要".repeat(300);
+            return Box::pin(async move {
+                LlmOutput {
+                    text,
+                    ..LlmOutput::default()
+                }
+            });
+        }
+        if !is_child(&request) && self.spawned.swap(true, Ordering::SeqCst) {
+            self.inner.seen.lock().unwrap().push(request);
+            return Box::pin(async {
+                LlmOutput {
+                    text: "主线收尾".into(),
+                    ..LlmOutput::default()
+                }
+            });
+        }
+        self.inner.sample(request, on_delta)
+    }
+}
+
+/// 不在分出前替它压缩：父会话没到门槛照常 fork，子代理带着整段对话加上一大段任务过了门槛，
+/// 第一步之前**自己**压缩（窗口跟父会话的走）。摘要请求带的是冻结的请求头——系统提示和历史前缀
+/// 还是父会话那一份（角色叠加时也一样），上游前缀缓存照样命中。压完接着把活干完。
+#[tokio::test]
+async fn a_forked_child_over_the_threshold_compacts_itself() {
+    let home = tempfile::tempdir().unwrap();
+    let _env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", home.path().join("dock-home"))
+        .cwd(home.path());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let summaries = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let h = boot(Arc::new(ForkThenCompact {
+        inner: ForkScript {
+            seen: seen.clone(),
+            task_args: serde_json::json!({
+                "subagent_type": "general-purpose",
+                "context": "fork",
+                "prompt": "z".repeat(40_000),
+                "description": "big",
+                "run_in_background": false,
+            }),
+            child_call: None,
+        },
+        summaries: summaries.clone(),
+        spawned: AtomicBool::new(false),
+    }))
+    .await;
+    h.root
+        .plugin(dock_spine::compact(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let main = h.root.require::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.set_window(8_000);
+    h.root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("帮我看看这个项目")
+        .await
+        .unwrap();
+
+    let seen = seen.lock().unwrap().clone();
+    let parent = seen.iter().find(|r| !is_child(r)).cloned().unwrap();
+    let summary = summaries
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| is_child(r))
+        .cloned()
+        .expect("子代理自己压缩了一次");
+    assert_eq!(summary.system, parent.system, "摘要请求用冻结的系统提示");
+    // `PreStep` / `Prompt` 是日志里的标记，三条 wire 都不发；比上线的那部分。
+    let wire = |h: &[LogEvent]| {
+        h.iter()
+            .filter(|e| !matches!(e, LogEvent::PreStep | LogEvent::Prompt(_)))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let (parent_wire, summary_wire) = (wire(&parent.history), wire(&summary.history));
+    let n = parent_wire.len();
+    assert_eq!(
+        summary_wire[..n],
+        parent_wire[..],
+        "摘要请求的历史前缀还是父会话那一份"
+    );
+    let events = main.events();
+    assert!(
+        events.iter().any(
+            |e| matches!(e, LogEvent::ToolExecute { name, content, .. } if name == "task" && content.contains("分支做完了"))
+        ),
+        "压完接着干完、交回了结果"
+    );
+}
+
+/// 升格没开成页（这里没有分页服务）：子代理的工作树还回它的槽位，退出收尾照样收得到；
+/// 以前先 `take()` 走了，失败后既不在子代理那、也没进新会话，成了孤儿。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_promote_hands_the_worktree_back() {
+    use dock_spine::spawn_plan::{SpawnPlan, SESSION_SPAWN};
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("proj");
+    dirty_repo(&repo);
+    let _env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", home.path().join("dock-home"))
+        .cwd(&repo);
+    let h = boot(Arc::new(ForkScript {
+        seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        task_args: serde_json::json!({
+            "subagent_type": "self",
+            "prompt": "只看看",
+            "description": "reader",
+            "run_in_background": false,
+        }),
+        child_call: None,
+    }))
+    .await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let _d = h
+        .root
+        .on_waterfall(SESSION_SPAWN, |p: SpawnPlan, args| {
+            let mut next = args.next::<SpawnPlan>().unwrap_or(p);
+            next.isolate = next.git;
+            next
+        })
+        .unwrap();
+    h.root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("帮我看看这个项目")
+        .await
+        .unwrap();
+    let subs = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let id = subs.list().into_iter().next().expect("派过一个分支").id;
+    let branches = || git(&repo, &["branch", "--list", "dock/*"]);
+    assert!(!branches().is_empty(), "分支在自己的工作树里");
+
+    let err = dock_spine::promote_subagent(&h.root, &id)
+        .await
+        .unwrap_err();
+    assert!(err.contains("分页服务"), "{err}");
+
+    assert!(subs.settle_worktrees().is_empty(), "没改动不留");
+    assert!(
+        branches().is_empty(),
+        "工作树还回了子代理，退出收尾收得到它"
+    );
+}
+
+/// Dock 退出前收工作树：闲着的分支没改动，树和分支都删掉；有没合改动的留分支。
+#[tokio::test(flavor = "multi_thread")]
+async fn exiting_settles_the_worktrees_of_idle_children() {
+    use dock_spine::spawn_plan::{SpawnPlan, SESSION_SPAWN};
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("proj");
+    dirty_repo(&repo);
+    let _env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", home.path().join("dock-home"))
+        .cwd(&repo);
+    let h = boot(Arc::new(ForkScript {
+        seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        task_args: serde_json::json!({
+            "subagent_type": "self",
+            "prompt": "只看看",
+            "description": "reader",
+            "run_in_background": false,
+        }),
+        child_call: None,
+    }))
+    .await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let _d = h
+        .root
+        .on_waterfall(SESSION_SPAWN, |p: SpawnPlan, args| {
+            let mut next = args.next::<SpawnPlan>().unwrap_or(p);
+            next.isolate = next.git;
+            next
+        })
+        .unwrap();
+    h.root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("帮我看看这个项目")
+        .await
+        .unwrap();
+    let trees = home.path().join("dock-home").join("worktrees");
+    let count = || std::fs::read_dir(&trees).map(|d| d.count()).unwrap_or(0);
+    let branches = || git(&repo, &["branch", "--list", "dock/*"]);
+    assert_eq!(count(), 1, "闲着的孩子还挂着一棵树");
+    assert!(!branches().is_empty());
+
+    let kept = h
+        .root
+        .require::<Subagents>(SUBAGENTS)
+        .unwrap()
+        .settle_worktrees();
+    assert!(kept.is_empty(), "没改动不留：{kept:?}");
+    // 工作树在 `worktrees/<id>/<仓库名>/`：收掉后里面不剩东西。
+    let left: usize = std::fs::read_dir(&trees)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| std::fs::read_dir(e.path()).map(|d| d.count()).unwrap_or(0))
+        .sum();
+    assert_eq!(left, 0, "树删掉了");
+    assert!(branches().is_empty(), "没改动的分支删掉了");
+}

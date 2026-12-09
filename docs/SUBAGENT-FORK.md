@@ -139,25 +139,31 @@ promoted: { time, by: user | model }   # 升格过才有
    - **能力收窄走权限门，不删工具**：只读子代理照样看得见 `write_file`，权限门对它一律拒绝
      （已有「只读子代理改东西直接拒」）。
 2. **② 走预设叠加**（2.1）：预设要换模型 / 推理档位时叠加做不到，退回 ① 并在结果里说明。
-3. **接近压缩阈值**：父会话已用超过窗口的 X%（默认 70%）时，`fork` 先压缩再分，或退为 `empty`，并在结果里说明。
-4. **深度 / 并发 / 预算**：嵌套深度**做成可配置（预设 `subagents.max_depth`），默认 1**；补上**子代理绝对止损**（步数、token、墙钟，三者任一超限就停并交回已有结论），这是熔断剩下的那一半。
+3. **接近压缩阈值（12-09 改定）**：分出前**不替它压缩、也不退为 `empty`**，照常带着整段对话 fork；子代理到了自动压缩的门槛
+   （和主会话同一把尺）就**自己压缩**。窗口跟父会话的走（第一步之前就判得了）；摘要请求带冻结的系统提示，系统提示和
+   历史前缀还是父会话那一份，前缀缓存照样命中；压缩后冻结的请求头和角色叠加一起并回（2.1）。
+4. **深度 / 并发 / 预算**：嵌套深度**做成可配置（预设 `subagents.max_depth`），默认 1**；**不做绝对止损（12-09 改定）**：步数、用时、token 任一项过了预设 `subagents.checkin` 的间隔，只在下一步前追加一条系统提醒（当前三项的值），要它有进展先汇报、没做完先简短汇报再接着推进、做完把剩下的补上；之后每再过一个间隔再提醒，不停它。
 5. **工作流脚本**里写死的派发按脚本走，不交给模型选。
 
 **独立会话的确认**：模型提议 fork 成独立会话（或升格）时过权限门（`ask`，自动批准不算数），
-用户点头才分；用户自己在界面上分不用再问。
+用户点头才分；用户自己在界面上分不用再问。插件经 `host.session_start` 起的也不问：插件是装上时
+（项目插件首次加载点头时）就信任了的代码，信任边界在安装，不在每次调用。
+
+不变式 1 对独立会话同样成立：`detach` / `host.session_start` 的 fork 冻结来源最近一次发出的请求头、
+锁住抄来的历史前缀（`detach::open_independent`），和 fork 出来的子代理同一种造法。
 
 ---
 
 ## 6. 工具接口
 
-对外仍是一个 `task` 工具，向后兼容：
+对外仍是一个 `task` 工具，向后兼容（实现时没有另加 `agent`：`self` 直接进 `subagent_type` 的 enum，schema 改动最小）：
 
 ```jsonc
 {
   "prompt": "要做什么",
   "description": "三五个字的标题",
-  "agent": "self",              // 新：self | <预设角色>；旧参数 subagent_type 等同于它
-  "context": "fork",            // 新：fork | empty；agent 是角色且 context = fork 时走预设叠加（2.1）
+  "subagent_type": "self",      // self | <预设角色>（enum 第一项是 self）
+  "context": "fork",            // 新：fork | empty；角色 + fork 时走预设叠加（2.1）
   "detach": false,              // 新：true = 分成独立会话（要用户确认，见 5）
   "run_in_background": true,
   "team": null
@@ -176,8 +182,8 @@ subagents:
   allow: [dispatch, fork, fork_empty]   # 允许的出生方式，缺省全部
   default: dispatch                     # 不写 agent 时用哪种
   detach: ask                           # ask | never：模型能不能提议分成独立会话
-  fork_compact_at: 0.7                  # 第 5 节第 3 条的阈值
   max_depth: 1                          # 嵌套深度上限，默认 1（子代理不能再派 / fork）
+  checkin: { steps: 30, minutes: 10, tokens: 1000000 }   # 到点提醒汇报（不止损），0 = 关
 ```
 
 升格入口：GUI 子代理卡片上的「转为独立会话」；模型也能提议升格（控制面里加一个动作），**过权限门由用户确认**。
@@ -195,7 +201,7 @@ subagents:
 |---|---|---|
 | `task` 工具、fork / 派发、子代理生命周期（收结果、取消、组员互发） | 模型 | Harness |
 | `spawn` 原语、血缘记录 | 两层共用 | Harness，对外暴露 `SpawnPort` |
-| 循环内护栏：原地打转检测、子代理绝对止损 | 程序（循环内） | Harness |
+| 循环内护栏：原地打转检测、子代理到点提醒汇报 | 程序（循环内） | Harness |
 | 内部 `/goal`（见第 8 节） | 程序（单会话） | Harness，**先不动** |
 | 工作流宿主、跨会话排队 / 并发 / 预算、外部派单、会话树监管 | 程序 / 外部 | Orchestration |
 | 定时任务与触发（`dock-triggers`） | 事件 | Orchestration |
@@ -247,14 +253,43 @@ pub trait SpawnPort {
 **已定**：fork 出来的子代理 / 独立会话**默认都在当前工作区**干活。怎么防止多个 agent 改同一个文件，
 **不写死在应用里**，交给一个**内置 Rhai 插件**（策略），Harness 只提供机制：
 
-- 机制（Harness）：`spawn` 出生前过一个 waterfall（暂名 `session/spawn`），插件能读到出生方式、父会话、
-  工作区，能改子会话的工作区、往子会话的系统提醒里追加一段话；Rhai 宿主补一个建 / 收 worktree 的能力
-  （复用沙箱已有的 worktree 模式）。
+- 机制（Harness）：`spawn` 出生前过 `session/spawn` waterfall，插件能读到出生方式、父会话、
+  工作区，回「隔离不隔离」和一段系统提醒；建 / 收 worktree 由 Harness 照决定去做（复用沙箱的 worktree 模式）。
 - 内置策略插件（默认挂上，用户可关、可换成自己写的）：
   - **git 项目**：在临时目录给子会话建一个 worktree，子会话在里面改，不和别的 agent 抢同一个文件；
     结束 / 升格 / 合回时按规则收尾；
   - **非 git 项目**：不隔离，往子会话的系统提醒里写明「你和别的 agent 共用这个目录，改之前先看最新内容」；
   - 只读的子代理（探索、审查）不建 worktree。
+
+**已定（12-09）**：
+- **谁建 worktree**：git 项目里，**会写文件的子代理**（`self` fork、能写的角色）**和独立会话**建；只读角色（探索、审查）不建。
+- **没提交的改动带过去**：用 `git stash create` 拍下父会话工作区当前的改动，在 worktree 里应用（不动父会话的工作区）；
+  fork 出来的子代理看到的和父会话一致。
+- **不自动合回**：子代理结束时把 worktree 里的改动提交到一个分支，结果里带上分支名和 diff 摘要，由主代理（或用户）决定合不合。
+- **清理**：没改动、或分支已经合进父会话 → 删 worktree；还有没合的分支就留着，在结果里说明。独立会话的 worktree 跟着会话删除。
+
+**实现（P3c）**：
+
+- **`session/spawn`**（`dock_spine::spawn_plan`，载荷 `SpawnPlan`）：子代理在角色解析完之后、独立会话在开页之前跑一遍。
+  事实：`kind`（`subagent` / `independent`）、`parent`、`identity`、`agent`、`context`、`read_only`、`cwd`、`git`；
+  决定：`isolate`、`reminder`。没有监听者 = 共用当前目录、不提醒。复活 / `resume_from` 接着聊的不再问。
+- **建树**（`spawn_plan::isolate` → `dock_sandbox::space::create_isolated`）：从父会话**此刻所在的那棵树**建
+  （父会话自己在工作树里就从那棵建），放在 `$DOCK_HOME/worktrees/<agent id 或 session>-<随机>/`，
+  分支 `dock/<同名>`；没提交的改动和没跟踪的文件提交成**基线提交**。新 agent 的工作区 / 当前目录钉到树里，
+  提醒里写明树、分支、路径对应关系、别改原目录。建不出来不拦着它起：共用目录，提醒里说清楚。
+- **报告**：子代理每一轮结束把树里的改动提交进分支，结果（和回合结束通知）后面追加 `[worktree]` 一段：
+  分支、树、`git diff --stat`、合回命令 `git -C <父目录> diff <基线> <分支> | git -C <父目录> apply --3way`。
+- **收尾**（`settle_isolated`）：子代理收掉时（`ChildStore::dispose`）、独立会话删掉时（`persist::remove`，
+  按来源里的 `base` 和 `meta.json` 的工作区认）——没改动，或改动已经在父目录里（补丁能从父目录反向打回去），
+  删树（分支没提交的一并删）；还有没合的改动留着。升格时子代理的树交给新会话，基线记进来源。
+- **来源** `Lineage.base`：隔离出来的会话 / 升格接过树的会话记基线提交（dock.1 `lineage.base`）。
+- **内置插件来源**：编译期嵌入，启动时物化到 `$DOCK_HOME/bundled/plugins/<id>/`（`source.rhai` 跟着二进制重写，
+  `plugin.toml` 只在没有时写，停用留得住），按用户级信任、不问；`plugin_roots()` 里排第一，
+  同 id 的用户级（`~/.dock/plugins/<id>/`）/ 项目级盖住它。
+- **内置策略 `workspace`**：只读 → 不表态；git → `isolate: true`；非 git 能写 → 提醒共用目录。
+  想换策略：同名插件盖住，或设置里停用。
+- Dock 退出时（TUI / serve / serve --remote 都走 `main` 末尾）`Subagents::settle_worktrees` 把还挂着的树一起收尾，留下的分支打到 stderr。
+- 已知缺口：`/sandbox` 列不出这些树；进程被强杀（不走正常退出）时不收。
 
 ### 7.5 dock.1 投影
 
@@ -310,7 +345,7 @@ Rhai 插件宿主已有的能力够用：
 - **来源链接**：子会话顶部「分自〈父会话〉· 第 N 轮」，点了跳到那一轮；
 - **分叉点标记**：父会话对话流在分叉那一轮标「从这里分出了 N 个」，回流的那一轮标「收到 X 的结果」；
 - **子代理卡片**：显示出生方式（fork / 空白 / 角色），加「转为独立会话」；
-- TUI：`/tree` 列出当前会话所在的树（实现时再定细节）。
+- TUI：`/tree` 列出当前会话所在的树（跨目录读落盘名册，标当前、写每个分支怎么分出来的）。
 
 ---
 
@@ -319,13 +354,16 @@ Rhai 插件宿主已有的能力够用：
 | 阶段 | 内容 | 层 | 依赖 |
 |---|---|---|---|
 | P1 ✅ | **血缘落盘**：`meta.json` / `subagent.json` 加 `lineage`，子代理另有 `owner` / `merges`；现有子代理和 `thread/fork` 补记来源；dock.1 投影 | Harness | 无 |
-| P2 | **`SpawnPort` + fork**：复用系统提示、复制历史、权限门收窄、预设叠加（2.1）；`task` 加 `agent` / `context`；缓存命中回归 | Harness | P1 |
-| P3 | **独立会话与升格**：`detach` 过权限门、升格（界面 + 模型提议）、删除规则；`thread/fork` 改走 `spawn`；`session/spawn` waterfall + **内置 Rhai 插件来源**（随 Dock 分发、不用首次确认，像内置技能）+ 内置工作区策略插件（git 建临时 worktree、非 git 提醒） | Harness（机制）+ 内置 Rhai（策略） | P2 |
-| P4 | **护栏**：子代理绝对止损（步数 / token / 墙钟）；压缩阈值退化；嵌套深度可配置 | Harness | P2 |
-| P5 | **多会话原语**：起会话、给会话发消息、列 / 停会话树、排队与预算，开放给工作流和 Rhai 插件 | Orchestration | P1、P2 |
-| P6 | **插件 goal 验证**：测试用 Rhai goal 插件（假模型 + 假平台）走完整流程；内部 / 插件 goal 互斥；补插件 API 缺口 | Orchestration | P5 |
-| P7 | **拆 `dock-orchestrator`**：工作流宿主、多会话原语搬过去；`install_app` 移出 spine（task / 子代理不动） | Orchestration | P5 |
-| P8 | **界面**：侧栏树、来源链接、分叉点标记、卡片上的转为独立会话 | 接入 | P1 起可并行 |
+| P2 ✅ | **fork**：复用父会话实际发出的请求头、复制历史、锁前缀、权限门收窄、预设叠加（2.1）；`task` 的 `self` / `context`；前缀一致的回归测试。**`SpawnPort` 接口留到 P5 和多会话原语一起抽**（现在只有 `task` 一个调用方） | Harness | P1 |
+| P2b ✅ | **中途换预设走叠加**：冻结上一次发出的请求头、追加 `Preset overlay`；新预设工具集外照样执行时挡；压缩时并回（`replace_compacted` 清掉冻结与叠加）。限制：新预设有、旧工具表里没有的工具，模型在并回前看不到 | Harness | P2 |
+| P3a ✅ | **独立会话**：`task` 的 `detach`（只对 self，过权限门）分出平级新会话、记来源、送第一条任务；`/tab fork` 补记来源 | Harness | P2 |
+| P3b ✅ | **升格**：`task` 的 `promote`（过权限门）/ 网关 `subagent/promote`；来源加 `from` / `promoted`，子代理记 `promoted_to`、owner 清掉；角色叠加 | Harness | P3a |
+| P3c ✅ | **工作区策略**：`session/spawn` waterfall + **内置 Rhai 插件来源**（随 Dock 分发、不用首次确认，像内置技能）+ 内置工作区策略插件（git 建临时 worktree、非 git 提醒） | Harness（机制）+ 内置 Rhai（策略） | P3a |
+| P4 | **护栏**：✅ 子代理到点提醒汇报（`subagents.checkin`，不止损，`tools/task/checkin.rs`）；✅ 嵌套深度可配置（`subagents.max_depth`）；✅ fork 后子代理自己到门槛压缩（不在分出前压、不退 empty） | Harness | P2 |
+| P5 | ✅ **多会话原语**（现在在 `dock-orchestrator` + Rhai `host.session_*`）：起会话（`by: plugin`）、发消息（排队不打断）、列 / 停会话树（按来源连）、并发上限排队；预算只报 token 不管。`SpawnPort` 先是共用函数 `detach::open_independent`（`task` 的 detach 和原语都走它），P7 拆 crate 时再抽成接口。**工作流接入未做**（引擎按日志回放，有副作用的调用要先进日志） | Orchestration | P1、P2 |
+| P6 | ✅ **插件 goal 验证**：测试插件 `dock-cli/tests/fixtures/platform-goal/source.rhai` **只挂 agent 循环自己的环节**（`agent/step-start` 提醒目标、`agent/turn-end` 问平台验收、没过把意见交回循环同一轮里续跑、过了 / 到上限放行收尾），不碰内置 `/goal` 的实现；状态 `host.save` 落盘，重启插件接着管。互斥：`"goal"` 加外部占用（`host.goal_claim` / `goal_release`，插件停了自动放开），占着时内置 `/goal` 和网关起目标都拒绝；补的 API 缺口：`goal_claim` / `goal_release`、`session_list` 带 `identity` | Orchestration | P5 |
+| P7 | ✅（第一步）**拆 `dock-orchestrator`**：多会话原语搬进 `dock-orchestration/dock-orchestrator`（插件 crate，`check-layers` 名单加上、spine 不得依赖它），Rhai 绑定经 spine 新加的宿主扩展点 `"rhaiExtensions"` 登记，`dock-cli` 组装时挂。**工作流宿主和 `install_app` 还在 spine**：spine 的压缩 / 上下文占用 / inspect / task 并发配置直接调工作流，要先改成 named service 接口再搬 | Orchestration | P5 |
+| P8 | ✅ **界面**（`dock-gui` + TUI `/tree`）：侧栏项目 / 最近按来源成树（`dock/lineage.ts`，分出的缩进挂在来源下）；会话头下「分自〈父会话〉· 怎么分的」，点了打开来源并滚到那一轮（`store.openSession(id, turn)`）；父会话在分出的那一轮下标「从这里分出了 N 个会话」；子代理卡 / 并行组标出生方式（带上下文 / 空白），`self` 显示「分支」；子代理面板和整页上「转为独立会话」（`subagent/promote`），转过的给链接；矢量工作台的来源线和子代理一排（#363）。回流标记没另做：子代理结果本来就作为 `task` 卡出现在那一轮 | 接入 | P1 起可并行 |
 
 每阶段一个（或几个）PR；P2 要拿真实会话量一次 fork 前后的缓存命中（`DOCK_CACHE_DEBUG`）。
 
@@ -336,7 +374,7 @@ Rhai 插件宿主已有的能力够用：
 1. ~~默认出生方式~~：**已定**，内置预设默认 `dispatch`；fork 换预设走预设叠加（2.1）。
 2. ~~嵌套深度~~：**已定**，可配置，默认 1。
 3. ~~独立会话的工作区~~：**已定**，默认当前工作区；git 项目由内置 Rhai 插件在临时目录建 worktree，非 git 靠系统提醒（7.4）。
-4. **压缩阈值**：70% 是否合适，压缩后再 fork 还是直接退 `empty`。
+4. ~~压缩阈值~~：**已定**，分出前不压，子代理自己到门槛压缩（第 5 节第 3 条）。
 5. ~~升格入口~~：**已定**，界面 + 模型可提议（要用户确认）。
 6. ~~内部 / 插件 goal 并存~~：**已定**，互斥。
 7. ~~插件 goal 的投影~~：**已定**，先只做测试用插件验证流程，不做协议和界面。

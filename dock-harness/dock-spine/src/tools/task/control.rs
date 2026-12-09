@@ -460,9 +460,12 @@ impl Subagents {
         if workflow {
             return Err("workflow 派的子代理不能接着聊".into());
         }
-        let has_role = parent
-            .get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS)
-            .is_some_and(|p| p.subagent(&subagent_type).is_some());
+        // `self` 分出来的分支不在名册上：用父会话此刻的请求头接着跑（对话从它自己的记录接上）。
+        let is_self = subagent_type == super::types::SELF_AGENT;
+        let has_role = is_self
+            || parent
+                .get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS)
+                .is_some_and(|p| p.subagent(&subagent_type).is_some());
         if !has_role {
             return Err(format!(
                 "角色「{subagent_type}」已经不在当前预设里，没法接着聊"
@@ -535,6 +538,20 @@ impl Subagents {
             owner: SubagentOwner::Task,
             cancel_token: tokio_util::sync::CancellationToken::new(),
             revive: true,
+            fork: if is_self {
+                let head = sessions
+                    .fork_head()
+                    .ok_or("这个会话还没有发出过请求，没法接着这个分支聊")?;
+                Some(super::types::ForkSeed {
+                    system: head.system,
+                    tools: head.tools,
+                    history: Vec::new(),
+                    context: crate::session::lineage::Seed::Empty,
+                    self_identity: true,
+                })
+            } else {
+                None
+            },
         };
         let backend = self.backend().clone();
         let store = self.store.clone();

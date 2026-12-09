@@ -115,6 +115,47 @@ host.followup(identity, "…");                                    // 指定送�
 - 不传 identity：发起这次脚本的那一页；定时器里调就是这颗插件最近打过交道的那一页。
 - 模型看到的是「插件 X 送来的消息（不是用户发的消息）」。
 
+## 驱动别的会话：`host.session_*`（多会话原语）
+
+`followup` 只够得着这一页的会话树；要**另起会话**、并排跑几个、按自己的流程推进时用这组：
+
+```rhai
+let id = host.session_start(#{ prompt: "按工单 #42 修 bug", title: "工单 42" });
+// 可选：from（从哪个会话分，默认这一页）、context: "fork"（带上那个会话的对话）| "empty"（默认）、
+//       preset（只对 empty）、cwd
+host.session_send(id, "验收没过：登录页还是 500，接着改");   // 在跑就排在后面，闲着就开一轮
+for s in host.session_list() {                              // #{ id, title, parent, root, status, started_by, tokens }
+    if s.started_by == "my-plugin" && s.tokens > 2000000 { host.session_stop(s.id, true); }
+}
+host.session_max_running(2);                                // 经这里起的会话同时最多跑几个（默认 4）
+```
+
+- 起出来的是平级的独立会话（新开一页），来源记 `by: plugin`、插件 id；照样过工作区策略（git 项目隔离进工作树）。
+- `context: "fork"`：新会话沿用来源最近一次实际发出的系统提示和工具表（冻结，不重拼），
+  前缀和来源一致、打得中缓存；来源还没采样过就只带对话。
+- **不问用户**：插件装上（项目插件首次加载点过头）就是被信任的代码，起会话、建工作树、
+  花 token 都不再弹确认——这和模型提议 `detach` 要过权限门不同。要用户点头的流程自己用卡片问。
+- 超过并发上限的先开好页、第一条消息排着，前面的跑完一轮再送（`status: "queued"`）。
+- `tokens` 只报不管：到多少停由插件自己定。`session_stop(id, true)` 连从它分出去的会话一起停，排着的消息丢掉，会话不关。
+- 只认开着的会话。所有插件都能用。
+
+## 自己的目标流程（插件 goal）：`host.goal_claim`
+
+平台有自己的「什么算完成」时，不用内置 `/goal`，挂在循环的环节上自己推：
+
+```rhai
+host.goal_claim("main");                       // 占住这一页：内置 /goal 这时起不来（同时只能有一个目标）
+host.on("agent/step-start", |e| { if e.step == 0 { "目标：……（第 N 次验收）" } });
+host.on("agent/turn-end", |e| {
+    let v = host.call_tool_result("platform_check", #{ page: e.identity }).json;
+    if v.pass { host.goal_release(e.identity); return; }   // () = 放行结束
+    "验收没过：" + v.feedback                              // 返回一段话 = 同一轮里接着跑
+});
+```
+
+- 内置目标在跑 / 暂停着、或别的插件占着时 `goal_claim` 报错；插件停了占用自动放开，重启时从 `host.load` 的状态重新占。
+- 状态用 `host.save` 落盘；完整样例在仓库 `dock-surfaces/dock-cli/tests/fixtures/platform-goal/`。
+
 ## 定时器：`host.every` / `host.after`
 
 ```rhai

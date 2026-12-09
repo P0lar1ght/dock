@@ -58,6 +58,8 @@ pub async fn install_core(ctx: &Context) -> Result<()> {
         ctx.plugin(context(), ())?,
         ctx.plugin(system_prompt(), ())?,
         ctx.plugin(agents(), ())?,
+        // Rhai 宿主的扩展点（spine 之外的 crate 往插件的 `host` 上加函数）。
+        ctx.plugin(crate::tools::dynamic_runner::extend::rhai_extensions(), ())?,
     ];
     for fiber in fibers {
         fiber.wait().await?;

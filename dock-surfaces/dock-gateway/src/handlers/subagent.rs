@@ -237,6 +237,30 @@ pub fn stop(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     Ok(json!({ "ok": true, "stopped": true }))
 }
 
+/// `subagent/promote { threadId, agentId }` → `{ thread }`：把这个线程派的一个停下的子代理转成
+/// 独立会话（用户在界面上点的，不再二次确认）。新会话带着子代理的对话、来源保留并记 `from` /
+/// `promoted`；子代理那边记 `promotedTo`、收掉。在跑的回 `promote_failed`。
+pub async fn promote(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
+    let thread_id = threads::thread_param(&params);
+    let page = threads::resolve(gateway, &thread_id)?;
+    let agent_id = params
+        .get("agentId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| RpcError::invalid_params("agentId is required"))?;
+    let ctx = dock_spine::promote_subagent(&page.ctx, agent_id)
+        .await
+        .map_err(|e| RpcError::app("promote_failed", e))?;
+    // 新页由 `TABS_PAGE_OPENED` 纳入投影；这里只回它的摘要。
+    let identity = ctx
+        .get::<Sessions>(SESSIONS)
+        .map(|s| s.identity().to_string())
+        .unwrap_or_default();
+    let new = threads::page_by_identity(gateway, &identity).unwrap_or(Page { ctx, identity });
+    Ok(json!({ "thread": crate::handlers::thread::open_summary(&new)? }))
+}
+
 /// 登记 [`set_approval`]：设成 `auto` 等于让这个子代理改东西不再问人，是在放宽权限门，
 /// 只认受信连接（`trusted_only`），配对来的网页 `forbidden`。
 pub fn gateway_subagent_approval() -> Plugin {

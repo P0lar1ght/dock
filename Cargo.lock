@@ -1281,6 +1281,7 @@ dependencies = [
  "dock-browser",
  "dock-gateway",
  "dock-mcp-apps",
+ "dock-orchestrator",
  "dock-spine",
  "dock-tui",
  "semver",
@@ -1440,6 +1441,17 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "dock-orchestrator"
+version = "0.3.1"
+dependencies = [
+ "cordis",
+ "dock-spine",
+ "indexmap",
+ "rhai",
+ "tokio",
 ]
 
 [[package]]

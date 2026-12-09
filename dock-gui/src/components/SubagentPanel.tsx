@@ -26,7 +26,7 @@ import { Markdown } from "./Markdown";
 import { Reasoning } from "./Reasoning";
 import { PathLinkContext } from "./markdown/pathLink";
 import { usePathLinker } from "./markdown/usePathLinker";
-import { activityText, clock, RolePill, SETTLED_LABEL, usageOf, useNow } from "./SubagentCard";
+import { activityText, birthOf, clock, RolePill, SETTLED_LABEL, usageOf, useNow } from "./SubagentCard";
 import { ToolCard } from "./ToolCard";
 import { AgentBubble, MAIN_HANDLE } from "./AgentMessage";
 import { COMPOSER_WIDTH, READING_WIDTH } from "./Transcript";
@@ -242,13 +242,23 @@ function Detail({
             <span className={`size-1.5 rounded-full ${status.dot} ${running ? "breathe" : ""}`} />
             <span className={`text-[11px] font-medium ${status.color}`}>{status.text}</span>
             <span className="font-mono text-[11px] text-[#8e8e93]">{clock(elapsedMs(sub, now))}</span>
+            {birthOf(info.lineage?.context) && (
+              <span className="text-[11px] text-[#8e8e93]">· {birthOf(info.lineage?.context)}</span>
+            )}
           </span>
-          {!ended && (
-            <span className="flex items-center gap-1.5">
-              {running && <SmallButton onClick={() => void store.interruptSubagent(threadId, info.agentId)}>打断</SmallButton>}
-              <SmallButton onClick={() => void store.stopSubagent(threadId, info.agentId)}>结束</SmallButton>
-            </span>
-          )}
+          <span className="flex items-center gap-1.5">
+            {/* 停下的（闲着 / 结束了）能转成独立会话；转过的不再给。 */}
+            {!running && !info.promotedTo && (
+              <SmallButton onClick={() => void store.promoteSubagent(threadId, info.agentId)}>转为独立会话</SmallButton>
+            )}
+            {info.promotedTo && (
+              <SmallButton onClick={() => store.openSession(info.promotedTo!)}>已转为独立会话 ›</SmallButton>
+            )}
+            {!ended && running && (
+              <SmallButton onClick={() => void store.interruptSubagent(threadId, info.agentId)}>打断</SmallButton>
+            )}
+            {!ended && <SmallButton onClick={() => void store.stopSubagent(threadId, info.agentId)}>结束</SmallButton>}
+          </span>
         </div>
       </header>
 

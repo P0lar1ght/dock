@@ -74,7 +74,9 @@ pub fn set_goal(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcErro
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| RpcError::invalid_params("content is required"))?;
-    goal_service(&page_ctx(gateway, &params)?)?.start(content);
+    goal_service(&page_ctx(gateway, &params)?)?
+        .start(content)
+        .map_err(|e| RpcError::app("goal_conflict", e))?;
     get(gateway, params)
 }
 

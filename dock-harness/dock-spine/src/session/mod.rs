@@ -19,3 +19,4 @@ pub mod persist;
 pub mod resume_preset;
 pub mod roster;
 pub mod search;
+pub mod spawn_plan;

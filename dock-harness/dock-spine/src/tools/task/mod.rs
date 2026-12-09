@@ -13,11 +13,28 @@
 //! the service authorizes one adjacent edge (parent → direct child, child →
 //! the session that started it) from the caller's session identity.
 
+/// 跑着的是一个子代理、这一轮跑久了：提醒它先汇报、再接着做（[`checkin`]）。
+fn checkin_reminder(exec: &Context, sub: &Subagents, step: u64) -> Option<String> {
+    let sessions = exec.get::<Sessions>(SESSIONS)?;
+    let id = sessions.identity().to_string();
+    let slot = sub.store.get(&id)?;
+    let totals = sessions.ledger().totals;
+    let progress = sub
+        .store
+        .check_in(&id, step, totals.input_tokens + totals.output_tokens)?;
+    let can_send = exec
+        .get::<AgentPresets>(AGENT_PRESETS)
+        .is_some_and(|p| p.allows(control::SEND_TOOL_NAME));
+    Some(checkin::reminder(progress, &slot.parent, can_send))
+}
+
 pub mod admission;
 pub mod backend;
+mod checkin;
 mod control;
 pub mod coordinator;
 mod coordinator_state;
+pub mod detach;
 mod execute;
 pub(crate) mod format;
 mod preview;
@@ -113,6 +130,8 @@ pub struct SubagentSnap {
     pub lineage: Option<crate::session::lineage::Lineage>,
     /// 回流：每次把结果交回父会话。
     pub merges: Vec<crate::session::lineage::Merge>,
+    /// 升格成了哪个独立会话（之后不再归父会话管）。
+    pub promoted_to: Option<String>,
 }
 
 impl SubagentSnap {
@@ -281,6 +300,7 @@ impl Subagents {
                             effort: None,
                             lineage: None,
                             merges: Vec::new(),
+                            promoted_to: None,
                             output: format!(
                                 "Task or subagent {id} not found. No background tasks or subagents exist in this session."
                             ),
@@ -390,6 +410,11 @@ impl Subagents {
         self.backend
             .teardown_session_and_drain(ROOT_IDENTITY, budget)
             .await;
+    }
+
+    /// Dock 退出前收掉所有子代理的隔离工作树（见 [`ChildStore::settle_all_isolated`]），回留下的分支。
+    pub fn settle_worktrees(&self) -> Vec<String> {
+        self.store.settle_all_isolated()
     }
 
     /// Dispose idle children past the sweep TTL.
@@ -552,6 +577,7 @@ impl Subagents {
             owner,
             cancel_token: spawn.cancel_token,
             revive: false,
+            fork: None,
         };
         match self.backend.spawn(request).await {
             Ok(result) => (id, Ok(result)),
@@ -784,6 +810,12 @@ pub fn tool_task() -> Plugin {
                 {
                     next.remind(ORDER_STEP_START_ROSTER, body);
                 }
+                if let Some(body) = ctx_step
+                    .get::<Subagents>(SUBAGENTS)
+                    .and_then(|sub| checkin_reminder(&exec, &sub, next.step as u64))
+                {
+                    next.remind(ORDER_STEP_START_ROSTER, body);
+                }
                 next
             })?;
 
@@ -942,6 +974,7 @@ mod coordinator_spawn_tests {
                 owner: SubagentOwner::Task,
                 cancel_token: tokio_util::sync::CancellationToken::new(),
                 revive: false,
+                fork: None,
             })
             .await
             .expect("spawn");
@@ -1018,6 +1051,7 @@ mod coordinator_spawn_tests {
             owner: SubagentOwner::workflow(run_id),
             cancel_token: tokio_util::sync::CancellationToken::new(),
             revive: false,
+            fork: None,
         }
     }
 

@@ -118,17 +118,17 @@ pub use llm::compact::{
 };
 pub use llm::http::catalog::{fetch_models_dev, MODELS_DEV_URL};
 pub use llm::http::probe::{list_upstream_models, probe_model, UpstreamModel};
-pub use llm::sampler::{llm, Llm, LlmConfig, LlmMode, Sampler};
+pub use llm::sampler::{llm, sampling_cancel_token, Llm, LlmConfig, LlmMode, Sampler};
 pub use names::{
     AGENTS, AGENT_LOOP, AGENT_PRESETS, ASK, ASK_EVENT, AUTH, AUTH_CHANGED, BROWSER, COMPACT,
     COMPUTER, CONTEXT, CRON, DYNAMIC_CORDIS_RUNNER, GATEWAY, GATEWAY_PAIRING, GOAL, JOBS,
     JOB_CHANGED, JOB_FINISHED, JOB_REPORTED, LLM, LLM_FINISHED, LLM_STREAM, LSP, MCP,
     MCP_APP_CONTEXT_STORE, MCP_APP_VIEWS, MCP_APP_VIEW_CALL, MCP_ELICIT_EVENT, MEMORY, PAGE,
     PERMISSIONS, PERMISSION_EVENT, PLUGIN_SETTINGS, PLUGIN_SETTINGS_CHANGED, PRE_STEP,
-    PROMPT_ASSEMBLE, RHAI_BAGS, ROSTER, SCHEDULE_CHANGED, SESSION, SESSIONS, SESSION_CHILD_EVENT,
-    SESSION_COMPACTION, SESSION_EVENT, SESSION_PAGE_EVENT, SESSION_PORT, SESSION_RESET,
-    SESSION_TOOL_INPUT, SESSION_TURN_END, SETTINGS, SKILLS, SLASH, STATUS_CHANGED, STATUS_ITEMS,
-    STEP_START, SUBAGENTS, SUBAGENT_CHANGED, SYSTEM_PROMPT, TABS, TABS_PAGE_CLOSED,
+    PROMPT_ASSEMBLE, RHAI_BAGS, RHAI_EXTENSIONS, ROSTER, SCHEDULE_CHANGED, SESSION, SESSIONS,
+    SESSION_CHILD_EVENT, SESSION_COMPACTION, SESSION_EVENT, SESSION_PAGE_EVENT, SESSION_PORT,
+    SESSION_RESET, SESSION_TOOL_INPUT, SESSION_TURN_END, SETTINGS, SKILLS, SLASH, STATUS_CHANGED,
+    STATUS_ITEMS, STEP_START, SUBAGENTS, SUBAGENT_CHANGED, SYSTEM_PROMPT, TABS, TABS_PAGE_CLOSED,
     TABS_PAGE_OPENED, TODOS, TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TOOL_VIEWS,
     TOOL_VIEWS_CHANGED, TUI_SLOTS, TUI_SLOTS_CHANGED, TURN, TURN_CARDS, TURN_CARDS_CHANGED,
     TURN_CHANGES, TURN_CHANGES_CHANGED, TURN_END, USER_EDITS, WORKFLOWS, WORKFLOW_CHANGED,
@@ -171,6 +171,7 @@ pub use session::search::{
     self as session_search, ensure_index as ensure_session_search,
     rebuild_all as rebuild_session_search, SessionHit,
 };
+pub use session::spawn_plan;
 pub use tools::ask_user::handoff::HANDOFF_QUESTION_ID;
 pub use tools::ask_user::{tool_ask_user, Ask, AskPrompt, Question, QuestionOption};
 pub use tools::browser::{tool_browser, Browser, BrowserState, BROWSER_MCP_PREFIX};
@@ -185,12 +186,13 @@ pub use tools::cron::{
     DEFAULT_CHECK_EVERY, DEFAULT_FILES_DEBOUNCE, HISTORY_LEN, MAX_SCHEDULED_TASKS, MIN_CHECK_EVERY,
     MISSED_GRACE, RECURRING_TASK_TTL_DAYS, SCHEDULES_FILE,
 };
+pub use tools::dynamic_runner::extend::{rhai_extensions, RhaiExtension, RhaiExtensions, RhaiHost};
 pub use tools::dynamic_runner::{
-    builtins_lines, delete_secret, dynamic_runner, find_disk, persist_root, plugin_roots,
-    project_root, secret_names, set_secret, DisableReceipt, DiskPluginView, DiskSpec, DynEcho,
-    DynNote, DynamicRunner, PersistScope, PluginOrigin, PluginReference, PluginSel, ReloadReceipt,
-    ReloadStatus, RhaiBag, RhaiBags, RunMode, SourceInput, Surface, DYN_ECHO, DYN_ECHO_TOOL,
-    DYN_NOTE, RHAI_FACTORY,
+    builtins_lines, bundled_root, delete_secret, dynamic_runner, find_disk, persist_root,
+    plugin_roots, project_root, secret_names, set_secret, DisableReceipt, DiskPluginView, DiskSpec,
+    DynEcho, DynNote, DynamicRunner, PersistScope, PluginOrigin, PluginReference, PluginSel,
+    ReloadReceipt, ReloadStatus, RhaiBag, RhaiBags, RunMode, SourceInput, Surface, DYN_ECHO,
+    DYN_ECHO_TOOL, DYN_NOTE, RHAI_FACTORY,
 };
 pub use tools::goal::{
     goal_command, goal_composer_fill, goal_continuation_directive, goal_instruction,
@@ -231,6 +233,9 @@ pub use tools::skills::{
     scan_all_with_shadowed, skills, tool_skills, SkillInfo, SkillScope, Skills,
 };
 pub use tools::task::admission::SubagentLimits;
+pub use tools::task::detach::{open_independent, Open as OpenIndependent};
+pub use tools::task::detach::{promote as promote_subagent, spawn_independent};
+pub use tools::task::types::ForkSeed;
 pub use tools::task::{
     preview_role_request, tool_task, SubagentChanged, SubagentSnap, Subagents, TaskConfig,
 };

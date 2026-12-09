@@ -45,11 +45,47 @@ impl std::ops::Deref for Booted {
 }
 
 async fn boot() -> Booted {
+    boot_with_llm(None).await
+}
+
+/// 同 [`boot`]，模型换成给定的假模型（`None` = echo）。另挂多会话原语。
+async fn boot_with_llm(sampler: Option<std::sync::Arc<dyn dock_spine::Sampler>>) -> Booted {
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let serial = SERIAL.lock().await;
     isolated_home();
     let root = Context::new();
-    install_fakes(&root).await.unwrap();
+    match sampler {
+        None => install_fakes(&root).await.unwrap(),
+        Some(sampler) => {
+            dock_spine::install_without_llm(&root).await.unwrap();
+            root.provide(
+                dock_spine::LLM,
+                dock_spine::Llm::from_sampler(root.clone(), sampler),
+            )
+            .unwrap();
+            // 第 1 页自己的会话 actor 要 `"turn"`（分页各自挂一份），插件叫醒的是第 1 页。
+            root.plugin(dock_spine::turn(), ())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            // 子代理服务要在会话 actor 之前挂（产品里 install_app 也是）：闲着的页靠它的
+            // 信箱被叫醒（插件 `host.followup`）。
+            let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+            root.provide(AGENT_PRESETS, AgentPresets::load(home.join("presets")))
+                .unwrap();
+            root.plugin(tool_task(), TaskConfig::default())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+        }
+    }
+    root.plugin(dock_orchestrator::orchestrator(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
     // 第 1 页就是根。分页子树由 `tab_mount` 再挂一份，这里补上根上那一份。
     root.plugin(goal_service(), ())
         .unwrap()
@@ -561,7 +597,10 @@ async fn two_pages_keep_goal_and_todos_apart() {
     let page_sessions = page.get::<Sessions>(SESSIONS).unwrap();
     assert_eq!(page_sessions.identity(), "main#2");
 
-    root.get::<Goal>(GOAL).unwrap().start("只属于第一页");
+    root.get::<Goal>(GOAL)
+        .unwrap()
+        .start("只属于第一页")
+        .unwrap();
     let end = turn_end("main#2");
     let out = root.waterfall(TURN_END, end.clone(), || end);
     assert!(
@@ -1637,4 +1676,859 @@ async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
         "{}",
         own.content
     );
+}
+
+/// `/tab fork` 记来源（docs/SUBAGENT-FORK.md 第 4 节）：用户从这一页分出、带完整上下文。
+#[tokio::test]
+async fn tab_fork_records_its_lineage() {
+    let root = boot().await;
+    let tabs = root.get::<Tabs>(TABS).unwrap();
+    let main = root.get::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.append(LogEvent::User("怎么改这个 bug".into()));
+    main.append(LogEvent::LlmStream(LlmOutput {
+        text: "先看 config.rs".into(),
+        ..Default::default()
+    }));
+    let source = main.live_session_id();
+    assert!(!source.is_empty());
+
+    tabs.fork().await.unwrap();
+    let fork = tabs.active_ctx().get::<Sessions>(SESSIONS).unwrap();
+    let lineage = fork.lineage().expect("记了来源");
+    assert_eq!(lineage.parent, source);
+    assert_eq!(lineage.root, source);
+    assert_eq!(lineage.at.events, 2);
+    assert_eq!(lineage.by, dock_spine::lineage::Origin::User);
+    assert_eq!(lineage.context, dock_spine::lineage::Seed::Fork);
+}
+
+/// 分出独立会话（docs/SUBAGENT-FORK.md 第 3 节）：新开一页、带着父会话那次请求的历史、来源记成
+/// 模型分的（哪次调用）、没有 owner，第一条任务送进去开跑；父会话不动。
+#[tokio::test]
+async fn an_independent_session_forks_off_with_its_lineage_and_starts_working() {
+    let root = boot().await;
+    let tabs = root.get::<Tabs>(TABS).unwrap();
+    let main = root.get::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.append(LogEvent::User("这个项目要重构".into()));
+    let sent = main.model_history();
+    main.remember_head("SYS", &[], sent.len());
+    let source = main.live_session_id();
+    let pages = tabs.list().len();
+
+    let head = main.fork_head().unwrap();
+    let id = dock_spine::spawn_independent(
+        &root,
+        dock_spine::ForkSeed {
+            system: head.system,
+            tools: head.tools,
+            history: head.history,
+            context: dock_spine::lineage::Seed::Fork,
+            self_identity: true,
+        },
+        "拆模块",
+        "把 config 拆出去",
+        Some("call-9".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tabs.list().len(), pages + 1, "开了一页");
+    let page = tabs
+        .contexts()
+        .into_iter()
+        .find(|c| {
+            c.get::<Sessions>(SESSIONS)
+                .is_some_and(|s| s.live_session_id() == id)
+        })
+        .expect("新会话开着");
+    let new = page.get::<Sessions>(SESSIONS).unwrap();
+    let lineage = new.lineage().expect("记了来源");
+    assert_eq!(lineage.parent, source);
+    assert_eq!(lineage.by, dock_spine::lineage::Origin::Model);
+    assert_eq!(lineage.task.as_deref(), Some("call-9"));
+    assert_eq!(
+        lineage.at.turn,
+        Some(0),
+        "从第 1 轮分出（界面按它标分叉点）"
+    );
+    assert_eq!(lineage.agent, "self");
+    assert_eq!(new.live_title().as_deref(), Some("拆模块"));
+    // 带着父会话的历史，第一条任务送进去了（会话 actor 异步处理，等一下）。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let events = new.events();
+        let has_history = events
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(m) if m.text == "这个项目要重构"));
+        let has_task = events
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(m) if m.text.contains("把 config 拆出去")));
+        if has_history && has_task {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{events:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(main.events().len(), 1, "父会话不动");
+}
+
+/// 升格（docs/SUBAGENT-FORK.md 第 3 节）：一个跑完的子代理转成独立会话——新开一页、带着它的对话、
+/// 来源保留并记 `from` / `promoted`；子代理那边记 `promoted_to`、`owner` 清掉；在跑的不让转。
+#[tokio::test]
+async fn promoting_a_subagent_turns_it_into_an_independent_session() {
+    let root = boot().await;
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    root.provide(AGENT_PRESETS, AgentPresets::load(home.join("presets")))
+        .unwrap();
+    root.plugin(tool_task(), TaskConfig::default())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let main = root.get::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.append(LogEvent::User("派个孩子".into()));
+    let parent = main.live_session_id();
+    let tools = root.get::<Tools>(TOOLS).unwrap();
+    let started = tools
+        .execute(ToolCall {
+            id: "t-promote".into(),
+            name: "task".into(),
+            arguments: serde_json::json!({
+                "prompt": "查点东西",
+                "description": "要转的孩子",
+                "subagent_type": "explore",
+                "run_in_background": false,
+            })
+            .to_string(),
+        })
+        .await;
+    let id = started
+        .content
+        .split("id=")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .map(str::to_string)
+        .unwrap_or_else(|| panic!("拿不到 agent id：{}", started.content));
+    let sub = root.get::<Subagents>(SUBAGENTS).unwrap();
+    let child_events = sub.events(&id);
+    assert!(!child_events.is_empty(), "{}", started.content);
+
+    let pages = tabs_count(&root);
+    let page = dock_spine::promote_subagent(&root, &id).await.unwrap();
+    assert_eq!(tabs_count(&root), pages + 1, "开了一页");
+    let new = page.get::<Sessions>(SESSIONS).unwrap();
+    let lineage = new.lineage().expect("来源保留");
+    assert_eq!(lineage.parent, parent);
+    assert_eq!(lineage.agent, "explore");
+    assert_eq!(lineage.from.as_deref(), Some(id.as_str()));
+    assert!(lineage.promoted.is_some());
+    assert_eq!(new.live_title().as_deref(), Some("要转的孩子"));
+    let events = new.events();
+    assert_eq!(
+        events[..child_events.len()],
+        child_events[..],
+        "带着子代理的对话"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("Role overlay"))),
+        "原来是角色：叠加角色说明"
+    );
+
+    let dir = main.existing_session_dir().unwrap();
+    let meta = dock_spine::load_subagents(&dir)
+        .into_iter()
+        .find(|m| m.id == id)
+        .unwrap();
+    assert_eq!(meta.promoted_to, Some(new.live_session_id()));
+    assert_eq!(meta.owner, None, "不再归父会话管");
+    assert!(
+        dock_spine::promote_subagent(&root, &id).await.is_err(),
+        "转过的不能再转"
+    );
+}
+
+fn tabs_count(root: &Context) -> usize {
+    root.get::<Tabs>(TABS).unwrap().contexts().len()
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// 策略说隔离（docs/SUBAGENT-FORK.md 7.4）：独立会话在自己的工作树里干活、带着父会话没提交的
+/// 改动，基线记进来源、落盘；会话删掉时工作树跟着收（没改动就删）。
+#[tokio::test]
+async fn an_isolated_independent_session_gets_its_own_worktree_and_drops_it_on_delete() {
+    use dock_spine::spawn_plan::{SpawnPlan, SESSION_SPAWN};
+    let root = boot().await;
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    let repo = home.join("proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git_in(&repo, &["add", "-A"]);
+    git_in(&repo, &["commit", "-qm", "init"]);
+    std::fs::write(repo.join("a.txt"), "one\ndirty\n").unwrap();
+    dock_spine::enter_workspace(&root, &repo).unwrap();
+    let _d = root
+        .on_waterfall(SESSION_SPAWN, |p: SpawnPlan, args| {
+            let mut next = args.next::<SpawnPlan>().unwrap_or(p);
+            next.isolate = next.git;
+            next
+        })
+        .unwrap();
+
+    let main = root.get::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.append(LogEvent::User("这个项目要重构".into()));
+    main.remember_head("SYS", &[], main.model_history().len());
+    let head = main.fork_head().unwrap();
+    let id = dock_spine::spawn_independent(
+        &root,
+        dock_spine::ForkSeed {
+            system: head.system,
+            tools: head.tools,
+            history: head.history,
+            context: dock_spine::lineage::Seed::Fork,
+            self_identity: true,
+        },
+        "拆模块",
+        "把 config 拆出去",
+        None,
+    )
+    .await
+    .unwrap();
+    let tabs = root.get::<Tabs>(TABS).unwrap();
+    let page = tabs
+        .contexts()
+        .into_iter()
+        .find(|c| {
+            c.get::<Sessions>(SESSIONS)
+                .is_some_and(|s| s.live_session_id() == id)
+        })
+        .expect("新会话开着");
+    let new = page.get::<Sessions>(SESSIONS).unwrap();
+    let space = new.space();
+    let branch = space.branch().expect("在工作树里").to_string();
+    let tree = space.root.clone();
+    assert_ne!(tree, repo.canonicalize().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(tree.join("a.txt")).unwrap(),
+        "one\ndirty\n",
+        "带着父会话没提交的改动"
+    );
+    let base = new.lineage().and_then(|l| l.base).expect("基线记进来源");
+    assert_eq!(git_in(&tree, &["rev-parse", "HEAD"]), base);
+    assert!(
+        new.events().iter().any(
+            |e| matches!(e, LogEvent::SystemReminder(t) if t.contains("isolated git worktree"))
+        ),
+        "告诉了它在工作树里"
+    );
+
+    // 删会话：工作树里没改动，一起删掉，分支也删掉。
+    let cwd = dock_spine::session_home(&page);
+    tabs.close_session(&id).await.unwrap();
+    dock_spine::Roster::new().remove(&id, &cwd).unwrap();
+    assert!(!tree.exists(), "工作树删了");
+    assert!(
+        git_in(&repo, &["branch", "--list", &branch]).is_empty(),
+        "没改动的分支删了"
+    );
+}
+
+// —— 多会话原语（P5，docs/SUBAGENT-FORK.md 第 7 节 Orchestration）————————————————————
+
+/// 回最后一条用户消息；以 `hold` 开头的那一轮卡住，等 `release` 才回。
+struct Held {
+    release: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl dock_spine::Sampler for Held {
+    fn sample<'a>(
+        &'a self,
+        request: dock_spine::PromptRequest,
+        _on_delta: Box<dyn FnMut(dock_spine::StreamDelta) + Send + 'a>,
+    ) -> dock_spine::BoxFuture<'a, LlmOutput> {
+        // 最后一条用户消息。
+        let last = request
+            .history
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                LogEvent::User(m) => Some(m.text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        // 插件续跑时追加的提醒：只看最新的那一条（「hold」写在它里面就卡这一步）。
+        let tail_hold = request
+            .history
+            .iter()
+            .rev()
+            .find(|e| matches!(e, LogEvent::User(_) | LogEvent::SystemReminder(_)))
+            .is_some_and(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("hold")));
+        let release = self.release.clone();
+        Box::pin(async move {
+            // 采样的上下文只在这个 future 被 poll 时才在：在 async 块里取。
+            let cancel = dock_spine::sampling_cancel_token();
+            if last.contains("hold") || tail_hold {
+                match cancel {
+                    Some(cancel) => tokio::select! {
+                        _ = release.notified() => {}
+                        _ = cancel.cancelled() => {}
+                    },
+                    None => release.notified().await,
+                }
+            }
+            LlmOutput {
+                text: format!("done: {last}"),
+                ..Default::default()
+            }
+        })
+    }
+}
+
+fn orch(root: &Context) -> std::sync::Arc<dock_orchestrator::Orchestrator> {
+    root.get::<dock_orchestrator::Orchestrator>(dock_orchestrator::ORCHESTRATOR)
+        .unwrap()
+}
+
+fn page_sessions(root: &Context, id: &str) -> std::sync::Arc<Sessions> {
+    orch(root)
+        .page_of(id)
+        .and_then(|p| p.get::<Sessions>(SESSIONS))
+        .unwrap_or_else(|| panic!("会话 {id} 开着"))
+}
+
+async fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !ok() {
+        assert!(std::time::Instant::now() < deadline, "等不到：{what}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+fn answered(s: &Sessions, text: &str) -> bool {
+    s.events()
+        .iter()
+        .any(|e| matches!(e, LogEvent::LlmStream(o) if o.text == format!("done: {text}")))
+}
+
+fn spec(prompt: &str) -> dock_orchestrator::StartSpec {
+    dock_orchestrator::StartSpec {
+        prompt: prompt.into(),
+        by: "flow".into(),
+        ..Default::default()
+    }
+}
+
+/// 起一个会话：平级新开一页、来源记 `by: plugin` 和插件 id、第一条消息送进去跑完；列表里看得到
+/// 是谁起的、父会话是谁。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_starts_a_session_with_its_lineage() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held { release }))).await;
+    let main = root.get::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.append(LogEvent::User("主线".into()));
+    let parent = main.live_session_id();
+
+    let id = orch(&root).start(&root, spec("查一下日志")).await.unwrap();
+    let new = page_sessions(&root, &id);
+    wait_for("跑完第一轮", || answered(&new, "查一下日志")).await;
+    let lineage = new.lineage().expect("记了来源");
+    assert_eq!(lineage.parent, parent);
+    assert_eq!(lineage.by, dock_spine::lineage::Origin::Plugin);
+    assert_eq!(lineage.task.as_deref(), Some("flow"));
+    assert!(
+        !new.events()
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(m) if m.text == "主线")),
+        "空白起步"
+    );
+    let row = orch(&root)
+        .list()
+        .into_iter()
+        .find(|s| s.id == id)
+        .expect("列出来了");
+    assert_eq!(row.started_by.as_deref(), Some("flow"));
+    assert_eq!(row.parent.as_deref(), Some(parent.as_str()));
+
+    // fork：带着来源会话的对话。
+    let forked = orch(&root)
+        .start(
+            &root,
+            dock_orchestrator::StartSpec {
+                context: dock_spine::lineage::Seed::Fork,
+                ..spec("接着主线")
+            },
+        )
+        .await
+        .unwrap();
+    let f = page_sessions(&root, &forked);
+    wait_for("fork 跑完", || answered(&f, "接着主线")).await;
+    assert!(f
+        .events()
+        .iter()
+        .any(|e| matches!(e, LogEvent::User(m) if m.text == "主线")));
+}
+
+/// 排队：上限 1 时第二个会话先开好页、第一条消息排着；第一个跑完一轮才送出去。
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_over_the_limit_wait_for_a_slot() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held {
+        release: release.clone(),
+    })))
+    .await;
+    root.get::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let o = orch(&root);
+    o.set_max_running(1);
+    let a = o.start(&root, spec("hold a")).await.unwrap();
+    let b = o.start(&root, spec("b")).await.unwrap();
+    let status = |id: &str| o.list().into_iter().find(|s| s.id == id).unwrap().status;
+    assert_eq!(status(&b), "queued");
+    let sb = page_sessions(&root, &b);
+    assert!(
+        !sb.events().iter().any(|e| matches!(e, LogEvent::User(_))),
+        "排着的还没收到消息"
+    );
+    // 排着的时候发的话跟在第一条后面。
+    o.send(&b, "b2").unwrap();
+
+    release.notify_one();
+    let sa = page_sessions(&root, &a);
+    wait_for("a 跑完", || answered(&sa, "hold a")).await;
+    wait_for("b 放出去、两条都跑了", || {
+        answered(&sb, "b") && answered(&sb, "b2")
+    })
+    .await;
+    wait_for("都闲下来", || {
+        status(&a) == "idle" && status(&b) == "idle"
+    })
+    .await;
+}
+
+/// 停一棵树：停它和从它分出去的会话（在跑的那一轮停下），不碰别的。
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_tree_stops_its_branches_only() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held { release }))).await;
+    root.get::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let o = orch(&root);
+    let a = o.start(&root, spec("hold a")).await.unwrap();
+    let c = o
+        .start(
+            &root,
+            dock_orchestrator::StartSpec {
+                from: Some(a.clone()),
+                ..spec("hold c")
+            },
+        )
+        .await
+        .unwrap();
+    let other = o.start(&root, spec("hold other")).await.unwrap();
+    let working = |id: &str| {
+        o.page_of(id)
+            .and_then(|p| p.get::<SessionRef>(SESSION_PORT))
+            .is_some_and(|p| p.working())
+    };
+    wait_for("三个都在跑", || {
+        working(&a) && working(&c) && working(&other)
+    })
+    .await;
+
+    assert_eq!(o.tree(&a), vec![a.clone(), c.clone()]);
+    let stopped = o.stop(&a, true).unwrap();
+    assert_eq!(stopped, vec![a.clone(), c.clone()]);
+    wait_for("a、c 停下", || !working(&a) && !working(&c)).await;
+    assert!(working(&other), "别的会话不受影响");
+    o.stop(&other, false).unwrap();
+}
+
+/// Rhai 插件经 `host.session_*` 用多会话原语：起会话（来源记成这个插件）、列出来、发消息、停掉。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rhai_plugin_drives_other_sessions() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held { release }))).await;
+    let main = root.get::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.append(LogEvent::User("主线".into()));
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    let _ = root.provide(
+        dock_spine::PLUGIN_SETTINGS,
+        dock_spine::PluginSettings::at(home.join("plugin-settings.json")),
+    );
+    root.plugin(dock_spine::dynamic_runner(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let dir = home.join("plugins");
+    std::fs::create_dir_all(dir.join("flow")).unwrap();
+    std::fs::write(
+        dir.join("flow/source.rhai"),
+        r#"#{
+    inject: [],
+    apply: |host| {
+        host.register_tool(#{
+            name: "kick",
+            description: "start, list, send, stop",
+            parameters: #{ type: "object", properties: #{} },
+            execute: |args| {
+                let id = host.session_start(#{ prompt: "hold job", title: "job" });
+                let mine = host.session_list().filter(|s| s.id == id);
+                host.session_send(id, "next");
+                let stopped = host.session_stop(id, true);
+                `${id}|${mine[0].started_by}|${mine[0].status}|${stopped.len()}`
+            }
+        });
+    }
+}"#,
+    )
+    .unwrap();
+    root.get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .boot_disk_from(&[(dock_spine::PersistScope::User, dir)])
+        .await;
+    let out = root
+        .get::<Tools>(TOOLS)
+        .unwrap()
+        .execute(ToolCall {
+            id: "k".into(),
+            name: "kick".into(),
+            arguments: "{}".into(),
+        })
+        .await;
+    let parts: Vec<&str> = out.content.split('|').collect();
+    assert_eq!(parts.len(), 4, "{}", out.content);
+    let (id, by, status, stopped) = (parts[0], parts[1], parts[2], parts[3]);
+    assert_eq!(by, "flow");
+    assert_eq!(status, "running");
+    assert_eq!(stopped, "1");
+    let s = page_sessions(&root, id);
+    assert_eq!(s.lineage().unwrap().by, dock_spine::lineage::Origin::Plugin);
+    assert_eq!(s.live_title().as_deref(), Some("job"));
+}
+
+/// 停一个会话：排在这一轮后面的消息一起丢掉，停下之后不会接着跑。
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_drops_what_was_queued_behind_the_turn() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held { release }))).await;
+    root.get::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let o = orch(&root);
+    let a = o.start(&root, spec("hold a")).await.unwrap();
+    let port = o
+        .page_of(&a)
+        .and_then(|p| p.get::<SessionRef>(SESSION_PORT))
+        .unwrap();
+    wait_for("a 在跑", || port.working()).await;
+    o.send(&a, "after").unwrap();
+    wait_for("排上了", || !port.queued_prompts().is_empty()).await;
+    o.stop(&a, false).unwrap();
+    wait_for("停下", || !port.working()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let s = page_sessions(&root, &a);
+    assert!(
+        !s.events()
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(m) if m.text == "after")),
+        "排着的那条没有接着跑：{:?}",
+        s.events()
+    );
+}
+
+// —— 插件 goal（P6，docs/SUBAGENT-FORK.md 第 8 节）：测试用 Rhai 插件完整控制一个目标的流程 ——————
+
+/// 假平台：第 `pass_at` 轮起验收通过，之前回一条意见（`hold_feedback` 时意见里带 hold，让下一轮卡住）。
+struct Platform {
+    pass_at: i64,
+    hold_feedback: bool,
+    calls: std::sync::Mutex<Vec<(String, i64)>>,
+}
+
+struct GoalFlow {
+    root: Booted,
+    release: std::sync::Arc<tokio::sync::Notify>,
+    platform: std::sync::Arc<Platform>,
+    plugins: std::path::PathBuf,
+    _tools: Vec<cordis::Disposable>,
+}
+
+async fn goal_flow(pass_at: i64, hold_feedback: bool) -> GoalFlow {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held {
+        release: release.clone(),
+    })))
+    .await;
+    root.get::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    let _ = root.provide(
+        dock_spine::PLUGIN_SETTINGS,
+        dock_spine::PluginSettings::at(home.join("plugin-settings.json")),
+    );
+    root.plugin(dock_spine::dynamic_runner(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let platform = std::sync::Arc::new(Platform {
+        pass_at,
+        hold_feedback,
+        calls: Default::default(),
+    });
+    let check = {
+        let platform = platform.clone();
+        let body: dock_spine::ToolBody = std::sync::Arc::new(move |call: ToolCall| {
+            let platform = platform.clone();
+            Box::pin(async move {
+                let v: serde_json::Value = serde_json::from_str(&call.arguments).unwrap();
+                let round = v["round"].as_i64().unwrap();
+                platform
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .push((v["page"].as_str().unwrap().to_string(), round));
+                let pass = round >= platform.pass_at;
+                let hold = if platform.hold_feedback { " hold" } else { "" };
+                dock_spine::ToolResult {
+                    call_id: call.id,
+                    name: call.name,
+                    content: serde_json::json!({
+                        "pass": pass,
+                        "feedback": format!("第 {round} 轮登录页还是 500{hold}"),
+                    })
+                    .to_string(),
+                    ..Default::default()
+                }
+            })
+        });
+        root.get::<Tools>(TOOLS)
+            .unwrap()
+            .register_dynamic(
+                dock_spine::ToolSpec {
+                    name: "platform_check".into(),
+                    description: "fake platform acceptance".into(),
+                    parameters_json: r#"{"type":"object","properties":{}}"#.into(),
+                },
+                body,
+            )
+            .unwrap()
+    };
+    let plugins = home.join("plugins");
+    std::fs::create_dir_all(plugins.join("pgoal")).unwrap();
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/platform-goal/source.rhai"
+        ),
+        plugins.join("pgoal/source.rhai"),
+    )
+    .unwrap();
+    root.get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .boot_disk_from(&[(dock_spine::PersistScope::User, plugins.clone())])
+        .await;
+    GoalFlow {
+        root,
+        release,
+        platform,
+        plugins,
+        _tools: vec![check],
+    }
+}
+
+async fn call(root: &Context, name: &str, args: serde_json::Value) -> dock_spine::ToolResult {
+    root.get::<Tools>(TOOLS)
+        .unwrap()
+        .execute(ToolCall {
+            id: format!("t-{name}"),
+            name: name.into(),
+            arguments: args.to_string(),
+        })
+        .await
+}
+
+async fn goal_status(root: &Context, id: &str) -> String {
+    call(root, "pgoal_status", serde_json::json!({ "page": id }))
+        .await
+        .content
+}
+
+async fn wait_status(root: &Context, id: &str, want: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let got = goal_status(root, id).await;
+        if got == want {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "目标状态等不到 {want}，现在是 {got}；主页：{:?}",
+            root.get::<Sessions>(SESSIONS).unwrap().events()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// 开始 → 每轮开头提醒目标 → 想收尾时问平台验收 → 没过就把意见交回循环、同一轮里接着跑 → 过了放行收尾。
+/// 全程只靠 Rhai 挂在 agent 循环的 `agent/step-start` / `agent/turn-end` 上；在跑时内置 /goal 起不来，收尾后放开。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rhai_plugin_runs_a_platform_goal_through_the_loop_hooks() {
+    let f = goal_flow(2, false).await;
+    let root = &f.root;
+    let goal = root.get::<Goal>(GOAL).unwrap();
+    let out = call(
+        root,
+        "pgoal_start",
+        serde_json::json!({ "objective": "hold 修登录页" }),
+    )
+    .await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(goal.external_owner().as_deref(), Some("pgoal"));
+    let refused = goal.start("内置目标").unwrap_err();
+    assert!(refused.contains("pgoal"), "{refused}");
+
+    f.release.notify_one();
+    wait_status(root, "main", "done|2|1").await;
+    assert_eq!(
+        *f.platform.calls.lock().unwrap(),
+        vec![("main".to_string(), 1), ("main".to_string(), 2)],
+        "每次想收尾都问一次平台"
+    );
+    let events = root.get::<Sessions>(SESSIONS).unwrap().events();
+    let reminders: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            LogEvent::SystemReminder(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reminders
+            .iter()
+            .any(|t| t.contains("平台目标：hold 修登录页")),
+        "一轮开头提醒了目标：{reminders:?}"
+    );
+    assert!(
+        reminders
+            .iter()
+            .any(|t| t.contains("验收没过：第 1 轮登录页还是 500")),
+        "带着验收意见接着跑：{reminders:?}"
+    );
+    let turn_ends = events
+        .iter()
+        .filter(|e| matches!(e, LogEvent::TurnEnd(_)))
+        .count();
+    assert_eq!(turn_ends, 1, "续跑在同一轮里，不另开一轮");
+    assert_eq!(goal.external_owner(), None, "收尾放开");
+    goal.start("内置目标").unwrap();
+}
+
+/// 到了验收次数上限还没过：判失败、放行结束、放开占用。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_platform_goal_fails_after_its_last_round() {
+    let f = goal_flow(99, false).await;
+    let root = &f.root;
+    call(
+        root,
+        "pgoal_start",
+        serde_json::json!({ "objective": "修登录页", "max_rounds": 2 }),
+    )
+    .await;
+    wait_status(root, "main", "failed|2|1").await;
+    assert_eq!(f.platform.calls.lock().unwrap().len(), 2);
+    assert_eq!(root.get::<Goal>(GOAL).unwrap().external_owner(), None);
+}
+
+/// 落盘恢复：续跑卡在中途时把插件重启（停掉时占用放开，重新跑起来时从落盘的状态重新占住），
+/// 新跑起来的那份照样接着验收到完成；插件停用时还占着的放开。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_platform_goal_survives_a_plugin_restart() {
+    let f = goal_flow(3, true).await;
+    let root = &f.root;
+    let goal = root.get::<Goal>(GOAL).unwrap();
+    call(
+        root,
+        "pgoal_start",
+        serde_json::json!({ "objective": "修登录页" }),
+    )
+    .await;
+    // 第 1 次没过，意见里带 hold：接着跑的那一步卡住。
+    wait_status(root, "main", "running|2|1").await;
+    let runner = root
+        .get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap();
+    let (spec, _) = dock_spine::find_disk(
+        "pgoal",
+        None,
+        &[(dock_spine::PersistScope::User, f.plugins.clone())],
+    )
+    .unwrap();
+    runner.reload_disk(&spec).await.unwrap();
+    assert_eq!(
+        goal.external_owner().as_deref(),
+        Some("pgoal"),
+        "重新跑起来后重新占住"
+    );
+    f.release.notify_one();
+    wait_status(root, "main", "running|3|2").await;
+    f.release.notify_one();
+    wait_status(root, "main", "done|3|2").await;
+    assert_eq!(goal.external_owner(), None);
+
+    call(
+        root,
+        "pgoal_start",
+        serde_json::json!({ "objective": "hold 再来一单" }),
+    )
+    .await;
+    assert_eq!(goal.external_owner().as_deref(), Some("pgoal"));
+    runner.disable_disk(&spec).await.unwrap();
+    assert_eq!(goal.external_owner(), None, "停用就放开");
+    f.release.notify_one();
+}
+
+/// 反过来：内置目标在跑时，插件占不了那一页。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_cannot_claim_a_page_with_a_builtin_goal() {
+    let f = goal_flow(1, false).await;
+    let root = &f.root;
+    root.get::<Goal>(GOAL).unwrap().start("内置目标").unwrap();
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    let dir = home.join("plugins2");
+    std::fs::create_dir_all(dir.join("claimer")).unwrap();
+    std::fs::write(
+        dir.join("claimer/source.rhai"),
+        r#"#{ inject: [], apply: |host| {
+            host.register_tool(#{ name: "claim_main", description: "x",
+                parameters: #{ type: "object", properties: #{} },
+                execute: |args| { host.goal_claim("main"); "claimed" } });
+        } }"#,
+    )
+    .unwrap();
+    root.get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .boot_disk_from(&[(dock_spine::PersistScope::User, dir)])
+        .await;
+    let out = call(root, "claim_main", serde_json::json!({})).await;
+    assert!(out.content.contains("内部目标"), "{}", out.content);
+    assert_eq!(root.get::<Goal>(GOAL).unwrap().external_owner(), None);
 }

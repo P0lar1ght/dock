@@ -8,6 +8,7 @@
 //! 不再有模型工具直接调它们——和 DSH 退役 define/run 模型工具的理由一样：
 //! 两套生命周期让模型在「会话插件」和「磁盘插件」之间来回搬，id 也跟着分裂。
 
+pub mod extend;
 mod factories;
 mod lifecycle;
 mod path_bytes;
@@ -66,7 +67,7 @@ pub use factories::{
     DynEcho, DynNote, FactoryInfo, DYN_ECHO, DYN_ECHO_TOOL, DYN_NOTE, RHAI_FACTORY,
 };
 pub use persist::{
-    find_disk, persist_root, plugin_roots, project_root, DisableReceipt, DiskGrants,
+    bundled_root, find_disk, persist_root, plugin_roots, project_root, DisableReceipt, DiskGrants,
     DiskPluginView, DiskSpec, ReloadReceipt, ReloadStatus, PERSIST_SESSION,
 };
 pub(crate) use persist::{load_dir, valid_disk_id};

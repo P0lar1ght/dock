@@ -121,6 +121,10 @@ fn page(ctx: &Context) -> Context {
 /// 这一页能看到的两个插件根：用户级在前、项目级在后（后者覆盖前者）。
 pub(crate) fn roots_for(page: &Context) -> Vec<(PersistScope, PathBuf)> {
     vec![
+        (
+            PersistScope::User,
+            crate::tools::dynamic_runner::bundled_root(),
+        ),
         (PersistScope::User, dock_home().join("plugins")),
         (
             PersistScope::Project,

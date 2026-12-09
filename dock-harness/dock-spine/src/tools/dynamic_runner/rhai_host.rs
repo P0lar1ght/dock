@@ -17,9 +17,9 @@ use crate::host::status_items::{StatusItem, StatusItems, StatusToken};
 use crate::host::tool_views::{ToolViewFn, ToolViewInput, ToolViews};
 use crate::host::tui_slots::{SlotAction, SlotHandler, SlotKeyResult, TuiSlots};
 use crate::names::{
-    LLM_STREAM, PLUGIN_SETTINGS, PRE_STEP, PROMPT_ASSEMBLE, RHAI_BAGS, SESSION_EVENT, SLASH,
-    STATUS_ITEMS, STEP_START, TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TOOL_VIEWS, TUI_SLOTS,
-    TURN_END,
+    LLM_STREAM, PLUGIN_SETTINGS, PRE_STEP, PROMPT_ASSEMBLE, RHAI_BAGS, SESSION_EVENT,
+    SESSION_SPAWN, SLASH, STATUS_ITEMS, STEP_START, TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE,
+    TOOL_VIEWS, TUI_SLOTS, TURN_END,
 };
 use crate::prompt::assemble::{PromptAssembly, ORDER_HOOKS};
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
@@ -135,6 +135,14 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
         &["host.followup(text: String) -> String", "host.followup(identity: String, text: String) -> String"],
     ),
     (
+        "host.goal_claim / host.goal_release",
+        "A plugin goal (a platform's own flow, docs/SUBAGENT-FORK.md section 8) takes a session so the built-in /goal cannot run there at the same time — one goal per session. goal_claim fails if the built-in goal is running or paused there, or another plugin holds it; claiming again is fine. While held, /goal (and the gateway's goal start) is refused with a message naming this plugin. target is a session id or a page identity; without it, the page that triggered this script. Claims are released when this plugin stops: re-claim on start from saved state.",
+        &[
+            "host.goal_claim() / host.goal_claim(target: String)",
+            "host.goal_release() / host.goal_release(target: String) -> bool",
+        ],
+    ),
+    (
         "host.every / host.after",
         "Timers. every(seconds, || { ... }) repeats (min 5s); after(seconds, || { ... }) runs once (min 1s). At most 16 per plugin run; stopped with the plugin. Callbacks run off-turn: use host.followup to involve the agent.",
         &["host.every(seconds: i64 | f64, || { ... })", "host.after(seconds: i64 | f64, || { ... })"],
@@ -156,7 +164,7 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "host.on",
-        "Observe \"session/event\" (a short line: user\\t… / assistant\\t… / tool\\tname / reminder\\t…) or \"session/entry\" (structured: #{ kind: user|assistant|tool|reminder|notice|turn-end, identity, main, replay, … }; assistant entries carry the final text, tool_calls, model, usage #{ prompt_tokens, completion_tokens, cached_prompt_tokens, … }, cache_hit, elapsed_ms, cost_usd; tool entries carry name, arguments, args, content, is_error), both handled after emit returns, one at a time in emit order; or intercept the scriptable waterfalls. \"agent/step-start\" (#{ step, identity, main }) runs before every sample and \"agent/turn-end\" (#{ text, rounds, ended_with_text, queued_followups, identity, main }) runs when the turn wants to end; return a <system-reminder> string to inject / keep working, or () for no opinion. Five more hooks are for plugins loaded from a plugins directory (.dock/plugins/<id>/ via cordis_plugin reload or autoload; a package defined programmatically cannot register them): \"agent/pre-step\" (#{ user, identity, main }) — return #{ deny: \"reason\" } to refuse the turn; \"system-prompt/assemble\" (#{ tools }) — return a string to add one section to the system prompt; \"tools/pre-execute\" (#{ called, name, arguments, args, identity, main }) — return #{ deny: \"reason\" } to refuse the call, #{ ask: \"reason\" } to require the user's go-ahead even under auto-approve, or #{ rewrite: #{ name, arguments } } to redirect it; \"tools/execute\" (#{ name, call_id, arguments, args, content, is_error, identity, main }) — return a string to replace the content; \"llm/stream\" (#{ text, tool_calls }) — return a string to replace the assistant text. Hooks run inline and block the turn, bounded by max_operations; a throw is treated as no opinion. Built-in slots outrank a script. Stop unregisters the listener.",
+        "Observe \"session/event\" (a short line: user\\t… / assistant\\t… / tool\\tname / reminder\\t…) or \"session/entry\" (structured: #{ kind: user|assistant|tool|reminder|notice|turn-end, identity, main, replay, … }; assistant entries carry the final text, tool_calls, model, usage #{ prompt_tokens, completion_tokens, cached_prompt_tokens, … }, cache_hit, elapsed_ms, cost_usd; tool entries carry name, arguments, args, content, is_error), both handled after emit returns, one at a time in emit order; or intercept the scriptable waterfalls. \"agent/step-start\" (#{ step, identity, main }) runs before every sample and \"agent/turn-end\" (#{ text, rounds, ended_with_text, queued_followups, identity, main }) runs when the turn wants to end; return a <system-reminder> string to inject / keep working, or () for no opinion. Six more hooks are for plugins loaded from a plugins directory (.dock/plugins/<id>/ via cordis_plugin reload or autoload; a package defined programmatically cannot register them): \"agent/pre-step\" (#{ user, identity, main }) — return #{ deny: \"reason\" } to refuse the turn; \"system-prompt/assemble\" (#{ tools }) — return a string to add one section to the system prompt; \"tools/pre-execute\" (#{ called, name, arguments, args, identity, main }) — return #{ deny: \"reason\" } to refuse the call, #{ ask: \"reason\" } to require the user's go-ahead even under auto-approve, or #{ rewrite: #{ name, arguments } } to redirect it; \"tools/execute\" (#{ name, call_id, arguments, args, content, is_error, identity, main }) — return a string to replace the content; \"llm/stream\" (#{ text, tool_calls }) — return a string to replace the assistant text; \"session/spawn\" (#{ kind, parent, identity, agent, context, read_only, cwd, git, isolate, reminder }) — before a subagent / independent session starts, return #{ isolate: bool, reminder: \"…\" } to give it its own git worktree and / or a reminder. Hooks run inline and block the turn, bounded by max_operations; a throw is treated as no opinion. Built-in slots outrank a script. Stop unregisters the listener.",
         &[
             "host.on(\"session/event\", |line| { ... })",
             "host.on(\"agent/step-start\", |step| { ... })",
@@ -317,6 +325,9 @@ fn apply_rhai(ctx: &Context, plugin_id: &str, source: &str, scope: RunScope) -> 
     let tag = format!("[cordis:{plugin_id}]");
     engine.on_print(move |s| eprintln!("{tag} {s}"));
     register_host(&mut engine);
+    if let Some(ext) = ctx.get::<super::extend::RhaiExtensions>(crate::names::RHAI_EXTENSIONS) {
+        ext.apply(&mut engine);
+    }
     // 只挂在**运行期**引擎上。define 期的 `preflight` 会 eval 源码顶层，挂上去
     // 等于编译检查本身就能发请求——那是权限门够不着的时机。
     let http_params = ctx
@@ -423,6 +434,10 @@ fn register_host(engine: &mut Engine) {
     engine.register_fn("call_tool_result", Host::call_tool_result);
     engine.register_fn("followup", Host::followup);
     engine.register_fn("followup", Host::followup_to);
+    engine.register_fn("goal_claim", Host::goal_claim_here);
+    engine.register_fn("goal_claim", Host::goal_claim);
+    engine.register_fn("goal_release", Host::goal_release_here);
+    engine.register_fn("goal_release", Host::goal_release);
     engine.register_fn("every", Host::every_int);
     engine.register_fn("every", Host::every_float);
     engine.register_fn("after", Host::after_int);
@@ -442,8 +457,34 @@ fn register_host(engine: &mut Engine) {
 }
 
 #[derive(Clone)]
-struct Host {
+pub struct Host {
     inner: Arc<HostInner>,
+}
+
+/// 脚本里的 `host`，给 Rhai 宿主扩展（[`super::extend`]）用。
+pub type RhaiHost = Host;
+
+impl Host {
+    /// 这颗插件的 id。
+    pub fn plugin_id(&self) -> &str {
+        &self.inner.plugin_id
+    }
+
+    /// 插件挂在哪个 ctx 上（一般是根）。
+    pub fn plugin_ctx(&self) -> Context {
+        self.inner.ctx.clone()
+    }
+
+    /// 这段插件代码正在替哪一页跑（发起调用的那一页 / 正在处理的 `session/entry` 那一页 /
+    /// 最近一次跑过钩子的那一页），都没有就是插件 ctx。
+    pub fn page(&self) -> Context {
+        self.anchor_ctx()
+    }
+
+    /// 跟着这次插件运行走的清理（插件停了就跑）。
+    pub fn own_disposable(&self, d: cordis::Disposable) -> Result<(), Box<rhai::EvalAltResult>> {
+        self.own(d)
+    }
 }
 
 struct HostInner {
@@ -960,6 +1001,103 @@ impl Host {
         Ok(if wakes { "woke" } else { "queued" }.into())
     }
 
+    /// 这段插件代码正在替哪一页跑（同 [`Self::anchor_page`]），回那一页的 ctx；都没有就是根页。
+    fn anchor_ctx(&self) -> Context {
+        if let Some(ctx) = crate::tools::registry::exec_ctx() {
+            return ctx;
+        }
+        let tabs = self
+            .inner
+            .ctx
+            .get::<crate::host::tabs::Tabs>(crate::names::TABS);
+        if let (Some(id), Some(tabs)) = (ENTRY_PAGE.with(|p| p.borrow().clone()), tabs) {
+            if let Some(page) = tabs.contexts().into_iter().find(|c| {
+                c.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+                    .is_some_and(|s| s.identity() == id)
+            }) {
+                return page;
+            }
+        }
+        self.inner
+            .last_page
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| self.inner.ctx.clone())
+    }
+
+    /// 会话 id 或页身份 → 那一页。
+    fn page_by(&self, target: &str) -> Option<Context> {
+        let tabs = self
+            .inner
+            .ctx
+            .get::<crate::host::tabs::Tabs>(crate::names::TABS);
+        match tabs {
+            Some(tabs) => tabs.contexts().into_iter().find(|c| {
+                c.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+                    .is_some_and(|s| s.identity() == target || s.live_session_id() == target)
+            }),
+            None => {
+                let root = &self.inner.ctx;
+                root.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+                    .filter(|s| s.identity() == target || s.live_session_id() == target)
+                    .map(|_| root.clone())
+            }
+        }
+    }
+
+    fn goal_page(&self, target: Option<&str>) -> Result<Context, Box<rhai::EvalAltResult>> {
+        match target {
+            None => Ok(self.anchor_ctx()),
+            Some(t) => self
+                .page_by(t)
+                .ok_or_else(|| eval_err(format!("no open session or page {t:?}"))),
+        }
+    }
+
+    fn goal_claim_here(&mut self) -> Result<(), Box<rhai::EvalAltResult>> {
+        self.claim_goal(None)
+    }
+
+    fn goal_claim(&mut self, target: ImmutableString) -> Result<(), Box<rhai::EvalAltResult>> {
+        self.claim_goal(Some(target.as_str()))
+    }
+
+    fn claim_goal(&mut self, target: Option<&str>) -> Result<(), Box<rhai::EvalAltResult>> {
+        let page = self.goal_page(target)?;
+        let goal = page
+            .get::<crate::tools::goal::Goal>(crate::names::GOAL)
+            .ok_or_else(|| eval_err("that page has no goal service".into()))?;
+        let owner = self.inner.plugin_id.clone();
+        let fresh = goal.external_owner().as_deref() != Some(owner.as_str());
+        goal.claim_external(&owner)
+            .map_err(|e| eval_err(format!("host.goal_claim: {e}")))?;
+        if fresh {
+            // 插件停了就放掉：不然内部 /goal 在这一页上永远起不来。
+            self.own(cordis::Disposable::from_fn(move || {
+                if let Some(goal) = page.get::<crate::tools::goal::Goal>(crate::names::GOAL) {
+                    goal.release_external(&owner);
+                }
+            }))?;
+        }
+        Ok(())
+    }
+
+    fn goal_release_here(&mut self) -> Result<bool, Box<rhai::EvalAltResult>> {
+        self.release_goal(None)
+    }
+
+    fn goal_release(&mut self, target: ImmutableString) -> Result<bool, Box<rhai::EvalAltResult>> {
+        self.release_goal(Some(target.as_str()))
+    }
+
+    fn release_goal(&mut self, target: Option<&str>) -> Result<bool, Box<rhai::EvalAltResult>> {
+        let page = self.goal_page(target)?;
+        Ok(page
+            .get::<crate::tools::goal::Goal>(crate::names::GOAL)
+            .is_some_and(|g| g.release_external(&self.inner.plugin_id)))
+    }
+
     /// 这段插件代码正在替哪一页跑：发起调用的那一页（工具、钩子、卡片按钮）；正在处理的
     /// 那条 `session/entry` 的页；都不是（定时器）就是最近一次跑过钩子的那一页。
     fn anchor_page(&self) -> Option<String> {
@@ -1284,8 +1422,9 @@ impl Host {
             SESSION_ENTRY => self.on_session_entry(handler),
             STEP_START => self.on_step_start(handler),
             TURN_END => self.on_turn_end(handler),
-            PRE_STEP | PROMPT_ASSEMBLE | TOOLS_PRE_EXECUTE | TOOLS_EXECUTE | LLM_STREAM => {
-                // 这五个钩子能**否决**一次工具调用、能改系统提示、能拒掉一整轮 ——
+            PRE_STEP | PROMPT_ASSEMBLE | TOOLS_PRE_EXECUTE | TOOLS_EXECUTE | LLM_STREAM
+            | SESSION_SPAWN => {
+                // 这几个钩子能**否决**一次工具调用、能改系统提示、能拒掉一整轮 ——
                 // 只给从插件目录装载的插件（启动 / 开项目时自动装、设置里启用、
                 // 用户批准过的 `cordis_plugin reload`）。程序侧 define 的会话包打不开。
                 if !self.inner.disk_backed {
@@ -1300,12 +1439,13 @@ impl Host {
                     PROMPT_ASSEMBLE => self.on_prompt(handler),
                     TOOLS_PRE_EXECUTE => self.on_tool_call(handler),
                     TOOLS_EXECUTE => self.on_tool_result(handler),
+                    SESSION_SPAWN => self.on_spawn(handler),
                     _ => self.on_llm_output(handler),
                 }
             }
             _ => err(format!(
                 "host.on supports {SESSION_EVENT:?}, {SESSION_ENTRY:?}, {STEP_START:?}, {TURN_END:?}, {PRE_STEP:?}, \
-                 {PROMPT_ASSEMBLE:?}, {TOOLS_PRE_EXECUTE:?}, {TOOLS_EXECUTE:?} and \
+                 {PROMPT_ASSEMBLE:?}, {TOOLS_PRE_EXECUTE:?}, {TOOLS_EXECUTE:?}, {SESSION_SPAWN:?} and \
                  {LLM_STREAM:?} (got {name:?})"
             )),
         }
@@ -1463,6 +1603,63 @@ impl Host {
                             "[cordis:{plugin_id}] host.on(tools/pre-execute): handler must return () | \
                              #{{ deny }} | #{{ ask }} | #{{ rewrite }}"
                         );
+                    }
+                }
+                next
+            })
+            .map_err(|e| eval_err(e.to_string()))?;
+        self.own(d)?;
+        Ok(())
+    }
+
+    /// `session/spawn`（docs/SUBAGENT-FORK.md 7.4）：分出一个 agent 之前，按事实给决定。
+    /// 载荷 `#{ kind, parent, identity, agent, context, read_only, cwd, git, isolate, reminder }`
+    /// （`isolate` / `reminder` 是前面的监听者已经给的决定）；回 `#{ isolate?, reminder? }`
+    /// 改决定，`()` 不表态。
+    fn on_spawn(&mut self, handler: FnPtr) -> Result<(), Box<rhai::EvalAltResult>> {
+        use crate::session::spawn_plan::SpawnPlan;
+        let script = self.script_hook_raw(handler);
+        let plugin_id = self.inner.plugin_id.clone();
+        let d = self
+            .inner
+            .ctx
+            .on_waterfall(SESSION_SPAWN, move |plan: SpawnPlan, args| {
+                let mut next = args.next::<SpawnPlan>().unwrap_or(plan);
+                let mut payload = Map::new();
+                payload.insert("kind".into(), next.kind.as_str().into());
+                payload.insert("parent".into(), next.parent.clone().into());
+                payload.insert("identity".into(), next.identity.clone().into());
+                payload.insert("agent".into(), next.agent.clone().into());
+                payload.insert(
+                    "context".into(),
+                    match next.context {
+                        crate::session::lineage::Seed::Fork => "fork",
+                        crate::session::lineage::Seed::Empty => "empty",
+                    }
+                    .into(),
+                );
+                payload.insert("read_only".into(), next.read_only.into());
+                payload.insert("cwd".into(), next.cwd.display().to_string().into());
+                payload.insert("git".into(), next.git.into());
+                payload.insert("isolate".into(), next.isolate.into());
+                payload.insert(
+                    "reminder".into(),
+                    next.reminder.clone().map_or(Dynamic::UNIT, Into::into),
+                );
+                if let Some(v) = script(payload) {
+                    match v.try_cast::<Map>() {
+                        Some(map) => {
+                            if let Some(b) = map.get("isolate").and_then(|v| v.as_bool().ok()) {
+                                next.isolate = b;
+                            }
+                            if let Some(r) = map.get("reminder") {
+                                next.reminder = r.clone().into_string().ok();
+                            }
+                        }
+                        None => eprintln!(
+                            "[cordis:{plugin_id}] host.on(session/spawn): handler must return () | \
+                             #{{ isolate, reminder }}"
+                        ),
                     }
                 }
                 next

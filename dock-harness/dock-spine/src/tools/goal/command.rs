@@ -123,7 +123,9 @@ pub fn start_goal(page: &Context, objective: &str) -> SlashOutcome {
         return SlashOutcome::notice("目标", "目标服务未挂载。");
     };
     goal.disarm_composer();
-    goal.start(objective);
+    if let Err(e) = goal.start(objective) {
+        return SlashOutcome::notice("目标", e);
+    }
     SlashOutcome::submit(objective, Some("目标模式"))
 }
 
@@ -162,7 +164,7 @@ mod tests {
         assert_eq!(out, Some(SlashOutcome::Applied("没有活动目标".into())));
         assert!(!goal.present(), "budget 不是目标");
 
-        goal.start("重构浏览器");
+        goal.start("重构浏览器").unwrap();
         let out = slash.run(&root, "goal", "budget 2h").await;
         assert!(
             matches!(&out, Some(SlashOutcome::Applied(t)) if t.contains("2 小时")),

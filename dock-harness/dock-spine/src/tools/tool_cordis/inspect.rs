@@ -55,7 +55,13 @@ pub fn render_inspect(
         "plugins" => section("plugins", describe_plugins(runner, roots)),
         "services" => section("services", describe_services(ctx, runner)),
         "tools" => section("tools", describe_tools(tools)),
-        "builtins" => section("builtins", builtins_lines()),
+        "builtins" => section("builtins", {
+            let mut lines = builtins_lines();
+            lines.extend(crate::tools::dynamic_runner::extend::extension_builtins(
+                ctx,
+            ));
+            lines
+        }),
         "events" => section("events", describe_events()),
         "slots" => section("slots", describe_slots(ctx)),
         other => format!(
@@ -364,6 +370,7 @@ fn describe_events() -> Vec<String> {
         "- tools/pre-execute — #{ called, name, arguments, identity, main }; return #{ deny: \"…\" } or #{ rewrite: #{ name, arguments } } (rewritten calls pass the permission gate again)".into(),
         "- tools/execute — #{ name, call_id, content, is_error }; return a string to replace the content".into(),
         "- llm/stream — #{ text, tool_calls }; return a string to replace the assistant text".into(),
+        "- session/spawn — #{ kind: subagent|independent, parent, identity, agent, context: fork|empty, read_only, cwd, git, isolate, reminder }; return #{ isolate, reminder } to decide whether the new agent gets its own git worktree and what to remind it of".into(),
     ]
 }
 

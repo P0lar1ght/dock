@@ -90,6 +90,19 @@ export function SubagentPage({
             </span>
           )}
         </div>
+        {info && !running && (
+          // 停下的子代理能转成独立会话（docs/SUBAGENT-FORK.md 第 3 节「升格」）；转过的给个链接过去。
+          <button
+            type="button"
+            title={info.promotedTo ? "打开它转成的那个独立会话" : "转成和这个会话平级的独立会话，带着它的对话接着聊"}
+            onClick={() =>
+              info.promotedTo ? store.openSession(info.promotedTo) : void store.promoteSubagent(threadId, agentId)
+            }
+            className="motion-colors flex h-7 shrink-0 items-center rounded-md border border-line-strong bg-white px-2.5 text-[12px] font-medium text-ink-2 hover:bg-hover"
+          >
+            {info.promotedTo ? "已转为独立会话 ›" : "转为独立会话"}
+          </button>
+        )}
         {alive && info && (
           <div className="flex shrink-0 items-center gap-1.5">
             {running && (
