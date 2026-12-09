@@ -16,6 +16,13 @@ export interface Layout {
 /** 卡片固定宽高：内容变了也不跳。 */
 export const CARD_W = 288;
 export const CARD_H = 184;
+/** 卡片下面挂子代理的那一排：小卡片的大小、离卡片的距离、一排最多几张。 */
+export const AGENT_W = 88;
+export const AGENT_H = 34;
+export const AGENT_GAP = 12;
+export const AGENT_MAX = 3;
+/** 每张卡占的格子高度：卡片 + 子代理那一排（没有子代理也留着，派出来时不用挪别人）。 */
+const SLOT_H = CARD_H + AGENT_GAP + AGENT_H;
 const GAP_X = 24;
 const GAP_Y = 24;
 /** 主机框内边距：上面留出头栏。 */
@@ -48,7 +55,7 @@ export function saveLayout(layout: Layout) {
 }
 
 const overlaps = (a: XY, b: XY) =>
-  a.x < b.x + CARD_W + GAP_X / 2 && b.x < a.x + CARD_W + GAP_X / 2 && a.y < b.y + CARD_H + GAP_Y / 2 && b.y < a.y + CARD_H + GAP_Y / 2;
+  a.x < b.x + CARD_W + GAP_X / 2 && b.x < a.x + CARD_W + GAP_X / 2 && a.y < b.y + SLOT_H + GAP_Y / 2 && b.y < a.y + SLOT_H + GAP_Y / 2;
 
 /** 一台主机里每张卡的位置：摆过的照旧，新来的放进第一个不压别人的格子（按行从左到右）。 */
 export function placeCards(host: string, ids: string[], layout: Layout): Map<string, XY> {
@@ -67,7 +74,7 @@ export function placeCards(host: string, ids: string[], layout: Layout): Map<str
     for (;;) {
       const at = {
         x: PAD_X + (slot % COLS) * (CARD_W + GAP_X),
-        y: PAD_TOP + Math.floor(slot / COLS) * (CARD_H + GAP_Y),
+        y: PAD_TOP + Math.floor(slot / COLS) * (SLOT_H + GAP_Y),
       };
       slot += 1;
       if (!taken.some((t) => overlaps(t, at))) {
@@ -86,7 +93,7 @@ export function frameSize(cards: Iterable<XY>): { width: number; height: number 
   let bottom = 0;
   for (const c of cards) {
     right = Math.max(right, c.x + CARD_W);
-    bottom = Math.max(bottom, c.y + CARD_H);
+    bottom = Math.max(bottom, c.y + SLOT_H);
   }
   return {
     width: Math.max(EMPTY_W, right + PAD_X),

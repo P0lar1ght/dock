@@ -2,6 +2,7 @@
 // 再加上配置过、还没连上的远程（只画一个空框，点「连接」再打开）。
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { SubagentActivity, SubagentStatus } from "dock-core";
 import type { SessionSummary } from "../../model";
 import { gatewayStore, useGateways, type AppState, type DockStore, type GatewayAttention } from "../../dock/store";
 import { remoteList, remoteWhere } from "../../dock/remote";
@@ -101,4 +102,77 @@ export function useHosts(): Host[] {
     ],
     [entries, apps, offline],
   );
+}
+
+/** 画布上一个子代理：角色、状态、此刻在干嘛。 */
+export interface AgentChip {
+  agentId: string;
+  role: string;
+  description: string;
+  status: SubagentStatus;
+  /** 在跑时在干嘛（工具名 / 回复中 / 思考中）。 */
+  doing: string | null;
+}
+
+function doingOf(a: SubagentActivity | null): string | null {
+  if (!a) return null;
+  if (a.kind === "tool") return a.toolName;
+  return a.kind === "replying" ? "回复中" : "思考中";
+}
+
+/** 在跑的排前面，其余按出现先后。 */
+const ORDER: Record<SubagentStatus, number> = { running: 0, idle: 1, failed: 2, completed: 3, cancelled: 4 };
+
+/**
+ * 画布上各会话的子代理（键 `cardKey`）。派过子代理的会话拉一次名单（关着的从落盘读）；
+ * 订阅各台 store，只有哪个子代理的状态 / 在干嘛变了才出新 Map（流式增量不让画布重排）。
+ */
+export function useAgents(groups: { host: Host; sessions: SessionSummary[] }[]): Map<string, AgentChip[]> {
+  // 画布上的会话都看：开着的页派出的子代理靠实时事件进 store（摘要里的计数要等名单刷新才有）。
+  const want = groups.flatMap((g) => (g.host.store ? g.sessions.map((s) => `${g.host.id}/${s.id}`) : [])).join(",");
+  // 摘要说派过的（关着的会话从落盘读）主动拉一次名单。
+  const load = groups
+    .flatMap((g) => (g.host.store ? g.sessions.filter((s) => s.subagentCount > 0).map((s) => `${g.host.id}/${s.id}`) : []))
+    .join(",");
+  useEffect(() => {
+    for (const item of load ? load.split(",") : []) {
+      const [host, id] = item.split("/");
+      gatewayStore(host)?.ensureSubagents(id);
+    }
+  }, [load]);
+
+  const hostKey = [...new Set(groups.map((g) => g.host.id))].join("\n");
+  const last = useRef<{ key: string; map: Map<string, AgentChip[]> } | null>(null);
+  const subscribe = useCallback(
+    (fn: () => void) => {
+      const offs = hostKey ? hostKey.split("\n").map((id) => gatewayStore(id)?.subscribe(fn)) : [];
+      return () => offs.forEach((off) => off?.());
+    },
+    [hostKey],
+  );
+  const snapshot = useCallback(() => {
+    const map = new Map<string, AgentChip[]>();
+    for (const item of want ? want.split(",") : []) {
+      const [host, id] = item.split("/");
+      const state = gatewayStore(host)?.getSubagents(id);
+      if (!state || state.order.length === 0) continue;
+      const chips = state.order
+        .map((aid) => state.byId[aid]?.info)
+        .filter((i): i is NonNullable<typeof i> => !!i)
+        .map((i) => ({
+          agentId: i.agentId,
+          role: i.role || i.subagentType || "子代理",
+          description: i.description,
+          status: i.status,
+          doing: i.status === "running" ? doingOf(i.activity) : null,
+        }))
+        .sort((a, b) => ORDER[a.status] - ORDER[b.status]);
+      map.set(cardKey(host, id), chips);
+    }
+    const key = [...map].map(([k, cs]) => `${k}:${cs.map((c) => `${c.agentId}/${c.status}/${c.doing ?? ""}/${c.role}`).join("|")}`).join("\n");
+    if (last.current?.key === key) return last.current.map;
+    last.current = { key, map };
+    return map;
+  }, [want]);
+  return useSyncExternalStore(subscribe, snapshot);
 }

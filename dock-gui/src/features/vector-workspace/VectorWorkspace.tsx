@@ -17,29 +17,47 @@ import {
   useNodesInitialized,
   useReactFlow,
   useViewportStore,
+  type Edge,
   type NodeChangeset,
   type NodeMouseHandler,
   type OnNodeDrag,
 } from "@xyflow/react";
+import type { Lineage } from "dock-core";
 import { LayoutGrid, Minus, Plus, Scan, X } from "lucide-react";
 import type { SessionSummary } from "../../model";
 import { focusGateway, gatewayStore, openGateway, store, useGatewayId } from "../../dock/store";
 import { TrafficLights } from "../../components/chrome";
 import type { WorkspaceModeProps } from "../registry";
-import { statusOf, useHosts, visibleSessions, type Host } from "./hosts";
-import { cardKey, frameSize, loadLayout, placeCards, placeHosts, saveLayout, type Layout } from "./layout";
+import { statusOf, useAgents, useHosts, visibleSessions, type AgentChip, type Host } from "./hosts";
+import {
+  AGENT_GAP,
+  AGENT_MAX,
+  AGENT_W,
+  CARD_H,
+  CARD_W,
+  cardKey,
+  frameSize,
+  loadLayout,
+  placeCards,
+  placeHosts,
+  saveLayout,
+  type Layout,
+} from "./layout";
 import {
   ActionsContext,
+  AgentCard,
+  agentColor,
   HostFrame,
   SessionCard,
   statusColor,
+  type AgentNode,
   type HostNode,
   type SessionNode,
   type WorkspaceActions,
 } from "./nodes";
 
-const NODE_TYPES = { host: HostFrame, session: SessionCard };
-type AnyNode = HostNode | SessionNode;
+const NODE_TYPES = { host: HostFrame, session: SessionCard, agent: AgentCard };
+type AnyNode = HostNode | SessionNode | AgentNode;
 
 const HIDDEN_KEY = "dock-gui.vectorWorkspace.hidden";
 const loadHidden = (): Record<string, number> => {
@@ -121,7 +139,9 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   }, [groups, selected]);
 
   // ---- 节点 ----
-  const desired = useMemo(() => buildNodes(groups, layout, selected), [groups, layout, selected]);
+  const agents = useAgents(groups);
+  const desired = useMemo(() => buildNodes(groups, layout, selected, agents), [groups, layout, selected, agents]);
+  const edges = useMemo(() => buildEdges(groups, agents), [groups, agents]);
   const [nodes, setNodes] = useState<AnyNode[]>(() => desired);
   useEffect(() => {
     // 换数据时保留 React Flow 量好的尺寸、拖动中的状态。
@@ -146,7 +166,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
       const next: Layout = { hosts: { ...layout.hosts }, cards: { ...layout.cards } };
       for (const n of dragged) {
         if (n.type === "host") next.hosts[n.data.host] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
-        else next.cards[cardKey(n.data.host, n.data.sessionId)] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+        else if (n.type === "session") next.cards[cardKey(n.data.host, n.data.sessionId)] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
       }
       persist(next);
     },
@@ -208,8 +228,15 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         window.setTimeout(tryFocus, 0);
       },
       connect: (host) => void openGateway(host).catch((e) => store.reportError(e)),
+      // 子代理的对话和操作在经典界面的子代理面板里：切回去、打开那个会话，再把面板翻到它。
+      openAgent: (host, id, agentId) => {
+        if (host !== foregroundId()) focusGateway(host);
+        gatewayStore(host)?.select(id);
+        openClassic(id);
+        window.setTimeout(() => gatewayStore(host)?.openSubagent(id, agentId), 0);
+      },
     }),
-    [select, hidden],
+    [select, hidden, openClassic],
   );
 
   const onNodeClick: NodeMouseHandler<AnyNode> = useCallback(
@@ -289,7 +316,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         <div ref={containerRef} className="vw-flow relative min-h-0 flex-1">
           <ReactFlow<AnyNode>
             nodes={nodes}
-            edges={[]}
+            edges={edges}
             nodeTypes={NODE_TYPES}
             onNodesChange={onNodesChange}
             onInit={() => setViewportReady(true)}
@@ -314,7 +341,13 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
               position="top-right"
               pannable
               zoomable
-              nodeColor={(n) => (n.type === "session" ? statusColor((n as SessionNode).data.status) : "rgba(173,181,189,0.25)")}
+              nodeColor={(n) =>
+                n.type === "session"
+                  ? statusColor((n as SessionNode).data.status)
+                  : n.type === "agent"
+                    ? agentColor((n as AgentNode).data.status)
+                    : "rgba(173,181,189,0.25)"
+              }
               nodeStrokeWidth={0}
               maskColor="rgba(245,245,247,0.7)"
               style={{ width: 168, height: 108 }}
@@ -344,7 +377,12 @@ function foregroundId(): string {
   return store.client.gatewayId ?? "local";
 }
 
-function buildNodes(groups: { host: Host; sessions: SessionSummary[] }[], layout: Layout, selected: { host: string; id: string } | null): AnyNode[] {
+function buildNodes(
+  groups: { host: Host; sessions: SessionSummary[] }[],
+  layout: Layout,
+  selected: { host: string; id: string } | null,
+  agents: Map<string, AgentChip[]>,
+): AnyNode[] {
   const cards = new Map<string, ReturnType<typeof placeCards>>();
   const sizes = groups.map((g) => {
     const at = placeCards(
@@ -399,11 +437,13 @@ function buildNodes(groups: { host: Host; sessions: SessionSummary[] }[], layout
           preset: s.preset,
           presetId: s.presetId,
           home: s.chat ? "" : s.home,
+          origin: originOf(s, g.sessions),
           subagents: s.subagentsRunning,
           updatedAt: s.updatedAt,
           selected: !!selected && selected.host === g.host.id && selected.id === s.id,
         },
       });
+      out.push(...agentNodes(g.host.id, s.id, agents.get(cardKey(g.host.id, s.id)) ?? []));
     }
   });
   return out;
@@ -520,4 +560,87 @@ function ZoomedSession({
       {children(close)}
     </div>
   );
+}
+
+/** 会话卡下面那一排子代理：在跑的在前，放不下就留最后一格写「+N」（点开看全部）。 */
+function agentNodes(host: string, sessionId: string, chips: AgentChip[]): AgentNode[] {
+  if (chips.length === 0) return [];
+  const shown = chips.length > AGENT_MAX ? chips.slice(0, AGENT_MAX - 1) : chips;
+  const more = chips.length - shown.length;
+  const step = AGENT_W + (CARD_W - AGENT_MAX * AGENT_W) / (AGENT_MAX - 1);
+  const parentId = sessionNodeId(host, sessionId);
+  const node = (i: number, data: AgentNode["data"]): AgentNode => ({
+    id: `agent:${host}:${sessionId}:${data.agentId ?? "more"}`,
+    type: "agent",
+    parentId,
+    position: { x: i * step, y: CARD_H + AGENT_GAP },
+    draggable: false,
+    zIndex: 1,
+    data,
+  });
+  const out = shown.map((c, i) =>
+    node(i, { host, sessionId, agentId: c.agentId, role: c.role, description: c.description, status: c.status, doing: c.doing, more: 0 }),
+  );
+  if (more > 0) {
+    out.push(node(shown.length, { host, sessionId, agentId: null, role: "", description: "", status: "idle", doing: null, more }));
+  }
+  return out;
+}
+
+/** 子卡片上写的来源：谁分出来的、带没带上下文、第几轮。 */
+export function lineageLabel(l: Lineage): string {
+  // `from`（升格）是较新的 Dock 才有的字段：老的没有就当不是升格来的。
+  const who = (l as Lineage & { from?: string | null }).from
+    ? "升格"
+    : ({ model: "模型分出", user: "分出", workflow: "工作流", plugin: "插件起的" } as Record<string, string>)[l.by] ?? "分出";
+  const how = l.context === "fork" ? "带上下文" : "空白";
+  const turn = l.at.turn !== null ? ` · 第 ${l.at.turn + 1} 轮` : "";
+  return `${who} · ${how}${turn}`;
+}
+
+/**
+ * 两种线：会话 → 它下面的子代理（实线，子代理的状态色）；父会话 → 从它分出来的会话（虚线，写着怎么分的）。
+ * 来源线只连同一台主机上、两头都在画布上的。
+ */
+function buildEdges(groups: { host: Host; sessions: SessionSummary[] }[], agents: Map<string, AgentChip[]>): Edge[] {
+  const out: Edge[] = [];
+  for (const g of groups) {
+    const here = new Set(g.sessions.map((s) => s.id));
+    for (const s of g.sessions) {
+      const chips = agents.get(cardKey(g.host.id, s.id)) ?? [];
+      for (const n of agentNodes(g.host.id, s.id, chips)) {
+        out.push({
+          id: `e:${n.id}`,
+          source: sessionNodeId(g.host.id, s.id),
+          sourceHandle: "agents",
+          target: n.id,
+          targetHandle: "in",
+          type: "straight",
+          selectable: false,
+          style: { stroke: n.data.agentId ? agentColor(n.data.status) : "#ced4da", strokeWidth: 1.2 },
+        });
+      }
+      const l = s.lineage;
+      if (l && here.has(l.parent)) {
+        out.push({
+          id: `lineage:${g.host.id}:${s.id}`,
+          source: sessionNodeId(g.host.id, l.parent),
+          sourceHandle: "out",
+          target: sessionNodeId(g.host.id, s.id),
+          targetHandle: "in",
+          selectable: false,
+          // 怎么分出来的写在子卡片上（两张卡挨着时线太短，字放不下）。
+          style: { stroke: "#868e96", strokeWidth: 1.4, strokeDasharray: "6 5" },
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** 卡片上那一行来源：「分自〈父会话标题〉· 怎么分的」。父会话不在这台的列表里就只写怎么分的。 */
+function originOf(s: SessionSummary, siblings: SessionSummary[]): string | null {
+  if (!s.lineage) return null;
+  const parent = siblings.find((p) => p.id === s.lineage!.parent);
+  return parent ? `分自「${parent.title || "新对话"}」· ${lineageLabel(s.lineage)}` : lineageLabel(s.lineage);
 }

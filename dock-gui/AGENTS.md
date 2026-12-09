@@ -71,6 +71,8 @@
 - 会话输入区是 SessionPane.tsx 的 `SessionInput`（经典和模式共用）；新对话输入框是 `NewChat bare`。
 - 矢量工作台用它（features/vector-workspace）：React Flow 画布 + roughjs 手绘描边。
 - 矢量工作台的数据只来自 gateways.ts（`gatewayStore` 取每台的 store），不改 dock.1。
+- 矢量工作台画所有 agent：会话卡下面一排是它的子代理（读 store 的子代理状态，派过的拉 `subagent/list`），
+  点了切回经典、子代理面板翻到它；会话之间按 `lineage.parent` 连虚线，子卡片写「分自〈标题〉· 怎么分的」。
 - 选中 / 放大别的主机上的会话先 `focusGateway`：输入区、会话区都按前台 store 画。
 - 画布初次铺全景要等视口就绪（onInit）+ 节点量完；用户拖过 / 缩放过就不再自动挪。
 - 登记都在启动时完成：工具卡的 `useIcon` 是 hook，宿主按固定顺序调。

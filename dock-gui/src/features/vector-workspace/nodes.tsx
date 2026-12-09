@@ -3,7 +3,7 @@
 // 缩放分级：缩到 FAR_ZOOM 以下是「信号灯」（只剩标题、状态色、待处理角标），往上是四段卡。
 
 import { createContext, memo, useContext, useEffect, useState, useSyncExternalStore } from "react";
-import { useViewportStore, type Node, type NodeProps } from "@xyflow/react";
+import { Handle, Position, useViewportStore, type Node, type NodeProps } from "@xyflow/react";
 import { Laptop, Maximize2, Plus, PlugZap, Server, X } from "lucide-react";
 import { pendingItems, type PendingItem, type ThreadState, type TurnItem } from "dock-core";
 import { basename, gatewayStore, type DockStore } from "../../dock/store";
@@ -11,8 +11,9 @@ import { calledTool } from "../../components/toolCall";
 import { specFor } from "../../components/tools/specs";
 import { formatElapsed } from "../../components/chrome";
 import { presetIcon } from "../../components/presetIcon";
+import type { SubagentStatus } from "dock-core";
 import type { CardStatus } from "./hosts";
-import { CARD_H, CARD_W } from "./layout";
+import { AGENT_H, AGENT_W, CARD_H, CARD_W } from "./layout";
 import { RoughBorder, seedOf } from "./rough";
 
 /** 缩到这以下换成信号灯。 */
@@ -27,10 +28,19 @@ export interface WorkspaceActions {
   /** 在这台主机上开新对话：底部输入框换成那台的新对话。 */
   newChat: (host: string) => void;
   connect: (host: string) => void;
+  /** 打开一个子代理（`agentId` 为 null = 那个会话的子代理列表）。 */
+  openAgent: (host: string, sessionId: string, agentId: string | null) => void;
 }
 
 const noop = () => {};
-export const ActionsContext = createContext<WorkspaceActions>({ select: noop, zoom: noop, hide: noop, newChat: noop, connect: noop });
+export const ActionsContext = createContext<WorkspaceActions>({
+  select: noop,
+  zoom: noop,
+  hide: noop,
+  newChat: noop,
+  connect: noop,
+  openAgent: noop,
+});
 const useActions = () => useContext(ActionsContext);
 
 // ---- 配色（同白板的语义色板） ----
@@ -55,6 +65,8 @@ export type SessionNodeData = {
   preset: string;
   presetId: string | null;
   home: string;
+  /** 从哪分出来的（「分自〈标题〉· 模型分出 · 空白」）；根会话是 null。 */
+  origin: string | null;
   subagents: number;
   updatedAt: number;
   selected: boolean;
@@ -139,6 +151,18 @@ function ago(at: number): string {
   return `${Math.floor(s / 86400)} 天前`;
 }
 
+/** 连线的挂点（看不见、不能手拉）：来源线从左进右出，子代理线从底下出。 */
+function Anchors() {
+  const hide = "!pointer-events-none !min-h-0 !min-w-0 !border-0 !bg-transparent !opacity-0";
+  return (
+    <>
+      <Handle type="target" position={Position.Left} id="in" isConnectable={false} className={hide} />
+      <Handle type="source" position={Position.Right} id="out" isConnectable={false} className={hide} />
+      <Handle type="source" position={Position.Bottom} id="agents" isConnectable={false} className={hide} />
+    </>
+  );
+}
+
 export const SessionCard = memo(function SessionCard({ data }: NodeProps<SessionNode>) {
   const act = useActions();
   const far = useViewportStore((s) => s.transform[2] < FAR_ZOOM);
@@ -164,6 +188,7 @@ export const SessionCard = memo(function SessionCard({ data }: NodeProps<Session
         style={{ width: CARD_W, height: CARD_H, background: tone.bg }}
       >
         {border}
+        <Anchors />
         <div className="line-clamp-2 text-[26px] font-semibold leading-tight text-ink">{data.title || "新对话"}</div>
         <div className="text-[22px] font-semibold" style={{ color: tone.text }}>
           {tone.label}
@@ -188,6 +213,7 @@ export const SessionCard = memo(function SessionCard({ data }: NodeProps<Session
       style={{ width: CARD_W, height: CARD_H, background: tone.bg }}
     >
       {border}
+      <Anchors />
       {/* 1. 顶栏：状态点、标题、悬停出来的放大 / 移出 */}
       <div className="flex h-6 min-w-0 items-center gap-2">
         <span
@@ -244,6 +270,12 @@ export const SessionCard = memo(function SessionCard({ data }: NodeProps<Session
         )}
       </div>
 
+      {data.origin && (
+        <div className="mt-0.5 truncate text-[11.5px] text-ink-4" title={data.origin}>
+          ↳ {data.origin}
+        </div>
+      )}
+
       {/* 3. 实时动作：待处理的交互 > 最近的工具 > 最近一段话 */}
       <div className="mt-2 min-h-0 flex-1 overflow-hidden text-[12.5px] leading-[1.5] text-ink-2">
         {live.pending ? (
@@ -282,6 +314,70 @@ export const SessionCard = memo(function SessionCard({ data }: NodeProps<Session
         )}
       </div>
     </div>
+  );
+});
+
+// ---- 子代理小卡（挂在会话卡下面那一排） ----
+
+const AGENT_TONES: Record<SubagentStatus, { stroke: string; bg: string; label: string }> = {
+  running: { stroke: "#1971c2", bg: "#e7f5ff", label: "在跑" },
+  idle: { stroke: "#868e96", bg: "#ffffff", label: "空闲" },
+  completed: { stroke: "#2f9e44", bg: "#ebfbee", label: "完成" },
+  failed: { stroke: "#e03131", bg: "#fff5f5", label: "出错" },
+  cancelled: { stroke: "#adb5bd", bg: "#f8f9fa", label: "已停" },
+};
+
+export const agentColor = (s: SubagentStatus) => AGENT_TONES[s].stroke;
+
+export type AgentNodeData = {
+  host: string;
+  sessionId: string;
+  /** `null` = 「还有 N 个」那张。 */
+  agentId: string | null;
+  role: string;
+  description: string;
+  status: SubagentStatus;
+  doing: string | null;
+  /** 「还有 N 个」。 */
+  more: number;
+};
+export type AgentNode = Node<AgentNodeData, "agent">;
+
+export const AgentCard = memo(function AgentCard({ data }: NodeProps<AgentNode>) {
+  const act = useActions();
+  const tone = AGENT_TONES[data.status];
+  const title =
+    data.agentId === null
+      ? `还有 ${data.more} 个子代理，点开看全部`
+      : `${data.role}（${tone.label}）${data.description ? `：${data.description}` : ""}${data.doing ? ` · ${data.doing}` : ""}`;
+  return (
+    <button
+      type="button"
+      title={title}
+      onClick={(e) => {
+        e.stopPropagation();
+        act.openAgent(data.host, data.sessionId, data.agentId);
+      }}
+      className="nodrag glass-keep relative flex items-center gap-1.5 rounded-[10px] px-2 text-left shadow-[0_2px_8px_rgba(0,0,0,0.05)]"
+      style={{ width: AGENT_W, height: AGENT_H, background: tone.bg }}
+    >
+      <RoughBorder width={AGENT_W} height={AGENT_H} seed={seedOf(`${data.sessionId}/${data.agentId ?? "more"}`)} stroke={tone.stroke} strokeWidth={1.2} />
+      <Handle type="target" position={Position.Top} id="in" isConnectable={false} className="!pointer-events-none !min-h-0 !min-w-0 !border-0 !bg-transparent !opacity-0" />
+      {data.agentId === null ? (
+        <span className="w-full text-center text-[12px] font-medium text-ink-3">+{data.more}</span>
+      ) : (
+        <>
+          <span
+            className={`size-2 shrink-0 rounded-full ${data.status === "running" ? "animate-pulse" : ""}`}
+            style={{ background: tone.stroke }}
+          />
+          <span className="min-w-0 flex-1 leading-tight">
+            <span className="block truncate text-[11.5px] font-medium text-ink">{data.role}</span>
+            <span className="block truncate text-[10.5px] text-ink-4">{data.doing ?? tone.label}</span>
+          </span>
+        </>
+      )}
+    </button>
   );
 });
 
