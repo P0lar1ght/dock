@@ -93,9 +93,17 @@ pub async fn open_independent(caller: &Context, open: Open) -> Result<Context, S
     let lineage = (!source.is_empty()).then(|| Lineage {
         root: Lineage::root_of(&source, source_lineage.as_ref()),
         parent: source.clone(),
-        at: ForkPoint {
-            events: sessions.events().len(),
-            turn: None,
+        at: {
+            // 分出时来源走到哪：第几条显示事件、第几轮（最近那条用户消息，同子代理的记法）。
+            let events = sessions.events();
+            let turns = events
+                .iter()
+                .filter(|e| matches!(e, dock_base::types::LogEvent::User(_)))
+                .count();
+            ForkPoint {
+                events: events.len(),
+                turn: turns.checked_sub(1),
+            }
         },
         context: open.context,
         agent: "self".into(),

@@ -1747,6 +1747,11 @@ async fn an_independent_session_forks_off_with_its_lineage_and_starts_working() 
     assert_eq!(lineage.parent, source);
     assert_eq!(lineage.by, dock_spine::lineage::Origin::Model);
     assert_eq!(lineage.task.as_deref(), Some("call-9"));
+    assert_eq!(
+        lineage.at.turn,
+        Some(0),
+        "从第 1 轮分出（界面按它标分叉点）"
+    );
     assert_eq!(lineage.agent, "self");
     assert_eq!(new.live_title().as_deref(), Some("拆模块"));
     // 带着父会话的历史，第一条任务送进去了（会话 actor 异步处理，等一下）。

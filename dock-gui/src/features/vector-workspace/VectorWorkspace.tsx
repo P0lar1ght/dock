@@ -22,9 +22,9 @@ import {
   type NodeMouseHandler,
   type OnNodeDrag,
 } from "@xyflow/react";
-import type { Lineage } from "dock-core";
 import { LayoutGrid, Minus, Plus, Scan, X } from "lucide-react";
 import type { SessionSummary } from "../../model";
+import { lineageLabel } from "../../dock/lineage";
 import { focusGateway, gatewayStore, openGateway, store, useGatewayId } from "../../dock/store";
 import { TrafficLights } from "../../components/chrome";
 import type { WorkspaceModeProps } from "../registry";
@@ -587,16 +587,6 @@ function agentNodes(host: string, sessionId: string, chips: AgentChip[]): AgentN
   return out;
 }
 
-/** 子卡片上写的来源：谁分出来的、带没带上下文、第几轮。 */
-export function lineageLabel(l: Lineage): string {
-  // `from`（升格）是较新的 Dock 才有的字段：老的没有就当不是升格来的。
-  const who = (l as Lineage & { from?: string | null }).from
-    ? "升格"
-    : ({ model: "模型分出", user: "分出", workflow: "工作流", plugin: "插件起的" } as Record<string, string>)[l.by] ?? "分出";
-  const how = l.context === "fork" ? "带上下文" : "空白";
-  const turn = l.at.turn !== null ? ` · 第 ${l.at.turn + 1} 轮` : "";
-  return `${who} · ${how}${turn}`;
-}
 
 /**
  * 两种线：会话 → 它下面的子代理（实线，子代理的状态色）；父会话 → 从它分出来的会话（虚线，写着怎么分的）。

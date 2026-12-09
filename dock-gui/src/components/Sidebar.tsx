@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
+  CornerDownRight,
   ArrowLeft,
   ArrowRight,
   Bot,
@@ -27,6 +28,7 @@ import {
 } from "lucide-react";
 import type { PresetGroup, PresetOption, SessionSummary } from "../model";
 import { groupsForPreset, mergeProjects, recentSessions, type DirProject } from "../dock/store";
+import { lineageTree } from "../dock/lineage";
 import { COMING_SOON, IconButton, TrafficLights } from "./chrome";
 import { HelpButton, ProfileButton } from "./ProfileMenu";
 import { SessionWithSubagents, type SubagentTarget } from "./SubagentRows";
@@ -264,7 +266,7 @@ export function Sidebar(props: SidebarProps) {
     setRecentOpen(!recentOpen);
   };
 
-  const sessionRow = (session: SessionSummary) => (
+  const sessionRow = (session: SessionSummary, depth = 0) => (
     <SessionWithSubagents
       key={session.id}
       session={session}
@@ -272,6 +274,7 @@ export function Sidebar(props: SidebarProps) {
       onSelect={props.onSelectSubagent}
       row={{
         title: session.title,
+        depth,
         active: (session.id === activeSessionId && !props.activeSubagent) || session.id === props.splitSessionId,
         running: props.runningIds.has(session.id),
         waiting: props.waitingIds.has(session.id),
@@ -406,7 +409,7 @@ export function Sidebar(props: SidebarProps) {
                           新对话
                         </button>
                       )}
-                      {project.sessions.slice(0, shownIn(project)).map(sessionRow)}
+                      {lineageTree(project.sessions.slice(0, shownIn(project))).map((r) => sessionRow(r.session, r.depth))}
                       {project.sessions.length > shownIn(project) && (
                         <MoreButton
                           left={project.sessions.length - shownIn(project)}
@@ -425,7 +428,7 @@ export function Sidebar(props: SidebarProps) {
             <Fold open={recentOpen}>
               <div className="flex flex-col gap-px">
                 {recent.length === 0 && <div className="px-2.5 py-1 text-[11px] leading-[1.4] text-ink-4">还没有会话</div>}
-                {recent.slice(0, recentShown).map(sessionRow)}
+                {lineageTree(recent.slice(0, recentShown)).map((r) => sessionRow(r.session, r.depth))}
                 {recent.length > recentShown && (
                   <MoreButton left={recent.length - recentShown} onClick={() => setRecentShown((n) => n + RECENT_MORE)} />
                 )}
@@ -546,6 +549,7 @@ function Fold({ open, children }: { open: boolean; children: ReactNode }) {
  */
 export function SessionRow({
   title,
+  depth = 0,
   active,
   running,
   waiting,
@@ -558,6 +562,8 @@ export function SessionRow({
   onContextMenu,
 }: {
   title: string;
+  /** 按来源缩进几层（分出来的会话挂在来源下面，见 dock/lineage.ts）。 */
+  depth?: number;
   active: boolean;
   running: boolean;
   waiting: boolean;
@@ -610,12 +616,14 @@ export function SessionRow({
     <button
       type="button"
       title={`${title}\n⌘ 点击：在右侧分屏打开`}
+      style={depth > 0 ? { paddingLeft: 10 + depth * 12 } : undefined}
       onClick={onClick}
       onContextMenu={onContextMenu}
       className={`motion-colors flex h-7 shrink-0 select-none items-center gap-1.5 rounded-[7px] px-2.5 text-left text-[12.5px] ${
         active ? `bg-[#e8e8ed] ${menuOpen ? "" : "glass-state"}` : menuOpen ? "bg-hover" : "hover:bg-hover"
       } ${menuOpen ? "shadow-[0_0_0_1px_rgba(10,132,255,0.4)]" : ""} ${strong ? "font-medium text-ink" : "text-ink-2"}`}
     >
+      {depth > 0 && <CornerDownRight size={11} className="-ml-0.5 shrink-0 text-ink-5" />}
       {lead}
       <span className="min-w-0 truncate">{title}</span>
       {tail}

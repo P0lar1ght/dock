@@ -34,7 +34,9 @@ import {
 import type { ThreadState, Turn, TurnItem } from "dock-core";
 import { turnHasActivity } from "dock-core";
 import { prefs, usePrefs } from "../dock/prefs";
-import { sameItems, store } from "../dock/store";
+import { sameItems, store, useApp } from "../dock/store";
+import { forksByTurn } from "../dock/lineage";
+import type { SessionSummary } from "../model";
 import { stripImageChips } from "../dock/chips";
 import { fetchUserImage } from "../dock/userImages";
 import { formatElapsed, formatTokens } from "./chrome";
@@ -253,6 +255,16 @@ export function Transcript({
   }
   const canvases = canvasMemo.current.index;
   const nav = useMemo(() => navEntries(thread.turns), [thread.turns]);
+  // 分叉点：从这个会话分出去的会话，挂在它们分出的那一轮下面（按用户消息序号对到轮次）。
+  const sessions = useApp().sessions;
+  const forks = useMemo(() => {
+    const out = new Map<string, SessionSummary[]>();
+    for (const [turn, list] of forksByTurn(sessions, sessionKey)) {
+      const at = turn === null ? undefined : nav[turn];
+      if (at) out.set(at.turnId, list);
+    }
+    return out;
+  }, [sessions, sessionKey, nav]);
 
   /**
    * 逐帧滚到 `target()`（每帧重算：内容还在长也能追上）。不用 scrollTo smooth：实测 WKWebView 里
@@ -303,6 +315,17 @@ export function Transcript({
       return Math.max(0, Math.min(top, el.scrollHeight - el.clientHeight));
     });
   }
+
+  // 来源链接 / 分叉标记点过来的：载入到那一轮后滚过去（只滚一次）。
+  useEffect(() => {
+    const want = store.peekJump(sessionKey);
+    if (want === null || nav.length <= want) return;
+    store.takeJump(sessionKey);
+    const id = nav[want].turnId;
+    requestAnimationFrame(() => toTurn(id));
+    // toTurn 每次渲染都是新的，只在会话 / 轮次变了时试。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionKey, nav]);
 
   if (thread.turns.length === 0 && loading) return <LoadingSkeleton key={sessionKey} />;
   if (thread.turns.length === 0) {
@@ -386,6 +409,7 @@ export function Transcript({
                       last={last}
                       onRetry={last ? onRetry : undefined}
                       compacting={last && thread.compaction?.status === "running"}
+                      forks={forks.get(turn.id)}
                     />
                   );
                 })}
@@ -435,8 +459,11 @@ const TurnView = memo(function TurnView({
   last,
   onRetry,
   compacting = false,
+  forks,
 }: {
   turn: Turn;
+  /** 从这一轮分出去的会话（分叉点标记）。 */
+  forks?: SessionSummary[];
   showDate: boolean;
   /** 最后一轮：还没有输出时撤回不用确认（像刚发出去就停了那种）。 */
   last: boolean;
@@ -466,6 +493,13 @@ const TurnView = memo(function TurnView({
   );
   const notes = all.filter((i) => i.kind === "sideNote" || isTeamMessage(i));
   const work = all.filter((i) => i.kind !== "sideNote" && !isTeamMessage(i));
+  // 回复之后才追加的系统提醒（升格时的角色叠加、下一轮用的背景）也不参与「哪段是回复」：
+  // 挪到回复后面，不然整段回复会被折进过程。
+  let afterReply = work.length;
+  while (afterReply > 0 && work[afterReply - 1].kind === "systemReminder") afterReply--;
+  if (afterReply < work.length && work.slice(0, afterReply).some((i) => i.kind === "text")) {
+    notes.unshift(...work.splice(afterReply));
+  }
   // 过程 = 到最后一条非文字为止；之后的助手文字是这轮的回复，始终露出来。
   let cut = work.length;
   while (cut > 0 && work[cut - 1].kind === "text") cut--;
@@ -543,6 +577,7 @@ const TurnView = memo(function TurnView({
         {done && turnFooters.map((Footer, i) => <Footer key={i} threadId={threadId} turnId={turn.id} />)}
         {done && ReplyActions && replyText && <ReplyActions text={replyText} />}
         {done && users.length > 0 && <ForkHere turnId={turn.id} />}
+        {forks && forks.length > 0 && <ForkMarks forks={forks} />}
         <Items items={notes} />
         {/* 只有交互在等用户的那一轮不算「在跑」：模型停着等回答，不该显示成正在思考。 */}
         {turn.status === "running" && turnHasActivity(turn) && !compacting && waitingForModel(turn) && (
@@ -581,6 +616,29 @@ const TurnView = memo(function TurnView({
     </LiveTextContext.Provider>
   );
 });
+
+/** 分叉点：「从这里分出了 N 个会话」，点名字打开那个会话。 */
+function ForkMarks({ forks }: { forks: SessionSummary[] }) {
+  return (
+    <div className="enter-fade flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] text-ink-4">
+      <GitBranch size={13} className="shrink-0" />
+      <span>从这里分出了 {forks.length} 个会话：</span>
+      {forks.map((f, i) => (
+        <span key={f.id} className="flex items-center gap-1.5">
+          {i > 0 && <span className="text-ink-5">·</span>}
+          <button
+            type="button"
+            title="打开这个会话"
+            onClick={() => store.openSession(f.id)}
+            className="motion-colors max-w-[220px] truncate rounded px-1 font-medium text-ink-3 hover:bg-hover hover:text-accent"
+          >
+            {f.title || "新对话"}
+          </button>
+        </span>
+      ))}
+    </div>
+  );
+}
 
 /**
  * 这一轮在跑、眼下却没东西在动：刚发出去还没回、工具跑完了等模型下一步、交互答完了。
