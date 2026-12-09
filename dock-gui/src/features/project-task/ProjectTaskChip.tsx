@@ -3,7 +3,7 @@
 
 import { useEffect } from "react";
 import { CircleCheck, FolderGit2, Hand, type LucideIcon } from "lucide-react";
-import { store, useApp, useThreadSelector } from "../../dock/store";
+import { useApp, useThreadSelector, useDockStore } from "../../dock/store";
 
 type Tone = "blue" | "amber" | "green" | "gray";
 
@@ -22,6 +22,7 @@ export function parseResult(output: string): { threadId: string; project: string
 }
 
 export function ProjectTaskChip({ threadId, project, fallbackTitle }: { threadId: string; project: string; fallbackTitle: string }) {
+  const store = useDockStore();
   const app = useApp();
   const session = app.sessions.find((s) => s.id === threadId);
   const open = !!session?.open;

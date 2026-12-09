@@ -1,9 +1,10 @@
 // 工具卡正文的公用零件：输出面板（头几行 + 展开全部 + 悬停复制）、高亮代码、
 // 可点的文件行、状态徽标、键值表。各工具的画法（renderers.tsx）只拼这些。
 
+import { useDockClient } from "../../dock/store";
 import { useContext, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, ChevronDown, Copy, Folder, Image as ImageIcon } from "lucide-react";
-import { dock } from "../../dock/client";
+
 import { ImageViewer } from "../ImageViewer";
 import { usePrefs } from "../../dock/prefs";
 import { FOLDER_COLOR, fileType } from "../fileType";
@@ -251,6 +252,7 @@ function ToolImage({
   itemId: string;
   image: { index: number; width: number; height: number; mimeType: string };
 }) {
+  const dock = useDockClient();
   const key = `${threadId}\u0000${itemId}\u0000${image.index}`;
   const [src, setSrc] = useState<string | null>(() => imageCache.get(key) ?? null);
   const [failed, setFailed] = useState(false);

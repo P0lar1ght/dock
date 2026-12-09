@@ -6,6 +6,7 @@
 // 设计：wonder-ui/chat/ComposerGoalContext。
 
 import {
+  Fragment,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -18,10 +19,10 @@ import {
 import { ArrowUp, ChevronDown, Goal, Hand, Mic, Plus, X } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ComposerSettings, ContextBreakdown, ImageInput, SlashCommand, SlashResult } from "../model";
-import { store, useGatewayId, type SendMode } from "../dock/store";
+import { useGatewayId, type SendMode, useDockStore } from "../dock/store";
 import { COMING_SOON } from "./chrome";
 import { ContextRing } from "./ContextRing";
-import { ComposerMentionsContext, useComposerItems, useThreadWatchers } from "../features/registry";
+import { ComposerMentionsContext, findMentions, stripMentions, useComposerItems, useThreadWatchers } from "../features/registry";
 import { ImageViewer } from "./ImageViewer";
 import { MAX_IMAGES, describeImage, prepareImage } from "./imageInput";
 import { MenuButton } from "./Popover";
@@ -133,6 +134,7 @@ export function Composer({
   /** 草稿不跟会话 id（新对话页换项目 / 预设时会话会换，字和图还要留着）。 */
   draftScope?: string;
 } & ComposerActions) {
+  const store = useDockStore();
   const composerItems = useComposerItems();
   const threadWatchers = useThreadWatchers();
   const gw = useGatewayId();
@@ -183,6 +185,7 @@ export function Composer({
   const [goalArmed, setGoalArmed] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const mirrorRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // 当前模型是不是走订阅通道（`auth = "chatgpt"`）。是就标出「Using ChatGPT plan」（官方 UI 规范）。
   const planModel = settings.models.find((m) => m.id === settings.modelId && m.authProvider);
@@ -228,6 +231,31 @@ export function Composer({
   // 「@xxx」在末尾（行首或空格后）：外面给了提及（Spatial Workspace 的画布会话）就列出来补全。
   const mentions = useContext(ComposerMentionsContext);
   const atMatch = mentions && slashQuery === null && !argMatch ? /(^|\s)@([^\s@]*)$/.exec(text) : null;
+  // 外面（快捷提及条）插进来的提及：插在光标处，前后补空格。
+  useEffect(
+    () =>
+      mentions?.subscribe?.((key) => {
+        const label = mentions.items().find((m) => m.key === key)?.label;
+        const el = ref.current;
+        if (!label) return;
+        const cur = textRef.current;
+        const at = el && document.activeElement === el ? el.selectionStart : cur.length;
+        const before = cur.slice(0, at);
+        const after = cur.slice(at);
+        const lead = before && !/\s$/.test(before) ? " " : "";
+        const tail = after && /^\s/.test(after) ? "" : " ";
+        const next = `${before}${lead}${label}${tail}${after}`;
+        textRef.current = next;
+        setText(next);
+        const caret = before.length + lead.length + label.length + tail.length;
+        window.requestAnimationFrame(() => {
+          el?.focus();
+          el?.setSelectionRange(caret, caret);
+        });
+      }),
+    [mentions],
+  );
+  const mentionHits = mentions ? findMentions(text, mentions.items()) : [];
   useEffect(() => {
     if (slashQuery !== null && !commands) on.loadSlash().then(setCommands, () => setCommands([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -280,9 +308,12 @@ export function Composer({
         labelColor: m.labelColor,
         labelClassName: m.labelClassName,
         dot: m.dot,
+        // 名字留在输入框里（高亮），发送时再按它发过去；不跳到那个会话。
         run: () => {
-          setText(rest);
-          mentions.pick(m.key, rest);
+          const next = `${rest}${rest && !/\s$/.test(rest) ? " " : ""}${m.label} `;
+          setText(next);
+          setSlashClosed(true);
+          ref.current?.focus();
         },
       }));
   } else if (slashQuery !== null && commands) {
@@ -384,6 +415,32 @@ export function Composer({
       return;
     }
     setNotice(null);
+    // 消息里有提及（`@vps:s1`）：去掉提及，发到那几个会话，不发给这个输入框自己的会话。
+    const hits = mentions && !goalArmed && !trimmed.startsWith("/") ? findMentions(trimmed, mentions.items()) : [];
+    if (mentions && hits.length > 0) {
+      const message = stripMentions(trimmed, hits);
+      if (!message && images.length === 0) {
+        setNotice({ title: "", body: "提及后面写上要发过去的话" });
+        return;
+      }
+      setBusy(true);
+      try {
+        const failed = new Set(await mentions.send([...new Set(hits.map((h) => h.key))], message, images, mode));
+        const names = (keep: boolean) => [...new Set(hits.filter((h) => failed.has(h.key) === keep).map((h) => trimmed.slice(h.start, h.end)))].join(" ");
+        if (failed.size === 0) {
+          setText("");
+          setImages([]);
+          setNotice({ title: "", body: `已发给 ${names(false)}` });
+        } else if (failed.size < new Set(hits.map((h) => h.key)).size) {
+          // 一部分发出去了：输入框里拿掉已经发到的那几个提及，再发只发给没成功的（不重复发）。
+          setText(stripMentions(trimmed, hits.filter((h) => !failed.has(h.key))));
+          setNotice({ title: "", body: `已发给 ${names(false)}；${names(true)} 没发出去，再发一次只发给它` });
+        }
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     setBusy(true);
     try {
       if (goalArmed && !trimmed.startsWith("/")) {
@@ -584,6 +641,35 @@ export function Composer({
         </div>
       )}
 
+      <div className="relative flex min-w-0 flex-col">
+      {/* 提及高亮：textarea 画不了局部样式，下面垫一层同排版的镜像，字透明、只画提及的底色；
+          上面的 textarea 照常显示字和光标。滚动跟着 textarea。 */}
+      {mentionHits.length > 0 && (
+        <div
+          ref={mirrorRef}
+          aria-hidden
+          className="thin-scroll pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[15px] leading-snug text-transparent [scrollbar-gutter:stable]"
+        >
+          {mentionHits.map((h, i) => (
+            <Fragment key={`${h.start}`}>
+              {text.slice(i === 0 ? 0 : mentionHits[i - 1].end, h.start)}
+              <mark
+                data-composer-mention
+                className="rounded-[4px] text-transparent"
+                style={{
+                  background: `${h.color ?? "#0a84ff"}24`,
+                  boxShadow: `0 0 0 2px ${h.color ?? "#0a84ff"}24`,
+                }}
+              >
+                {text.slice(h.start, h.end)}
+              </mark>
+            </Fragment>
+          ))}
+          {text.slice(mentionHits[mentionHits.length - 1].end)}
+          {/* 末尾换行时镜像要多一行高，和 textarea 对齐。 */}
+          {"\u200b"}
+        </div>
+      )}
       <textarea
         ref={ref}
         rows={1}
@@ -598,10 +684,17 @@ export function Composer({
         onChange={(e) => setText(e.target.value)}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
+        onScroll={(e) => {
+          if (mirrorRef.current) mirrorRef.current.scrollTop = e.currentTarget.scrollTop;
+        }}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
-        className="thin-scroll min-w-0 resize-none bg-transparent text-[15px] leading-snug text-ink outline-none placeholder:text-ink-5 select-text"
+        // 有提及高亮（Spatial）时两边都留出同样的滚动条位置：出现滚动条时可视宽度一样，高亮不错位。
+        className={`thin-scroll relative min-w-0 resize-none bg-transparent text-[15px] leading-snug text-ink outline-none placeholder:text-ink-5 select-text ${
+          mentions ? "[scrollbar-gutter:stable]" : ""
+        }`}
       />
+      </div>
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <button

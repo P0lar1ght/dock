@@ -7,7 +7,7 @@
 // - 一轮结束还没开始的调用（`llm/stream` 改写了、采样中途失败、被停下）：作废，界面收 tool-cancelled。
 
 import { feedToolInput, parseEvent, type ToolInputStream } from "dock-core";
-import { onForegroundNotification } from "../../dock/client";
+import type { DockClient, Notification } from "../../dock/client";
 
 export type LiveUpdate =
   | { kind: "input"; stream: ToolInputStream }
@@ -27,8 +27,15 @@ const dirty = new Map<string, Set<string>>();
 const timers = new Map<string, number>();
 const listeners = new Map<string, Set<Listener>>();
 
-/** 订一个会话里还在写的调用。返回取消函数。 */
-export function subscribeLive(threadId: string, fn: Listener): () => void {
+/** 已经在听的连接（会话在哪台就听哪台，每台挂一次）。 */
+const attached = new WeakSet<DockClient>();
+
+/** 订 `c` 那台上一个会话里还在写的调用。返回取消函数。 */
+export function subscribeLive(c: DockClient, threadId: string, fn: Listener): () => void {
+  if (!attached.has(c)) {
+    attached.add(c);
+    c.onNotification(receive);
+  }
   let set = listeners.get(threadId);
   if (!set) listeners.set(threadId, (set = new Set()));
   set.add(fn);
@@ -59,7 +66,7 @@ function forget(threadId: string, toolCallId: string) {
   dirty.get(threadId)?.delete(toolCallId);
 }
 
-onForegroundNotification((n) => {
+function receive(n: Notification) {
   if (n.method !== "item/tool_input_delta" && n.method !== "item/tool_started" && n.method !== "turn/completed") return;
   const threadId = typeof n.params.threadId === "string" ? n.params.threadId : "";
   const event = threadId ? parseEvent(n.method, n.params) : null;
@@ -86,4 +93,4 @@ onForegroundNotification((n) => {
   streams.delete(threadId);
   dirty.delete(threadId);
   for (const stream of live?.values() ?? []) if (!stream.broken) notify(threadId, { kind: "dropped", stream });
-});
+}

@@ -29,8 +29,8 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { ThreadState } from "dock-core";
-import { currentClient, dock, RpcError, type Notification } from "../dock/client";
-import { store, useApp, useThreadSelector } from "../dock/store";
+import { currentClient, RpcError, type Notification } from "../dock/client";
+import { useApp, useThreadSelector, useDockStore, useDockClient } from "../dock/store";
 import { BrowserTabs, type BrowserTab } from "./BrowserTabs";
 import { BrowserMenu } from "./BrowserMenu";
 import { Popover } from "./Popover";
@@ -100,19 +100,14 @@ interface TabView {
   viewport: Viewport | null;
 }
 
-export function BrowserPanel({
-  sessionId,
-  onClose,
-  lead,
-  controls,
-}: {
-  sessionId: string | null;
-  onClose: () => void;
-  /** 头栏最左边（分屏 / 独立窗口时的拖手、红绿灯占位）。 */
-  lead?: ReactNode;
-  /** 关闭按钮左边（分屏菜单、在新窗口打开）。 */
-  controls?: ReactNode;
-}) {
+/**
+ * 浏览器画面的全部机制（开 / 关视图、收帧、输入排队、标签页、视口跟着画面区域走）：经典的
+ * 浏览器面板和 Spatial 画布上的浏览器卡共用，各自只画自己的外壳。连的是 `GatewayScope` 那台。
+ * `area` 要挂在画面区域上（量它定页面视口），`img` 交给 `Screen`。
+ */
+export function useBrowserView(sessionId: string | null) {
+  const dock = useDockClient();
+  const store = useDockStore();
   const app = useApp();
   // 只订阅「agent 最近一次浏览器动作」这一句：流式增量不让整个浏览器面板跟着重画。
   const lastAction = useThreadSelector(sessionId, lastBrowserAction);
@@ -236,11 +231,14 @@ export function BrowserPanel({
         setPhase(p.reason === "browser_exited" ? { kind: "exited" } : { kind: "no_tab" });
       }
     });
-  }, [sessionId]);
+  }, [dock, sessionId]);
 
   // 开视图：换会话、重连、重试都走这里。
   useEffect(() => {
-    const client = currentClient();
+    // 这个会话在哪台就开在哪台（`GatewayScope`，Spatial 里可以不是前台）。
+    const client = dock;
+    // 经典界面切走网关时这一页跟着卸下：画面留在那条连接上，不关。记下开的时候前台是谁。
+    const foreground = currentClient();
     setControl(false);
     setHasFrame(false);
     setPicker(null);
@@ -265,7 +263,7 @@ export function BrowserPanel({
           (r) => {
             // 切到别的网关时别关：画面是这条连接上的，关掉只会停掉投屏。同一条连接上换会话仍要关。
             if (!alive) {
-              if (currentClient() === client) client.call("browser/view/close", { viewId: r.viewId }).catch(() => {});
+              if (currentClient() === foreground) client.call("browser/view/close", { viewId: r.viewId }).catch(() => {});
               return;
             }
             pendingUrl.current = null;
@@ -296,11 +294,11 @@ export function BrowserPanel({
       window.clearTimeout(timer);
       const opened = view.current;
       view.current = null;
-      if (opened && currentClient() === client) client.call("browser/view/close", { viewId: opened }).catch(() => {});
+      if (opened && currentClient() === foreground) client.call("browser/view/close", { viewId: opened }).catch(() => {});
     };
     // `follow` 只在连上 / 断开时变，跟 `connected` 一起重开；视口变了走 resize，不重开。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, connected, attempt]);
+  }, [dock, sessionId, connected, attempt]);
 
   // 量画面区域：停下来 RESIZE_SETTLE_MS 才定，拖分隔线（html.split-dragging）时等松手。
   useEffect(() => {
@@ -489,6 +487,113 @@ export function BrowserPanel({
   /** 地址栏能用：开着画面时导航；没标签页 / 浏览器退出时直接开页（要网关支持）。 */
   const canOpen = follow && !!sessionId && (phase.kind === "no_tab" || phase.kind === "exited");
 
+  return {
+    sessionId,
+    dock,
+    store,
+    tabs,
+    live,
+    interactive,
+    agentBusy,
+    control,
+    setControl,
+    hasFrame,
+    title,
+    tabAction,
+    applyTabView,
+    supportsTabs,
+    focusAddress,
+    setFocusAddress,
+    page,
+    phase,
+    canOpen,
+    navigate,
+    openUrl,
+    waitingForUser,
+    headed,
+    viewId,
+    zoom,
+    fit,
+    connected,
+    changeZoom,
+    changeFit,
+    changeSize,
+    hardReload,
+    area,
+    follow,
+    stopping,
+    seenFrame,
+    img,
+    size,
+    want,
+    scale,
+    send,
+    picker,
+    pick,
+    setAttempt,
+    agentAction,
+    running,
+  };
+}
+
+export function BrowserPanel({
+  sessionId,
+  onClose,
+  lead,
+  controls,
+}: {
+  sessionId: string | null;
+  onClose: () => void;
+  /** 头栏最左边（分屏 / 独立窗口时的拖手、红绿灯占位）。 */
+  lead?: ReactNode;
+  /** 关闭按钮左边（分屏菜单、在新窗口打开）。 */
+  controls?: ReactNode;
+}) {
+  const {
+    dock,
+    store,
+    tabs,
+    live,
+    interactive,
+    agentBusy,
+    control,
+    setControl,
+    hasFrame,
+    title,
+    tabAction,
+    applyTabView,
+    supportsTabs,
+    focusAddress,
+    setFocusAddress,
+    page,
+    phase,
+    canOpen,
+    navigate,
+    openUrl,
+    waitingForUser,
+    headed,
+    viewId,
+    zoom,
+    fit,
+    connected,
+    changeZoom,
+    changeFit,
+    changeSize,
+    hardReload,
+    area,
+    follow,
+    stopping,
+    seenFrame,
+    img,
+    size,
+    want,
+    scale,
+    send,
+    picker,
+    pick,
+    setAttempt,
+    agentAction,
+  } = useBrowserView(sessionId);
   return (
     <aside className="glass-pane enter-fade flex min-h-0 min-w-0 flex-1 flex-col bg-white">
       <BrowserTabs
@@ -707,7 +812,7 @@ function AddressBar({
       <IconButton icon={ArrowLeft} label="后退" size={16} onClick={nav("back")} disabled={!enabled} className="size-7" />
       <IconButton icon={ArrowRight} label="前进" size={16} onClick={nav("forward")} disabled={!enabled} className="size-7" />
       <IconButton icon={RotateCw} label="刷新" size={14} onClick={nav("reload")} disabled={!enabled} className="size-7" />
-      <label className="ml-1 flex h-8 min-w-0 flex-1 cursor-text items-center gap-2 rounded-lg border border-line-strong bg-white px-3 focus-within:border-accent focus-within:ring-2 focus-within:ring-[#0a84ff26]">
+      <label className="ml-1 flex h-8 min-w-0 flex-1 cursor-text items-center gap-2 overflow-hidden rounded-lg border border-line-strong bg-white px-3 focus-within:border-accent focus-within:ring-2 focus-within:ring-[#0a84ff26]">
         {secure && draft === null && <Lock size={12} className="shrink-0 text-ink-4" />}
         {draft === null && url && !canOpen ? (
           // 平时：主机名深色、路径浅色；点一下变成可编辑的整串地址。
@@ -715,10 +820,11 @@ function AddressBar({
             type="button"
             disabled={!enabled}
             onClick={() => setDraft(url)}
-            className="flex min-w-0 flex-1 items-baseline text-left text-[13px]"
+            className="flex min-w-0 flex-1 items-baseline overflow-hidden text-left text-[13px]"
           >
-            <span className="shrink-0 text-ink">{host}</span>
-            <span className="min-w-0 truncate text-ink-4">{rest}</span>
+            {/* 主机名也要能截：data: 地址整串都算「主机名」，不截会顶出地址栏。 */}
+            <span className="min-w-0 max-w-full shrink truncate text-ink">{host}</span>
+            <span className="min-w-0 flex-1 truncate text-ink-4">{rest}</span>
           </button>
         ) : (
           <input
@@ -788,7 +894,7 @@ export function contentRect(el: HTMLImageElement | null, size: FrameSize) {
 }
 
 /** 画面。接手时把鼠标 / 滚轮 / 键盘换算成页面视口的 CSS 像素发出去。 */
-function Screen({
+export function Screen({
   img,
   size,
   box,
@@ -977,6 +1083,7 @@ function Skeleton() {
 }
 
 function NoTab({ sessionId, canOpen }: { sessionId: string | null; canOpen: boolean }) {
+  const store = useDockStore();
   return (
     <div className="enter-fade absolute inset-0 flex flex-col items-center justify-center gap-3 px-10">
       <div className="flex size-12 items-center justify-center rounded-full border border-line-strong bg-white shadow-[0px_2px_8px_rgba(0,0,0,0.05)]">
@@ -1093,7 +1200,7 @@ function lastBrowserAction(thread: ThreadState): string | null {
   return null;
 }
 
-function splitUrl(url: string): { host: string; rest: string; secure: boolean } {
+export function splitUrl(url: string): { host: string; rest: string; secure: boolean } {
   try {
     const u = new URL(url);
     if (u.protocol === "http:" || u.protocol === "https:")
@@ -1214,7 +1321,7 @@ function SelectMenu({
   );
 }
 
-function hostOf(url: string): string {
+export function hostOf(url: string): string {
   try {
     return new URL(url).host;
   } catch {

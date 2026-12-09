@@ -3,7 +3,7 @@
 // 独立窗（`?session` / `?panel`）只连自己那一台，不把每条远程都打开。
 
 import { listen } from "@tauri-apps/api/event";
-import { useRef, useSyncExternalStore } from "react";
+import { createContext, createElement, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { bindForegroundClient, DockClient } from "./client";
 import { gatewayClose, gatewayFocus, gatewayOpen, remoteList, type Remote } from "./remote";
 import {
@@ -326,13 +326,40 @@ export function useGateways(): GatewayHost {
   return useSyncExternalStore(subscribeHost, getHostSnap);
 }
 
-/** `"local"` 或远程连接 id。 */
-export function useGatewayId(): string {
-  return useGateways().id;
+// ---- 网关作用域 ----
+//
+// 组件默认跟着前台那台（`store` / `dock` 代理、下面这些 hook）。同一个界面里要画 / 操作别的主机上的
+// 会话（Spatial Workspace 的卡片、1D、输入框、浏览器 / MCP App 面板）时，在外面包一层
+// `<GatewayScope host="vps">`：里面的 hook 和 `useDockStore()` / `useDockClient()` 都落在那一台，
+// 不用先切前台。会话 / 面板组件里调 Dock 一律经这两个 hook，不直接用模块级的 `store` / `dock`。
+
+const GatewayScopeContext = createContext<string | null>(null);
+
+/** 这一棵子树属于哪台网关（`"local"` 或远程 id）。`host` 为空 = 跟着前台。 */
+export function GatewayScope({ host, children }: { host: string | null; children: ReactNode }) {
+  return createElement(GatewayScopeContext.Provider, { value: host ? (host === "local" ? "local" : host) : null }, children);
 }
 
+/** `"local"` 或远程连接 id：外面包了 `GatewayScope` 就是那一台，否则是前台。 */
+export function useGatewayId(): string {
+  const scoped = useContext(GatewayScopeContext);
+  const fg = useGateways().id;
+  return scoped ?? fg;
+}
+
+/** 这棵子树的 store（见 `GatewayScope`）。那台没开着就退回前台。 */
 export function useForegroundStore(): DockStore {
-  return useSyncExternalStore(subscribeHost, foregroundStore);
+  const scoped = useContext(GatewayScopeContext);
+  const get = useCallback(() => (scoped ? (gatewayStore(scoped) ?? foregroundStore()) : foregroundStore()), [scoped]);
+  return useSyncExternalStore(subscribeHost, get);
+}
+
+/** 会话 / 面板组件调 Dock 用这个（不用模块级 `store`）：落在 `GatewayScope` 指的那台。 */
+export const useDockStore = useForegroundStore;
+
+/** 同上，取连接（不用模块级 `dock`）。 */
+export function useDockClient(): DockClient {
+  return useForegroundStore().client;
 }
 
 export function useCanvas(): CanvasState {

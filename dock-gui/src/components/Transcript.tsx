@@ -34,7 +34,7 @@ import {
 import type { ThreadState, Turn, TurnItem } from "dock-core";
 import { turnHasActivity } from "dock-core";
 import { prefs, usePrefs } from "../dock/prefs";
-import { sameItems, store, useApp } from "../dock/store";
+import { sameItems, useApp, useDockStore } from "../dock/store";
 import { forksByTurn } from "../dock/lineage";
 import type { SessionSummary } from "../model";
 import { stripImageChips } from "../dock/chips";
@@ -124,6 +124,7 @@ export function Transcript({
   /** 最后一轮出错时的「重试」：把那一轮的用户消息再发一次。 */
   onRetry?: (text: string) => void;
 }) {
+  const store = useDockStore();
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -619,6 +620,7 @@ const TurnView = memo(function TurnView({
 
 /** 分叉点：「从这里分出了 N 个会话」，点名字打开那个会话。 */
 function ForkMarks({ forks }: { forks: SessionSummary[] }) {
+  const store = useDockStore();
   return (
     <div className="enter-fade flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] text-ink-4">
       <GitBranch size={13} className="shrink-0" />
@@ -672,6 +674,7 @@ function bubbleText(item: UserItem): string {
 }
 
 function UserBubble({ item, turnId, confirmRewind }: { item: UserItem; turnId: string; confirmRewind: boolean }) {
+  const store = useDockStore();
   const threadId = useContext(ThreadIdContext);
   const [copied, setCopied] = useState(false);
   // 撤回：确认框开着 / 正在撤 / 撤失败的原因（几秒后消失）。
@@ -827,6 +830,7 @@ function UserBubble({ item, turnId, confirmRewind }: { item: UserItem; turnId: s
  * 切过去接着聊；这个会话不动。只有 Dock 投影出来的轮次能分叉（`t1`、`t2`…）。
  */
 function ForkHere({ turnId }: { turnId: string }) {
+  const store = useDockStore();
   const threadId = useContext(ThreadIdContext);
   const { fork: forkable } = useContext(TranscriptOptionsContext);
   const [forking, setForking] = useState(false);
@@ -1015,6 +1019,7 @@ function isAgentSend(item: TurnItem): boolean {
 }
 
 function SendMessageItem({ item }: { item: Extract<TurnItem, { kind: "tool" }> }) {
+  const store = useDockStore();
   const threadId = useContext(ThreadIdContext);
   const subagents = useSubagents(threadId);
   const agentId = typeof item.arguments.agent_id === "string" ? item.arguments.agent_id : "";
@@ -1033,6 +1038,7 @@ function SendMessageItem({ item }: { item: Extract<TurnItem, { kind: "tool" }> }
 }
 
 function AgentMessageItem({ item }: { item: Extract<TurnItem, { kind: "agentMessage" }> }) {
+  const store = useDockStore();
   const threadId = useContext(ThreadIdContext);
   const subagents = useSubagents(threadId);
   const from = handleOf(subagents, item.from);

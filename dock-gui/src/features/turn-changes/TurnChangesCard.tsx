@@ -7,8 +7,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Diff, FileMinus, FilePen, FilePlus, FolderOpen, LoaderCircle } from "lucide-react";
 import { parseUnifiedDiff, turnChangesOf, type DiffFile, type TurnChanges, type TurnFileChange } from "dock-core";
-import { dock } from "../../dock/client";
-import { store, useTurnChanges } from "../../dock/store";
+
+import { useTurnChanges, useDockStore, useDockClient } from "../../dock/store";
 import { DiffBody } from "../../components/review/ReviewDiff";
 import { useFeatureHost, type TurnFooterProps } from "../registry";
 import { changesSignature, focusChangedFile } from "./focus";
@@ -17,6 +17,7 @@ const STATUS_ICON = { added: FilePlus, modified: FilePen, deleted: FileMinus } a
 const STATUS_COLOR = { added: "text-[#15803d]", modified: "text-ink-3", deleted: "text-[#c0392b]" } as const;
 
 export function TurnChangesCard({ threadId, turnId }: TurnFooterProps) {
+  const store = useDockStore();
   const changes = turnChangesOf(useTurnChanges(threadId), turnId);
   const host = useFeatureHost();
   const [open, setOpen] = useState(false);
@@ -132,6 +133,7 @@ type FileDiff = { kind: "loading" } | { kind: "ok"; file: DiffFile | null } | { 
 
 /** 这一轮的 diff：第一次展开某个文件时才取，改动变了（又改了、撤销了）作废重取。 */
 function useTurnDiff(threadId: string, turnId: string, changes: TurnChanges | null) {
+  const store = useDockStore();
   const key = changes ? changesSignature(changes) : "";
   const [state, setState] = useState<{ key: string; files: DiffFile[] | null; error: string | null } | null>(null);
   const wanted = useRef(false);
@@ -173,6 +175,8 @@ function FileRow({
   onExpand: () => void;
   onReview: () => void;
 }) {
+  const dock = useDockClient();
+  const store = useDockStore();
   const [open, setOpen] = useState(false);
   const Icon = STATUS_ICON[file.status];
   const gone = file.status === "deleted";

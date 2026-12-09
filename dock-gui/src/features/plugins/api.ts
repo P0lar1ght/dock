@@ -18,7 +18,7 @@ import {
   parseToolViews,
   type PluginPush,
 } from "dock-core";
-import { dock } from "../../dock/client";
+import { dock, type DockClient } from "../../dock/client";
 
 export const surfaceList = () => dock.call("surface/list").then(parseSurfaceList);
 
@@ -29,11 +29,13 @@ export const surfaceAction = (id: string, action: string) => dock.call("surface/
 
 export const surfaceWeb = (id: string) => dock.call("surface/web", { id }).then(parseSurfaceWeb);
 
-export const statusList = () => dock.call("status/list").then(parseStatusItems);
+// 下面几个在会话里用（输入框状态项、工具卡视图）：`c` 是会话那台（`useDockClient()`），默认前台。
+export const statusList = (c: DockClient = dock) => c.call("status/list").then(parseStatusItems);
 
-export const toolViewNames = () => dock.call("tool/views").then(parseToolViews);
+export const toolViewNames = (c: DockClient = dock) => c.call("tool/views").then(parseToolViews);
 
-export const toolView = (threadId: string, itemId: string) => dock.call("tool/view", { threadId, itemId }).then(parseToolView);
+export const toolView = (threadId: string, itemId: string, c: DockClient = dock) =>
+  c.call("tool/view", { threadId, itemId }).then(parseToolView);
 
 export const pluginSettingsList = () => dock.call("plugin/settings/list").then(parsePluginSettingsList);
 
@@ -43,8 +45,8 @@ export const pluginSettingsSet = (pluginId: string, values: Record<string, unkno
   dock.call("plugin/settings/set", { pluginId, values }).then(parsePluginSettingsSet);
 
 /** 面板 / 状态项 / 工具卡视图变了。返回取消函数。 */
-export function onPluginPush(fn: (push: PluginPush) => void): () => void {
-  return dock.onNotification((n) => {
+export function onPluginPush(fn: (push: PluginPush) => void, c: DockClient = dock): () => void {
+  return c.onNotification((n) => {
     const push = parsePluginPush(n.method, n.params);
     if (push) fn(push);
   });

@@ -306,8 +306,8 @@ export interface MentionTarget {
 }
 
 /**
- * 「快捷提及：@本机 @vps @本机:s1 …」：点主机 = 在那台开新对话，点会话 = 发给那个会话。
- * 当前的目标高亮；会话按「等你 > 在跑 > 其余」排，最多露 6 个。
+ * 「快捷提及：@本机 @vps @本机:s1 …」：点主机 = 在那台开新对话，点会话 = 往输入框里插一个提及
+ * （高亮，发送时发给那个会话，不切主机）。⇧点卡片选中的目标高亮；会话按「等你 > 在跑 > 其余」排，最多露 6 个。
  */
 export function MentionBar({
   hosts,
@@ -324,6 +324,7 @@ export function MentionBar({
   /** 没有目标时，新对话在哪台。 */
   newChatHost: string;
   onHost: (id: string) => void;
+  /** 往输入框里插这个会话的提及。 */
   onSession: (host: string, id: string) => void;
   onClear: () => void;
 }) {
@@ -353,8 +354,9 @@ export function MentionBar({
           <button
             key={`${s.host}/${s.sessionId}`}
             type="button"
-            title={`发给「${s.title || "新对话"}」`}
-            onClick={() => (active ? onClear() : onSession(s.host, s.sessionId))}
+            title={`提及「${s.title || "新对话"}」：发送时发给它`}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onSession(s.host, s.sessionId)}
             className={pill(active)}
           >
             <span className="size-1.5 rounded-full" style={{ background: statusColor(s.status) }} />
@@ -362,7 +364,19 @@ export function MentionBar({
               {mention(s.host, name(s.host), s.sessionId)}
             </span>
             <span className="max-w-[110px] truncate text-ink-3">{s.title || "新对话"}</span>
-            {active && <X size={11} className="text-[#4a47b1]" />}
+            {active && (
+              <span
+                role="button"
+                title="取消目标"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClear();
+                }}
+                className="text-[#4a47b1]"
+              >
+                <X size={11} />
+              </span>
+            )}
           </button>
         );
       })}

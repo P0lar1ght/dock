@@ -6,6 +6,7 @@ import { LoaderCircle, Puzzle } from "lucide-react";
 import { turnCardsOf, type TurnCard } from "dock-core";
 import { useFeatureHost, type TurnFooterProps } from "../registry";
 import { Pill, ViewTree } from "../plugins/ViewTree";
+import { useDockClient } from "../../dock/store";
 import { cardAction, useTurnCards } from "./store";
 
 export function PluginTurnCards({ threadId, turnId }: TurnFooterProps) {
@@ -21,6 +22,7 @@ export function PluginTurnCards({ threadId, turnId }: TurnFooterProps) {
 }
 
 function PluginCard({ threadId, card }: { threadId: string; card: TurnCard }) {
+  const client = useDockClient();
   const host = useFeatureHost();
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -28,7 +30,7 @@ function PluginCard({ threadId, card }: { threadId: string; card: TurnCard }) {
     if (!card.live || busy) return;
     setBusy(action);
     try {
-      const toast = await cardAction(threadId, card.id, action);
+      const toast = await cardAction(client, threadId, card.id, action);
       if (toast) host.toast(toast);
     } catch (e) {
       host.toast(`没做成：${e instanceof Error ? e.message : String(e)}`);

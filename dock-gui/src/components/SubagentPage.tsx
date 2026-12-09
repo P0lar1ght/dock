@@ -6,7 +6,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Bot, ChevronRight, LoaderCircle } from "lucide-react";
 import { elapsedMs, subagentHandle } from "dock-core";
 import type { SessionSummary } from "../model";
-import { store, useSubagents } from "../dock/store";
+import { useSubagents, useDockStore } from "../dock/store";
 import { WindowControls, type SidebarProps } from "./Sidebar";
 import { PathLinkContext } from "./markdown/pathLink";
 import { usePathLinker } from "./markdown/usePathLinker";
@@ -31,6 +31,7 @@ export function SubagentPage({
   /** 折叠右侧那一栏的按钮（收起时才画在这儿）。 */
   sideToggle?: ReactNode;
 }) {
+  const store = useDockStore();
   const threadId = session.id;
   const state = useSubagents(threadId);
   const sub = state.byId[agentId] ?? null;

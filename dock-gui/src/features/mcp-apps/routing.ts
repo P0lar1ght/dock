@@ -37,7 +37,9 @@ export function parsePanelKind(kind: string): { server: string; uri: string } | 
 }
 
 /** 面板去重的键：同一服务器、同一资源、同一项目。 */
-export const sinkKey = (server: string, uri: string, cwd: string | null) => `${server}\n${uri}\n${cwd ?? ""}`;
+/** 同一个界面按主机 + 项目各一份：`gateway` 是 `"local"` 或远程 id（Spatial 里几台主机的会话同时开着）。 */
+export const sinkKey = (gateway: string, server: string, uri: string, cwd: string | null) =>
+  `${gateway}\n${server}\n${uri}\n${cwd ?? ""}`;
 
 /** 送进面板的一次调用（内联卡每次状态变了都再送一遍，同一个 itemId）。 */
 export interface RoutedCall {

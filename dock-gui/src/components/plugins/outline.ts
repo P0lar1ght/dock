@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { dock, RpcError } from "../../dock/client";
 import { errorText } from "../../dock/settingsApi";
+import { useDockClient, useGatewayId } from "../../dock/store";
 
 export interface PluginParam {
   name: string;
@@ -123,9 +124,13 @@ export function useOutline(script: string | null): Outline {
 // run 启动后脚本不变：拿到一次就记住，卡片收起再展开、滚出去再回来都不重取。
 const runOutlines = new Map<string, FlowOutline>();
 
-/** 一条 run 启动时那份脚本的流程图（`workflow/outline`）。拿不到时 `outline` 为 null。 */
+/**
+ * 一条 run 启动时那份脚本的流程图（`workflow/outline`）。拿不到时 `outline` 为 null。
+ * 问会话所在的那台（`GatewayScope`），缓存按主机分开。
+ */
 export function useRunOutline(threadId: string, runId: string): { outline: FlowOutline | null; error: string | null } {
-  const key = `${threadId}\n${runId}`;
+  const client = useDockClient();
+  const key = `${useGatewayId()}\n${threadId}\n${runId}`;
   const [state, setState] = useState<{ key: string; outline: FlowOutline | null; error: string | null }>(() => ({
     key,
     outline: runOutlines.get(key) ?? null,
@@ -138,7 +143,7 @@ export function useRunOutline(threadId: string, runId: string): { outline: FlowO
       return;
     }
     let alive = true;
-    dock.call<Record<string, unknown>>("workflow/outline", { threadId, runId }).then(
+    client.call<Record<string, unknown>>("workflow/outline", { threadId, runId }).then(
       (result) => {
         const outline = asOutline(result);
         runOutlines.set(key, outline);
@@ -151,7 +156,7 @@ export function useRunOutline(threadId: string, runId: string): { outline: FlowO
     return () => {
       alive = false;
     };
-  }, [key, threadId, runId]);
+  }, [client, key, threadId, runId]);
   return state.key === key ? state : { outline: null, error: null };
 }
 

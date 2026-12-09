@@ -18,7 +18,7 @@ import {
   type Turn,
   type TurnItem,
 } from "dock-core";
-import { firstPending, store, useEnv, useSubagents, useThreadSelector } from "../dock/store";
+import { firstPending, useEnv, useSubagents, useThreadSelector, useDockStore } from "../dock/store";
 import { ContextArc } from "./ContextRing";
 import { IconButton } from "./chrome";
 import { PanelHeader } from "./PanelHeader";
@@ -203,6 +203,7 @@ function Detail({
   controls?: ReactNode;
   close: ReactNode;
 }) {
+  const store = useDockStore();
   const { info } = sub;
   const running = info.status === "running";
   const ended = info.status === "completed";
@@ -366,6 +367,7 @@ function TurnBlock({ turn, sub, first, handle }: { turn: Turn; sub: Subagent; fi
 }
 
 function Entry({ item, sub, task, handle }: { item: TurnItem; sub: Subagent; task: boolean; handle: string }) {
+  const store = useDockStore();
   switch (item.kind) {
     case "user":
       if (task) return <TaskCard text={taskPrompt(sub, item.text)} />;
@@ -458,6 +460,7 @@ export function Composer({
   ended?: boolean;
   wide?: boolean;
 }) {
+  const store = useDockStore();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -577,6 +580,7 @@ export function Composer({
  * 哪边点都行。单独拆出来：它订阅主会话的对话，流式增量只让这里重渲染。
  */
 function SubagentPending({ threadId, agentId, role }: { threadId: string; agentId: string; role: string | null }) {
+  const store = useDockStore();
   const pending = useThreadSelector(threadId, firstPending);
   if (!pending || pending.kind !== "permission" || pending.agentId !== agentId) return null;
   return (

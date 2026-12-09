@@ -17,7 +17,8 @@
 import { createContext, useContext, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { ToolStatus } from "dock-core";
-import type { SessionSummary } from "../model";
+import type { ImageInput, SessionSummary } from "../model";
+import type { SendMode } from "../dock/store";
 
 /** 宿主给功能用的能力（App 提供）。 */
 export interface FeatureHost {
@@ -74,12 +75,12 @@ export function navPageFor(key: string | null): NavPageEntry | undefined {
 export interface WorkspaceModeProps {
   /** 不带欢迎语的新对话输入框（在哪跑 / 项目 / 预设 + 输入框）；发出第一条后回调新会话 id。 */
   renderNewChat: (onStarted: (sessionId: string) => void) => ReactNode;
-  /** 前台网关上一个会话的输入区（排队、待处理卡、目标条、后台任务、输入框）。 */
+  /** 一个会话的输入区（排队、待处理卡、目标条、后台任务、输入框）。外面包 `GatewayScope` 就画那台的会话，默认前台。 */
   renderSessionInput: (session: SessionSummary) => ReactNode;
-  /** 前台网关上一个会话的完整会话区（头栏 + 对话流 + 输入区）。 */
+  /** 一个会话的完整会话区（头栏 + 对话流 + 输入区）。同上，按 `GatewayScope`。 */
   renderSession: (session: SessionSummary, onClose: () => void) => ReactNode;
-  /** 切回经典界面；给了会话就在主面板打开它（前台网关上的）。 */
-  openClassic: (sessionId: string | null) => void;
+  /** 切回经典界面，打开 `sessionId`（`host` 不是前台时先切过去，等经典界面换好那台的工作区再打开）。 */
+  openClassic: (sessionId: string | null, host?: string) => void;
 }
 
 export interface WorkspaceModeEntry {
@@ -451,13 +452,58 @@ export interface MentionItem {
 }
 
 /**
- * 输入框的 `@` 补全：谁在外面包了这个 context，输入框里打 `@` 就列它给的项；选中后调 `pick`，
- * `rest` 是去掉 `@…` 之后输入框里剩下的话（交给它决定发到哪）。没包就没有 `@` 补全。
+ * 输入框的 `@` 补全：谁在外面包了这个 context，输入框里打 `@` 就列它给的项；选中后名字（`label`）
+ * 作为一个提及留在输入框里、按项的颜色高亮，不跳走。发送时消息里有提及：去掉提及的那段话交给
+ * `send` 发到这些会话（`keys`，按出现顺序、去重），不走这个输入框自己的会话。没包就没有 `@` 补全。
  */
 export interface ComposerMentions {
   group: string;
   items: () => MentionItem[];
-  pick: (key: string, rest: string) => void;
+  /** 回没发出去的那几个 key（空 = 都发出去了）。 */
+  send: (keys: string[], message: string, images: ImageInput[], mode: SendMode) => Promise<string[]>;
+  /** 外面（如快捷提及条）往输入框里插一个提及：订阅，回退订。 */
+  subscribe?: (insert: (key: string) => void) => () => void;
+}
+
+/** 消息里的一个提及：`label` 在 `[start, end)`。 */
+export interface MentionHit {
+  key: string;
+  start: number;
+  end: number;
+  color?: string;
+}
+
+/**
+ * 找出 `text` 里的提及：和某项的 `label` 完全一样、前后是开头 / 结尾 / 空白的那几段。
+ * 名字长的先认（`@vps:s12` 不会被认成 `@vps:s1`）。按位置排好。
+ */
+export function findMentions(text: string, items: MentionItem[]): MentionHit[] {
+  const hits: MentionHit[] = [];
+  const taken = new Array<boolean>(text.length).fill(false);
+  for (const item of [...items].sort((a, b) => b.label.length - a.label.length)) {
+    if (!item.label) continue;
+    for (let at = text.indexOf(item.label); at !== -1; at = text.indexOf(item.label, at + 1)) {
+      const end = at + item.label.length;
+      if (at > 0 && !/\s/.test(text[at - 1])) continue;
+      if (end < text.length && !/\s/.test(text[end])) continue;
+      if (taken.slice(at, end).some(Boolean)) continue;
+      taken.fill(true, at, end);
+      hits.push({ key: item.key, start: at, end, color: item.labelColor });
+    }
+  }
+  return hits.sort((a, b) => a.start - b.start);
+}
+
+/** 去掉提及之后的那段话（多出来的空白收一收）。 */
+export function stripMentions(text: string, hits: MentionHit[]): string {
+  let out = "";
+  let from = 0;
+  for (const h of hits) {
+    out += text.slice(from, h.start);
+    from = h.end;
+  }
+  out += text.slice(from);
+  return out.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+|[ \t]+$/gm, "").trim();
 }
 
 export const ComposerMentionsContext = createContext<ComposerMentions | null>(null);
@@ -470,7 +516,8 @@ export const ComposerMentionsContext = createContext<ComposerMentions | null>(nu
  * 解析器依赖异步拉到的工具表：`subscribe` 在表变了时通知。
  */
 export interface ToolPanelResolver {
-  resolve: (toolName: string, args: Record<string, unknown>) => string | null;
+  /** `host`：调用发生在哪台（`"local"` 或远程 id）；不给 = 前台。 */
+  resolve: (toolName: string, args: Record<string, unknown>, host?: string) => string | null;
   subscribe: (fn: () => void) => () => void;
 }
 
@@ -487,9 +534,9 @@ export function registerToolPanelResolver(r: ToolPanelResolver) {
 }
 
 /** 这次调用的界面面板 kind；没有回 `null`。 */
-export function toolPanelFor(toolName: string, args: Record<string, unknown>): string | null {
+export function toolPanelFor(toolName: string, args: Record<string, unknown>, host?: string): string | null {
   for (const r of toolPanelResolvers) {
-    const kind = r.resolve(toolName, args);
+    const kind = r.resolve(toolName, args, host);
     if (kind) return kind;
   }
   return null;

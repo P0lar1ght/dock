@@ -20,7 +20,7 @@ import {
   type Subagent,
   type SubagentsState,
 } from "dock-core";
-import { store, useJobs, useSubagents } from "../dock/store";
+import { useJobs, useSubagents, useDockStore } from "../dock/store";
 import { activityText, clock, SETTLED_LABEL, useNow } from "./SubagentCard";
 
 /** 历史里最多列几条（新的在前）。 */
@@ -33,6 +33,7 @@ const LIST_POLL_MS = 2000;
 type Row = { kind: "job"; job: JobInfo } | { kind: "agent"; sub: Subagent };
 
 export function BackgroundTasks({ threadId }: { threadId: string }) {
+  const store = useDockStore();
   const jobs = useJobs(threadId);
   const subagents = useSubagents(threadId);
   const [open, setOpen] = useState(false);
@@ -155,6 +156,7 @@ function TaskRow({
   viewing: boolean;
   onView: () => void;
 }) {
+  const store = useDockStore();
   const active = isActive(row);
   const Icon = row.kind === "agent" ? Bot : row.job.kind === "monitor" ? Eye : SquareTerminal;
   const title =
@@ -202,6 +204,7 @@ function TaskRow({
 
 /** 一条后台命令的输出：在跑时每秒取一次，贴着底部滚。 */
 function JobOutput({ threadId, job }: { threadId: string; job: JobInfo }) {
+  const store = useDockStore();
   const [text, setText] = useState<string | null>(null);
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState<string | null>(null);

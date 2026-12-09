@@ -18,7 +18,7 @@ import {
   type TurnItem,
 } from "dock-core";
 import type { ContextUsage } from "../model";
-import { store, useSubagents } from "../dock/store";
+import { useSubagents, useDockStore } from "../dock/store";
 import { toolLine } from "./ToolCard";
 
 type ToolItem = Extract<TurnItem, { kind: "tool" }>;
@@ -129,6 +129,7 @@ const Dot = () => <span className="text-[#c7c7cc]">·</span>;
 
 /** 一张子代理卡。 */
 export function SubagentCard({ item, threadId }: { item: ToolItem; threadId: string }) {
+  const store = useDockStore();
   const sub = subagentForToolCall(useSubagents(threadId), item.id);
   const running = sub ? sub.info.status === "running" : item.status === "running";
   const now = useNow(running);
@@ -292,6 +293,7 @@ export function SubagentGroup({ items, threadId }: { items: ToolItem[]; threadId
 }
 
 function GroupRow({ item, sub, now, threadId }: { item: ToolItem; sub: Subagent | null; now: number; threadId: string }) {
+  const store = useDockStore();
   const status = sub?.info.status ?? (item.status === "running" ? "running" : "completed");
   const running = status === "running";
   const usage = sub ? usageOf(sub.info) : null;

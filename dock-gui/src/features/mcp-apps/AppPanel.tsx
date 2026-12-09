@@ -5,22 +5,22 @@
 // 头栏同插件面板：拖手 · 图标 + 名字 … 分屏 · 新窗口 | 关闭。
 // 拖成独立窗后跟着拖出时的会话（项目随之定下）；主窗口的调用经 routing.ts 的跨窗口事件送过来。
 
-import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { AppWindow, X } from "lucide-react";
 import { appKey, type McpAppTool } from "dock-core";
 import { IconButton } from "../../components/chrome";
 import { PanelHeader } from "../../components/PanelHeader";
 import { ToolRow } from "../../components/ToolPanel";
-import { store } from "../../dock/store";
+import { useDockStore, useGatewayId } from "../../dock/store";
 import type { PanelProps, PanelEntryGroupProps, SplitGroupProps } from "../registry";
-import { getTools, subscribeTools } from "./api";
-import { useFrameCall } from "./InlineApp";
+import { useAppTools, useFrameCall } from "./InlineApp";
 import { panelKind, parsePanelKind, registerSink, sinkKey, type RoutedCall } from "./routing";
 
 // 官方 AppBridge（含 zod、MCP 客户端）第一次用到界面才加载，不进启动包。
 const AppFrame = lazy(() => import("./AppFrame").then((m) => ({ default: m.AppFrame })));
 
 export function AppPanel({ kind, sessionId, onClose, lead, controls, detached }: PanelProps) {
+  const store = useDockStore();
   const target = parsePanelKind(kind);
   const cwd = sessionId ? store.sessionCwd(sessionId) : null;
   if (!target) return null;
@@ -61,9 +61,13 @@ function PanelBody({
   cwd: string | null;
   sessionId: string | null;
 }) {
+  const gateway = useGatewayId();
   const [routed, setRouted] = useState<RoutedCall | null>(null);
-  useEffect(() => registerSink(sinkKey(server, uri, cwd), setRouted, { kind, sessionId }), [kind, server, uri, cwd, sessionId]);
-  const tools = useSyncExternalStore(subscribeTools, getTools);
+  useEffect(
+    () => registerSink(sinkKey(gateway, server, uri, cwd), setRouted, { kind, sessionId }),
+    [gateway, kind, server, uri, cwd, sessionId],
+  );
+  const tools = useAppTools();
   // 菜单里直接打开、还没有调用：拿这个界面的第一颗带界面的工具当 toolInfo。
   const fallback = useMemo<McpAppTool | null>(
     () => tools.find((t) => t.server === server && t.resourceUri === uri) ?? null,
@@ -93,7 +97,7 @@ function PanelBody({
 
 /** 带界面的 MCP 服务：每个界面一行（同一个界面只列一次）。 */
 function useMcpApps(): { server: string; uri: string }[] {
-  const tools = useSyncExternalStore(subscribeTools, getTools);
+  const tools = useAppTools();
   return useMemo(() => {
     const seen = new Map<string, { server: string; uri: string }>();
     for (const t of tools) if (t.resourceUri && !seen.has(appKey(t.server, t.resourceUri))) seen.set(appKey(t.server, t.resourceUri), { server: t.server, uri: t.resourceUri });

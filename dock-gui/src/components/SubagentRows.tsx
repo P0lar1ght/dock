@@ -6,7 +6,7 @@ import { useEffect, useState, type ComponentProps } from "react";
 import { Bot, ChevronRight, LoaderCircle } from "lucide-react";
 import type { Subagent } from "dock-core";
 import type { SessionSummary } from "../model";
-import { store, useSubagents } from "../dock/store";
+import { useSubagents, useDockStore } from "../dock/store";
 import { SessionRow } from "./Sidebar";
 
 export interface SubagentTarget {
@@ -27,6 +27,7 @@ export function SessionWithSubagents({
   active: SubagentTarget | null;
   onSelect: (target: SubagentTarget) => void;
 }) {
+  const store = useDockStore();
   const state = useSubagents(session.id);
   const live = state.order.map((id) => state.byId[id]);
   const count = Math.max(session.subagentCount, live.length);

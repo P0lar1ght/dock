@@ -11,6 +11,8 @@ import { FeatureHostContext, navPageFor, panelFor, workspaceModeFor, workspaceTa
 import {
   focusGateway,
   gatewayArg,
+  gatewayStore,
+  useGateways,
   lastSessionKey,
   openGateway,
   presetKey,
@@ -370,8 +372,17 @@ export default function App() {
     [activeSessionId, split],
   );
 
+  // 从工作区模式打开别的主机上的会话（见 openClassic）：网关切过来之后再导航。
+  const pendingOpen = useRef<{ gw: string; id: string } | null>(null);
+  useEffect(() => {
+    const p = pendingOpen.current;
+    if (!p || p.gw !== gw) return;
+    pendingOpen.current = null;
+    navigate(p.id);
+  }, [gw, navigate]);
+
   // 分叉出来的新会话（侧栏右键、对话里「从这里分叉」）：切过去。
-  useEffect(() => store.onOpenThread(navigate), [navigate]);
+  useEffect(() => store.onOpenThread(navigate), [navigate, gw]);
 
   // 对话流里的画布卡「打开」：开画布面板，切到那个会话（卡片在分屏里时）和那块画布。
   useEffect(
@@ -422,6 +433,40 @@ export default function App() {
       }),
     [navigate, showSide, gw],
   );
+
+  // 别台的会话（Spatial 里按 GatewayScope 画的）发出的「打开…」（画布卡、文件路径、来源链接、子代理、
+  // 分叉）：经典界面只认前台。先切到那台，等这里按那台换好工作区、上面几个订阅换到那台之后，
+  // 再在那台上照原样发一次。两段 effect 要排在上面那些订阅后面（同一次提交里按顺序跑）。
+  const hostIds = useGateways()
+    .entries.map((e) => e.id)
+    .join("\n");
+  const pendingRun = useRef<{ gw: string; run: () => void } | null>(null);
+  useEffect(() => {
+    const offs: (() => void)[] = [];
+    for (const id of hostIds ? hostIds.split("\n") : []) {
+      if (id === gw) continue;
+      const s = gatewayStore(id);
+      if (!s) continue;
+      const later = (run: () => void) => {
+        pendingRun.current = { gw: id, run };
+        focusGateway(id === "local" ? null : id);
+      };
+      offs.push(
+        s.onOpenThread((threadId) => later(() => s.openThread(threadId))),
+        s.onOpenCanvas((threadId, canvasId) => later(() => s.openCanvas(threadId, canvasId))),
+        s.onOpenFile((threadId, target) => later(() => s.openFile(threadId, target))),
+        s.onOpenSession((sessionId) => later(() => s.openSession(sessionId, s.peekJump(sessionId)))),
+        s.onOpenSubagent((threadId, agentId) => later(() => s.openSubagent(threadId, agentId))),
+      );
+    }
+    return () => offs.forEach((off) => off());
+  }, [gw, hostIds]);
+  useEffect(() => {
+    const p = pendingRun.current;
+    if (!p || p.gw !== gw) return;
+    pendingRun.current = null;
+    p.run();
+  }, [gw]);
 
   /** ⌘ 点会话：在右侧分屏打开（已经在主面板的不重复开）。 */
   const openSplit = (sessionId: string) => {
@@ -1129,9 +1174,15 @@ export default function App() {
                 empty={null}
               />
             )}
-            openClassic={(sessionId) => {
+            openClassic={(sessionId, host) => {
               setWorkspaceMode("");
-              if (sessionId) navigate(sessionId);
+              if (!sessionId) return;
+              const at = !host || host === "local" ? "local" : host;
+              if (at === gw) return navigate(sessionId);
+              // 别的主机上的会话：先切网关，等这里按那台换好工作区（同一帧里 setHistory）再打开，
+              // 不然会记进原来那台的导航历史。
+              pendingOpen.current = { gw: at, id: sessionId };
+              focusGateway(at === "local" ? null : at);
             }}
           />
         </div>

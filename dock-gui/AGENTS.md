@@ -54,6 +54,9 @@
 - MCP App iframe 只给 allow-scripts；CSP 用 dock-core appCsp，权限只照给写剪贴板。
 - 桥要先 connect 再给 srcDoc：界面一加载就发 ui/initialize。
 - 测试脚本的 addInitScript 会进所有 frame：只在 window.top 里塞假桥。
+- 会话 / 面板组件调 Dock 用 `useDockStore()` / `useDockClient()`，不用模块级 `store` / `dock`（那两个只认前台）。
+- Spatial 画别的主机的会话时外面包 `<GatewayScope host>`：里面的 hook 都连那台，不切前台网关。
+- 模块级的推送 / 缓存（工具表、卡片）按 `DockClient` 各存一份，别只挂在前台那台上。
 
 ## 功能目录
 
@@ -75,16 +78,20 @@
 - 画布上放哪些会话空间自己记（成员），和经典界面开着哪些页无关；在跑 / 等你 / 刚跑完的自动上来。
 - 数据只来自 gateways.ts（`gatewayStore` 取每台的 store），不改 dock.1。
 - 分层：2D 卡片（最近 3 个动作）→ 点卡片进 1D 聊天（直接画在画布上），Esc 退回。
-- 分叉：子代理在卡片下面，TODO + 桌面 / 通用 MCP 卡在右边一列，浏览器卡（挂经典的 BrowserPanel，能操作）再右一列；
+- 分叉：子代理在卡片下面，TODO + 桌面 / 通用 MCP 卡在右边一列，浏览器卡再右一列；
+- 浏览器卡是画布自己的外壳（spatial-workspace/browser.tsx），机制和经典面板共用 `useBrowserView`；
+  卡片里不放窗口拖手（经典的标签栏是拖手，挂进来一拖就拖动窗口）。
   分叉卡能拖、能拉大小、能关（位置 / 大小 / 关掉记在 localStorage 的 branches，进撤销栈）；新的分叉照这个样子。
 - MCP App 界面在 Spatial 里画在画布卡片里：工具调用 → 面板 kind 走 registry 的 registerToolPanelResolver；
   工作区模式开着时宿主开面板先问 `workspaceTakesPanel`（模式用 setWorkspacePanelHandler 接管）。
 - 画布上的字、颜色、线都走 `theme.ts`，规则在 `features/spatial-workspace/STYLE.md`；不在组件里另写一套。
 - 子代理（卡片下面的椭圆）也在画布的 1D 里开（`SubagentPage`），不切回经典。
-- 打开 / 发给别的主机上的会话先 `focusGateway`：输入区、会话区都按前台 store 画。
+- 别的主机上的会话不切前台：输入区、1D、浏览器 / MCP App 卡都包 `GatewayScope`；
+  离开 Spatial 回经典（`openClassic(id, host)`）、或别台会话要开经典面板时，宿主才切前台。
 - 摆放、成员、移出一起进撤销栈（⌘Z）；快捷键照 Excalidraw（V / H / 空格 / ⇧1 / ⌘0 / ?）。
 - 输入框复用经典的 Composer / NewChat，Spatial 里只换皮：spatial.css 认 `data-composer*` 钩子，手绘外框由 frames.tsx 挂进去；
-  `@` 补全走 registry 的 `ComposerMentionsContext`（谁包了谁给候选，没包就没有）。
+  `@` 补全走 registry 的 `ComposerMentionsContext`（谁包了谁给候选，没包就没有）；
+  选中的提及高亮留在输入框，发送时去掉提及、经那台的连接发过去（`send` 回没发出去的）。
 - 画布初次铺全景要等视口就绪（onInit）+ 节点量完；用户拖过 / 缩放过就不再自动挪。
 - 登记都在启动时完成：工具卡的 `useIcon` 是 hook，宿主按固定顺序调。
 - 老组件碰到再迁，不搬家式重构。
