@@ -13,7 +13,7 @@ import { specFor, todoItems, type TodoStatus } from "../../components/tools/spec
 import { formatElapsed } from "../../components/chrome";
 import type { CardStatus } from "./hosts";
 import { AGENT_H, AGENT_W, APP_H, APP_W, BROWSER_H, BROWSER_W, CARD_H, CARD_W, CUA_H, EMBED_H, EMBED_W, TODO_H, TODO_W } from "./layout";
-import { BrowserPanel } from "../../components/BrowserPanel";
+import { CanvasBrowser } from "./browser";
 import { panelFor } from "../registry";
 import { roughLine, RoughShape, seedOf } from "./rough";
 import { StampIcon, stampForTool, type StampId } from "./stamps";
@@ -781,8 +781,9 @@ function EmbedBranch({ data, use, kind, w, h }: { data: AppNodeData; use: AppUse
 }
 
 /**
- * 浏览器卡：里面挂的就是经典界面的浏览器面板（实时画面、地址栏、接手操作、标签页），能直接点能打字；
+ * 浏览器卡：画布样式的浏览器（browser.tsx：实时画面、地址栏、接手操作、标签页），能直接点能打字；
  * 只有头上那条是拖手（nodrag / nopan / nowheel 把里面的指针、滚轮都留给网页）。
+ * 不挂经典的浏览器面板：它的标签栏是窗口拖手，挂进来一拖就拖动整个窗口。
  * 哪台主机上的会话都直接挂真浏览器：面板包在 `GatewayScope` 里，连的是那台，不用切前台。
  */
 function BrowserBranch({ data, use, w, h }: { data: AppNodeData; use: AppUse; w: number; h: number }) {
@@ -796,12 +797,23 @@ function BrowserBranch({ data, use, w, h }: { data: AppNodeData; use: AppUse; w:
       <Resizer data={data} minW={360} minH={260} />
       <RoughShape width={w} height={h} seed={seedOf(`${data.sessionId}/browser`)} stroke={tone.stroke} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={12} />
       <Handle type="target" position={Position.Left} id="in" isConnectable={false} className={HIDE_HANDLE} />
-      <div className="px-1">
-        <AppHead use={use} drag extra={<GripHorizontal size={13} className="text-ink-5" />} />
+      <div className="flex items-center gap-1 px-1">
+        <div className="min-w-0 flex-1">
+          <AppHead use={use} drag extra={<GripHorizontal size={13} className="text-ink-5" />} />
+        </div>
+        <button
+          type="button"
+          title="关掉这张卡"
+          onClick={() => act.closeBranch(data.host, data.sessionId, data.branch, data.sig)}
+          className="nodrag nopan motion-colors flex size-5 shrink-0 items-center justify-center rounded text-ink-4 hover:bg-[#f1f0ff] hover:text-[#6965db]"
+        >
+          <X size={12} />
+        </button>
       </div>
-      <div className="nodrag nopan nowheel relative flex min-h-0 flex-1 overflow-hidden rounded-[8px] border border-[#1e1e1e26] bg-white">
+      {/* 画布自己的浏览器外壳（browser.tsx）：没有窗口拖手，拖卡片只走上面这条头。 */}
+      <div className="nodrag nopan nowheel relative flex min-h-0 flex-1 flex-col">
         <GatewayScope host={data.host}>
-          <BrowserPanel sessionId={data.sessionId} onClose={() => act.closeBranch(data.host, data.sessionId, data.branch, data.sig)} />
+          <CanvasBrowser sessionId={data.sessionId} />
         </GatewayScope>
       </div>
     </div>

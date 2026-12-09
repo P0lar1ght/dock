@@ -100,19 +100,12 @@ interface TabView {
   viewport: Viewport | null;
 }
 
-export function BrowserPanel({
-  sessionId,
-  onClose,
-  lead,
-  controls,
-}: {
-  sessionId: string | null;
-  onClose: () => void;
-  /** 头栏最左边（分屏 / 独立窗口时的拖手、红绿灯占位）。 */
-  lead?: ReactNode;
-  /** 关闭按钮左边（分屏菜单、在新窗口打开）。 */
-  controls?: ReactNode;
-}) {
+/**
+ * 浏览器画面的全部机制（开 / 关视图、收帧、输入排队、标签页、视口跟着画面区域走）：经典的
+ * 浏览器面板和 Spatial 画布上的浏览器卡共用，各自只画自己的外壳。连的是 `GatewayScope` 那台。
+ * `area` 要挂在画面区域上（量它定页面视口），`img` 交给 `Screen`。
+ */
+export function useBrowserView(sessionId: string | null) {
   const dock = useDockClient();
   const store = useDockStore();
   const app = useApp();
@@ -494,6 +487,112 @@ export function BrowserPanel({
   /** 地址栏能用：开着画面时导航；没标签页 / 浏览器退出时直接开页（要网关支持）。 */
   const canOpen = follow && !!sessionId && (phase.kind === "no_tab" || phase.kind === "exited");
 
+  return {
+    dock,
+    store,
+    tabs,
+    live,
+    interactive,
+    agentBusy,
+    control,
+    setControl,
+    hasFrame,
+    title,
+    tabAction,
+    applyTabView,
+    supportsTabs,
+    focusAddress,
+    setFocusAddress,
+    page,
+    phase,
+    canOpen,
+    navigate,
+    openUrl,
+    waitingForUser,
+    headed,
+    viewId,
+    zoom,
+    fit,
+    connected,
+    changeZoom,
+    changeFit,
+    changeSize,
+    hardReload,
+    area,
+    follow,
+    stopping,
+    seenFrame,
+    img,
+    size,
+    want,
+    scale,
+    send,
+    picker,
+    pick,
+    setAttempt,
+    agentAction,
+    running,
+  };
+}
+
+export function BrowserPanel({
+  sessionId,
+  onClose,
+  lead,
+  controls,
+}: {
+  sessionId: string | null;
+  onClose: () => void;
+  /** 头栏最左边（分屏 / 独立窗口时的拖手、红绿灯占位）。 */
+  lead?: ReactNode;
+  /** 关闭按钮左边（分屏菜单、在新窗口打开）。 */
+  controls?: ReactNode;
+}) {
+  const {
+    dock,
+    store,
+    tabs,
+    live,
+    interactive,
+    agentBusy,
+    control,
+    setControl,
+    hasFrame,
+    title,
+    tabAction,
+    applyTabView,
+    supportsTabs,
+    focusAddress,
+    setFocusAddress,
+    page,
+    phase,
+    canOpen,
+    navigate,
+    openUrl,
+    waitingForUser,
+    headed,
+    viewId,
+    zoom,
+    fit,
+    connected,
+    changeZoom,
+    changeFit,
+    changeSize,
+    hardReload,
+    area,
+    follow,
+    stopping,
+    seenFrame,
+    img,
+    size,
+    want,
+    scale,
+    send,
+    picker,
+    pick,
+    setAttempt,
+    agentAction,
+  } = useBrowserView(sessionId);
   return (
     <aside className="glass-pane enter-fade flex min-h-0 min-w-0 flex-1 flex-col bg-white">
       <BrowserTabs
@@ -712,7 +811,7 @@ function AddressBar({
       <IconButton icon={ArrowLeft} label="后退" size={16} onClick={nav("back")} disabled={!enabled} className="size-7" />
       <IconButton icon={ArrowRight} label="前进" size={16} onClick={nav("forward")} disabled={!enabled} className="size-7" />
       <IconButton icon={RotateCw} label="刷新" size={14} onClick={nav("reload")} disabled={!enabled} className="size-7" />
-      <label className="ml-1 flex h-8 min-w-0 flex-1 cursor-text items-center gap-2 rounded-lg border border-line-strong bg-white px-3 focus-within:border-accent focus-within:ring-2 focus-within:ring-[#0a84ff26]">
+      <label className="ml-1 flex h-8 min-w-0 flex-1 cursor-text items-center gap-2 overflow-hidden rounded-lg border border-line-strong bg-white px-3 focus-within:border-accent focus-within:ring-2 focus-within:ring-[#0a84ff26]">
         {secure && draft === null && <Lock size={12} className="shrink-0 text-ink-4" />}
         {draft === null && url && !canOpen ? (
           // 平时：主机名深色、路径浅色；点一下变成可编辑的整串地址。
@@ -720,10 +819,11 @@ function AddressBar({
             type="button"
             disabled={!enabled}
             onClick={() => setDraft(url)}
-            className="flex min-w-0 flex-1 items-baseline text-left text-[13px]"
+            className="flex min-w-0 flex-1 items-baseline overflow-hidden text-left text-[13px]"
           >
-            <span className="shrink-0 text-ink">{host}</span>
-            <span className="min-w-0 truncate text-ink-4">{rest}</span>
+            {/* 主机名也要能截：data: 地址整串都算「主机名」，不截会顶出地址栏。 */}
+            <span className="min-w-0 max-w-full shrink truncate text-ink">{host}</span>
+            <span className="min-w-0 flex-1 truncate text-ink-4">{rest}</span>
           </button>
         ) : (
           <input
@@ -793,7 +893,7 @@ export function contentRect(el: HTMLImageElement | null, size: FrameSize) {
 }
 
 /** 画面。接手时把鼠标 / 滚轮 / 键盘换算成页面视口的 CSS 像素发出去。 */
-function Screen({
+export function Screen({
   img,
   size,
   box,
@@ -1099,7 +1199,7 @@ function lastBrowserAction(thread: ThreadState): string | null {
   return null;
 }
 
-function splitUrl(url: string): { host: string; rest: string; secure: boolean } {
+export function splitUrl(url: string): { host: string; rest: string; secure: boolean } {
   try {
     const u = new URL(url);
     if (u.protocol === "http:" || u.protocol === "https:")
@@ -1220,7 +1320,7 @@ function SelectMenu({
   );
 }
 
-function hostOf(url: string): string {
+export function hostOf(url: string): string {
   try {
     return new URL(url).host;
   } catch {
