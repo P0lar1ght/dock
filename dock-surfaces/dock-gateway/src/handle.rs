@@ -48,7 +48,20 @@ pub struct GatewayInner {
     opening: tokio::sync::Mutex<()>,
     /// 远程模式（`dock serve --remote`）：只认设备令牌，不开配对 HTTP，端口不顺延。
     remote: bool,
+    /// `thread/start` 开出来、还没说过话的页：分页身份 → 从什么时候起没有连接订阅它
+    /// （`None` = 有人订阅着 / 还没量过）。见 `GatewayHandle::reap_drafts`。
+    drafts: Mutex<HashMap<String, Option<std::time::Instant>>>,
+    /// 每页有几条连接订阅着（分页身份 → 条数），`thread/subscribe` / 退订 / 断线时增减。
+    watchers: Mutex<HashMap<String, usize>>,
+    /// 空页没人订阅多久再收：默认 [`DRAFT_GRACE`]；集成测试用环境变量
+    /// `DOCK_GATEWAY_DRAFT_GRACE_MS` 调短（不是给用户的配置）。
+    draft_grace: std::time::Duration,
 }
+
+/// 没人订阅的空页留多久再收：客户端断线重连（睡眠、换网）会重新订阅，期间不收。
+pub const DRAFT_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
+/// 多久看一次。
+const DRAFT_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct GatewayHandle {
@@ -77,6 +90,12 @@ impl GatewayHandle {
             events_tx: Transcript::channel(),
             notices_tx: tokio::sync::broadcast::channel(64).0,
             images: Mutex::new(ImageInputStore::new()),
+            drafts: Mutex::new(HashMap::new()),
+            watchers: Mutex::new(HashMap::new()),
+            draft_grace: std::env::var("DOCK_GATEWAY_DRAFT_GRACE_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .map_or(DRAFT_GRACE, std::time::Duration::from_millis),
             preferred,
             listen: Mutex::new(ListenSlot {
                 listening: false,
@@ -161,6 +180,7 @@ impl GatewayHandle {
         drop(g);
 
         let app = crate::http::router(self.clone());
+        self.spawn_draft_reaper(shutdown_rx.clone());
         crate::http::spawn_listener(listener, app.clone(), shutdown_rx.clone());
         if let Some(v6) = companion.listener {
             crate::http::spawn_listener(v6, app, shutdown_rx);
@@ -179,6 +199,117 @@ impl GatewayHandle {
             let _ = tx.send(true);
         }
         Ok(())
+    }
+
+    // ---- 没人要的空页 ----
+    //
+    // 客户端开新对话页时常先 `thread/start` 预开一页（GUI 的输入框要按这一页的模型、审批画），
+    // 没说话就由它自己 `thread/close`。客户端没来得及关（重载、关窗、崩溃、切网关时关错了台），
+    // 这页就一直开着、谁也不认领，列表里冒出一排「新对话」。网关自己兜底：`thread/start` 开的页
+    // 一直没说话、又没有连接订阅它超过 [`DRAFT_GRACE`]，就关掉（空会话不落盘，日常聊天的
+    // 空目录一起收）。说过一句就不再管；别处开的页（终端、分叉、子代理转来的）不管。
+
+    /// 记下 `thread/start` 开的这一页（见上）。
+    pub(crate) fn mark_draft(&self, identity: &str) {
+        self.inner
+            .drafts
+            .lock()
+            .unwrap()
+            .insert(identity.to_string(), None);
+    }
+
+    /// 一条连接订阅了这一页。
+    pub(crate) fn watch(&self, identity: &str) {
+        *self
+            .inner
+            .watchers
+            .lock()
+            .unwrap()
+            .entry(identity.to_string())
+            .or_default() += 1;
+    }
+
+    /// 一条连接不再订阅这一页（退订或断线）。
+    pub(crate) fn unwatch(&self, identity: &str) {
+        let mut watchers = self.inner.watchers.lock().unwrap();
+        if let Some(n) = watchers.get_mut(identity) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                watchers.remove(identity);
+            }
+        }
+    }
+
+    fn watched(&self, identity: &str) -> bool {
+        self.inner.watchers.lock().unwrap().contains_key(identity)
+    }
+
+    /// 收一遍没人要的空页：没人订阅满 `grace` 的关掉，回关掉的会话 id。
+    async fn reap_drafts(&self, grace: std::time::Duration) -> Vec<String> {
+        let now = std::time::Instant::now();
+        let candidates: Vec<String> = self.inner.drafts.lock().unwrap().keys().cloned().collect();
+        let mut closed = Vec::new();
+        for identity in candidates {
+            let forget = || {
+                self.inner.drafts.lock().unwrap().remove(&identity);
+            };
+            let Some(page) = crate::threads::page_by_identity(self, &identity) else {
+                forget();
+                continue;
+            };
+            let spoke = page.is_root()
+                || page.sessions().map_or(true, |s| {
+                    s.events()
+                        .iter()
+                        .any(|e| matches!(e, dock_base::types::LogEvent::User(_)))
+                });
+            if spoke {
+                forget();
+                continue;
+            }
+            let since = {
+                let mut drafts = self.inner.drafts.lock().unwrap();
+                let slot = drafts.entry(identity.clone()).or_insert(None);
+                if self.watched(&identity) {
+                    *slot = None;
+                    continue;
+                }
+                *slot.get_or_insert(now)
+            };
+            if now.duration_since(since) < grace {
+                continue;
+            }
+            forget();
+            let id = page.session_id();
+            if crate::handlers::thread::close_page(self, page)
+                .await
+                .is_ok()
+            {
+                closed.push(id);
+            }
+        }
+        closed
+    }
+
+    fn spawn_draft_reaper(&self, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+        let gateway = self.clone();
+        let grace = self.inner.draft_grace;
+        let sweep = DRAFT_SWEEP
+            .min(grace)
+            .max(std::time::Duration::from_millis(10));
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(sweep);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {
+                        for id in gateway.reap_drafts(grace).await {
+                            eprintln!("dock gateway: 关掉没人要的空会话 {id}");
+                        }
+                    }
+                    _ = shutdown.changed() => break,
+                }
+            }
+        });
     }
 
     /// 这个句柄作用的那一页的 ctx（没 [`scoped`](Self::scoped) 就是根 / 第 1 页）。

@@ -228,6 +228,8 @@ pub fn delete(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError>
     roster
         .remove(&id, &entry.cwd)
         .map_err(|e| RpcError::app("delete_failed", e.to_string()))?;
+    // 删掉的是日常聊天：它的目录空着就一起收掉。
+    super::chat::remove_if_empty(&entry.cwd);
     Ok(json!({ "ok": true, "thread": roster_summary(&entry) }))
 }
 
@@ -315,6 +317,8 @@ pub async fn start_at(gateway: &GatewayHandle, params: Value) -> Result<Value, R
     if let Some(title) = params.get("title").and_then(Value::as_str) {
         page.sessions()?.set_live_title(title);
     }
+    // 一直不说话、又没人订阅的话由网关兜底关掉（见 `GatewayHandle::reap_drafts`）。
+    gateway.mark_draft(&page.identity);
     Ok(json!({ "thread": open_summary(&page)? }))
 }
 
@@ -426,6 +430,13 @@ async fn open_thread(gateway: &GatewayHandle, id: &str) -> Result<Page, RpcError
 pub async fn close(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let id = text(&params, "threadId")?;
     let page = threads::resolve(gateway, &id)?;
+    close_page(gateway, page).await?;
+    Ok(json!({ "ok": true, "threadId": id }))
+}
+
+/// 关掉一页（`thread/close`、没人要的空页兜底共用）：连它的侧边聊天、投影一起；
+/// 没落盘的日常聊天连空目录一起收。第 1 页关不掉。
+pub(crate) async fn close_page(gateway: &GatewayHandle, page: Page) -> Result<(), RpcError> {
     if page.is_root() {
         return Err(RpcError::app("invalid_params", "第 1 页（live）关不掉"));
     }
@@ -434,10 +445,16 @@ pub async fn close(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcE
         .into_iter()
         .map(|p| p.identity)
         .collect();
+    let session_id = page.session_id();
+    let home = session_space(&page.ctx).home;
     // 它的侧边聊天由 `Tabs::close` 一起关；这里把关掉的每一页的投影都丢掉。
-    tabs.close_session(&page.session_id())
+    tabs.close_session(&session_id)
         .await
         .map_err(|e| RpcError::app("close_failed", e))?;
+    // 没落盘的日常聊天（一句没说就关）：目录也收掉。落了盘的还要能再打开，留着。
+    if !roster_entries(gateway).iter().any(|e| e.id == session_id) {
+        super::chat::remove_if_empty(&home);
+    }
     let after: std::collections::HashSet<String> = threads::open_pages(gateway)
         .into_iter()
         .map(|p| p.identity)
@@ -445,7 +462,7 @@ pub async fn close(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcE
     for identity in before.iter().filter(|i| !after.contains(*i)) {
         gateway.drop_page(identity);
     }
-    Ok(json!({ "ok": true, "threadId": id }))
+    Ok(())
 }
 
 fn apply_page_preset(page: &Page, id: &str) -> Result<(), String> {
@@ -742,7 +759,12 @@ pub fn subscribe(
     let id = threads::thread_param(&params);
     let since = params.get("sinceSeq").and_then(Value::as_u64).unwrap_or(0);
     let page = threads::resolve(gateway, &id)?;
-    subscribed.insert(page.identity.clone(), id.clone());
+    if subscribed
+        .insert(page.identity.clone(), id.clone())
+        .is_none()
+    {
+        gateway.watch(&page.identity);
+    }
     Ok(json!({
         "ok": true,
         "threadId": id,
@@ -751,9 +773,19 @@ pub fn subscribe(
     }))
 }
 
-pub fn unsubscribe(params: Value, subscribed: &mut Subscriptions) -> Result<Value, RpcError> {
+pub fn unsubscribe(
+    gateway: &GatewayHandle,
+    params: Value,
+    subscribed: &mut Subscriptions,
+) -> Result<Value, RpcError> {
     let id = threads::thread_param(&params);
-    subscribed.retain(|_, alias| *alias != id);
+    subscribed.retain(|identity, alias| {
+        let keep = *alias != id;
+        if !keep {
+            gateway.unwatch(identity);
+        }
+        keep
+    });
     Ok(json!({ "ok": true }))
 }
 

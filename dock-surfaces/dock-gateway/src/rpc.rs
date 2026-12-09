@@ -46,7 +46,7 @@ pub async fn dispatch(
         protocol::THREAD_HISTORY => thread::history(&gateway, params),
         protocol::ITEM_IMAGE => thread::item_image(&gateway, params),
         protocol::THREAD_SUBSCRIBE => thread::subscribe(&gateway, params, subscribed),
-        protocol::THREAD_UNSUBSCRIBE => thread::unsubscribe(params, subscribed),
+        protocol::THREAD_UNSUBSCRIBE => thread::unsubscribe(&gateway, params, subscribed),
         protocol::THREAD_ENVIRONMENT_GET => environment::get(&gateway, params),
         protocol::THREAD_MODEL_SET => environment::set_model(&gateway, params),
         protocol::THREAD_MODEL_REFRESH => environment::refresh_models(&gateway, params),

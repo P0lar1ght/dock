@@ -150,6 +150,15 @@ struct Conn {
     subscribed: crate::handlers::thread::Subscriptions,
 }
 
+impl Drop for Conn {
+    /// 连接没了：它订阅的页少一个看的人（没人要的空页兜底按这个算，见 `reap_drafts`）。
+    fn drop(&mut self) {
+        for identity in self.subscribed.keys() {
+            self.gateway.unwatch(identity);
+        }
+    }
+}
+
 async fn handle_socket(socket: WebSocket, gateway: GatewayHandle, origin: String) {
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outgoing>();

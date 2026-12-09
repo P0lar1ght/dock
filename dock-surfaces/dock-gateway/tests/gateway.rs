@@ -10392,6 +10392,136 @@ async fn thread_start_chat_opens_a_fresh_dir_under_dock_home() {
     );
 }
 
+/// 日常聊天关掉 / 删掉时收掉它的空目录：GUI 每次打开新对话页都预开一个会话，没说话就关，
+/// 以前 `chats/` 下每次留一个空目录（一天能攒一百多个）。没落盘的关掉就删；落了盘的关掉
+/// 留着（再打开要进这个目录），删掉才收；里面有东西（agent 写的文件）一律不动。
+#[tokio::test]
+async fn closing_or_deleting_a_chat_removes_its_empty_dir() {
+    let h = Harness::boot_with_pages().await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let _ = rpc.call("initialize", json!({})).await;
+    async fn start(rpc: &mut Rpc) -> (String, std::path::PathBuf) {
+        let started = rpc.call("thread/start", json!({ "chat": true })).await;
+        let thread = &started["result"]["thread"];
+        (
+            thread["id"].as_str().unwrap().to_string(),
+            std::path::PathBuf::from(thread["cwd"].as_str().unwrap()),
+        )
+    }
+
+    // 没说话就关：目录收掉。
+    let (id, dir) = start(&mut rpc).await;
+    assert!(dir.is_dir());
+    let closed = rpc.call("thread/close", json!({ "threadId": id })).await;
+    assert_eq!(closed["result"]["ok"], true, "{closed}");
+    assert!(
+        !dir.exists(),
+        "空的日常聊天关掉后目录还在：{}",
+        dir.display()
+    );
+
+    // 没说话但目录里有东西：不动。
+    let (id, dir) = start(&mut rpc).await;
+    std::fs::write(dir.join("notes.md"), "agent 写的").unwrap();
+    let _ = rpc.call("thread/close", json!({ "threadId": id })).await;
+    assert!(dir.join("notes.md").is_file(), "有文件的目录不该删");
+
+    // 说过话（落了盘）：关掉留着目录，删掉才收。
+    let (id, dir) = start(&mut rpc).await;
+    let _ = rpc
+        .call("thread/subscribe", json!({ "threadId": id }))
+        .await;
+    let _ = rpc
+        .call("turn/start", json!({ "threadId": id, "message": "你好" }))
+        .await;
+    rpc.wait_notification("turn/completed", Duration::from_secs(5))
+        .await;
+    let _ = rpc.call("thread/close", json!({ "threadId": id })).await;
+    assert!(dir.is_dir(), "落了盘的会话关掉后还要能再打开，目录不能删");
+    let deleted = rpc.call("thread/delete", json!({ "threadId": id })).await;
+    assert_eq!(deleted["result"]["ok"], true, "{deleted}");
+    assert!(!dir.exists(), "删掉的日常聊天目录还在：{}", dir.display());
+}
+
+/// 没人要的空页由网关兜底关掉（根因：客户端预开的新对话页只有它自己认领，重载、关窗、崩溃、
+/// 切网关时关错了台都会让它一直开着，列表里冒出一排「新对话」）。`thread/start` 开的页，
+/// 一句没说、又没有连接订阅它超过宽限，就关掉，日常聊天的空目录一起收；有人订阅着、
+/// 或者说过话的都不动；订阅的连接断了，同样算没人要。
+#[tokio::test]
+async fn unclaimed_empty_threads_are_closed_by_the_gateway() {
+    let _env = dock_base::test_env::scoped().set("DOCK_GATEWAY_DRAFT_GRACE_MS", "50");
+    let h = Harness::boot_with_pages().await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let _ = rpc.call("initialize", json!({})).await;
+    async fn chat(rpc: &mut Rpc) -> (String, std::path::PathBuf) {
+        let started = rpc.call("thread/start", json!({ "chat": true })).await;
+        let thread = &started["result"]["thread"];
+        (
+            thread["id"].as_str().unwrap().to_string(),
+            std::path::PathBuf::from(thread["cwd"].as_str().unwrap()),
+        )
+    }
+    async fn open_ids(rpc: &mut Rpc) -> Vec<String> {
+        let listed = rpc.call("thread/list", json!({ "scope": "all" })).await;
+        listed["result"]["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["open"] == true)
+            .map(|t| t["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    // A：开了没订阅、没说话（客户端重载 / 崩溃丢下的那种）。
+    let (a, a_dir) = chat(&mut rpc).await;
+    // B：另一条连接订阅着（还开着新对话页的客户端）。
+    let mut watcher = Rpc::connect(h.addr, &h.pair_ticket().await).await;
+    let _ = watcher.call("initialize", json!({})).await;
+    let (b, _) = chat(&mut watcher).await;
+    let _ = watcher
+        .call("thread/subscribe", json!({ "threadId": b }))
+        .await;
+    // C：说过话。
+    let (c, _) = chat(&mut rpc).await;
+    let _ = rpc.call("thread/subscribe", json!({ "threadId": c })).await;
+    let _ = rpc
+        .call("turn/start", json!({ "threadId": c, "message": "你好" }))
+        .await;
+    rpc.wait_notification("turn/completed", Duration::from_secs(5))
+        .await;
+    let _ = rpc
+        .call("thread/unsubscribe", json!({ "threadId": c }))
+        .await;
+
+    // 宽限 50ms、每 50ms 扫一次：最多等 2 秒看 A 被收掉。
+    let mut open = open_ids(&mut rpc).await;
+    for _ in 0..40 {
+        if !open.contains(&a) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        open = open_ids(&mut rpc).await;
+    }
+    assert!(!open.contains(&a), "没人要的空页还开着：{open:?}");
+    assert!(!a_dir.exists(), "它的空目录还在：{}", a_dir.display());
+    assert!(open.contains(&b), "有人订阅着的不该关：{open:?}");
+    assert!(open.contains(&c), "说过话的不该关：{open:?}");
+
+    // B 的连接断了：同样算没人要。
+    drop(watcher);
+    for _ in 0..40 {
+        if !open.contains(&b) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        open = open_ids(&mut rpc).await;
+    }
+    assert!(!open.contains(&b), "订阅它的连接断了还开着：{open:?}");
+    assert!(open.contains(&c), "说过话的不该关：{open:?}");
+}
+
 /// `preset/preview`：开一个新会话时模型第一次采样收到的完整请求——系统提示（人设、
 /// 预设声明的协作段）、第 0 步提醒 + 用户这句话、工具表——照真实一轮拼出来，不发。
 /// 子代理按派活时的样子拼（组员看自己的组、「做完要回报」那句）；草稿不写盘；临时页

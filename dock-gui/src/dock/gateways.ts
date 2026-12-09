@@ -296,6 +296,10 @@ export function bootGateways() {
   booted = true;
   if (isMainWindow()) bootMain();
   else bootChild();
+  // 重载 / 关窗：每台上本窗口预开、没用上的新对话页关掉（见 DockStore.closePendingNow）。
+  window.addEventListener("pagehide", () => {
+    for (const entry of entries.values()) entry.store.closePendingNow();
+  });
 }
 
 function scoped(base: string, gw: string) {

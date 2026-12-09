@@ -39,6 +39,20 @@ pub fn is_chat_dir(cwd: &Path) -> bool {
             .is_some_and(|n| n.starts_with(SCRATCH_PREFIX))
 }
 
+/// 日常聊天关掉（没落盘）或删掉之后收掉它的目录——只在目录还是空的时候：里面有东西
+/// （agent 写的文件、项目层设置）一律不动。不是日常聊天目录的不管。GUI 每次打开新对话页
+/// 都预开一个会话，没说话就关，不收的话 `chats/` 下会攒一堆空目录。
+pub fn remove_if_empty(cwd: &Path) {
+    if !is_chat_dir(cwd) {
+        return;
+    }
+    let empty = std::fs::read_dir(cwd).is_ok_and(|mut d| d.next().is_none());
+    if empty {
+        // `remove_dir` 只删空目录：检查和删除之间有东西写进来也不会误删。
+        let _ = std::fs::remove_dir(cwd);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

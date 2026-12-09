@@ -200,6 +200,14 @@ export class DockClient {
     this.setState("open");
   }
 
+  /**
+   * 现在就写进套接字、不等回包（页面卸载时用：等不到 `connect()` 那一拍）。没连着就算了。
+   */
+  sendNow(method: string, params: Record<string, unknown> = {}) {
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
+    this.send(method, params).catch(() => {});
+  }
+
   private send<T>(method: string, params: Record<string, unknown>): Promise<T> {
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
