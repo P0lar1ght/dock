@@ -6,7 +6,8 @@
 import { AppWindow } from "lucide-react";
 import { appToolFor } from "dock-core";
 import { registerPanel, registerPanelEntryGroup, registerSplitGroup, registerThreadWatcher, registerToolCard, registerToolPanelResolver } from "../registry";
-import { getTools, subscribeTools } from "./api";
+import { foregroundStore, gatewayStore } from "../../dock/store";
+import { getTools, subscribeAnyTools } from "./api";
 import { AppEntryGroup, AppPanel, AppSplitGroup } from "./AppPanel";
 import { InlineApp } from "./InlineApp";
 import { LiveInputs } from "./LiveInputs";
@@ -28,9 +29,10 @@ registerSplitGroup(AppSplitGroup);
 registerPanelEntryGroup(AppEntryGroup);
 // 别处（Spatial Workspace 的画布）按工具调用问「它的界面是哪个面板」，把界面画在画布卡片里。
 registerToolPanelResolver({
-  resolve: (toolName, args) => {
-    const tool = appToolFor(getTools(), toolName, args);
+  resolve: (toolName, args, host) => {
+    const store = (host ? gatewayStore(host) : null) ?? foregroundStore();
+    const tool = appToolFor(getTools(store.client), toolName, args);
     return tool?.resourceUri ? panelKind(tool.server, tool.resourceUri) : null;
   },
-  subscribe: subscribeTools,
+  subscribe: subscribeAnyTools,
 });

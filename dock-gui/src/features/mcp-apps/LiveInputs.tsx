@@ -6,7 +6,7 @@
 
 import { useEffect, useRef } from "react";
 import { liveToolCall } from "dock-core";
-import { store } from "../../dock/store";
+import { useDockStore, useGatewayId, type DockStore } from "../../dock/store";
 import { useFeatureHost, type FeatureHost } from "../registry";
 import { getTools, noticeTool } from "./api";
 import { subscribeLive, type LiveUpdate } from "./live";
@@ -20,21 +20,23 @@ const opened = new Set<string>();
 const openedKey = (threadId: string, toolCallId: string) => `${threadId}\n${toolCallId}`;
 
 export function LiveInputs({ threadId }: { threadId: string }) {
+  const store = useDockStore();
+  const gateway = useGatewayId();
   const host = useFeatureHost();
   const hostRef = useRef(host);
   hostRef.current = host;
   useEffect(() => {
-    const off = subscribeLive(threadId, (update) => deliver(threadId, update, hostRef.current));
+    const off = subscribeLive(store.client, threadId, (update) => deliver(store, gateway, threadId, update, hostRef.current));
     return () => {
       off();
       // 切走这个会话：之后收不到它的 started / dropped，记下的一并清掉。
       for (const key of [...opened]) if (key.startsWith(`${threadId}\n`)) opened.delete(key);
     };
-  }, [threadId]);
+  }, [store, gateway, threadId]);
   return null;
 }
 
-function deliver(threadId: string, update: LiveUpdate, host: FeatureHost) {
+function deliver(store: DockStore, gateway: string, threadId: string, update: LiveUpdate, host: FeatureHost) {
   // 开始了：之后归工具卡（InlineApp.tsx）送完整参数和结果。
   if (update.kind === "started") {
     opened.delete(openedKey(threadId, update.stream.toolCallId));
@@ -42,15 +44,15 @@ function deliver(threadId: string, update: LiveUpdate, host: FeatureHost) {
   }
   const call = liveToolCall(update.stream);
   if (!call) return;
-  const tool = getTools().find((t) => t.publicName === call.name && t.resourceUri !== null);
+  const tool = getTools(store.client).find((t) => t.publicName === call.name && t.resourceUri !== null);
   if (!tool?.resourceUri) {
     // 可能是刚连上的服务器：重拉一次工具表（不是 MCP 工具的不拉）。
-    noticeTool(call.name, {});
+    noticeTool(store.client, call.name, {});
     return;
   }
   const itemId = update.stream.toolCallId;
   const mark = openedKey(threadId, itemId);
-  const key = sinkKey(tool.server, tool.resourceUri, store.sessionCwd(threadId));
+  const key = sinkKey(gateway, tool.server, tool.resourceUri, store.sessionCwd(threadId));
   const routed: RoutedCall = {
     threadId,
     itemId,

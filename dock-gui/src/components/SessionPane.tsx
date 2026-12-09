@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { AppWindow, CornerDownRight, Ellipsis, PanelBottom, SquareSplitHorizontal, X } from "lucide-react";
 import { isRunning } from "dock-core";
 import type { SessionSummary } from "../model";
-import { firstPending, runningSince, store, useApp, useEnv, useSubagents, useThread, useThreadSelector } from "../dock/store";
+import { firstPending, runningSince, useApp, useEnv, useSubagents, useThread, useThreadSelector, useDockStore } from "../dock/store";
 import { Composer } from "./Composer";
 import { GoalBar } from "./GoalBar";
 import { BackgroundTasks } from "./BackgroundTasks";
@@ -56,6 +56,7 @@ export interface SessionPaneProps {
  * 重渲染；头栏、输入框、交互卡只订阅派生出来的「在不在跑 / 等什么」，翻转时才重画。
  */
 export function SessionPane(props: SessionPaneProps) {
+  const store = useDockStore();
   const { session } = props;
   const id = session?.id ?? null;
   const app = useApp();
@@ -215,6 +216,7 @@ export function SessionInput({
   onOpenSlot?: (slot: string) => void;
   className?: string;
 }) {
+  const store = useDockStore();
   const id = session.id;
   const env = useEnv(id);
   const app = useApp();
@@ -321,6 +323,7 @@ function Running({ startedAt }: { startedAt: number | null }) {
  * 父会话删了就只写怎么分的。
  */
 function OriginStrip({ session }: { session: SessionSummary }) {
+  const store = useDockStore();
   const lineage = session.lineage!;
   const parent = useApp().sessions.find((s) => s.id === lineage.parent);
   return (

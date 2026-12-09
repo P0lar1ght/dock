@@ -17,8 +17,8 @@ import { appAllow, appCsp, cleanSources, viewToolsForExpose, type McpAppResource
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { IN_TAURI } from "../../components/chrome";
-import { store } from "../../dock/store";
-import { currentClient, dock } from "../../dock/client";
+import { useDockStore, useDockClient } from "../../dock/store";
+import { currentClient, type DockClient } from "../../dock/client";
 import { appCall, appContext, appRead, appResource, appViewExpose, handleViewCalls, viewToolsSupported } from "./api";
 
 /** 交给界面的一次调用。`result` 到了才发 tool-result；`cancelled` 发 tool-cancelled。 */
@@ -131,6 +131,8 @@ function textOf(content: unknown): string {
 }
 
 export function AppFrame({ server, uri, threadId, tool, call, displayMode, onRequestMode, fill = false, className = "" }: AppFrameProps) {
+  const store = useDockStore();
+  const client = useDockClient();
   const [resource, setResource] = useState<McpAppResource | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -148,14 +150,14 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
     let alive = true;
     setResource(null);
     setError(null);
-    appResource(server, uri).then(
+    appResource(client, server, uri).then(
       (r) => alive && setResource(r),
       (e) => alive && setError(errText(e)),
     );
     return () => {
       alive = false;
     };
-  }, [server, uri, attempt]);
+  }, [client, server, uri, attempt]);
 
   const csp = useMemo(() => (resource ? appCsp(resource.csp) : ""), [resource]);
 
@@ -210,14 +212,14 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
       return id;
     };
     b.oncalltool = async (params) =>
-      (await appCall(needThread(), server, params.name, (params.arguments ?? {}) as Record<string, unknown>)) as never;
+      (await appCall(client, needThread(), server, params.name, (params.arguments ?? {}) as Record<string, unknown>)) as never;
     // 界面读自己那台服务器的资源（server 按实例定死，不用 iframe 传来的）。
     b.onreadresource = async (params) => {
-      const raw = await appRead(server, params.uri);
+      const raw = await appRead(client, server, params.uri);
       if (raw) return raw as never;
       // 旧版 Dock 没有 mcp/app/read：只能读 ui:// 界面。
       if (!params.uri.startsWith("ui://")) throw new Error("这个版本的 Dock 只能给界面读 ui:// 资源");
-      const r = await appResource(server, params.uri);
+      const r = await appResource(client, server, params.uri);
       return { contents: [{ uri: params.uri, mimeType: r.mimeType ?? "text/html;profile=mcp-app", text: r.html }] };
     };
     b.onmessage = async (params) => {
@@ -233,6 +235,7 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
     };
     b.onupdatemodelcontext = async (params) => {
       await appContext(
+        client,
         needThread(),
         server,
         uri,
@@ -259,27 +262,28 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
       (e) => alive && setError(errText(e)),
     );
     bridge.current = b;
-    const client = currentClient();
+    const foreground = currentClient();
     return () => {
       alive = false;
       setReady(false);
       setDoc(null);
       setSrc(null);
       bridge.current = null;
-      // 切走了就别收尾：桥上的调用会打到现在的前台。界面卸下，这条连接上的租约留着。
-      if (currentClient() !== client) return;
+      // 经典界面切走了网关（这一页跟着卸下）就别收尾：界面卸下，那条连接上的租约留着。
+      // Spatial 里画别的主机（`GatewayScope`）不算切走，照常收尾。
+      if (currentClient() !== foreground) return;
       void b.teardownResource({}).catch(() => {});
       void b.close().catch(() => {});
     };
     // `tool` 只用来填初始上下文，换调用不重建界面。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resource, csp, server, uri]);
+  }, [client, resource, csp, server, uri]);
 
   // 界面自己登记了工具（appCapabilities.tools）：报给 Dock，这个会话的模型就能调；工具表变了
   // 再报，重连后（租约换了）再报，卸下时收回。报和收回排成一队，晚到的报不会盖掉收回。
   useEffect(() => {
     const b = bridge.current;
-    if (!ready || !b || !threadId || !viewToolsSupported() || !b.getAppCapabilities()?.tools) return;
+    if (!ready || !b || !threadId || !viewToolsSupported(client) || !b.getAppCapabilities()?.tools) return;
     const viewId = crypto.randomUUID();
     let alive = true;
     let queue: Promise<unknown> = Promise.resolve();
@@ -287,7 +291,7 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
       queue = queue
         .then(async () => {
           const listed = await list();
-          await appViewExpose({ threadId, viewId, server, resourceUri: uri, tools: viewToolsForExpose(listed) });
+          await appViewExpose(client, { threadId, viewId, server, resourceUri: uri, tools: viewToolsForExpose(listed) });
         })
         .catch((e) => console.warn(`[mcp-app ${server}] 界面工具报不上去`, e));
     };
@@ -296,18 +300,19 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
     };
     relist();
     b.setNotificationHandler("notifications/tools/list_changed", relist);
-    const offCalls = handleViewCalls(viewId, async (call) =>
+    const offCalls = handleViewCalls(client, viewId, async (call) =>
       (await b.callTool({ name: call.name, arguments: call.arguments })) as Record<string, unknown>,
     );
-    const client = currentClient();
     const offState = client.onState((s) => s === "open" && relist());
+    const foreground = currentClient();
     return () => {
       alive = false;
       offCalls();
       offState();
-      if (currentClient() === client) report(async () => null);
+      // 经典界面切走了网关就不收回（同上）；别的情况照常收回。
+      if (currentClient() === foreground) report(async () => null);
     };
-  }, [ready, threadId, server, uri]);
+  }, [client, ready, threadId, server, uri]);
 
   // 显示方式变了（内联 → 面板）告诉界面。
   useEffect(() => {
@@ -390,4 +395,4 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
 }
 
 /** 连着的 Dock 支不支持 MCP Apps（旧版没有能力位）。 */
-export const mcpAppsSupported = () => !!dock.capabilities.mcpApps;
+export const mcpAppsSupported = (client: DockClient) => !!client.capabilities.mcpApps;

@@ -18,7 +18,7 @@ import {
   type WorkflowAgentRow,
   type WorkflowRun,
 } from "dock-core";
-import { store, useSubagents, useWorkflows } from "../../dock/store";
+import { useSubagents, useWorkflows, useDockStore } from "../../dock/store";
 import { activityText, clock, RolePill, useNow } from "../../components/SubagentCard";
 import { useRunOutline } from "../../components/plugins/outline";
 import { FlowGraph, type LiveRun } from "../../components/workflow/FlowGraph";
@@ -40,6 +40,7 @@ export function WorkflowCard({ threadId, toolCallId }: { threadId: string; toolC
 }
 
 function RunCard({ run, threadId }: { run: WorkflowRun; threadId: string }) {
+  const store = useDockStore();
   const subs = useSubagents(threadId);
   const running = run.status === "running";
   const now = useNow(running);
@@ -186,6 +187,7 @@ function RunFlow({
   now: number;
   children: ReactNode;
 }) {
+  const store = useDockStore();
   const { outline } = useRunOutline(threadId, run.runId);
   const live = useMemo<LiveRun>(
     () => ({
@@ -255,6 +257,7 @@ function PhaseBlock({
 
 /** 一个子代理（同子代理组卡的一行）：点开在右侧看它的过程。 */
 function AgentRow({ row, sub, now, threadId }: { row: WorkflowAgentRow; sub: Subagent | null; now: number; threadId: string }) {
+  const store = useDockStore();
   const running = row.status === "running";
   const dot = running ? "bg-[#34c759]" : row.status === "failed" ? "bg-[#ff3b30]" : "bg-[#8e8e93]";
   const elapsed = sub && running && sub.info.startedAt > 0 ? now - sub.info.startedAt : row.durationMs;

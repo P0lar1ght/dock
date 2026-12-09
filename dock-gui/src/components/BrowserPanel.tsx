@@ -29,8 +29,8 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { ThreadState } from "dock-core";
-import { currentClient, dock, RpcError, type Notification } from "../dock/client";
-import { store, useApp, useThreadSelector } from "../dock/store";
+import { currentClient, RpcError, type Notification } from "../dock/client";
+import { useApp, useThreadSelector, useDockStore, useDockClient } from "../dock/store";
 import { BrowserTabs, type BrowserTab } from "./BrowserTabs";
 import { BrowserMenu } from "./BrowserMenu";
 import { Popover } from "./Popover";
@@ -113,6 +113,8 @@ export function BrowserPanel({
   /** 关闭按钮左边（分屏菜单、在新窗口打开）。 */
   controls?: ReactNode;
 }) {
+  const dock = useDockClient();
+  const store = useDockStore();
   const app = useApp();
   // 只订阅「agent 最近一次浏览器动作」这一句：流式增量不让整个浏览器面板跟着重画。
   const lastAction = useThreadSelector(sessionId, lastBrowserAction);
@@ -236,11 +238,14 @@ export function BrowserPanel({
         setPhase(p.reason === "browser_exited" ? { kind: "exited" } : { kind: "no_tab" });
       }
     });
-  }, [sessionId]);
+  }, [dock, sessionId]);
 
   // 开视图：换会话、重连、重试都走这里。
   useEffect(() => {
-    const client = currentClient();
+    // 这个会话在哪台就开在哪台（`GatewayScope`，Spatial 里可以不是前台）。
+    const client = dock;
+    // 经典界面切走网关时这一页跟着卸下：画面留在那条连接上，不关。记下开的时候前台是谁。
+    const foreground = currentClient();
     setControl(false);
     setHasFrame(false);
     setPicker(null);
@@ -265,7 +270,7 @@ export function BrowserPanel({
           (r) => {
             // 切到别的网关时别关：画面是这条连接上的，关掉只会停掉投屏。同一条连接上换会话仍要关。
             if (!alive) {
-              if (currentClient() === client) client.call("browser/view/close", { viewId: r.viewId }).catch(() => {});
+              if (currentClient() === foreground) client.call("browser/view/close", { viewId: r.viewId }).catch(() => {});
               return;
             }
             pendingUrl.current = null;
@@ -296,11 +301,11 @@ export function BrowserPanel({
       window.clearTimeout(timer);
       const opened = view.current;
       view.current = null;
-      if (opened && currentClient() === client) client.call("browser/view/close", { viewId: opened }).catch(() => {});
+      if (opened && currentClient() === foreground) client.call("browser/view/close", { viewId: opened }).catch(() => {});
     };
     // `follow` 只在连上 / 断开时变，跟 `connected` 一起重开；视口变了走 resize，不重开。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, connected, attempt]);
+  }, [dock, sessionId, connected, attempt]);
 
   // 量画面区域：停下来 RESIZE_SETTLE_MS 才定，拖分隔线（html.split-dragging）时等松手。
   useEffect(() => {
@@ -977,6 +982,7 @@ function Skeleton() {
 }
 
 function NoTab({ sessionId, canOpen }: { sessionId: string | null; canOpen: boolean }) {
+  const store = useDockStore();
   return (
     <div className="enter-fade absolute inset-0 flex flex-col items-center justify-center gap-3 px-10">
       <div className="flex size-12 items-center justify-center rounded-full border border-line-strong bg-white shadow-[0px_2px_8px_rgba(0,0,0,0.05)]">

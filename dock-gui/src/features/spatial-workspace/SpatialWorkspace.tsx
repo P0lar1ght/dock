@@ -4,10 +4,12 @@
 //
 // 分层：2D 是卡片（Thinking / Tools Call），调工具时右边自动展开详情（TODO + 工具 / 应用）；
 // 点卡片进 1D 聊天视图（浮在画布上的完整会话），Esc 退回 2D。子代理也在这里打开，不跳经典界面。
-// 底部固定一个输入框：有目标（⇧点卡片 / 点提及）就是那个会话的输入区，没有就是新对话。
+// 底部固定一个输入框：有目标（⇧点卡片）就是那个会话的输入区，没有就是新对话。输入框里 `@本机:s1`
+// 这样的提及发送时直接发给那个会话（哪台主机都行，不用先切过去）。
 //
 // 数据全来自 GUI 现有的 gateways.ts（每台一份 DockStore），不改 dock.1、不改网关。
-// 打开 / 发给别的主机上的会话时，前台网关切过去（输入区、会话区都按前台 store 画）。
+// 别的主机上的会话（输入区、1D、浏览器 / MCP App 面板）包在 `GatewayScope` 里画：里面的组件
+// 直接连那台，不切前台网关。
 
 import "@xyflow/react/dist/base.css";
 import "./spatial.css";
@@ -29,7 +31,8 @@ import {
 import { ArrowLeft, X } from "lucide-react";
 import type { SessionSummary } from "../../model";
 import type { TodoStatus } from "../../components/tools/specs";
-import { focusGateway, gatewayStore, openGateway, store, useGatewayId } from "../../dock/store";
+import { focusGateway, GatewayScope, gatewayStore, openGateway, store, useGatewayId } from "../../dock/store";
+import { usePrefs } from "../../dock/prefs";
 import { SubagentPage } from "../../components/SubagentPage";
 import {
   ComposerMentionsContext,
@@ -279,10 +282,10 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   // 缩远了卡片只剩字：TODO 和子代理两个分叉先收起来，画面只留会话和来源箭头。
   const far = useViewportStore((v) => v.transform[2] < FAR_ZOOM);
   const desired = useMemo(
-    () => buildNodes(groups, snap.layout, target, far ? new Map() : agents, far ? NO_FORKS : forks, filter, snap.branches, fg, opened),
+    () => buildNodes(groups, snap.layout, target, far ? new Map() : agents, far ? NO_FORKS : forks, filter, snap.branches, opened),
     // panelVersion：MCP App 的工具表到了 / 变了，哪些调用有界面跟着变。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [groups, snap.layout, target, agents, forks, filter, far, snap.branches, fg, opened, panelVersion],
+    [groups, snap.layout, target, agents, forks, filter, far, snap.branches, opened, panelVersion],
   );
   const edges = useMemo(() => buildEdges(desired), [desired]);
   const [nodes, setNodes] = useState<AnyNode[]>(() => desired);
@@ -355,13 +358,12 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
       }, undoable),
     [commit],
   );
+  // 选目标 / 打开 1D 不切前台网关：那台的组件包在 `GatewayScope` 里，直接连它。
   const doTarget = useCallback((host: string, id: string) => {
-    focusHost(host);
     gatewayStore(host)?.select(id);
     setTarget({ host, id });
   }, []);
   const doOpen = useCallback((host: string, id: string, agentId: string | null = null) => {
-    focusHost(host);
     gatewayStore(host)?.select(id);
     setTarget({ host, id });
     const el = containerRef.current?.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(sessionNodeId(host, id))}"]`);
@@ -386,6 +388,17 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   // 挂在正在看的会话（1D 里的 / 输入框目标，都没有就用经典界面那边的）下面；别的面板照旧交给经典界面。
   const focusRef = useRef<{ host: string; id: string } | null>(null);
   focusRef.current = zoomed ? { host: zoomed.host, id: zoomed.id } : target;
+
+  // 离开 Spatial（切回经典、或会话里要开经典的侧边面板）：经典界面只认前台网关，先把它切到
+  // 正在看的那个会话（1D 里的 / 输入框目标）所在的主机，再让经典界面打开那个会话，面板和会话区才对得上。
+  const mode = usePrefs().workspaceMode;
+  useEffect(() => {
+    if (mode) return;
+    const at = focusRef.current;
+    if (!at) return;
+    openClassic(at.id, at.host);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
   const sessionForServer = useRef<(server: string) => { host: string; id: string } | null>(() => null);
   sessionForServer.current = (server) => {
     for (const [key, uses] of forks.apps) if (uses.some((u) => u.kind === "mcp" && u.server === server)) {
@@ -532,7 +545,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   const targetSession = target ? sessionOf(target.host, target.id) : null;
   const targetHost = target ? hosts.find((h) => h.id === target.host) : null;
   let hud: ReactNode;
-  if (target && targetSession && target.host === fg) {
+  if (target && targetSession) {
     hud = (
       <>
         <HudChip
@@ -544,7 +557,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           onClear={() => setTarget(null)}
         />
         <div data-session-input className="flex min-h-0 flex-col">
-          {renderSessionInput(targetSession)}
+          <GatewayScope host={target.host}>{renderSessionInput(targetSession)}</GatewayScope>
         </div>
       </>
     );
@@ -555,7 +568,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     });
   }
 
-  const zoomedSession = zoomed && zoomed.host === fg ? sessionOf(zoomed.host, zoomed.id) : null;
+  const zoomedSession = zoomed ? sessionOf(zoomed.host, zoomed.id) : null;
   // 1D 视图自己带输入框：底部那份先卸掉，同一个会话不挂两个输入框（草稿会互相盖）。
   if (zoomedSession) hud = null;
 
@@ -566,8 +579,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     (n, t) => ({ running: n.running + (t.status === "running" ? 1 : 0), waiting: n.waiting + (t.status === "waiting" ? 1 : 0) }),
     { running: 0, waiting: 0 },
   );
-  // 输入框里打 `@`：补全画布上的会话。底部输入框里选了 = 发给它；1D 里选了 = 换到它的 1D。
-  // `@` 前面已经敲的话跟过去（填进那个会话的输入框）。
+  // 输入框里打 `@`（或点上面的快捷提及）：补全画布上的会话，名字高亮留在输入框里；发送时去掉
+  // 提及、经那台主机自己的连接发过去——不切前台主机、不换目标。底部输入框和 1D 里都一样。
   const hostName = (id: string) => hosts.find((h) => h.id === id)?.name ?? id;
   const mentionItems = useCallback(
     (): MentionItem[] =>
@@ -582,33 +595,36 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [mentionTargets.map((t) => `${t.host}/${t.sessionId}/${t.status}/${t.title}`).join("|"), hosts],
   );
-  // 那个会话的输入框可能还没挂上：store 会先存着，挂上时再填。
-  const carry = (host: string, id: string, rest: string) => {
-    if (rest) gatewayStore(host)?.fillComposer(id, rest);
-  };
-  const hudMentions = useMemo<ComposerMentions>(
+  // 快捷提及条点了会话：往正挂着的输入框里插一个提及。
+  const inserters = useRef(new Set<(key: string) => void>());
+  const insertMention = useCallback((host: string, id: string) => {
+    for (const fn of inserters.current) fn(`${host}\n${id}`);
+  }, []);
+  const composerMentions = useMemo<ComposerMentions>(
     () => ({
       group: "画布上的会话",
       items: mentionItems,
-      pick: (key, rest) => {
-        const [host, id] = key.split("\n");
-        doTarget(host, id);
-        carry(host, id, rest);
+      send: async (keys, message, images, mode) => {
+        let ok = true;
+        for (const key of keys) {
+          const [host, id] = key.split("\n");
+          const target = gatewayStore(host);
+          if (!target) {
+            store.reportError(new Error(`${hostName(host)} 没连上，发不过去`));
+            ok = false;
+            continue;
+          }
+          if (!(await target.send(id, message, images, mode))) ok = false;
+        }
+        return ok;
+      },
+      subscribe: (insert) => {
+        inserters.current.add(insert);
+        return () => void inserters.current.delete(insert);
       },
     }),
-    [mentionItems, doTarget],
-  );
-  const oneDMentions = useMemo<ComposerMentions>(
-    () => ({
-      group: "画布上的会话",
-      items: mentionItems,
-      pick: (key, rest) => {
-        const [host, id] = key.split("\n");
-        doOpen(host, id);
-        carry(host, id, rest);
-      },
-    }),
-    [mentionItems, doOpen],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mentionItems],
   );
   const onCanvas = useCallback(
     (host: string, id: string) => groups.some((g) => g.host.id === host && g.sessions.some((s) => s.id === id)),
@@ -747,10 +763,10 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
                 target={target}
                 newChatHost={fg}
                 onHost={focusNewChat}
-                onSession={doTarget}
+                onSession={insertMention}
                 onClear={() => setTarget(null)}
               />
-              <ComposerMentionsContext.Provider value={hudMentions}>{hud}</ComposerMentionsContext.Provider>
+              <ComposerMentionsContext.Provider value={composerMentions}>{hud}</ComposerMentionsContext.Provider>
             </div>
           </div>
         )}
@@ -774,13 +790,15 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
             }}
             closeRef={closeZoom}
           >
-            {(close) =>
-              zoomed.agentId ? (
-                <SubagentPage session={zoomedSession} agentId={zoomed.agentId} onBack={() => setZoomed({ ...zoomed, agentId: null, from: null })} windowControls={null} />
-              ) : (
-                <ComposerMentionsContext.Provider value={oneDMentions}>{renderSession(zoomedSession, close)}</ComposerMentionsContext.Provider>
-              )
-            }
+            {(close) => (
+              <GatewayScope host={zoomed.host}>
+                {zoomed.agentId ? (
+                  <SubagentPage session={zoomedSession} agentId={zoomed.agentId} onBack={() => setZoomed({ ...zoomed, agentId: null, from: null })} windowControls={null} />
+                ) : (
+                  <ComposerMentionsContext.Provider value={composerMentions}>{renderSession(zoomedSession, close)}</ComposerMentionsContext.Provider>
+                )}
+              </GatewayScope>
+            )}
           </OneD>
         )}
       </div>
@@ -844,7 +862,7 @@ function sizeOf(n: TodoNode | AppNode | AgentNode): { w: number; h: number } {
     const use = n.data.use;
     if (!use) return { w: 88, h: 40 };
     if (use.kind === "browser") return { w: BROWSER_W, h: BROWSER_H };
-    if (n.data.panel && n.data.foreground) return { w: EMBED_W, h: EMBED_H };
+    if (n.data.panel) return { w: EMBED_W, h: EMBED_H };
     return { w: APP_W, h: use.kind === "cua" ? CUA_H : APP_H };
   }
   return { w: AGENT_W, h: AGENT_H };
@@ -858,7 +876,6 @@ function buildNodes(
   forks: Forks,
   filter: Filter,
   saved: BranchState,
-  fg: string,
   opened: Record<string, string[]>,
 ): AnyNode[] {
   const all = groups.flatMap((g) => g.sessions.map((s) => ({ g, s, key: cardKey(g.host.id, s.id) })));
@@ -870,7 +887,7 @@ function buildNodes(
     const status = g.host.app ? statusOf(g.host.app, s.id) : "idle";
     const dimmed = filter !== "all" && status !== filter;
     const kids: (TodoNode | AppNode | AgentNode)[] = [
-      ...forkNodes(host, s.id, forks.todos.get(key) ?? [], forks.apps.get(key) ?? [], dimmed, host === fg, opened[key] ?? []),
+      ...forkNodes(host, s.id, forks.todos.get(key) ?? [], forks.apps.get(key) ?? [], dimmed, opened[key] ?? []),
       ...agentNodes(host, s.id, agents.get(key) ?? [], dimmed),
     ].filter((n) => saved[branchKey(key, n.data.branch)]?.closed !== n.data.sig);
     let w = CARD_W;
@@ -978,7 +995,6 @@ function forkNodes(
   items: TodoItem[],
   uses: AppUse[],
   dimmed: boolean,
-  foreground: boolean,
   opened: string[],
 ): (TodoNode | AppNode)[] {
   const parentId = sessionNodeId(host, sessionId);
@@ -1007,7 +1023,7 @@ function forkNodes(
     y += 14;
   }
   // 用过的应用 + 这个会话在画布上「打开」过的 App 界面（还没调用过也有卡）。
-  const panelOf = (u: AppUse) => (u.kind === "mcp" ? (u.recent.map((it) => toolPanelFor(it.name, it.arguments)).find(Boolean) ?? null) : null);
+  const panelOf = (u: AppUse) => (u.kind === "mcp" ? (u.recent.map((it) => toolPanelFor(it.name, it.arguments, host)).find(Boolean) ?? null) : null);
   const all: { use: AppUse; panel: string | null }[] = uses.map((u) => ({ use: u, panel: panelOf(u) }));
   for (const kind of opened) {
     if (all.some((a) => a.panel === kind)) continue;
@@ -1019,7 +1035,7 @@ function forkNodes(
   const shownApps = all.length > APP_MAX ? all.slice(0, APP_MAX - 1) : all;
   const moreApps = all.length - shownApps.length;
   // 大卡（能操作的：浏览器、带界面的 App）放第二列，小卡（桌面、通用 MCP）接在 TODO 下面。
-  const isBig = (a: { use: AppUse; panel: string | null }) => a.use.kind === "browser" || (!!a.panel && foreground);
+  const isBig = (a: { use: AppUse; panel: string | null }) => a.use.kind === "browser" || !!a.panel;
   const big = shownApps.filter(isBig);
   const lane = shownApps.filter((a) => !isBig(a));
   const app = (a: { use: AppUse; panel: string | null } | null, pos: { x: number; y: number }, more = 0): AppNode => {
@@ -1034,7 +1050,7 @@ function forkNodes(
       zIndex: bigCard ? 2 : 1,
       // 浏览器 / App 界面里面要留给操作：只认头上那条拖手。
       ...(bigCard ? { dragHandle: ".sw-drag" } : {}),
-      data: { host, sessionId, branch, sig: use ? String(use.calls) : String(more), use, more, dimmed, foreground, panel: a?.panel ?? null },
+      data: { host, sessionId, branch, sig: use ? String(use.calls) : String(more), use, more, dimmed, panel: a?.panel ?? null },
     };
   };
   for (const a of lane) {

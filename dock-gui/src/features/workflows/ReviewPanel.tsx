@@ -5,8 +5,8 @@
 import { useEffect, useState } from "react";
 import { GitPullRequest, MessageSquareWarning, RefreshCw, X } from "lucide-react";
 import { codeReviewOf } from "dock-core";
-import { dock } from "../../dock/client";
-import { useWorkflows } from "../../dock/store";
+
+import { useWorkflows, useDockClient } from "../../dock/store";
 import { IconButton } from "../../components/chrome";
 import { PanelHeader } from "../../components/PanelHeader";
 import { ReviewDiff } from "../../components/review/ReviewDiff";
@@ -15,6 +15,7 @@ import type { PanelProps } from "../registry";
 type Diff = { kind: "loading" } | { kind: "ok"; diff: string; truncated: boolean } | { kind: "error"; message: string };
 
 export function ReviewPanel({ kind, sessionId, onClose, lead, controls }: PanelProps) {
+  const dock = useDockClient();
   const runId = kind.slice("review:".length);
   const run = useWorkflows(sessionId).byId[runId];
   const review = run ? codeReviewOf(run) : null;

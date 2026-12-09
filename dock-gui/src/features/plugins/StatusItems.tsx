@@ -10,6 +10,7 @@ import { CircleCheck, CircleX, Loader, TriangleAlert, type LucideIcon } from "lu
 import type { StatusItem, Tone } from "dock-core";
 import { Popover } from "../../components/Popover";
 import { useFeatureHost } from "../registry";
+import { useDockClient } from "../../dock/store";
 import { onPluginPush, statusList } from "./api";
 import { TONE_PILL } from "./ViewTree";
 import { surfaceKind } from "./panelKind";
@@ -30,21 +31,22 @@ const GAP = 6;
 
 /** 状态项是全局的（不分会话）：拉一次，`status/changed` 时重拉。 */
 function useStatusItems(): StatusItem[] {
+  const client = useDockClient();
   const [items, setItems] = useState<StatusItem[]>([]);
   useEffect(() => {
     let alive = true;
     const load = () =>
-      statusList().then(
+      statusList(client).then(
         (list) => alive && setItems(list),
         () => alive && setItems([]),
       );
     void load();
-    const off = onPluginPush((p) => p.kind === "status" && void load());
+    const off = onPluginPush((p) => p.kind === "status" && void load(), client);
     return () => {
       alive = false;
       off();
     };
-  }, []);
+  }, [client]);
   return items;
 }
 

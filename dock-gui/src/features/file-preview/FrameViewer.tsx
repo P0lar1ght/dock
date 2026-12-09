@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { store, useApp } from "../../dock/store";
+import { useApp, useDockStore } from "../../dock/store";
 import type { FilePreviewProps } from "../registry";
 import { decodeBase64, formatSize } from "./bytes";
 import { docxSrcdoc, pptxSrcdoc, type FromFrame } from "./frame";
@@ -28,6 +28,7 @@ export const DocxViewer = (props: FilePreviewProps) => <FrameViewer {...props} k
 export const PptxViewer = (props: FilePreviewProps) => <FrameViewer {...props} kind="pptx" />;
 
 function FrameViewer({ threadId, file, onStatus, kind }: FilePreviewProps & { kind: keyof typeof KINDS }) {
+  const store = useDockStore();
   const spec = KINDS[kind];
   const { remote } = useApp();
   const [phase, setPhase] = useState<Phase>({ kind: "download", loaded: 0, total: file.size });

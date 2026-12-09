@@ -5,21 +5,30 @@
 //   而且产物卡带 keepMounted 时它排在这一轮过程的末尾——界面于是「一直显示在下方」）；
 // - 工具卡本身留在真实调用的位置（不挪到这一轮末尾，见 features/mcp-apps/index.ts）。
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { PanelRight } from "lucide-react";
 import { appToolArgs, appToolFor, type McpAppTool, type ToolStatus } from "dock-core";
-import { store } from "../../dock/store";
+import { useDockClient, useDockStore, useGatewayId } from "../../dock/store";
 import { useFeatureHost, type ToolAttachmentProps } from "../registry";
 import { appResult, getTools, noticeTool, subscribeTools } from "./api";
 import type { FrameCall } from "./AppFrame";
 import { focusRemote, panelKind, route, seed, sinkKey, useSinkOpen, type RoutedCall } from "./routing";
 
+/** 这棵子树那台（`GatewayScope`）带界面的工具表。 */
+export function useAppTools(): McpAppTool[] {
+  const client = useDockClient();
+  const subscribe = useCallback((fn: () => void) => subscribeTools(client, fn), [client]);
+  const get = useCallback(() => getTools(client), [client]);
+  return useSyncExternalStore(subscribe, get);
+}
+
 /** 这张工具卡挂的界面；不是 MCP App 工具回 null。 */
 export function useAppTool(toolName: string, args: Record<string, unknown>): McpAppTool | null {
-  const tools = useSyncExternalStore(subscribeTools, getTools);
+  const client = useDockClient();
+  const tools = useAppTools();
   const tool = appToolFor(tools, toolName, args);
   useEffect(() => {
-    if (!tool) noticeTool(toolName, args);
+    if (!tool) noticeTool(client, toolName, args);
     // 名字变了才重新看一次。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tool, toolName]);
@@ -30,6 +39,7 @@ export function useAppTool(toolName: string, args: Record<string, unknown>): Mcp
 export function useFrameCall(
   c: { threadId: string; itemId: string; args: Record<string, unknown>; status: ToolStatus; partial?: boolean } | null,
 ): FrameCall | null {
+  const client = useDockClient();
   const [result, setResult] = useState<{ key: string; value: Record<string, unknown> | null } | null>(null);
   const threadId = c?.threadId ?? "";
   const itemId = c?.itemId ?? "";
@@ -37,14 +47,14 @@ export function useFrameCall(
   useEffect(() => {
     if (!completed) return;
     let alive = true;
-    appResult(threadId, itemId).then(
+    appResult(client, threadId, itemId).then(
       (r) => alive && setResult({ key: itemId, value: r?.result ?? null }),
       () => {},
     );
     return () => {
       alive = false;
     };
-  }, [completed, threadId, itemId]);
+  }, [client, completed, threadId, itemId]);
   if (!c) return null;
   const value = result?.key === c.itemId ? result.value : null;
   const cancelled = c.partial
@@ -102,9 +112,11 @@ function InlineAppFor({
   /** 这一轮刚发生的：自动在右侧打开面板。 */
   live: boolean;
 }) {
+  const store = useDockStore();
+  const gateway = useGatewayId();
   const host = useFeatureHost();
   const cwd = store.sessionCwd(threadId);
-  const key = sinkKey(tool.server, uri, cwd);
+  const key = sinkKey(gateway, tool.server, uri, cwd);
   // 面板开在本窗（"here"）或拖出去的独立窗（"window"）。
   const opened = useSinkOpen(key);
   const inPanel = opened !== null;

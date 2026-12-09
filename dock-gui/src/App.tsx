@@ -370,6 +370,15 @@ export default function App() {
     [activeSessionId, split],
   );
 
+  // 从工作区模式打开别的主机上的会话（见 openClassic）：网关切过来之后再导航。
+  const pendingOpen = useRef<{ gw: string; id: string } | null>(null);
+  useEffect(() => {
+    const p = pendingOpen.current;
+    if (!p || p.gw !== gw) return;
+    pendingOpen.current = null;
+    navigate(p.id);
+  }, [gw, navigate]);
+
   // 分叉出来的新会话（侧栏右键、对话里「从这里分叉」）：切过去。
   useEffect(() => store.onOpenThread(navigate), [navigate]);
 
@@ -1129,9 +1138,15 @@ export default function App() {
                 empty={null}
               />
             )}
-            openClassic={(sessionId) => {
+            openClassic={(sessionId, host) => {
               setWorkspaceMode("");
-              if (sessionId) navigate(sessionId);
+              if (!sessionId) return;
+              const at = !host || host === "local" ? "local" : host;
+              if (at === gw) return navigate(sessionId);
+              // 别的主机上的会话：先切网关，等这里按那台换好工作区（同一帧里 setHistory）再打开，
+              // 不然会记进原来那台的导航历史。
+              pendingOpen.current = { gw: at, id: sessionId };
+              focusGateway(at === "local" ? null : at);
             }}
           />
         </div>

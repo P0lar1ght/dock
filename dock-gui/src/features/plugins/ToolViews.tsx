@@ -5,41 +5,44 @@
 // - 插件这次不给视图（`view: null`）或拉失败：照常画原始输出。
 // 按需工具经 `use_tool` 调用，按里面那颗的名字找（dock-core `viewToolName`）。
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Puzzle } from "lucide-react";
 import { viewToolName, type ViewNode } from "dock-core";
+import type { DockClient } from "../../dock/client";
+import { useDockClient } from "../../dock/store";
 import type { ToolBodyProps } from "../registry";
 import { onPluginPush, toolView, toolViewNames } from "./api";
 import { ViewTree } from "./ViewTree";
 
-// 有视图的工具名：全局一份，`tool/views/changed` 时重拉。
-let names = new Set<string>();
+// 有视图的工具名：每台一份（会话在哪台问哪台），`tool/views/changed` 时重拉。
+const names = new WeakMap<DockClient, Set<string>>();
 const listeners = new Set<() => void>();
-let started = false;
+const EMPTY = new Set<string>();
 
-function start() {
-  if (started) return;
-  started = true;
+function start(c: DockClient) {
+  if (names.has(c)) return;
+  names.set(c, EMPTY);
   const load = () =>
-    toolViewNames().then(
+    toolViewNames(c).then(
       (list) => {
-        names = new Set(list);
+        names.set(c, new Set(list));
         listeners.forEach((fn) => fn());
       },
       () => {},
     );
   void load();
-  onPluginPush((p) => p.kind === "toolViews" && void load());
+  onPluginPush((p) => p.kind === "toolViews" && void load(), c);
 }
 
 function subscribe(fn: () => void) {
-  start();
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
 
 function useHasView(toolName: string, args: Record<string, unknown>): boolean {
-  const set = useSyncExternalStore(subscribe, () => names);
+  const c = useDockClient();
+  start(c);
+  const set = useSyncExternalStore(subscribe, useCallback(() => names.get(c) ?? EMPTY, [c]));
   return set.has(viewToolName(toolName, args));
 }
 
@@ -48,6 +51,7 @@ export function useToolIcon(toolName: string, args: Record<string, unknown>) {
 }
 
 export function ToolViewBody({ threadId, itemId, toolName, args, raw }: ToolBodyProps) {
+  const client = useDockClient();
   const has = useHasView(toolName, args);
   const [mode, setMode] = useState<"view" | "raw">("view");
   // undefined = 还在拉；null = 这次没有视图。
@@ -56,14 +60,14 @@ export function ToolViewBody({ threadId, itemId, toolName, args, raw }: ToolBody
   useEffect(() => {
     if (!has) return;
     let alive = true;
-    toolView(threadId, itemId).then(
+    toolView(threadId, itemId, client).then(
       (v) => alive && setView(v),
       () => alive && setView(null),
     );
     return () => {
       alive = false;
     };
-  }, [has, threadId, itemId]);
+  }, [client, has, threadId, itemId]);
 
   if (!has || view === null) return <>{raw}</>;
   return (

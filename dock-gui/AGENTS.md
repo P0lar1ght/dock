@@ -54,6 +54,9 @@
 - MCP App iframe 只给 allow-scripts；CSP 用 dock-core appCsp，权限只照给写剪贴板。
 - 桥要先 connect 再给 srcDoc：界面一加载就发 ui/initialize。
 - 测试脚本的 addInitScript 会进所有 frame：只在 window.top 里塞假桥。
+- 会话 / 面板组件调 Dock 用 `useDockStore()` / `useDockClient()`，不用模块级 `store` / `dock`（那两个只认前台）。
+- Spatial 画别的主机的会话时外面包 `<GatewayScope host>`：里面的 hook 都连那台，不切前台网关。
+- 模块级的推送 / 缓存（工具表、卡片）按 `DockClient` 各存一份，别只挂在前台那台上。
 
 ## 功能目录
 

@@ -3,7 +3,7 @@
 
 import { createContext, useContext } from "react";
 import { CircleAlert, FileText, Layers, RefreshCw, Sparkles, type LucideIcon } from "lucide-react";
-import { store, useCanvas } from "../dock/store";
+import { useCanvas, useDockStore } from "../dock/store";
 import { fixPrompt, type CanvasEvent } from "./canvasDoc";
 
 /** 线程里每块画布的标题，和每块画布最新那一条工具项（只有它显示运行时报错）。 */
@@ -24,6 +24,7 @@ const TONE: Record<Tone, { box: string; icon: string; link: string }> = {
 };
 
 export function CanvasChip({ ev, threadId }: { ev: CanvasEvent; threadId: string }) {
+  const store = useDockStore();
   const index = useContext(CanvasIndexContext);
   const canvas = useCanvas();
   const id = ev.canvasId;

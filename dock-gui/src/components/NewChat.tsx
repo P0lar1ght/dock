@@ -10,18 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Folder, FolderOpen, Laptop, MessageCircle, Server, Settings2, X } from "lucide-react";
 import { isRunning } from "dock-core";
 import type { PresetOption } from "../model";
-import {
-  CHAT_LABEL,
-  basename,
-  store,
-  useApp,
-  useEnv,
-  useGatewayId,
-  useGateways,
-  useThreadSelector,
-  type DirProject,
-  type GatewayAttention,
-} from "../dock/store";
+import { CHAT_LABEL, basename, useApp, useEnv, useGatewayId, useGateways, useThreadSelector, type DirProject, type GatewayAttention, useDockStore } from "../dock/store";
 import { remoteList, remoteWhere, type Remote } from "../dock/remote";
 import { Composer, carryDraft, forgetDraft } from "./Composer";
 import { MenuButton, Popover } from "./Popover";
@@ -74,6 +63,7 @@ export function NewChat({
   /** 草稿按什么存：经典新对话页是 `new-chat`；同时挂着的另一份（Spatial Workspace）要另起一个，免得互相盖。 */
   draftScope?: string;
 }) {
+  const store = useDockStore();
   const [cwd, setCwd] = useState<string | null>(initialCwd);
   const [picked, setPicked] = useState<string | null>(initialPreset);
   const [threadId, setThreadId] = useState<string | null>(null);
