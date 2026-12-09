@@ -64,6 +64,8 @@ import {
   loadBranches,
   saveBranches,
   TODO_W,
+  ZOOM_MAX,
+  ZOOM_MIN,
   type Branches as BranchState,
   TODO_H,
   TODO_MAX,
@@ -651,8 +653,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           zoomOnScroll={false}
           zoomOnPinch
           zoomActivationKeyCode="Meta"
-          minZoom={0.15}
-          maxZoom={2}
+          minZoom={ZOOM_MIN}
+          maxZoom={ZOOM_MAX}
           noDragClassName="nodrag"
           noPanClassName="nopan"
           proOptions={{ hideAttribution: true }}

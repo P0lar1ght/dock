@@ -21,8 +21,8 @@ import { AGENT_TONES, APP_TONES, hostColor as hostColorOf, INK, LINE_SOFT, PRIMA
 
 export { INK, PRIMARY, TONES } from "./theme";
 
-/** 缩到这以下只剩字。 */
-export const FAR_ZOOM = 0.5;
+/** 缩到这以下只剩字（15%）。 */
+export const FAR_ZOOM = 0.15;
 
 // ---- 卡片要的动作（画布给，节点不认识 App） ----
 
@@ -336,7 +336,8 @@ function Divider({ seed }: { seed: string }) {
 function FarText({ data }: { data: SessionNodeData }) {
   const tone = TONES[data.status];
   const zoom = useViewportStore((v) => v.transform[2]);
-  const px = (screen: number) => Math.round(screen / Math.max(zoom, 0.08));
+  // 缩到 10% 以下字也跟着变小：不然最小那几档字比卡片间距还大，互相压。
+  const px = (screen: number) => Math.round(screen / Math.max(zoom, 0.1));
   return (
     <div className={`sw-swap relative flex flex-col justify-center transition-opacity ${data.dimmed ? "opacity-30" : ""}`} style={{ width: CARD_W, height: CARD_H }}>
       <Anchors />

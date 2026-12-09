@@ -246,3 +246,26 @@
 .sw-flow .react-flow__resize-control.line.sw-resize-line {
   border-color: transparent;
 }
+
+/* 缩放滑杆：轨道自己画（灰底 + 紫色已走过的一段），原生的只留一个白底紫边的圆钮。 */
+.sw-zoom-slider {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 20px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.sw-zoom-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid #6965db;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+}
+
+.sw-zoom-slider:active::-webkit-slider-thumb {
+  background: #e0dfff;
+}

@@ -8,7 +8,6 @@ import {
   Hand,
   LayoutGrid,
   Map as MapIcon,
-  Minus,
   MousePointer2,
   Plus,
   PlugZap,
@@ -23,8 +22,8 @@ import type { SessionSummary } from "../../model";
 import { basename } from "../../dock/store";
 import { IconButton, TrafficLights } from "../../components/chrome";
 import type { Host } from "./hosts";
-import { hostLabel, mention } from "./layout";
-import { hostColor, statusColor, TONES } from "./nodes";
+import { hostLabel, mention, ZOOM_MAX, ZOOM_MIN } from "./layout";
+import { FAR_ZOOM, hostColor, statusColor, TONES } from "./nodes";
 import { RoughUnderline, seedOf } from "./rough";
 import { TYPE } from "./theme";
 import type { CardStatus } from "./hosts";
@@ -195,25 +194,48 @@ export function Toolbar({
 
 // ---- 左下：缩放 + 撤销 ----
 
+/** 滑杆位置 0..1 ↔ 缩放：按对数走，小比例那头也调得细。 */
+const toZoom = (t: number) => ZOOM_MIN * Math.pow(ZOOM_MAX / ZOOM_MIN, t);
+const toSlider = (z: number) => Math.log(z / ZOOM_MIN) / Math.log(ZOOM_MAX / ZOOM_MIN);
+
+/**
+ * 左下的缩放：一条滑杆（拖着连续缩放，按画面中心）+ 百分比（点了回 100%）+ 全景。
+ * 滑杆上 15% 那一格是「只剩字」的分界。
+ */
 export function ZoomIsland({ onFit }: { onFit: () => void }) {
   const flow = useReactFlow();
-  const zoom = useViewportStore((s) => Math.round(s.transform[2] * 100));
+  const z = useViewportStore((s) => s.transform[2]);
+  const pct = Math.round(z * 100);
+  const t = Math.max(0, Math.min(1, toSlider(z)));
+  const farAt = toSlider(FAR_ZOOM);
   return (
-    <div className={`${ISLAND} p-0.5`}>
-      <ToolBtn title="缩小（⌘-）" onClick={() => void flow.zoomOut({ duration: 160 })}>
-        <Minus size={15} />
-      </ToolBtn>
+    <div className={`${ISLAND} gap-1 py-0.5 pl-3 pr-0.5`}>
+      <div className="relative flex h-9 w-[132px] items-center">
+        <span className="absolute inset-x-0 h-[3px] rounded-full bg-[#e9ecef]" />
+        <span className="absolute left-0 h-[3px] rounded-full bg-[#6965db]" style={{ width: `${t * 100}%` }} />
+        <span
+          title="缩到这以下只显示文字"
+          className="absolute h-2 w-px bg-[#adb5bd]"
+          style={{ left: `${farAt * 100}%` }}
+        />
+        <input
+          type="range"
+          aria-label="缩放"
+          min={0}
+          max={1000}
+          value={Math.round(t * 1000)}
+          onChange={(e) => void flow.zoomTo(toZoom(Number(e.target.value) / 1000))}
+          className="sw-zoom-slider relative w-full"
+        />
+      </div>
       <button
         type="button"
         title="回到 100%（⌘0）"
         onClick={() => void flow.zoomTo(1, { duration: 200 })}
-        className="motion-colors h-9 w-12 rounded-[8px] text-center text-[12.5px] tabular-nums text-ink-2 hover:bg-[#f1f0ff]"
+        className="motion-colors h-9 w-11 rounded-[8px] text-center text-[12.5px] tabular-nums text-ink-2 hover:bg-[#f1f0ff]"
       >
-        {zoom}%
+        {pct}%
       </button>
-      <ToolBtn title="放大（⌘+）" onClick={() => void flow.zoomIn({ duration: 160 })}>
-        <Plus size={15} />
-      </ToolBtn>
       <ToolBtn title="全景：全部放进视野（⇧1）" onClick={onFit}>
         <Scan size={15} />
       </ToolBtn>
@@ -246,7 +268,7 @@ const KEYS: [string, string][] = [
   ["按住空格", "临时拖画布"],
   ["N", "新对话"],
   ["⇧1", "全景"],
-  ["⌘+ / ⌘- / ⌘0", "放大 / 缩小 / 100%"],
+  ["⌘+ / ⌘- / ⌘0", "放大 / 缩小 / 100%（左下也能拖滑杆）"],
   ["⌘Z / ⇧⌘Z", "撤销 / 重做摆放"],
   ["M", "小地图"],
   ["?", "这张表"],

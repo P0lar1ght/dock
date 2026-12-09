@@ -12,6 +12,10 @@ export interface XY {
 /** 会话卡左上角（画布坐标），键见 `cardKey`。 */
 export type Layout = Record<string, XY>;
 
+/** 画布能缩到多小 / 放到多大（缩放滑杆的两头）。 */
+export const ZOOM_MIN = 0.05;
+export const ZOOM_MAX = 2;
+
 /** 会话卡固定宽高：内容变了也不跳。 */
 export const CARD_W = 320;
 export const CARD_H = 192;
