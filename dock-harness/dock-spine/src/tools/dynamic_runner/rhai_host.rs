@@ -135,6 +135,18 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
         &["host.followup(text: String) -> String", "host.followup(identity: String, text: String) -> String"],
     ),
     (
+        "host.session_*",
+        "Multi-session primitives (docs/SUBAGENT-FORK.md, Orchestration): run other sessions side by side. session_start opens an independent session and sends prompt; spec: prompt, title?, from? (session id to branch from; default the page that triggered this script), context? (\"empty\" default | \"fork\": carry that session's conversation), preset? (empty only), cwd?. Its lineage records by: plugin and this plugin's id; the workspace policy (session/spawn) applies. Sessions started here run at most session_max_running at once (default 4); extra ones open right away with their first message queued. session_send queues behind a running turn or starts one on an idle session. session_list returns the open sessions: #{ id, title, parent, root, status: queued|running|idle, started_by, tokens } — tokens is reported, not enforced: stop by policy. session_stop stops a session's current turn (its subagents too) and drops what is queued; tree: true also stops every open session branched from it. Returns the stopped ids. Open sessions only. Runtime only.",
+        &[
+            "host.session_start(spec: Map) -> String",
+            "host.session_send(id: String, text: String)",
+            "host.session_list() -> Array",
+            "host.session_stop(id: String) -> Array",
+            "host.session_stop(id: String, tree: bool) -> Array",
+            "host.session_max_running(n: i64)",
+        ],
+    ),
+    (
         "host.every / host.after",
         "Timers. every(seconds, || { ... }) repeats (min 5s); after(seconds, || { ... }) runs once (min 1s). At most 16 per plugin run; stopped with the plugin. Callbacks run off-turn: use host.followup to involve the agent.",
         &["host.every(seconds: i64 | f64, || { ... })", "host.after(seconds: i64 | f64, || { ... })"],
@@ -423,6 +435,12 @@ fn register_host(engine: &mut Engine) {
     engine.register_fn("call_tool_result", Host::call_tool_result);
     engine.register_fn("followup", Host::followup);
     engine.register_fn("followup", Host::followup_to);
+    engine.register_fn("session_start", Host::session_start);
+    engine.register_fn("session_send", Host::session_send);
+    engine.register_fn("session_list", Host::session_list);
+    engine.register_fn("session_stop", Host::session_stop);
+    engine.register_fn("session_stop", Host::session_stop_tree);
+    engine.register_fn("session_max_running", Host::session_max_running);
     engine.register_fn("every", Host::every_int);
     engine.register_fn("every", Host::every_float);
     engine.register_fn("after", Host::after_int);
@@ -958,6 +976,133 @@ impl Host {
         };
         subs.notify_from_plugin(&page, &self.inner.plugin_id, text.to_string(), wakes);
         Ok(if wakes { "woke" } else { "queued" }.into())
+    }
+
+    fn orchestrator(
+        &self,
+    ) -> Result<std::sync::Arc<crate::host::orchestrator::Orchestrator>, Box<rhai::EvalAltResult>>
+    {
+        self.inner
+            .ctx
+            .get::<crate::host::orchestrator::Orchestrator>(crate::names::ORCHESTRATOR)
+            .ok_or_else(|| {
+                eval_err("orchestrator is not mounted; host.session_* is unavailable".into())
+            })
+    }
+
+    /// 这段插件代码正在替哪一页跑（同 [`Self::anchor_page`]），回那一页的 ctx；都没有就是根页。
+    fn anchor_ctx(&self) -> Context {
+        if let Some(ctx) = crate::tools::registry::exec_ctx() {
+            return ctx;
+        }
+        let tabs = self
+            .inner
+            .ctx
+            .get::<crate::host::tabs::Tabs>(crate::names::TABS);
+        if let (Some(id), Some(tabs)) = (ENTRY_PAGE.with(|p| p.borrow().clone()), tabs) {
+            if let Some(page) = tabs.contexts().into_iter().find(|c| {
+                c.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+                    .is_some_and(|s| s.identity() == id)
+            }) {
+                return page;
+            }
+        }
+        self.inner
+            .last_page
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| self.inner.ctx.clone())
+    }
+
+    fn session_start(&mut self, spec: Map) -> Result<ImmutableString, Box<rhai::EvalAltResult>> {
+        let orch = self.orchestrator()?;
+        let text = |key: &str| {
+            spec.get(key)
+                .and_then(|v| v.clone().into_string().ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let context = match text("context").as_deref() {
+            None | Some("empty") => crate::session::lineage::Seed::Empty,
+            Some("fork") => crate::session::lineage::Seed::Fork,
+            Some(other) => {
+                return err(format!(
+                    "host.session_start: context must be \"fork\" or \"empty\", got {other:?}"
+                ))
+            }
+        };
+        let start = crate::host::orchestrator::StartSpec {
+            prompt: text("prompt").unwrap_or_default(),
+            title: text("title"),
+            from: text("from"),
+            context,
+            preset: text("preset"),
+            cwd: text("cwd").map(std::path::PathBuf::from),
+            by: self.inner.plugin_id.clone(),
+        };
+        let caller = self.anchor_ctx();
+        let handle = tokio::runtime::Handle::try_current().map_err(|e| eval_err(e.to_string()))?;
+        let id = tokio::task::block_in_place(|| handle.block_on(orch.start(&caller, start)))
+            .map_err(|e| eval_err(format!("host.session_start: {e}")))?;
+        Ok(id.into())
+    }
+
+    fn session_send(
+        &mut self,
+        id: ImmutableString,
+        text: ImmutableString,
+    ) -> Result<(), Box<rhai::EvalAltResult>> {
+        self.orchestrator()?
+            .send(id.as_str(), text.as_str())
+            .map_err(|e| eval_err(format!("host.session_send: {e}")))
+    }
+
+    fn session_list(&mut self) -> Result<rhai::Array, Box<rhai::EvalAltResult>> {
+        let opt = |v: Option<String>| v.map_or(Dynamic::UNIT, Into::into);
+        Ok(self
+            .orchestrator()?
+            .list()
+            .into_iter()
+            .map(|s| {
+                let mut m = Map::new();
+                m.insert("id".into(), s.id.into());
+                m.insert("title".into(), s.title.into());
+                m.insert("parent".into(), opt(s.parent));
+                m.insert("root".into(), s.root.into());
+                m.insert("status".into(), s.status.into());
+                m.insert("started_by".into(), opt(s.started_by));
+                m.insert("tokens".into(), (s.tokens as rhai::INT).into());
+                Dynamic::from_map(m)
+            })
+            .collect())
+    }
+
+    fn session_stop(
+        &mut self,
+        id: ImmutableString,
+    ) -> Result<rhai::Array, Box<rhai::EvalAltResult>> {
+        self.session_stop_tree(id, false)
+    }
+
+    fn session_stop_tree(
+        &mut self,
+        id: ImmutableString,
+        tree: bool,
+    ) -> Result<rhai::Array, Box<rhai::EvalAltResult>> {
+        let stopped = self
+            .orchestrator()?
+            .stop(id.as_str(), tree)
+            .map_err(|e| eval_err(format!("host.session_stop: {e}")))?;
+        Ok(stopped.into_iter().map(Dynamic::from).collect())
+    }
+
+    fn session_max_running(&mut self, n: rhai::INT) -> Result<(), Box<rhai::EvalAltResult>> {
+        if n < 1 {
+            return err("host.session_max_running needs n >= 1".to_string());
+        }
+        self.orchestrator()?.set_max_running(n as usize);
+        Ok(())
     }
 
     /// 这段插件代码正在替哪一页跑：发起调用的那一页（工具、钩子、卡片按钮）；正在处理的

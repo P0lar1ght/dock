@@ -77,6 +77,15 @@ pub(crate) fn sampling_ctx() -> Option<Context> {
     SAMPLE_CTX.try_with(|c| c.clone()).ok()
 }
 
+/// 当前这次采样所在那一轮的取消信号：在 crate 外实现 [`Sampler`]、要长时间等待的，拿它在用户
+/// 停止（或多会话原语停掉这个会话）时提前收手。要在 `sample` 返回的 future **里面**取（采样的上下文
+/// 只在它被 poll 时才在）；不在 `Llm::stream_*` 里、或这一页没有 `"turn"` 时是 `None`。
+pub fn sampling_cancel_token() -> Option<tokio_util::sync::CancellationToken> {
+    sampling_ctx()?
+        .get::<crate::agent::turn::TurnControl>(crate::names::TURN)
+        .map(|t| t.token())
+}
+
 /// Swap this to change the protocol (stub, or HttpSampler's declared wires).
 pub trait Sampler: Send + Sync {
     fn sample<'a>(

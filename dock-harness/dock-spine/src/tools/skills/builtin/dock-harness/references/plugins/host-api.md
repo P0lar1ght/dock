@@ -115,6 +115,26 @@ host.followup(identity, "…");                                    // 指定送�
 - 不传 identity：发起这次脚本的那一页；定时器里调就是这颗插件最近打过交道的那一页。
 - 模型看到的是「插件 X 送来的消息（不是用户发的消息）」。
 
+## 驱动别的会话：`host.session_*`（多会话原语）
+
+`followup` 只够得着这一页的会话树；要**另起会话**、并排跑几个、按自己的流程推进时用这组：
+
+```rhai
+let id = host.session_start(#{ prompt: "按工单 #42 修 bug", title: "工单 42" });
+// 可选：from（从哪个会话分，默认这一页）、context: "fork"（带上那个会话的对话）| "empty"（默认）、
+//       preset（只对 empty）、cwd
+host.session_send(id, "验收没过：登录页还是 500，接着改");   // 在跑就排在后面，闲着就开一轮
+for s in host.session_list() {                              // #{ id, title, parent, root, status, started_by, tokens }
+    if s.started_by == "my-plugin" && s.tokens > 2000000 { host.session_stop(s.id, true); }
+}
+host.session_max_running(2);                                // 经这里起的会话同时最多跑几个（默认 4）
+```
+
+- 起出来的是平级的独立会话（新开一页），来源记 `by: plugin`、插件 id；照样过工作区策略（git 项目隔离进工作树）。
+- 超过并发上限的先开好页、第一条消息排着，前面的跑完一轮再送（`status: "queued"`）。
+- `tokens` 只报不管：到多少停由插件自己定。`session_stop(id, true)` 连从它分出去的会话一起停，排着的消息丢掉，会话不关。
+- 只认开着的会话。所有插件都能用。
+
 ## 定时器：`host.every` / `host.after`
 
 ```rhai

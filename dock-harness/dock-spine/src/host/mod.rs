@@ -17,6 +17,7 @@ pub mod gateway_port;
 pub mod hooks_bridge;
 pub mod mcp_app_context;
 pub mod mcp_app_views;
+pub mod orchestrator;
 pub mod permissions;
 pub mod plugin_settings;
 pub mod sandbox;

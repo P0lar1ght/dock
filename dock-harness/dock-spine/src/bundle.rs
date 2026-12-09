@@ -138,6 +138,10 @@ pub async fn install_offline(ctx: &Context) -> Result<()> {
     ctx.plugin(tool_task(), TaskConfig::default())?
         .wait()
         .await?;
+    // 多会话原语（起会话、发消息、列 / 停会话树、排队），给插件用。
+    ctx.plugin(crate::host::orchestrator::orchestrator(), ())?
+        .wait()
+        .await?;
     ctx.plugin(tool_memory(), ())?.wait().await?;
     ctx.plugin(tool_monitor(), ())?.wait().await?;
     ctx.plugin(crate::tools::project_task::tool_project_task(), ())?

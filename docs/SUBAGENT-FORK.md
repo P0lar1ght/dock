@@ -355,7 +355,7 @@ Rhai 插件宿主已有的能力够用：
 | P3b ✅ | **升格**：`task` 的 `promote`（过权限门）/ 网关 `subagent/promote`；来源加 `from` / `promoted`，子代理记 `promoted_to`、owner 清掉；角色叠加 | Harness | P3a |
 | P3c ✅ | **工作区策略**：`session/spawn` waterfall + **内置 Rhai 插件来源**（随 Dock 分发、不用首次确认，像内置技能）+ 内置工作区策略插件（git 建临时 worktree、非 git 提醒） | Harness（机制）+ 内置 Rhai（策略） | P3a |
 | P4 | **护栏**：✅ 子代理到点提醒汇报（`subagents.checkin`，不止损，`tools/task/checkin.rs`）；✅ 嵌套深度可配置（`subagents.max_depth`）；✅ fork 后子代理自己到门槛压缩（不在分出前压、不退 empty） | Harness | P2 |
-| P5 | **多会话原语**：起会话、给会话发消息、列 / 停会话树、排队与预算，开放给工作流和 Rhai 插件 | Orchestration | P1、P2 |
+| P5 | ✅ **多会话原语**（`host/orchestrator.rs` + Rhai `host.session_*`）：起会话（`by: plugin`）、发消息（排队不打断）、列 / 停会话树（按来源连）、并发上限排队；预算只报 token 不管。`SpawnPort` 先是共用函数 `detach::open_independent`（`task` 的 detach 和原语都走它），P7 拆 crate 时再抽成接口。**工作流接入未做**（引擎按日志回放，有副作用的调用要先进日志） | Orchestration | P1、P2 |
 | P6 | **插件 goal 验证**：测试用 Rhai goal 插件（假模型 + 假平台）走完整流程；内部 / 插件 goal 互斥；补插件 API 缺口 | Orchestration | P5 |
 | P7 | **拆 `dock-orchestrator`**：工作流宿主、多会话原语搬过去；`install_app` 移出 spine（task / 子代理不动） | Orchestration | P5 |
 | P8 | **界面**：侧栏树、来源链接、分叉点标记、卡片上的转为独立会话 | 接入 | P1 起可并行 |

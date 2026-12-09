@@ -33,6 +33,8 @@ pub enum Origin {
     User,
     /// 工作流脚本派的。
     Workflow,
+    /// 插件经多会话原语起的（`Orchestrator::start`，`task` 记插件 id）。
+    Plugin,
 }
 
 /// 分叉点：父会话的第几条显示事件之后（`events`），以及那是第几条用户消息（`turn`，从 0 数；

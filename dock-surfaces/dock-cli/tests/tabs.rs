@@ -45,11 +45,31 @@ impl std::ops::Deref for Booted {
 }
 
 async fn boot() -> Booted {
+    boot_with_llm(None).await
+}
+
+/// 同 [`boot`]，模型换成给定的假模型（`None` = echo）。另挂多会话原语。
+async fn boot_with_llm(sampler: Option<std::sync::Arc<dyn dock_spine::Sampler>>) -> Booted {
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let serial = SERIAL.lock().await;
     isolated_home();
     let root = Context::new();
-    install_fakes(&root).await.unwrap();
+    match sampler {
+        None => install_fakes(&root).await.unwrap(),
+        Some(sampler) => {
+            dock_spine::install_without_llm(&root).await.unwrap();
+            root.provide(
+                dock_spine::LLM,
+                dock_spine::Llm::from_sampler(root.clone(), sampler),
+            )
+            .unwrap();
+        }
+    }
+    root.plugin(dock_spine::orchestrator(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
     // 第 1 页就是根。分页子树由 `tab_mount` 再挂一份，这里补上根上那一份。
     root.plugin(goal_service(), ())
         .unwrap()
@@ -1906,5 +1926,299 @@ async fn an_isolated_independent_session_gets_its_own_worktree_and_drops_it_on_d
     assert!(
         git_in(&repo, &["branch", "--list", &branch]).is_empty(),
         "没改动的分支删了"
+    );
+}
+
+// —— 多会话原语（P5，docs/SUBAGENT-FORK.md 第 7 节 Orchestration）————————————————————
+
+/// 回最后一条用户消息；以 `hold` 开头的那一轮卡住，等 `release` 才回。
+struct Held {
+    release: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl dock_spine::Sampler for Held {
+    fn sample<'a>(
+        &'a self,
+        request: dock_spine::PromptRequest,
+        _on_delta: Box<dyn FnMut(dock_spine::StreamDelta) + Send + 'a>,
+    ) -> dock_spine::BoxFuture<'a, LlmOutput> {
+        let last = request
+            .history
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                LogEvent::User(m) => Some(m.text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let release = self.release.clone();
+        Box::pin(async move {
+            // 采样的上下文只在这个 future 被 poll 时才在：在 async 块里取。
+            let cancel = dock_spine::sampling_cancel_token();
+            if last.starts_with("hold") {
+                match cancel {
+                    Some(cancel) => tokio::select! {
+                        _ = release.notified() => {}
+                        _ = cancel.cancelled() => {}
+                    },
+                    None => release.notified().await,
+                }
+            }
+            LlmOutput {
+                text: format!("done: {last}"),
+                ..Default::default()
+            }
+        })
+    }
+}
+
+fn orch(root: &Context) -> std::sync::Arc<dock_spine::Orchestrator> {
+    root.get::<dock_spine::Orchestrator>(dock_spine::ORCHESTRATOR)
+        .unwrap()
+}
+
+fn page_sessions(root: &Context, id: &str) -> std::sync::Arc<Sessions> {
+    orch(root)
+        .page_of(id)
+        .and_then(|p| p.get::<Sessions>(SESSIONS))
+        .unwrap_or_else(|| panic!("会话 {id} 开着"))
+}
+
+async fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !ok() {
+        assert!(std::time::Instant::now() < deadline, "等不到：{what}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+fn answered(s: &Sessions, text: &str) -> bool {
+    s.events()
+        .iter()
+        .any(|e| matches!(e, LogEvent::LlmStream(o) if o.text == format!("done: {text}")))
+}
+
+fn spec(prompt: &str) -> dock_spine::StartSpec {
+    dock_spine::StartSpec {
+        prompt: prompt.into(),
+        by: "flow".into(),
+        ..Default::default()
+    }
+}
+
+/// 起一个会话：平级新开一页、来源记 `by: plugin` 和插件 id、第一条消息送进去跑完；列表里看得到
+/// 是谁起的、父会话是谁。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_starts_a_session_with_its_lineage() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held { release }))).await;
+    let main = root.get::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.append(LogEvent::User("主线".into()));
+    let parent = main.live_session_id();
+
+    let id = orch(&root).start(&root, spec("查一下日志")).await.unwrap();
+    let new = page_sessions(&root, &id);
+    wait_for("跑完第一轮", || answered(&new, "查一下日志")).await;
+    let lineage = new.lineage().expect("记了来源");
+    assert_eq!(lineage.parent, parent);
+    assert_eq!(lineage.by, dock_spine::lineage::Origin::Plugin);
+    assert_eq!(lineage.task.as_deref(), Some("flow"));
+    assert!(
+        !new.events()
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(m) if m.text == "主线")),
+        "空白起步"
+    );
+    let row = orch(&root)
+        .list()
+        .into_iter()
+        .find(|s| s.id == id)
+        .expect("列出来了");
+    assert_eq!(row.started_by.as_deref(), Some("flow"));
+    assert_eq!(row.parent.as_deref(), Some(parent.as_str()));
+
+    // fork：带着来源会话的对话。
+    let forked = orch(&root)
+        .start(
+            &root,
+            dock_spine::StartSpec {
+                context: dock_spine::lineage::Seed::Fork,
+                ..spec("接着主线")
+            },
+        )
+        .await
+        .unwrap();
+    let f = page_sessions(&root, &forked);
+    wait_for("fork 跑完", || answered(&f, "接着主线")).await;
+    assert!(f
+        .events()
+        .iter()
+        .any(|e| matches!(e, LogEvent::User(m) if m.text == "主线")));
+}
+
+/// 排队：上限 1 时第二个会话先开好页、第一条消息排着；第一个跑完一轮才送出去。
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_over_the_limit_wait_for_a_slot() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held {
+        release: release.clone(),
+    })))
+    .await;
+    root.get::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let o = orch(&root);
+    o.set_max_running(1);
+    let a = o.start(&root, spec("hold a")).await.unwrap();
+    let b = o.start(&root, spec("b")).await.unwrap();
+    let status = |id: &str| o.list().into_iter().find(|s| s.id == id).unwrap().status;
+    assert_eq!(status(&b), "queued");
+    let sb = page_sessions(&root, &b);
+    assert!(
+        !sb.events().iter().any(|e| matches!(e, LogEvent::User(_))),
+        "排着的还没收到消息"
+    );
+    // 排着的时候发的话跟在第一条后面。
+    o.send(&b, "b2").unwrap();
+
+    release.notify_waiters();
+    let sa = page_sessions(&root, &a);
+    wait_for("a 跑完", || answered(&sa, "hold a")).await;
+    wait_for("b 放出去、两条都跑了", || {
+        answered(&sb, "b") && answered(&sb, "b2")
+    })
+    .await;
+    wait_for("都闲下来", || {
+        status(&a) == "idle" && status(&b) == "idle"
+    })
+    .await;
+}
+
+/// 停一棵树：停它和从它分出去的会话（在跑的那一轮停下），不碰别的。
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_tree_stops_its_branches_only() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held { release }))).await;
+    root.get::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let o = orch(&root);
+    let a = o.start(&root, spec("hold a")).await.unwrap();
+    let c = o
+        .start(
+            &root,
+            dock_spine::StartSpec {
+                from: Some(a.clone()),
+                ..spec("hold c")
+            },
+        )
+        .await
+        .unwrap();
+    let other = o.start(&root, spec("hold other")).await.unwrap();
+    let working = |id: &str| {
+        o.page_of(id)
+            .and_then(|p| p.get::<SessionRef>(SESSION_PORT))
+            .is_some_and(|p| p.working())
+    };
+    wait_for("三个都在跑", || {
+        working(&a) && working(&c) && working(&other)
+    })
+    .await;
+
+    assert_eq!(o.tree(&a), vec![a.clone(), c.clone()]);
+    let stopped = o.stop(&a, true).unwrap();
+    assert_eq!(stopped, vec![a.clone(), c.clone()]);
+    wait_for("a、c 停下", || !working(&a) && !working(&c)).await;
+    assert!(working(&other), "别的会话不受影响");
+    o.stop(&other, false).unwrap();
+}
+
+/// Rhai 插件经 `host.session_*` 用多会话原语：起会话（来源记成这个插件）、列出来、发消息、停掉。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rhai_plugin_drives_other_sessions() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held { release }))).await;
+    let main = root.get::<Sessions>(SESSIONS).unwrap();
+    main.attach_disk();
+    main.append(LogEvent::User("主线".into()));
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    let _ = root.provide(
+        dock_spine::PLUGIN_SETTINGS,
+        dock_spine::PluginSettings::at(home.join("plugin-settings.json")),
+    );
+    root.plugin(dock_spine::dynamic_runner(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let dir = home.join("plugins");
+    std::fs::create_dir_all(dir.join("flow")).unwrap();
+    std::fs::write(
+        dir.join("flow/source.rhai"),
+        r#"#{
+    inject: [],
+    apply: |host| {
+        host.register_tool(#{
+            name: "kick",
+            description: "start, list, send, stop",
+            parameters: #{ type: "object", properties: #{} },
+            execute: |args| {
+                let id = host.session_start(#{ prompt: "hold job", title: "job" });
+                let mine = host.session_list().filter(|s| s.id == id);
+                host.session_send(id, "next");
+                let stopped = host.session_stop(id, true);
+                `${id}|${mine[0].started_by}|${mine[0].status}|${stopped.len()}`
+            }
+        });
+    }
+}"#,
+    )
+    .unwrap();
+    root.get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .boot_disk_from(&[(dock_spine::PersistScope::User, dir)])
+        .await;
+    let out = root
+        .get::<Tools>(TOOLS)
+        .unwrap()
+        .execute(ToolCall {
+            id: "k".into(),
+            name: "kick".into(),
+            arguments: "{}".into(),
+        })
+        .await;
+    let parts: Vec<&str> = out.content.split('|').collect();
+    assert_eq!(parts.len(), 4, "{}", out.content);
+    let (id, by, status, stopped) = (parts[0], parts[1], parts[2], parts[3]);
+    assert_eq!(by, "flow");
+    assert_eq!(status, "running");
+    assert_eq!(stopped, "1");
+    let s = page_sessions(&root, id);
+    assert_eq!(s.lineage().unwrap().by, dock_spine::lineage::Origin::Plugin);
+    assert_eq!(s.live_title().as_deref(), Some("job"));
+}
+
+/// 停一个会话：排在这一轮后面的消息一起丢掉，停下之后不会接着跑。
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_drops_what_was_queued_behind_the_turn() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held { release }))).await;
+    root.get::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let o = orch(&root);
+    let a = o.start(&root, spec("hold a")).await.unwrap();
+    let port = o
+        .page_of(&a)
+        .and_then(|p| p.get::<SessionRef>(SESSION_PORT))
+        .unwrap();
+    wait_for("a 在跑", || port.working()).await;
+    o.send(&a, "after").unwrap();
+    wait_for("排上了", || !port.queued_prompts().is_empty()).await;
+    o.stop(&a, false).unwrap();
+    wait_for("停下", || !port.working()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let s = page_sessions(&root, &a);
+    assert!(
+        !s.events()
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(m) if m.text == "after")),
+        "排着的那条没有接着跑：{:?}",
+        s.events()
     );
 }

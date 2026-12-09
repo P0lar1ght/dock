@@ -117,7 +117,7 @@ export interface Lineage {
   context: 'fork' | 'empty';
   /** `self`（沿用父会话的身份），或预设角色名。 */
   agent: string;
-  by: 'model' | 'user' | 'workflow';
+  by: 'model' | 'user' | 'workflow' | 'plugin';
   /** 模型 / 工作流派的：那次 `task` 的工具调用 id，或工作流的 run id。 */
   task: string | null;
   /** 出生时刻（unix 毫秒）。 */
@@ -150,7 +150,7 @@ export function parseLineage(raw: unknown): Lineage | null {
     at: { events: num(at.events), turn: typeof at.turn === 'number' ? at.turn : null },
     context: oneOf(l.context, ['fork', 'empty'] as const, 'empty'),
     agent: str(l.agent),
-    by: oneOf(l.by, ['model', 'user', 'workflow'] as const, 'model'),
+    by: oneOf(l.by, ['model', 'user', 'workflow', 'plugin'] as const, 'model'),
     task: str(l.task) || null,
     time: num(l.time),
     from: str(l.from) || null,

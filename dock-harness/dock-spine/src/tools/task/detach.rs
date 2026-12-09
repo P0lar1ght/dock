@@ -27,70 +27,124 @@ pub async fn spawn_independent(
     prompt: &str,
     task: Option<String>,
 ) -> Result<String, String> {
-    let tabs = caller
-        .get::<Tabs>(TABS)
-        .ok_or("没有分页服务，分不出独立会话")?;
-    let sessions = caller.get::<Sessions>(SESSIONS).ok_or("这一页没有会话")?;
-    let source = sessions.live_session_id();
-    if source.is_empty() {
+    let has_source = caller
+        .get::<Sessions>(SESSIONS)
+        .is_some_and(|s| !s.live_session_id().is_empty());
+    if !has_source {
         return Err("这个会话还没落盘，分不出独立会话".into());
     }
-    let cwd = crate::session::cwd::session_cwd(caller);
+    let page = open_independent(
+        caller,
+        Open {
+            context: seed.context,
+            history: seed.history,
+            title: description.to_string(),
+            first: Some(first_message(seed.context, prompt)),
+            by: Origin::Model,
+            task,
+            preset: None,
+            cwd: None,
+        },
+    )
+    .await?;
+    let new = page.get::<Sessions>(SESSIONS).ok_or("新会话没有会话服务")?;
+    Ok(new.live_session_id())
+}
+
+/// 开一个平级的独立会话要的东西（[`open_independent`]）。
+#[derive(Clone, Debug)]
+pub struct Open {
+    /// `fork`：带上 `history`（来源会话的对话）；`empty`：空白起步。
+    pub context: Seed,
+    pub history: Vec<dock_base::types::LogEvent>,
+    pub title: String,
+    /// 第一条消息；`None` = 先不发（排着，之后经 `SessionRef::submit` 送）。
+    pub first: Option<String>,
+    pub by: Origin,
+    /// 记进来源的那次调用 / 插件 id。
+    pub task: Option<String>,
+    /// 空白起步用哪个预设；`None` = `caller` 此刻的。fork 沿用来源会话的。
+    pub preset: Option<String>,
+    /// 在哪个目录；`None` = `caller` 的工作目录。
+    pub cwd: Option<std::path::PathBuf>,
+}
+
+/// 从 `caller` 那一页开一个平级的独立会话：记来源（`caller` 落过盘才有）、过 `session/spawn`
+/// 工作区策略、设标题、送第一条消息。`task` 的 `detach` 和多会话原语（`Orchestrator::start`）共用。
+/// 回新会话那一页。
+pub async fn open_independent(caller: &Context, open: Open) -> Result<Context, String> {
+    let tabs = caller
+        .get::<Tabs>(TABS)
+        .ok_or("没有分页服务，开不了独立会话")?;
+    let sessions = caller.get::<Sessions>(SESSIONS).ok_or("这一页没有会话")?;
+    let source = sessions.live_session_id();
+    if open.context == Seed::Fork && source.is_empty() {
+        return Err("来源会话还没落盘，fork 不了".into());
+    }
+    let cwd = open
+        .cwd
+        .clone()
+        .unwrap_or_else(|| crate::session::cwd::session_cwd(caller));
+    if !cwd.is_dir() {
+        return Err(format!("{} 不是目录", cwd.display()));
+    }
     let source_lineage = sessions.lineage();
-    let (isolation, mut notes) = plan_workspace(caller, &source, seed.context, &cwd);
-    let lineage = Lineage {
+    let (isolation, mut notes) = plan_workspace(caller, &source, open.context, &cwd);
+    let lineage = (!source.is_empty()).then(|| Lineage {
         root: Lineage::root_of(&source, source_lineage.as_ref()),
         parent: source.clone(),
         at: ForkPoint {
             events: sessions.events().len(),
             turn: None,
         },
-        context: seed.context,
+        context: open.context,
         agent: "self".into(),
-        by: Origin::Model,
-        task,
+        by: open.by,
+        task: open.task.clone(),
         time: now_ms(),
         from: None,
         promoted: None,
         base: isolation.as_ref().map(|i| i.iso.base.clone()),
-    };
-    let page = match seed.context {
+    });
+    let page = match open.context {
         Seed::Fork => {
-            let cut = seed.history.len();
+            let cut = open.history.len();
             tabs.fork_session(
                 &source,
                 &cwd,
                 ForkSnapshot {
-                    events: seed.history,
+                    events: open.history,
                     times: Vec::new(),
                     compact_prefix: None,
                     compact_from: 0,
                     whole: false,
-                    title: Some(description.to_string()),
+                    title: Some(open.title.clone()),
                     cut,
                     through_user: None,
                     source_lineage,
-                    lineage: Some(lineage),
+                    lineage,
                 },
             )
             .await
             .inspect(|page| tabs.announce_opened(page))?
         }
         Seed::Empty => {
-            let preset = caller
-                .get::<AgentPresets>(AGENT_PRESETS)
-                .map(|p| p.current_id());
+            let preset = open.preset.clone().or_else(|| {
+                caller
+                    .get::<AgentPresets>(AGENT_PRESETS)
+                    .map(|p| p.current_id())
+            });
             let page = tabs
                 .open_new_session_from(caller.clone(), &cwd, preset.as_deref())
                 .await?;
             if let Some(s) = page.get::<Sessions>(SESSIONS) {
-                s.set_lineage(Some(lineage));
+                s.set_lineage(lineage);
             }
             page
         }
     };
     let new = page.get::<Sessions>(SESSIONS).ok_or("新会话没有会话服务")?;
-    new.set_live_title(description.to_string());
+    new.set_live_title(open.title.clone());
     if let Some(done) = isolation {
         new.pin_space(done.iso.space.clone());
         new.pin_workspace_cwd(done.cwd.clone());
@@ -102,11 +156,13 @@ pub async fn spawn_independent(
             notes.join("\n\n"),
         ));
     }
-    let port = page
-        .get::<SessionRef>(SESSION_PORT)
-        .ok_or("新会话没有会话入口")?;
-    port.submit(first_message(seed.context, prompt), true);
-    Ok(new.live_session_id())
+    if let Some(first) = open.first {
+        let port = page
+            .get::<SessionRef>(SESSION_PORT)
+            .ok_or("新会话没有会话入口")?;
+        port.submit(first, true);
+    }
+    Ok(page)
 }
 
 /// 独立会话的工作区（docs/SUBAGENT-FORK.md 7.4）：问 `session/spawn` 策略，要隔离就建好工作树。
