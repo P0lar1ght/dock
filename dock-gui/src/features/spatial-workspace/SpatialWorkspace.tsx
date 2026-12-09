@@ -16,6 +16,7 @@ import {
   Background,
   BackgroundVariant,
   MiniMap,
+  PanOnScrollMode,
   ReactFlow,
   ReactFlowProvider,
   useNodesInitialized,
@@ -641,6 +642,14 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           elementsSelectable={false}
           nodesConnectable={false}
           zoomOnDoubleClick={false}
+          // 触摸板像手机：两指滑 = 平移（带系统惯性）、两指捏 = 缩放；鼠标滚轮也是平移，按住 ⌘ 滚 = 缩放。
+          // 按住拖（空白处 / 抓手 / 空格）照样能拖画布。
+          panOnScroll
+          panOnScrollMode={PanOnScrollMode.Free}
+          panOnScrollSpeed={1}
+          zoomOnScroll={false}
+          zoomOnPinch
+          zoomActivationKeyCode="Meta"
           minZoom={0.15}
           maxZoom={2}
           noDragClassName="nodrag"

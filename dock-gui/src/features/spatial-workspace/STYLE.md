@@ -52,3 +52,8 @@ title 14.5 / body 12 / meta 11.5 / mono 11。
 - 浮着的零件是 Excalidraw 的「岛」（`sw-island`）：白底、淡描边 + 软阴影、8–12 圆角。
 - 悬停浅紫 `#f1f0ff`，选中 `PRIMARY_LIGHT`，选中字 `PRIMARY_DARK`。
 - 共用的输入框不改结构，只按 `data-composer*` 钩子换皮（spatial.css）。
+
+## 手势
+
+- 触摸板像手机：两指滑 = 平移（系统惯性照留）、两指捏 = 缩放；鼠标滚轮也是平移，⌘ + 滚轮缩放。
+- 按住拖空白处 / 抓手 / 空格照样能拖画布。卡片里能滚的内容（浏览器、App 界面）用 `nowheel` 把滚轮留给自己。
