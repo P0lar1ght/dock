@@ -146,17 +146,19 @@ impl Orchestrator {
                 .ok_or_else(|| format!("会话 {id} 没有开着"))?,
             None => caller.clone(),
         };
-        let history = match spec.context {
+        // fork：带上来源最近一次请求的头和那次的历史（新会话冻结这份头，前缀和来源一致）；
+        // 来源还没采样过（或历史被压缩 / 撤回改短了）就只带历史，新会话自己拼请求头。
+        let (head, history) = match spec.context {
             Seed::Fork => {
                 let sessions = source
                     .get::<Sessions>(SESSIONS)
                     .ok_or("来源那一页没有会话")?;
-                sessions
-                    .fork_head()
-                    .map(|h| h.history)
-                    .unwrap_or_else(|| sessions.model_history())
+                match sessions.fork_head() {
+                    Some(h) => (Some((h.system, h.tools)), h.history),
+                    None => (None, sessions.model_history()),
+                }
             }
-            Seed::Empty => Vec::new(),
+            Seed::Empty => (None, Vec::new()),
         };
         if spec.context == Seed::Fork && spec.preset.is_some() {
             return Err("fork 沿用来源会话的预设，preset 只对 empty 起效".into());
@@ -174,6 +176,7 @@ impl Orchestrator {
             &source,
             Open {
                 context: spec.context,
+                head,
                 history,
                 title,
                 first: run_now.then(|| prompt.clone()),

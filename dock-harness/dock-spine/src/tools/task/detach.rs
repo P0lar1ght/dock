@@ -33,22 +33,24 @@ pub async fn spawn_independent(
     if !has_source {
         return Err("这个会话还没落盘，分不出独立会话".into());
     }
-    let page = open_independent(
-        caller,
-        Open {
-            context: seed.context,
-            history: seed.history,
-            title: description.to_string(),
-            first: Some(first_message(seed.context, prompt)),
-            by: Origin::Model,
-            task,
-            preset: None,
-            cwd: None,
-        },
-    )
-    .await?;
+    let page = open_independent(caller, detach_open(seed, description, prompt, task)).await?;
     let new = page.get::<Sessions>(SESSIONS).ok_or("新会话没有会话服务")?;
     Ok(new.live_session_id())
+}
+
+/// `task` 的 `detach` 开独立会话要的东西：fork 时连同拍下的请求头一起交过去（新会话冻结它）。
+fn detach_open(seed: ForkSeed, description: &str, prompt: &str, task: Option<String>) -> Open {
+    Open {
+        context: seed.context,
+        head: (seed.context == Seed::Fork).then_some((seed.system, seed.tools)),
+        history: seed.history,
+        title: description.to_string(),
+        first: Some(first_message(seed.context, prompt)),
+        by: Origin::Model,
+        task,
+        preset: None,
+        cwd: None,
+    }
 }
 
 /// 开一个平级的独立会话要的东西（[`open_independent`]）。
@@ -56,6 +58,10 @@ pub async fn spawn_independent(
 pub struct Open {
     /// `fork`：带上 `history`（来源会话的对话）；`empty`：空白起步。
     pub context: Seed,
+    /// fork 时来源会话那次请求实际发出的系统提示和工具表（[`Sessions::fork_head`]）：新会话
+    /// 一生都用它、历史前缀锁住，首轮请求和来源逐字节一致、打得中前缀缓存
+    /// （docs/SUBAGENT-FORK.md 第 5 节不变式 1）。`None` = 来源还没采样过，新会话自己拼。
+    pub head: Option<crate::session::log::FixedHead>,
     pub history: Vec<dock_base::types::LogEvent>,
     pub title: String,
     /// 第一条消息；`None` = 先不发（排着，之后经 `SessionRef::submit` 送）。
@@ -114,7 +120,7 @@ pub async fn open_independent(caller: &Context, open: Open) -> Result<Context, S
         promoted: None,
         base: isolation.as_ref().map(|i| i.iso.base.clone()),
     });
-    let page = match open.context {
+    let opened = match open.context {
         Seed::Fork => {
             let cut = open.history.len();
             tabs.fork_session(
@@ -134,7 +140,7 @@ pub async fn open_independent(caller: &Context, open: Open) -> Result<Context, S
                 },
             )
             .await
-            .inspect(|page| tabs.announce_opened(page))?
+            .inspect(|page| tabs.announce_opened(page))
         }
         Seed::Empty => {
             let preset = open.preset.clone().or_else(|| {
@@ -142,16 +148,33 @@ pub async fn open_independent(caller: &Context, open: Open) -> Result<Context, S
                     .get::<AgentPresets>(AGENT_PRESETS)
                     .map(|p| p.current_id())
             });
-            let page = tabs
-                .open_new_session_from(caller.clone(), &cwd, preset.as_deref())
-                .await?;
-            if let Some(s) = page.get::<Sessions>(SESSIONS) {
-                s.set_lineage(lineage);
+            tabs.open_new_session_from(caller.clone(), &cwd, preset.as_deref())
+                .await
+                .inspect(|page| {
+                    if let Some(s) = page.get::<Sessions>(SESSIONS) {
+                        s.set_lineage(lineage);
+                    }
+                })
+        }
+    };
+    let page = match opened {
+        Ok(page) => page,
+        Err(e) => {
+            // 页没开成：刚建的工作树还没人用过，收掉（没改动就删），不留孤儿。
+            if let Some(done) = &isolation {
+                if let Err(err) = dock_sandbox::space::settle_isolated(&done.iso) {
+                    tracing::warn!("独立会话没开成，收工作树失败：{err}");
+                }
             }
-            page
+            return Err(e);
         }
     };
     let new = page.get::<Sessions>(SESSIONS).ok_or("新会话没有会话服务")?;
+    // fork：冻结来源的请求头、锁住抄来的历史前缀（同 fork 出来的子代理，见 `runner.rs`）。
+    if let (Seed::Fork, Some((system, tools))) = (open.context, open.head) {
+        new.set_fixed_head(system, tools);
+        new.lock_prefix();
+    }
     new.set_live_title(open.title.clone());
     if let Some(done) = isolation {
         new.pin_space(done.iso.space.clone());
@@ -303,12 +326,19 @@ pub async fn promote(caller: &Context, agent_id: &str) -> Result<Context, String
             base: None,
         })
     };
-    let tabs = caller
-        .get::<Tabs>(TABS)
-        .ok_or("没有分页服务，转不成独立会话")?;
+    // 开页失败时把工作树还给子代理（还在它的槽位里，退出收尾 / 下次升格都找得到）。
+    let give_back = |isolated: Option<dock_sandbox::space::Isolated>| {
+        if let Some(iso) = isolated {
+            subs.store.set_isolated(agent_id, iso);
+        }
+    };
+    let Some(tabs) = caller.get::<Tabs>(TABS) else {
+        give_back(isolated);
+        return Err("没有分页服务，转不成独立会话".into());
+    };
     let cwd = crate::session::cwd::session_cwd(caller);
     let cut = events.len();
-    let page = tabs
+    let opened = tabs
         .fork_session(
             &source,
             &cwd,
@@ -325,7 +355,14 @@ pub async fn promote(caller: &Context, agent_id: &str) -> Result<Context, String
                 lineage: Some(lineage),
             },
         )
-        .await?;
+        .await;
+    let page = match opened {
+        Ok(page) => page,
+        Err(e) => {
+            give_back(isolated);
+            return Err(e);
+        }
+    };
     tabs.announce_opened(&page);
     let new = page.get::<Sessions>(SESSIONS).ok_or("新会话没有会话服务")?;
     new.set_live_title(description);
@@ -373,4 +410,107 @@ pub async fn promote(caller: &Context, agent_id: &str) -> Result<Context, String
         }
     }
     Ok(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::tabs::{tabs, TabKind, TabMount, TabsConfig};
+    use cordis::{plugin, Inject};
+    use dock_base::types::{LogEvent, ToolSpec, UserMessage};
+    use std::sync::Arc;
+
+    fn mount() -> TabMount {
+        Arc::new(|id, kind| {
+            plugin("tab-sessions", Inject::new(), move |ctx, _: &()| {
+                let sessions = Sessions::tab(ctx.clone(), id);
+                if kind == TabKind::Normal {
+                    sessions.assign_ephemeral_id();
+                }
+                Ok(Some(ctx.provide(SESSIONS, sessions)?))
+            })
+        })
+    }
+
+    fn spec(name: &str) -> ToolSpec {
+        ToolSpec {
+            name: name.into(),
+            description: format!("{name} tool"),
+            parameters_json: "{}".into(),
+        }
+    }
+
+    /// 来源页采样过一次：回 (来源页, 拍下的 fork 种子)。
+    async fn sampled_source(dir: &std::path::Path) -> (Context, ForkSeed) {
+        let root = Context::new();
+        root.plugin(tabs(), TabsConfig::headless(mount()))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let tabs = root.get::<Tabs>(TABS).unwrap();
+        tabs.open().await.unwrap();
+        let source = tabs.active_ctx();
+        crate::enter_workspace(&source, dir).unwrap();
+        let sessions = source.get::<Sessions>(SESSIONS).unwrap();
+        sessions.append(LogEvent::User(UserMessage::from("帮我看看这个项目")));
+        let sent = sessions.model_history();
+        sessions.remember_head("PARENT SYSTEM @ 10:00", &[spec("bash")], sent.len());
+        let head = sessions.fork_head().unwrap();
+        let seed = ForkSeed {
+            system: head.system,
+            tools: head.tools,
+            history: head.history,
+            context: Seed::Fork,
+            self_identity: true,
+        };
+        (source, seed)
+    }
+
+    /// 独立会话 fork（`task` 的 `detach`、`host.session_start` 的 fork）和 fork 出来的子代理一样：
+    /// 冻结来源最近一次实际发出的系统提示和工具表、锁住抄来的历史前缀，首轮请求才和来源
+    /// 逐字节一致（docs/SUBAGENT-FORK.md 第 5 节不变式 1）。以前只带历史，新会话自己重拼请求头。
+    #[tokio::test]
+    async fn a_forked_independent_session_freezes_the_sources_request_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, seed) = sampled_source(dir.path()).await;
+        let mut open = detach_open(seed.clone(), "branch", "去查一下 README", None);
+        open.first = None; // 无头测试页没有会话入口；首条消息怎么送不在这条测的范围里。
+        open.cwd = Some(dir.path().to_path_buf());
+        let page = open_independent(&source, open).await.unwrap();
+        let new = page.get::<Sessions>(SESSIONS).unwrap();
+        assert_eq!(
+            new.fixed_head(),
+            Some((seed.system.clone(), seed.tools.clone())),
+            "沿用来源拍下的请求头，不重拼"
+        );
+        assert_eq!(new.model_history(), seed.history, "历史是来源那次请求的");
+        // 前缀锁住：前导提醒只能追加在尾部，不插到抄来的那条用户消息前面。
+        new.insert_preamble(LogEvent::SystemReminder("后来的提醒".into()));
+        let history = new.model_history();
+        assert!(
+            matches!(history.last(), Some(LogEvent::SystemReminder(r)) if r == "后来的提醒"),
+            "{history:?}"
+        );
+        assert_eq!(history[..seed.history.len()], seed.history[..]);
+    }
+
+    /// 空白起步没有可沿用的前缀：照常自己拼请求头。
+    #[tokio::test]
+    async fn a_blank_independent_session_assembles_its_own_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, mut seed) = sampled_source(dir.path()).await;
+        seed.context = Seed::Empty;
+        seed.history.clear();
+        let mut open = detach_open(seed, "blank", "单独查一件事", None);
+        assert!(open.head.is_none());
+        open.first = None;
+        open.cwd = Some(dir.path().to_path_buf());
+        let page = open_independent(&source, open).await.unwrap();
+        assert!(page
+            .get::<Sessions>(SESSIONS)
+            .unwrap()
+            .fixed_head()
+            .is_none());
+    }
 }

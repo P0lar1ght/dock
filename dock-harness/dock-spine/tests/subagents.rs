@@ -3139,6 +3139,60 @@ async fn a_forked_child_over_the_threshold_compacts_itself() {
     );
 }
 
+/// 升格没开成页（这里没有分页服务）：子代理的工作树还回它的槽位，退出收尾照样收得到；
+/// 以前先 `take()` 走了，失败后既不在子代理那、也没进新会话，成了孤儿。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_promote_hands_the_worktree_back() {
+    use dock_spine::spawn_plan::{SpawnPlan, SESSION_SPAWN};
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("proj");
+    dirty_repo(&repo);
+    let _env = dock_base::test_env::scoped()
+        .set("DOCK_HOME", home.path().join("dock-home"))
+        .cwd(&repo);
+    let h = boot(Arc::new(ForkScript {
+        seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        task_args: serde_json::json!({
+            "subagent_type": "self",
+            "prompt": "只看看",
+            "description": "reader",
+            "run_in_background": false,
+        }),
+        child_call: None,
+    }))
+    .await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let _d = h
+        .root
+        .on_waterfall(SESSION_SPAWN, |p: SpawnPlan, args| {
+            let mut next = args.next::<SpawnPlan>().unwrap_or(p);
+            next.isolate = next.git;
+            next
+        })
+        .unwrap();
+    h.root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("帮我看看这个项目")
+        .await
+        .unwrap();
+    let subs = h.root.require::<Subagents>(SUBAGENTS).unwrap();
+    let id = subs.list().into_iter().next().expect("派过一个分支").id;
+    let branches = || git(&repo, &["branch", "--list", "dock/*"]);
+    assert!(!branches().is_empty(), "分支在自己的工作树里");
+
+    let err = dock_spine::promote_subagent(&h.root, &id)
+        .await
+        .unwrap_err();
+    assert!(err.contains("分页服务"), "{err}");
+
+    assert!(subs.settle_worktrees().is_empty(), "没改动不留");
+    assert!(
+        branches().is_empty(),
+        "工作树还回了子代理，退出收尾收得到它"
+    );
+}
+
 /// Dock 退出前收工作树：闲着的分支没改动，树和分支都删掉；有没合改动的留分支。
 #[tokio::test(flavor = "multi_thread")]
 async fn exiting_settles_the_worktrees_of_idle_children() {
