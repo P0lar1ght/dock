@@ -1587,7 +1587,7 @@ mod tests {
         )
         .unwrap();
         root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
-        root.get::<Goal>(GOAL).unwrap().start("ship");
+        root.get::<Goal>(GOAL).unwrap().start("ship").unwrap();
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let current_prompt_id = Arc::new(Mutex::new(None));

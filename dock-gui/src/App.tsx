@@ -408,6 +408,9 @@ export default function App() {
     if (handoffPending) setPanes((p) => frontPane(p, "browser"));
   }, [handoffPending, activeSessionId]);
 
+  // 来源链接、分叉点标记：主面板切到那个会话（要滚到哪一轮由对话流自己从 store 取）。
+  useEffect(() => store.onOpenSession((id) => navigate(id)), [navigate, gw]);
+
   // 子代理卡 / 会话头「N 个子代理在跑」：开子代理面板，切到那个会话和那个子代理。
   useEffect(
     () =>

@@ -100,6 +100,19 @@ export function usageOf(info: { context: { used: number; window: number; compact
   };
 }
 
+/** 没有子代理投影时按调用参数认角色：`self`（分出自己）显示成「分支」，同网关给的显示名。 */
+function argRole(item: ToolItem): string {
+  const t = String(item.arguments.subagent_type ?? "");
+  return t === "self" ? "分支" : t || "子代理";
+}
+
+/** 出生方式（docs/SUBAGENT-FORK.md 第 2 节）：fork = 带上主代理到这里的对话；empty = 只带任务。 */
+export function birthOf(context: unknown): string | null {
+  if (context === "fork") return "带上下文";
+  if (context === "empty") return "空白";
+  return null;
+}
+
 export function RolePill({ text, small = false }: { text: string; small?: boolean }) {
   return (
     <span
@@ -120,7 +133,7 @@ export function SubagentCard({ item, threadId }: { item: ToolItem; threadId: str
   const running = sub ? sub.info.status === "running" : item.status === "running";
   const now = useNow(running);
   const [open, setOpen] = useState(false);
-  const role = sub?.info.role || String(item.arguments.subagent_type ?? "") || "子代理";
+  const role = sub?.info.role || argRole(item);
   const description = sub?.info.description || String(item.arguments.description ?? "");
   const status = sub?.info.status ?? (item.status === "running" ? "running" : item.status === "failed" ? "failed" : "completed");
   const failed = status === "failed";
@@ -159,6 +172,14 @@ export function SubagentCard({ item, threadId }: { item: ToolItem; threadId: str
               {running ? "子代理" : SETTLED_LABEL[status]}
             </span>
             <RolePill text={role} />
+            {birthOf(sub?.info.lineage?.context ?? item.arguments.context) && (
+              <span
+                title="出生方式：带上主代理到这里的对话（fork），还是只带任务（空白）"
+                className="flex h-5 shrink-0 items-center rounded-full bg-[#e8e8ec] px-2 text-[11px] font-medium leading-none text-[#8e8e93]"
+              >
+                {birthOf(sub?.info.lineage?.context ?? item.arguments.context)}
+              </span>
+            )}
             {background && (
               <span className="flex h-5 shrink-0 items-center rounded-full bg-[#e8e8ec] px-2 text-[11px] font-medium leading-none text-[#8e8e93]">
                 后台
@@ -292,7 +313,10 @@ function GroupRow({ item, sub, now, threadId }: { item: ToolItem; sub: Subagent 
     >
       <span className="flex min-w-0 flex-1 items-center gap-2">
         <span className={`size-1.5 shrink-0 rounded-full ${dot}`} />
-        <RolePill text={sub?.info.role || String(item.arguments.subagent_type ?? "子代理")} />
+        <RolePill text={sub?.info.role || argRole(item)} />
+        {birthOf(sub?.info.lineage?.context ?? item.arguments.context) && (
+          <span className="shrink-0 text-[11px] text-[#8e8e93]">{birthOf(sub?.info.lineage?.context ?? item.arguments.context)}</span>
+        )}
         <span className="min-w-0 truncate text-[13px] text-[#3a3a3c]">{sub?.info.description || String(item.arguments.description ?? "")}</span>
       </span>
       <span className="flex shrink-0 items-center gap-1.5">

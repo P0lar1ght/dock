@@ -16,6 +16,7 @@ members = [
     "dock-integrations/dock-mcp-apps",
     "dock-orchestration/dock-workflow",
     "dock-orchestration/dock-triggers",
+    "dock-orchestration/dock-orchestrator",
     "dock-surfaces/dock-gateway",
     "dock-surfaces/dock-tui",
     "dock-surfaces/dock-tui/fuzzy-file-search",

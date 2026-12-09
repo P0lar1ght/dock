@@ -376,7 +376,8 @@ fn apply_turn_intent(page: &Page, params: &Value, message: &str) -> Result<(), R
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(message.trim());
-            goal.start(objective);
+            goal.start(objective)
+                .map_err(|e| RpcError::app("goal_conflict", e))?;
         }
         "resume" => {
             let _ = goal.resume();

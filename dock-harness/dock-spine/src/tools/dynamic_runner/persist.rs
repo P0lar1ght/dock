@@ -103,9 +103,56 @@ pub fn project_root(project: &Path) -> PathBuf {
     project.join(".dock").join("plugins")
 }
 
-/// 用户级在前、项目级在后：扫描时后面的覆盖前面的（同 id 项目级胜出）。
+/// Dock 自带的插件（编译期嵌入，启动时物化到 `$DOCK_HOME/bundled/plugins/`），按用户级信任，
+/// 优先级最低：同 id 的用户级 / 项目级插件盖住它。
+const BUILTIN_FILES: &[(&str, &str)] = &[
+    (
+        "workspace/plugin.toml",
+        include_str!("builtin/workspace/plugin.toml"),
+    ),
+    (
+        "workspace/source.rhai",
+        include_str!("builtin/workspace/source.rhai"),
+    ),
+];
+
+/// 把自带插件写到 `$DOCK_HOME/bundled/plugins/`，回这个根。源码跟着二进制走（变了就重写）；
+/// `plugin.toml` 只在没有时写——设置里停用写的 `enabled = false` 要留得住。表里没有的旧插件删掉。
+pub fn bundled_root() -> PathBuf {
+    let root = dock_home().join("bundled").join("plugins");
+    for (rel, content) in BUILTIN_FILES {
+        let path = root.join(rel);
+        let keep = if rel.ends_with("plugin.toml") {
+            path.is_file()
+        } else {
+            std::fs::read(&path).is_ok_and(|old| old == content.as_bytes())
+        };
+        if keep {
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, content);
+    }
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let known = BUILTIN_FILES
+                .iter()
+                .any(|(rel, _)| rel.split('/').next() == Some(name.as_str()));
+            if !known && entry.path().is_dir() {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    root
+}
+
+/// 自带、用户级在前，项目级在后：扫描时后面的覆盖前面的（同 id 项目级胜出，用户级盖住自带）。
 pub fn plugin_roots() -> Vec<(PersistScope, PathBuf)> {
     vec![
+        (PersistScope::User, bundled_root()),
         (PersistScope::User, persist_root(PersistScope::User)),
         (PersistScope::Project, persist_root(PersistScope::Project)),
     ]
@@ -344,7 +391,8 @@ pub fn find_disk(
         .iter()
         .filter(|(s, _)| scope.is_none_or(|want| want == *s))
         .collect();
-    // 项目级优先。
+    // 项目级优先；同一级里后面的根优先（用户级盖住自带）。排序是稳定的，先倒过来。
+    ordered.reverse();
     ordered.sort_by_key(|(s, _)| match s {
         PersistScope::Project => 0,
         PersistScope::User => 1,
@@ -1052,7 +1100,9 @@ impl DynamicRunner {
             .and_then(|s| s.to_str())
             .ok_or("不是插件目录")?;
         let root = dir.parent().ok_or("不是插件目录")?;
-        let scope = if same_dir(root, &persist_root(PersistScope::User)) {
+        let scope = if same_dir(root, &persist_root(PersistScope::User))
+            || same_dir(root, &dock_home().join("bundled").join("plugins"))
+        {
             PersistScope::User
         } else {
             PersistScope::Project

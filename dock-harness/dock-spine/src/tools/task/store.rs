@@ -97,6 +97,15 @@ pub(super) struct ChildSlot {
     pub lineage: Mutex<Option<crate::session::lineage::Lineage>>,
     /// 回流：结果交回父会话的每一次。
     pub merges: Mutex<Vec<crate::session::lineage::Merge>>,
+    /// 升格成了哪个独立会话。升格之后不再归父会话管。
+    pub promoted_to: Mutex<Option<String>>,
+    /// 给它隔离出的工作树（docs/SUBAGENT-FORK.md 7.4）；收掉时 [`ChildStore::dispose`] 收尾。
+    pub isolated: Mutex<Option<dock_sandbox::space::Isolated>>,
+    /// 到点提醒的间隔（派它的那一页的预设 `subagents.checkin`，出生时定）和这一轮的计数。
+    pub(crate) checkin: Mutex<(
+        crate::agent::presets::CheckIn,
+        Option<super::checkin::Clock>,
+    )>,
 }
 
 impl ChildSlot {
@@ -459,6 +468,7 @@ impl ChildStore {
             }
             l
         });
+        let promoted_to = slot.promoted_to.lock().unwrap().clone();
         let meta = crate::session::persist::SubagentMeta {
             id: id.to_string(),
             description: snap.description.clone(),
@@ -475,10 +485,15 @@ impl ChildStore {
                 .count() as u64,
             output: cap_chars(snap.output.trim(), META_OUTPUT_CHARS),
             team: slot.team.lock().unwrap().clone(),
-            // 子代理归派它的会话管（升格成独立会话之后才会没有）。
-            owner: lineage.as_ref().map(|l| l.parent.clone()),
+            // 子代理归派它的会话管；升格成独立会话之后没有。
+            owner: if promoted_to.is_some() {
+                None
+            } else {
+                lineage.as_ref().map(|l| l.parent.clone())
+            },
             lineage,
             merges: slot.merges.lock().unwrap().clone(),
+            promoted_to,
         };
         if let Err(e) = crate::session::persist::save_subagent_meta(&dir, &meta) {
             tracing::warn!(agent = id, error = %e, "subagent: failed to write subagent.json");
@@ -498,6 +513,54 @@ impl ChildStore {
             *cur = Some(lineage);
         }
         self.write_meta(id);
+    }
+
+    /// 定下它的到点提醒间隔。
+    pub fn set_checkin(&self, id: &str, cfg: crate::agent::presets::CheckIn) {
+        if let Some(slot) = self.get(id) {
+            *slot.checkin.lock().unwrap() = (cfg, None);
+        }
+    }
+
+    /// 它这一轮走到第 `step` 步、累计用掉 `tokens` 时该不该提醒汇报（`step == 0` 重新计）。
+    pub(crate) fn check_in(
+        &self,
+        id: &str,
+        step: u64,
+        tokens: u64,
+    ) -> Option<super::checkin::Progress> {
+        let slot = self.get(id)?;
+        let mut guard = slot.checkin.lock().unwrap();
+        let (cfg, clock) = &mut *guard;
+        let now = Instant::now();
+        if step == 0 || clock.is_none() {
+            *clock = Some(super::checkin::Clock::start(cfg, now, tokens));
+            if step == 0 {
+                return None;
+            }
+        }
+        clock.as_mut()?.tick(cfg, step, now, tokens)
+    }
+
+    /// 记下给它隔离出的工作树（收掉时收尾）。
+    pub fn set_isolated(&self, id: &str, iso: dock_sandbox::space::Isolated) {
+        if let Some(slot) = self.get(id) {
+            *slot.isolated.lock().unwrap() = Some(iso);
+        }
+    }
+
+    /// 它的隔离工作树（没有就是 `None`）。
+    pub fn isolated(&self, id: &str) -> Option<dock_sandbox::space::Isolated> {
+        self.get(id)?.isolated.lock().unwrap().clone()
+    }
+
+    /// 记下升格成了哪个独立会话（之后不再归父会话管），写进落盘抬头。
+    pub fn set_promoted(&self, id: &str, session: &str) {
+        let Some(slot) = self.get(id) else {
+            return;
+        };
+        *slot.promoted_to.lock().unwrap() = Some(session.to_string());
+        self.changed(id);
     }
 
     /// 记一次回流（结果交回父会话），写进落盘抬头。
@@ -643,6 +706,9 @@ impl ChildStore {
             detached: AtomicBool::new(false),
             lineage: Mutex::new(None),
             merges: Mutex::new(Vec::new()),
+            promoted_to: Mutex::new(None),
+            isolated: Mutex::new(None),
+            checkin: Mutex::new((crate::agent::presets::CheckIn::DEFAULT, None)),
         });
         map.insert(id.to_owned(), slot.clone());
         drop(map);
@@ -769,6 +835,19 @@ impl ChildStore {
             turn.cancel();
         }
         slot.hold.lock().unwrap().clear();
+        // 隔离的工作树收尾：没改动或已经合回去就删，还有没合的改动就留着（分支在）。只收一次。
+        if let Some(iso) = slot.isolated.lock().unwrap().take() {
+            match dock_sandbox::space::settle_isolated(&iso) {
+                Ok(s) if !s.removed => tracing::info!(
+                    target: "dock::task", agent = %id, branch = %s.branch,
+                    "隔离工作树还有没合回去的改动，留着"
+                ),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(target: "dock::task", agent = %id, "隔离工作树收尾失败：{e}")
+                }
+            }
+        }
         slot.wake.notify_waiters();
         // 发给它自己的通知（它起的后台任务跑完了）没人取了，一起丢掉。
         self.inbox.lock().unwrap().notices.retain(|q| q.to != id);
@@ -1427,6 +1506,36 @@ impl ChildStore {
         mine.into_iter().map(|q| q.notice).collect()
     }
 
+    /// Dock 退出前：所有还挂着隔离工作树的孩子（闲着的、在跑的）一起收尾——没改动或已合回的删掉，
+    /// 还有没合的改动提交进它的分支留着。不然退出后这些树就一直留在 `$DOCK_HOME/worktrees/` 下。
+    /// 回留下来的分支。
+    pub fn settle_all_isolated(&self) -> Vec<String> {
+        let trees: Vec<(String, dock_sandbox::space::Isolated)> = self
+            .inner
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, slot)| {
+                slot.isolated
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .map(|iso| (id.clone(), iso))
+            })
+            .collect();
+        let mut kept = Vec::new();
+        for (id, iso) in trees {
+            match dock_sandbox::space::settle_isolated(&iso) {
+                Ok(s) if !s.removed => kept.push(s.branch),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(target: "dock::task", agent = %id, "退出时收工作树失败：{e}")
+                }
+            }
+        }
+        kept
+    }
+
     /// Dispose children that have been idle and unaddressed for longer than
     /// `ttl`. Their slot and transcript survive, so `resume_from` keeps
     /// working.
@@ -1512,6 +1621,7 @@ pub(super) fn snap(id: &str, s: &ChildSlot) -> SubagentSnap {
         effort: s.effort.lock().unwrap().clone(),
         lineage: s.lineage.lock().unwrap().clone(),
         merges: s.merges.lock().unwrap().clone(),
+        promoted_to: s.promoted_to.lock().unwrap().clone(),
     }
 }
 

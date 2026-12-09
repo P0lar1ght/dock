@@ -42,6 +42,7 @@ dock-harness/                Harness：agent 循环 + 提示词 / 上下文工�
 dock-orchestration/          Orchestrator + Triggers：多会话控制面（机制），策略用 Rhai 写
   dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
   dock-triggers/             定时任务引擎（六种触发、schedules.json、跨进程认领）；spine 的 tools/cron.rs 挂成 "cron"
+  dock-orchestrator/         多会话原语（起会话、发消息、列 / 停会话树、并发排队）+ Rhai host.session_*；插件 crate，dock-cli 挂
 dock-integrations/           集成：独立进程的 MCP 服务（`dock mcp <名>` 拉起，按 MCP 接进来；spine 不链接）
   dock-browser/              浏览器 MCP 服务（chromiumoxide CDP）
   dock-mcp-apps/             内置 MCP Apps（白板）
@@ -99,16 +100,20 @@ goal 有两种：内部 `/goal`（spine `tools/goal`，单会话，属 Harness�
 
 还在 `dock-spine` 里、后续拆出去的：
 
-- Orchestrator：工作流宿主 `tools/workflow`、多会话原语 → `dock-orchestrator`（插件 crate，依赖 spine 的
-  `SpawnPort`；顺带把 `install_app` 移出 spine）。子代理 `tools/task` 和内部 goal 留在 Harness。
+- 工作流宿主 `tools/workflow` → `dock-orchestrator`：spine 的压缩、上下文占用、`cordis_inspect`、`task` 并发配置还直接调
+  它的目录和服务，先改成 named service 接口再搬；`install_app` 跟着移出 spine。子代理 `tools/task` 和内部 goal 留在 Harness。
+
+已经拆出去的：多会话原语在 `dock-orchestration/dock-orchestrator`（插件 crate，依赖 spine，由 `dock-cli` 组装时挂）。
+它的 Rhai `host.session_*` 经 spine 的宿主扩展点 `"rhaiExtensions"`（`tools/dynamic_runner/extend.rs`）登记：
+spine 跑插件时 live-lookup 扩展、注册进那个插件的引擎，不知道扩展方是谁。
 
 留在 spine 的：`/loop` 与 `scheduler_*` 工具（`tools/sched`）、插件运行时 `tools/dynamic_runner`、上下文压缩 `llm/compact`（提示词 / 上下文工程，属 Harness），和会话、页面耦合深。
 
 **依赖方向**（`scripts/check-layers.py`，CI lint 任务里跑）：
 
 - 库 crate 不含插件：不依赖内核 `cordis`，也不依赖插件 crate。能力由 `dock-spine` 接成插件。
-- 插件 crate 只有 `dock-spine`、`dock-gateway`、`dock-tui`、`dock-cli`。新增插件 crate 要改脚本里的名单。
-- `dock-spine` 不依赖接入层；`dock-gateway` 与 `dock-tui` 互不依赖，由 `dock-cli` 组装；谁都不依赖 `dock-cli`。
+- 插件 crate 只有 `dock-spine`、`dock-orchestrator`、`dock-gateway`、`dock-tui`、`dock-cli`。新增插件 crate 要改脚本里的名单。
+- `dock-spine` 不依赖接入层，也不依赖 `dock-orchestrator`（Orchestration → Harness 单向）；`dock-orchestrator` 不依赖接入层；`dock-gateway` 与 `dock-tui` 互不依赖，由 `dock-cli` 组装；谁都不依赖 `dock-cli`。
 
 目录分层表达「属于架构图里哪一块」，依赖规则守「插件边界」，两件事分开：比如 `dock-sandbox`
 （infra）依赖 `dock-render/third_party` 的 `mermaid-to-svg` 画审计链路图，两边都是库，合规。
@@ -332,7 +337,7 @@ agent/turn-end               有人要续跑 → 落 <system-reminder> 回到采
 1. **换插件，不改 loop。** 新 UI 面是 `tui.*` 插件；新采样是 `llm` 插件。新的终端浮层实现 `OverlayView` 登记进 `"tui.overlays"`、用 `Overlay::view(kind, arg)` 打开，不再给 `Overlay` 加变体（老浮层碰到再迁，插件面板 `slot` 是第一个）。不要把功能焊进 `event_loop` 或 `agent-loop`。不要调用 `xai_grok_pager::app::run`，不要 spawn Grok `MvpAgent`。
 2. **一张 `"tools"` 表。** 工具能力插件 `inject: ["tools"]` 后 `ctx.tools.register()`；MCP 也进同一张表，不是 `tools.mcp` 之类的副表。
 3. **live-lookup，不捕获。** 调用点 `ctx.get` / `ctx.require`。不要把 `Arc<T>` 关进长生命周期闭包（TUI frame、HTTP 重试、cron tick、sampler `on_delta` 这类闭包里也要重新 `get`）。
-4. **扩展走 waterfall。** 七条：`agent/pre-step`、`agent/step-start`、`agent/turn-end`、`llm/stream`、`tools/pre-execute`、`tools/execute`、`system-prompt/assemble`。工具那两条分工是**时机**：`tools/pre-execute` 夹在允许名单的两次检查之间（入站一次挡模型越界、改写后一次挡插件替它越界）、权限门之前，载荷 `PreExecute` 带着 `arguments`，可以 `rewrite_args`（改参数）/ `rewrite`（改道到另一颗工具）/ `deny`（拒绝，理由直接成为模型看到的结果）；两道门读的是改写**之后**的名字，所以改道会跟着换一套门。`deny` 是**单调**的——第一次拒绝说了算，后面的 handler 掀不翻，否则「这条策略成不成立」就由挂载顺序决定了。它是**同步**的（内核 waterfall 收同步 handler），做不了异步询问，自定义权限询问仍走 `acp::needs_permission` + `Permissions::request`。`tools/execute` 则是 post-hoc 的，载荷 `ToolResult`（带 `is_error`：门拒绝、工具报错时为真；工具没表态时由注册表的 `finish` 按 `tool_output_looks_failed` 在进这条 waterfall 前补一次，随结果落盘，客户端不再按输出猜）。循环里不留第八条私有扩展点。拦截接 `on_waterfall`，默认实现放在 `waterfall(..., || default)` 的闭包里。监听必须把控制权交给下一环，不许吞链。handler **拿不到执行 ctx**（`EventArgs` 只有 payload 和 `next`），只有注册时捕获的那个 ctx；跟着会话走的东西（如 `identity`）要放进载荷，per-turn 状态由 handler 自己存、按载荷里的信号（如 `StepStart::step == 0`）重置。`agent/step-start` 是例外：循环把**当前这个 agent 的** ctx 挂成 task-local（`dock_spine` 的 `tools::exec_ctx()` / `with_exec_ctx`），要子代理自己那份会话 / 窗口的 handler 走它——子代理是隔离 ctx，注册时捕获的那个只看得见主会话。多个 handler 会抢同一个结果、或要定彼此先后时用显式 order 槽（`system-prompt/assemble` 的段序、`agent/turn-end` 的 `ORDER_TURN_END_*`、`agent/step-start` 的 `ORDER_STEP_START_*` = 规约 5 / 记忆 7 / todo 10 / 技能目录 11 / 工作流目录 12 / 名册 13 / 动态 50），不靠挂载顺序定胜负。其中 `agent/step-start` 与 `agent/turn-end` 对磁盘 Rhai 包开放（`host.on`，槽位 `*_DYNAMIC = 50`，排在内建之后）—— 这两条的契约是「返回正文、循环 append」，脚本既碰不到 `Sessions` 也吞不掉链；其余五条不可脚本化。`agent/step-start` 的提醒有两种落位：`remind` 追加在尾部；`remind_preamble` 给「整场对话的背景」（规约、记忆），会话还没向模型发过请求时由 `Sessions::insert_preamble` 排在第一条用户消息之前，之后同样追加——只在什么都还没发时往前插，才改写不到任何已经发出去、被上游缓存过的前缀。
+4. **扩展走 waterfall。** 七条：`agent/pre-step`、`agent/step-start`、`agent/turn-end`、`llm/stream`、`tools/pre-execute`、`tools/execute`、`system-prompt/assemble`。工具那两条分工是**时机**：`tools/pre-execute` 夹在允许名单的两次检查之间（入站一次挡模型越界、改写后一次挡插件替它越界）、权限门之前，载荷 `PreExecute` 带着 `arguments`，可以 `rewrite_args`（改参数）/ `rewrite`（改道到另一颗工具）/ `deny`（拒绝，理由直接成为模型看到的结果）；两道门读的是改写**之后**的名字，所以改道会跟着换一套门。`deny` 是**单调**的——第一次拒绝说了算，后面的 handler 掀不翻，否则「这条策略成不成立」就由挂载顺序决定了。它是**同步**的（内核 waterfall 收同步 handler），做不了异步询问，自定义权限询问仍走 `acp::needs_permission` + `Permissions::request`。`tools/execute` 则是 post-hoc 的，载荷 `ToolResult`（带 `is_error`：门拒绝、工具报错时为真；工具没表态时由注册表的 `finish` 按 `tool_output_looks_failed` 在进这条 waterfall 前补一次，随结果落盘，客户端不再按输出猜）。循环里不留第八条私有扩展点。循环外还有一条 `session/spawn`：分出子代理 / 独立会话之前问工作区策略（隔离进工作树、追加提醒），默认策略是内置 Rhai 插件 `workspace`，机制在 Harness（见 `docs/SUBAGENT-FORK.md` 7.4）。拦截接 `on_waterfall`，默认实现放在 `waterfall(..., || default)` 的闭包里。监听必须把控制权交给下一环，不许吞链。handler **拿不到执行 ctx**（`EventArgs` 只有 payload 和 `next`），只有注册时捕获的那个 ctx；跟着会话走的东西（如 `identity`）要放进载荷，per-turn 状态由 handler 自己存、按载荷里的信号（如 `StepStart::step == 0`）重置。`agent/step-start` 是例外：循环把**当前这个 agent 的** ctx 挂成 task-local（`dock_spine` 的 `tools::exec_ctx()` / `with_exec_ctx`），要子代理自己那份会话 / 窗口的 handler 走它——子代理是隔离 ctx，注册时捕获的那个只看得见主会话。多个 handler 会抢同一个结果、或要定彼此先后时用显式 order 槽（`system-prompt/assemble` 的段序、`agent/turn-end` 的 `ORDER_TURN_END_*`、`agent/step-start` 的 `ORDER_STEP_START_*` = 规约 5 / 记忆 7 / todo 10 / 技能目录 11 / 工作流目录 12 / 名册 13 / 动态 50），不靠挂载顺序定胜负。其中 `agent/step-start` 与 `agent/turn-end` 对磁盘 Rhai 包开放（`host.on`，槽位 `*_DYNAMIC = 50`，排在内建之后）—— 这两条的契约是「返回正文、循环 append」，脚本既碰不到 `Sessions` 也吞不掉链；其余五条不可脚本化。`agent/step-start` 的提醒有两种落位：`remind` 追加在尾部；`remind_preamble` 给「整场对话的背景」（规约、记忆），会话还没向模型发过请求时由 `Sessions::insert_preamble` 排在第一条用户消息之前，之后同样追加——只在什么都还没发时往前插，才改写不到任何已经发出去、被上游缓存过的前缀。
 5. **提示词分段归贡献插件。** `inject: ["context"]` 后向 `ContextBook` 登记 `set_base` / `section` / `replace_base`（fiber dispose 注销）。`systemPrompt` 只是 facade；基座只写身份与工作底线，**不列工具名**。目标、**工作区规约（`AGENTS.md`）与长期记忆（`MEMORY.md`）**走历史里的 `<system-reminder>`，不进系统提示——`AGENTS.md` 是仓库内容、`MEMORY.md` 由会话内容沉淀，都不能借用 harness 自己的声音（中和 `<system-reminder>` 变体后再包进带标记的块；内容与历史里最近一份一致就不重注）。规约与记忆在新会话里排在第一条用户消息之前（第 4 条的 `remind_preamble`），所以每个新会话（以及同一角色先后派生的子代理之间）的请求在用户消息之前逐字节相同，跨会话命中前缀缓存。段序只剩 `ORDER_PERSONA=20`（人设）与 `ORDER_HOOKS=45`（磁盘插件）；Cordis 写法在技能 `cordis-plugin-development`，不进系统提示。**这张表里没有任何一段跟着 cwd 变**，`/cd` 不再让前缀作废，主会话、各分页、子代理共享的头更长。**工具用法不进系统提示**——信箱语义留在 `task` / `send_message` / `interrupt_agent` 的 description，基座只写身份与不随预设改变的工作底线。**技能目录、工作流目录、子代理名册也走历史 `<system-reminder>`**（`agent/step-start` 槽位 11 / 12 / 13，`remind_preamble`；与历史最近一份一致就不重注，压缩后重注），只发主会话（子代理靠 `agents/<type>.yml` 的 `listings: true` opt-in），且各自 header 点名的 loader（`skill` / `workflow`）必须本会话叫得动才发——在 `specs_for_model_on` 里，或按需且经 `use_tool` 可达（`Tools::reachable_on`）；listing 不能宣传一个这个预设调不动的工具。预算与渲染共用 `src/prompt/listing.rs`。
 6. **MCP / 按需工具 fail-open。** 连不上仍是 `Active`，往 `"mcp"` 写空 / 失败状态。本地工具常驻还是按需**由预设 YAML 声明**（`on_demand_tools`，写法同 `resident_tools`，常驻优先），代码里一律普通 `register`；`Tools::hidden_on(exec, name)` 按这一页的预设判断，`specs_for_model_on` / `search_tool` 索引 / `use_tool` 派发 / `/context` 都问它。MCP、运行中动态包（`register_dynamic`，照样绕过预设允许名单）与第三方显式 `register_deferred` 的工具按登记方式藏。它们注册进 `"tools"` 但**不进** sampler 的 `specs_for_model`；模型侧固定 `search_tool` + `use_tool`。模型只需要知道按需工具的**名字**：`specs_for_model_on` 给 `search_tool` 的描述末尾拼上这一页藏起来、又在允许名单里的本地工具名（`search_tool_names_every_builtin_on_demand_tool` 钉着）。被别的描述或目录点名**不是**常驻的理由（`workflow` 的 listing 认 `use_tool` 可达，见 `Tools::reachable_on`）。**代码守卫**（不可配）：`search_tool` / `use_tool` 永不按需；这一页工具表上没有 `use_tool`（只读档、`minimal`）时按需名单不生效——只读档不给 `use_tool`，藏起来等于把 `web_*` / `memory_*` 从 `deep-research` 的 researcher 手里拿走。`memory_search` / `memory_get` 在 memory **启用**时注册，关闭时不进表。工具描述保持静态，以保住 tools JSON 前缀缓存。
 7. **工具名不撞车。** MCP 公名 `mcp_{server}__{tool}`，不能盖掉 `bash` 之类的内置名。

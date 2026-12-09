@@ -733,6 +733,7 @@ MCP 服务器给工具挂的 `ui://` 界面（见 `docs/tools/mcp.md`「MCP Apps
 | `subagent/interrupt { threadId?, agentId }` | 停下这一轮，子代理留着能接着聊；没在跑回 `interrupted: false` |
 | `subagent/stop { threadId?, agentId }` | 收掉子代理；已经收掉的回 `stopped: false` |
 | `subagent/approval/set { threadId?, agentId, mode }` | 单独设它的审批档位（见下），回 `{ approval }`；只认受信连接（`trusted_only`） |
+| `subagent/promote { threadId, agentId }`（能力 `subagentPromote`） | 把这个线程派的一个停下的子代理转成独立会话（升格，docs/SUBAGENT-FORK.md 第 3 节），回 `{ thread }`（新会话摘要，`open: true`）。新会话带着子代理的对话、用这一页的预设；原来是角色的，历史后面叠加角色说明。来源保留子代理出生时的，另带 `from`（子代理 id）/ `promoted`（时刻）；子代理那边 `promotedTo` = 新会话 id、`owner` 清掉、收掉。在跑的、转过的回 `promote_failed`。用户在界面上点的，不再二次确认 |
 | 推送 `subagent/updated { agent }` | 子代理出现了或状态变了 |
 | 推送 `subagent/event { agentId, event }` | 子代理对话里的一条事件，`event` 同 `subagent/history` 的条目 |
 | 推送 `item/agent_message { itemId, from, kind, text, interrupted?, durationMs? }` | 主会话信箱里子代理发来的一条（见下），进 `thread/history` |
@@ -766,7 +767,8 @@ MCP 服务器给工具挂的 `ui://` 界面（见 `docs/tools/mcp.md`「MCP Apps
     `model` / `workflow`、`task` 是派它的工具调用 id 或工作流 run id），老网关 / 老落盘没有是 `null`；
   - `owner`：归谁管，派它的会话 id；
   - `merges`：回流，`[{ session, events, time, kind: "result" }]`——每次它的结果交回父会话
-    （前台等到的结果、后台的回合结束通知送达）记一条，`events` 是并在父会话第几条显示事件处。
+    （前台等到的结果、后台的回合结束通知送达）记一条，`events` 是并在父会话第几条显示事件处；
+  - `promotedTo`：升格成了哪个独立会话（之后 `owner` 是 `null`）。
 - 子代理的事件：
   - 第一条 `item/user_message` 是父级派的任务（原文，含 `[type] 描述` 开头和回报说明）；
   - 父级在它跑的时候发来的话是 `item/user_message { origin: "parent" }`；

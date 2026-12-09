@@ -33,6 +33,8 @@ pub enum Origin {
     User,
     /// 工作流脚本派的。
     Workflow,
+    /// 插件经多会话原语起的（`Orchestrator::start`，`task` 记插件 id）。
+    Plugin,
 }
 
 /// 分叉点：父会话的第几条显示事件之后（`events`），以及那是第几条用户消息（`turn`，从 0 数；
@@ -62,6 +64,17 @@ pub struct Lineage {
     pub task: Option<String>,
     /// 出生时刻（unix 毫秒）。
     pub time: u64,
+    /// 升格（docs/SUBAGENT-FORK.md 第 3 节）：这个会话是从哪个子代理（agent id）接着来的。
+    /// 来源的其余字段是那个子代理出生时的，原样保留。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// 升格的时刻（unix 毫秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted: Option<u64>,
+    /// 分出来时给它隔离了工作树（docs/SUBAGENT-FORK.md 7.4）：那棵树的基线提交（父会话当时的
+    /// HEAD + 没提交的改动）。会话删掉时按它判断改动合回去了没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 impl Lineage {
@@ -121,6 +134,9 @@ mod tests {
             by: Origin::User,
             task: None,
             time: 1_700_000_000_000,
+            from: None,
+            promoted: None,
+            base: None,
         };
         let json = serde_json::to_value(&l).unwrap();
         assert_eq!(

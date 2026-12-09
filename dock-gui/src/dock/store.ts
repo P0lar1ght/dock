@@ -1708,6 +1708,32 @@ export class DockStore {
   // ---- 子代理 ----
 
   /** 对话流里的子代理卡要打开子代理面板：App 在听。`agentId` 为空就开列表。 */
+  /**
+   * 打开一个会话（来源链接、分叉点标记点的）：主界面导航过去；给了 `turn`（第几条用户消息，从 0 数）
+   * 就让对话流载入后滚到那一轮（[`takeJump`](#takeJump)）。
+   */
+  openSession = (id: string, turn: number | null = null) => {
+    if (turn !== null) this.jumps.set(id, turn);
+    else this.jumps.delete(id);
+    this.sessionOpeners.forEach((fn) => fn(id));
+  };
+  onOpenSession = (fn: (id: string) => void) => {
+    this.sessionOpeners.add(fn);
+    return () => {
+      this.sessionOpeners.delete(fn);
+    };
+  };
+  private sessionOpeners = new Set<(id: string) => void>();
+  private jumps = new Map<string, number>();
+  /** 这个会话有没有等着滚到的那一轮（看一眼，不取走）。 */
+  peekJump = (id: string): number | null => this.jumps.get(id) ?? null;
+  /** 取走等着滚到的那一轮（滚过去了就别再滚）。 */
+  takeJump = (id: string): number | null => {
+    const t = this.jumps.get(id) ?? null;
+    this.jumps.delete(id);
+    return t;
+  };
+
   openSubagent = (threadId: string, agentId: string | null) => this.subagentOpeners.forEach((fn) => fn(threadId, agentId));
 
   onOpenSubagent = (fn: (threadId: string, agentId: string | null) => void) => {
@@ -1765,6 +1791,22 @@ export class DockStore {
     this.client.call("subagent/interrupt", { threadId, agentId }).catch(this.fail);
 
   stopSubagent = (threadId: string, agentId: string) => this.client.call("subagent/stop", { threadId, agentId }).catch(this.fail);
+
+  /**
+   * 把一个停下的子代理转成独立会话（docs/SUBAGENT-FORK.md 第 3 节「升格」）：Dock 开一页新会话
+   * 带着它的对话，子代理那边收掉。成功后刷新列表、打开新会话，回新会话 id；失败报错回 null。
+   */
+  promoteSubagent = async (threadId: string, agentId: string): Promise<string | null> => {
+    try {
+      const r = await this.client.call<{ thread: { id: string } }>("subagent/promote", { threadId, agentId });
+      await this.refreshThreads();
+      this.openSession(r.thread.id);
+      return r.thread.id;
+    } catch (e) {
+      this.fail(e);
+      return null;
+    }
+  };
 
   /**
    * 单独给一个子代理设审批档位（`inherit` 跟这一页 / `ask` / `auto`）。活着的 Dock 会推

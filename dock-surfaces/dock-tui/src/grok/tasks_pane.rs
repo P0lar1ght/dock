@@ -906,6 +906,7 @@ mod tests {
             effort: None,
             lineage: None,
             merges: Vec::new(),
+            promoted_to: None,
         };
         let entry = TaskEntry::from_subagent(&snap, Some("岑"));
         match entry {
@@ -946,6 +947,7 @@ mod tests {
             effort: None,
             lineage: None,
             merges: Vec::new(),
+            promoted_to: None,
         };
         let entry = TaskEntry::from_subagent(&snap, Some("岑"));
         let text = entry
@@ -979,6 +981,7 @@ mod tests {
             effort: None,
             lineage: None,
             merges: Vec::new(),
+            promoted_to: None,
         };
         let entry = TaskEntry::from_subagent(&snap, Some("岑"));
         let text = entry

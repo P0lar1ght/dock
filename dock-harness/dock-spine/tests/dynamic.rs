@@ -4373,3 +4373,70 @@ async fn example_trim_output_strips_colors_and_long_middles() {
     );
     assert!(long.len() < 8000, "{}", long.len());
 }
+
+// —— 自带的工作区策略（docs/SUBAGENT-FORK.md 7.4）————————————————————————————————
+
+/// 自带插件物化到 `$DOCK_HOME/bundled/plugins/workspace/`，装上后在 `session/spawn` 上给决定：
+/// git 项目里能写的隔离；只读的不管；不是 git 项目的能写的共用目录并提醒。
+#[tokio::test]
+async fn the_bundled_workspace_plugin_decides_isolation() {
+    use dock_spine::spawn_plan::{plan, SpawnKind, SpawnPlan};
+    let home = tempfile::tempdir().unwrap();
+    let _env = dock_base::test_env::scoped().set("DOCK_HOME", home.path());
+    let root = boot().await;
+    let bundled = dock_spine::bundled_root();
+    assert!(bundled.join("workspace/source.rhai").is_file());
+    let runner = root
+        .require::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
+        .unwrap();
+    runner
+        .boot_disk_from(&[(PersistScope::User, bundled.clone())])
+        .await;
+
+    let base = SpawnPlan {
+        kind: SpawnKind::Subagent,
+        parent: "p".into(),
+        identity: "a1".into(),
+        agent: "self".into(),
+        cwd: "/proj".into(),
+        ..SpawnPlan::default()
+    };
+    let writer_git = plan(
+        &root,
+        SpawnPlan {
+            git: true,
+            ..base.clone()
+        },
+    );
+    assert!(writer_git.isolate, "git 项目里能写的隔离");
+    assert_eq!(writer_git.reminder, None);
+
+    let reader = plan(
+        &root,
+        SpawnPlan {
+            git: true,
+            read_only: true,
+            ..base.clone()
+        },
+    );
+    assert!(!reader.isolate, "只读的不隔离");
+    assert_eq!(reader.reminder, None);
+
+    let writer_plain = plan(&root, base.clone());
+    assert!(!writer_plain.isolate);
+    let note = writer_plain.reminder.expect("不是 git 项目要提醒共用");
+    assert!(note.contains("/proj") && note.contains("share"), "{note}");
+
+    // 用户级同名插件盖住自带的。
+    let user = home.path().join("plugins/workspace");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(
+        user.join("source.rhai"),
+        "#{ inject: [], apply: |host| {} }",
+    )
+    .unwrap();
+    let roots = dock_spine::plugin_roots();
+    let (found, shadowed) = dock_spine::find_disk("workspace", None, &roots).unwrap();
+    assert_eq!(found.path, user);
+    assert_eq!(shadowed.unwrap(), bundled.join("workspace"));
+}

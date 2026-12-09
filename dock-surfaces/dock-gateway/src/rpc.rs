@@ -80,6 +80,7 @@ pub async fn dispatch(
         protocol::SUBAGENT_SEND => subagent::send(&gateway, params),
         protocol::SUBAGENT_INTERRUPT => subagent::interrupt(&gateway, params),
         protocol::SUBAGENT_STOP => subagent::stop(&gateway, params),
+        protocol::SUBAGENT_PROMOTE => subagent::promote(&gateway, params).await,
         protocol::JOB_LIST => job::list(&gateway, params),
         protocol::JOB_OUTPUT => job::output(&gateway, params),
         protocol::JOB_KILL => job::kill(&gateway, params).await,
@@ -118,6 +119,7 @@ fn opens_on_demand(method: &str) -> bool {
             | protocol::TURN_STEER
             | protocol::SLASH_EXECUTE
             | protocol::THREAD_FORK
+            | protocol::SUBAGENT_PROMOTE
     )
 }
 
@@ -201,6 +203,7 @@ pub const CORE_METHODS: &[&str] = &[
     protocol::SUBAGENT_SEND,
     protocol::SUBAGENT_INTERRUPT,
     protocol::SUBAGENT_STOP,
+    protocol::SUBAGENT_PROMOTE,
     protocol::WORKFLOW_LIST,
     protocol::WORKFLOW_CATALOG,
     protocol::WORKFLOW_OUTLINE,

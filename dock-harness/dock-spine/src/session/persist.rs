@@ -299,6 +299,9 @@ pub struct SubagentMeta {
     /// 回流：每次把结果交回父会话。旧文件没有。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merges: Vec<crate::session::lineage::Merge>,
+    /// 升格成了哪个独立会话（会话 id）。升格之后 `owner` 没有了。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted_to: Option<String>,
 }
 
 /// `chat_history.jsonl` 的位置（不想自己拼文件名的调用方用）。
@@ -434,11 +437,38 @@ pub fn save_title(id: &str, title: &str, cwd: &Path) -> std::io::Result<()> {
 
 pub fn remove(id: &str, cwd: &Path) -> std::io::Result<()> {
     let dir = sessions_cwd_dir(cwd).join(id);
+    settle_isolated_tree(&dir);
     if dir.is_dir() {
         fs::remove_dir_all(dir)?;
     }
     crate::session::search::evict_session(id);
     Ok(())
+}
+
+/// 分出来时隔离了工作树的会话（来源里记着基线）删掉时，工作树跟着收：没改动、或改动已经合回
+/// 原工作区就删；还有没合的改动留着（分支在），免得删会话把活丢了。docs/SUBAGENT-FORK.md 7.4。
+fn settle_isolated_tree(dir: &Path) {
+    let Some(meta) = fs::read_to_string(dir.join("meta.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<MetaFile>(&raw).ok())
+    else {
+        return;
+    };
+    let (Some(space), Some(base)) = (meta.sandbox, meta.lineage.and_then(|l| l.base)) else {
+        return;
+    };
+    if space.branch().is_none() || !space.root.exists() {
+        return;
+    }
+    let iso = dock_sandbox::space::Isolated { space, base };
+    match dock_sandbox::space::settle_isolated(&iso) {
+        Ok(s) if !s.removed => tracing::info!(
+            target: "dock::session", branch = %s.branch,
+            "会话删了，它的工作树还有没合回去的改动，留着"
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(target: "dock::session", "会话工作树收尾失败：{e}"),
+    }
 }
 
 pub fn load_cwd(cwd: &Path) -> Vec<ArchivedSession> {
@@ -1228,6 +1258,9 @@ mod tests {
             by: Origin::User,
             task: None,
             time: 42,
+            from: None,
+            promoted: None,
+            base: None,
         };
         let item = ArchivedSession {
             id: "forked".into(),

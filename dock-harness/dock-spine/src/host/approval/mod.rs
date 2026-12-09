@@ -129,7 +129,7 @@ mod tests {
             }
             tokio::task::yield_now().await;
         };
-        goal.start("修好登录页");
+        goal.start("修好登录页").unwrap();
 
         let args = r#"{"command":"git commit -am fix"}"#;
         let verdict = smart_verdict(&ctx, "bash", "bash", args).await;

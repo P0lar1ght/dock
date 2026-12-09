@@ -2,7 +2,7 @@
 // 设计：wonder-ui/shell/{SessionHeader,SessionHeaderRunning}、chat/PermissionStrip。
 
 import { useEffect, useState, type ReactNode } from "react";
-import { AppWindow, Ellipsis, PanelBottom, SquareSplitHorizontal, X } from "lucide-react";
+import { AppWindow, CornerDownRight, Ellipsis, PanelBottom, SquareSplitHorizontal, X } from "lucide-react";
 import { isRunning } from "dock-core";
 import type { SessionSummary } from "../model";
 import { firstPending, runningSince, store, useApp, useEnv, useSubagents, useThread, useThreadSelector } from "../dock/store";
@@ -11,6 +11,7 @@ import { GoalBar } from "./GoalBar";
 import { BackgroundTasks } from "./BackgroundTasks";
 import { ConnectionBanner } from "./ConnectionBanner";
 import { formatElapsed, IconButton } from "./chrome";
+import { lineageLabel } from "../dock/lineage";
 import { Pending } from "./Pending";
 import { DeleteConfirm, RenameInput, SessionMenu } from "./SessionMenu";
 import { Queued } from "./Queued";
@@ -170,6 +171,8 @@ export function SessionPane(props: SessionPaneProps) {
           </div>
         </header>
       )}
+      {/* 画布（bare）上卡片和 1D 的头已经写了来源，这里不重复。 */}
+      {!props.bare && session?.lineage && <OriginStrip session={session} />}
 
       {props.showConnection !== false && <ConnectionBanner app={app} onRestart={store.restartDock} />}
 
@@ -310,5 +313,37 @@ function Running({ startedAt }: { startedAt: number | null }) {
         运行中{startedAt ? ` · ${formatElapsed(now - startedAt)}` : ""}
       </span>
     </span>
+  );
+}
+
+/**
+ * 来源（docs/SUBAGENT-FORK.md 第 9 节）：「分自〈父会话〉· 怎么分的」。点父会话跳到分出的那一轮；
+ * 父会话删了就只写怎么分的。
+ */
+function OriginStrip({ session }: { session: SessionSummary }) {
+  const lineage = session.lineage!;
+  const parent = useApp().sessions.find((s) => s.id === lineage.parent);
+  return (
+    <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-line-soft px-4 text-[12px] text-ink-4">
+      <CornerDownRight size={12} className="shrink-0" />
+      {parent ? (
+        <>
+          <span className="shrink-0">分自</span>
+          <button
+            type="button"
+            title={lineage.at.turn !== null ? "打开来源会话，跳到分出的那一轮" : "打开来源会话"}
+            onClick={() => store.openSession(parent.id, lineage.at.turn)}
+            className="motion-colors min-w-0 truncate rounded px-1 font-medium text-ink-3 hover:bg-hover hover:text-accent"
+          >
+            {parent.title || "新对话"}
+          </button>
+        </>
+      ) : (
+        <span className="shrink-0">分自一个已经不在的会话</span>
+      )}
+      <span className="shrink-0 text-ink-5">·</span>
+      <span className="shrink-0">{lineageLabel(lineage)}</span>
+      {lineage.from && <span className="shrink-0 truncate">（由子代理 {lineage.from.slice(0, 8)} 转来）</span>}
+    </div>
   );
 }

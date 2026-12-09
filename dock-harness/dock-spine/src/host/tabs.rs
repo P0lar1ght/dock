@@ -314,17 +314,42 @@ impl Tabs {
     /// 只读那档留给后面的 `/btw`。
     pub async fn fork(&self) -> Result<usize, String> {
         let origin = self.active_id();
-        let snapshot = {
+        let (snapshot, lineage) = {
             let ctx = self.active_ctx();
             let Some(sessions) = ctx.get::<Sessions>(SESSIONS) else {
                 return Err("当前页没有会话，分叉不了".into());
             };
-            sessions.model_history()
+            // 来源（docs/SUBAGENT-FORK.md 第 4 节）：用户从这一页此刻分出、带完整上下文。
+            let source = sessions.live_session_id();
+            let lineage = (!source.is_empty()).then(|| {
+                use crate::session::lineage::{now_ms, ForkPoint, Lineage, Origin, Seed};
+                Lineage {
+                    root: Lineage::root_of(&source, sessions.lineage().as_ref()),
+                    parent: source,
+                    at: ForkPoint {
+                        events: sessions.events().len(),
+                        turn: None,
+                    },
+                    context: Seed::Fork,
+                    agent: "self".into(),
+                    by: Origin::User,
+                    task: None,
+                    time: now_ms(),
+                    from: None,
+                    promoted: None,
+                    base: None,
+                }
+            });
+            (sessions.model_history(), lineage)
         };
         if snapshot.is_empty() {
             return Err("当前页还没有对话，先说点什么再分叉".into());
         }
-        self.open_with(Some((origin, snapshot))).await
+        let index = self.open_with(Some((origin, snapshot))).await?;
+        if let Some(sessions) = self.active_ctx().get::<Sessions>(SESSIONS) {
+            sessions.set_lineage(lineage);
+        }
+        Ok(index)
     }
 
     /// 把一份磁盘会话开成自己的常驻页，并切过去。
@@ -533,8 +558,9 @@ impl Tabs {
         };
         let ctx = self.open_at_from(source, cwd, None).await?;
         // 来源：用户在界面上从来源的这一轮分出一个独立会话（沿用来源的身份，带完整历史）。
+        // 调用方已经填好的（模型经 `task` 分出的独立会话）照用。
         use crate::session::lineage::{now_ms, ForkPoint, Lineage, Origin, Seed};
-        snapshot.lineage = Some(Lineage {
+        let user_fork = Lineage {
             parent: source_session_id.to_string(),
             root: Lineage::root_of(source_session_id, snapshot.source_lineage.as_ref()),
             at: ForkPoint {
@@ -546,7 +572,13 @@ impl Tabs {
             by: Origin::User,
             task: None,
             time: now_ms(),
-        });
+            from: None,
+            promoted: None,
+            base: None,
+        };
+        if snapshot.lineage.is_none() {
+            snapshot.lineage = Some(user_fork);
+        }
         if let Some(sessions) = ctx.get::<Sessions>(SESSIONS) {
             sessions.seed_fork(snapshot);
         }
@@ -618,6 +650,17 @@ impl Tabs {
     /// 在 `cwd` 开一个**全新的**会话页，不切过去；`preset` 给了就切到它。定时任务
     /// 「每次新开会话」到点用。和 [`Self::open_session`] 一样发 [`TABS_PAGE_OPENED`]，
     /// 网关据此把它纳入投影。
+    /// 告诉网关这一页是新开的（发 [`TABS_PAGE_OPENED`]，它据此纳入投影、装项目插件）。
+    /// `fork_session` 不自己发：网关的 `thread/fork` 自己登记；模型分出的独立会话、升格由
+    /// 调用方补发。
+    pub fn announce_opened(&self, page: &Context) {
+        let identity = page
+            .get::<Sessions>(SESSIONS)
+            .map(|s| s.identity().to_string())
+            .unwrap_or_default();
+        self.inner.root.emit(TABS_PAGE_OPENED, identity);
+    }
+
     pub async fn open_new_session(
         &self,
         cwd: &Path,
