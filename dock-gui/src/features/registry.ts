@@ -434,3 +434,30 @@ export function registerFileEditor(entry: FileEditorEntry) {
 }
 
 export const fileEditorEntry = () => fileEditor;
+
+// ---- 输入框 @ 提及 ----
+
+/** 输入框里 `@` 补全的一项。 */
+export interface MentionItem {
+  key: string;
+  /** 菜单里的名字（如 `@本机:s1`）。 */
+  label: string;
+  desc: string;
+  /** 名字的颜色 / 字体（工作区模式用自己的手写体）。 */
+  labelColor?: string;
+  labelClassName?: string;
+  /** 名字前的小圆点颜色（状态）。 */
+  dot?: string;
+}
+
+/**
+ * 输入框的 `@` 补全：谁在外面包了这个 context，输入框里打 `@` 就列它给的项；选中后调 `pick`，
+ * `rest` 是去掉 `@…` 之后输入框里剩下的话（交给它决定发到哪）。没包就没有 `@` 补全。
+ */
+export interface ComposerMentions {
+  group: string;
+  items: () => MentionItem[];
+  pick: (key: string, rest: string) => void;
+}
+
+export const ComposerMentionsContext = createContext<ComposerMentions | null>(null);

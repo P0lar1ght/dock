@@ -6,6 +6,7 @@
 // 设计：wonder-ui/chat/ComposerGoalContext。
 
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -20,7 +21,7 @@ import type { ComposerSettings, ContextBreakdown, ImageInput, SlashCommand, Slas
 import { store, useGatewayId, type SendMode } from "../dock/store";
 import { COMING_SOON } from "./chrome";
 import { ContextRing } from "./ContextRing";
-import { useComposerItems, useThreadWatchers } from "../features/registry";
+import { ComposerMentionsContext, useComposerItems, useThreadWatchers } from "../features/registry";
 import { ImageViewer } from "./ImageViewer";
 import { MAX_IMAGES, describeImage, prepareImage } from "./imageInput";
 import { MenuButton } from "./Popover";
@@ -83,6 +84,10 @@ interface Choice {
   desc: string;
   group: string;
   run: () => void;
+  /** @ 提及：名字换颜色 / 字体，前面一个状态点。 */
+  labelColor?: string;
+  labelClassName?: string;
+  dot?: string;
 }
 
 const chip = "flex h-7 items-center gap-1 rounded-full bg-[#f5f5f7] px-2.5 text-xs font-medium text-ink-3 hover:bg-[#ececf0]";
@@ -220,6 +225,9 @@ export function Composer({
   const slashQuery = /^\/[^\s]*$/.test(text) ? text.slice(1).toLowerCase() : null;
   // 「/model 」「/effort 」后面：直接列可选的模型 / 档位，选了就切（和右下角菜单同一个接口）。
   const argMatch = /^\/(model|effort)\s+(\S*)$/.exec(text);
+  // 「@xxx」在末尾（行首或空格后）：外面给了提及（Spatial Workspace 的画布会话）就列出来补全。
+  const mentions = useContext(ComposerMentionsContext);
+  const atMatch = mentions && slashQuery === null && !argMatch ? /(^|\s)@([^\s@]*)$/.exec(text) : null;
   useEffect(() => {
     if (slashQuery !== null && !commands) on.loadSlash().then(setCommands, () => setCommands([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -258,6 +266,25 @@ export function Composer({
                 finish(`推理强度：${EFFORT[e] ?? e}`);
               },
             }));
+  } else if (atMatch && mentions) {
+    const q = atMatch[2].toLowerCase();
+    const rest = text.slice(0, atMatch.index + atMatch[1].length).trimEnd();
+    choices = mentions
+      .items()
+      .filter((m) => `${m.label} ${m.desc}`.toLowerCase().includes(q))
+      .map((m) => ({
+        key: m.key,
+        label: m.label,
+        desc: m.desc,
+        group: mentions.group,
+        labelColor: m.labelColor,
+        labelClassName: m.labelClassName,
+        dot: m.dot,
+        run: () => {
+          setText(rest);
+          mentions.pick(m.key, rest);
+        },
+      }));
   } else if (slashQuery !== null && commands) {
     const hit = [
       ...commands.filter((c) => c.name.startsWith(slashQuery)),
@@ -276,7 +303,7 @@ export function Composer({
   useEffect(() => {
     setPick(0);
     setSlashClosed(false);
-  }, [slashQuery, argMatch?.[0]]);
+  }, [slashQuery, argMatch?.[0], atMatch?.[0]]);
   useEffect(() => {
     if (slashOpen) itemRefs.current[pick]?.scrollIntoView({ block: "nearest" });
   }, [pick, slashOpen]);
@@ -452,6 +479,7 @@ export function Composer({
       }}
       onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setDragging(false)}
       onDrop={onDrop}
+      data-composer
       className={`glass-card @container relative mx-4 mb-3 flex shrink-0 flex-col gap-3 rounded-[22px] border bg-white px-4 pb-3 pt-3.5 transition-[box-shadow,border-color,transform] duration-[var(--dur-base)] ease-[var(--ease-out)] ${
         dragging
           ? "border-accent shadow-[0_0_0_3px_rgba(10,132,255,0.15)]"
@@ -463,14 +491,17 @@ export function Composer({
       {slashOpen ? (
         <div
           role="listbox"
-          aria-label="斜杠命令"
+          aria-label={atMatch ? "提及会话" : "斜杠命令"}
+          data-composer-menu
           className="glass-popover pop-in thin-scroll absolute inset-x-0 bottom-[calc(100%+8px)] z-20 flex max-h-80 flex-col overflow-y-auto rounded-[14px] border border-line-strong bg-white/95 p-1.5 shadow-[0px_8px_28px_rgba(0,0,0,0.12)] backdrop-blur-xl"
           style={{ transformOrigin: "bottom left" }}
         >
           {choices.map((c, i) => (
             <div key={`${c.group}:${c.key}`} className="flex flex-col">
               {(i === 0 || choices[i - 1].group !== c.group) && (
-                <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold text-ink-4">{c.group}</div>
+                <div data-composer-group className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold text-ink-4">
+                  {c.group}
+                </div>
               )}
               <button
                 ref={(el) => {
@@ -482,9 +513,17 @@ export function Composer({
                 onMouseEnter={() => setPick(i)}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={c.run}
+                data-composer-option
                 className={`flex items-baseline gap-3 rounded-lg px-2.5 py-1.5 text-left ${i === pick ? "bg-[#0a84ff14]" : ""}`}
               >
-                <span className="shrink-0 font-mono text-[13px] text-ink">{c.label}</span>
+                {c.dot && <span className="size-1.5 shrink-0 self-center rounded-full" style={{ background: c.dot }} />}
+                <span
+                  data-composer-label
+                  className={`shrink-0 ${c.labelClassName ?? "font-mono text-[13px] text-ink"}`}
+                  style={c.labelColor ? { color: c.labelColor } : undefined}
+                >
+                  {c.label}
+                </span>
                 <span className="min-w-0 truncate text-xs text-ink-4">{c.desc}</span>
               </button>
             </div>
@@ -498,6 +537,7 @@ export function Composer({
           <div
             ref={noticeRef}
             role="status"
+            data-composer-notice
             className="glass-popover pop-in absolute inset-x-0 bottom-[calc(100%+8px)] z-20 flex items-start gap-2 rounded-[14px] border border-line-strong bg-white/95 px-3.5 py-2.5 shadow-[0px_8px_28px_rgba(0,0,0,0.12)] backdrop-blur-xl"
             style={{ transformOrigin: "bottom left" }}
           >
@@ -715,6 +755,7 @@ export function Composer({
                 aria-label={running ? "排队" : "发送"}
                 onClick={() => void submit(text, "auto")}
                 disabled={!canSend}
+                data-composer-send
                 className="flex size-8 shrink-0 items-center justify-center rounded-full bg-ink text-white transition-[background-color,transform] duration-[var(--dur-fast)] active:scale-90 disabled:bg-ink-5"
               >
                 <ArrowUp size={16} strokeWidth={2.25} />

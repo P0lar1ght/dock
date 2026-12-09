@@ -29,7 +29,7 @@ import { ArrowLeft, X } from "lucide-react";
 import type { SessionSummary } from "../../model";
 import { focusGateway, gatewayStore, openGateway, store, useGatewayId } from "../../dock/store";
 import { SubagentPage } from "../../components/SubagentPage";
-import type { WorkspaceModeProps } from "../registry";
+import { ComposerMentionsContext, type ComposerMentions, type MentionItem, type WorkspaceModeProps } from "../registry";
 import { statusOf, useAgents, useHosts, visibleSessions, type AgentChip, type CardStatus, type Host } from "./hosts";
 import {
   AGENT_GAP,
@@ -469,6 +469,49 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     (n, t) => ({ running: n.running + (t.status === "running" ? 1 : 0), waiting: n.waiting + (t.status === "waiting" ? 1 : 0) }),
     { running: 0, waiting: 0 },
   );
+  // 输入框里打 `@`：补全画布上的会话。底部输入框里选了 = 发给它；1D 里选了 = 换到它的 1D。
+  // `@` 前面已经敲的话跟过去（填进那个会话的输入框）。
+  const hostName = (id: string) => hosts.find((h) => h.id === id)?.name ?? id;
+  const mentionItems = useCallback(
+    (): MentionItem[] =>
+      mentionTargets.map((t) => ({
+        key: `${t.host}\n${t.sessionId}`,
+        label: mention(t.host, hostName(t.host), t.sessionId),
+        desc: t.title || "新对话",
+        labelColor: hostColor(t.host),
+        labelClassName: "sw-hand text-[16px] leading-none",
+        dot: statusColor(t.status),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mentionTargets.map((t) => `${t.host}/${t.sessionId}/${t.status}/${t.title}`).join("|"), hosts],
+  );
+  const carry = (host: string, id: string, rest: string) => {
+    if (rest) window.setTimeout(() => gatewayStore(host)?.fillComposer(id, rest), 60);
+  };
+  const hudMentions = useMemo<ComposerMentions>(
+    () => ({
+      group: "画布上的会话",
+      items: mentionItems,
+      pick: (key, rest) => {
+        const [host, id] = key.split("\n");
+        doTarget(host, id);
+        carry(host, id, rest);
+      },
+    }),
+    [mentionItems, doTarget],
+  );
+  const oneDMentions = useMemo<ComposerMentions>(
+    () => ({
+      group: "画布上的会话",
+      items: mentionItems,
+      pick: (key, rest) => {
+        const [host, id] = key.split("\n");
+        doOpen(host, id);
+        carry(host, id, rest);
+      },
+    }),
+    [mentionItems, doOpen],
+  );
   const onCanvas = useCallback(
     (host: string, id: string) => groups.some((g) => g.host.id === host && g.sessions.some((s) => s.id === id)),
     [groups],
@@ -598,7 +641,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
                 onSession={doTarget}
                 onClear={() => setTarget(null)}
               />
-              {hud}
+              <ComposerMentionsContext.Provider value={hudMentions}>{hud}</ComposerMentionsContext.Provider>
             </div>
           </div>
         )}
@@ -623,7 +666,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
               zoomed.agentId ? (
                 <SubagentPage session={zoomedSession} agentId={zoomed.agentId} onBack={() => setZoomed({ ...zoomed, agentId: null, from: null })} windowControls={null} />
               ) : (
-                renderSession(zoomedSession, close)
+                <ComposerMentionsContext.Provider value={oneDMentions}>{renderSession(zoomedSession, close)}</ComposerMentionsContext.Provider>
               )
             }
           </OneD>

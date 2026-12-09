@@ -149,7 +149,45 @@ export type SendMode = "auto" | "stop";
  * 不进下拉的斜杠命令：/new、/resume 会换掉这一页的会话，和侧栏打架；
  * /help 由输入框自己处理（打开下拉就是帮助，Dock 的帮助文本还混着终端专用命令）。
  */
-const SLASH_HIDDEN = new Set(["new", "resume", "help"]);
+/**
+ * 输入框命令菜单里不列的（照样能手打执行，只是不进菜单）：
+ * - GUI 有自己的入口：/new /resume /help、/model /effort（右下菜单）、/context（上下文环）、
+ *   /goal 的暂停 / 恢复 / 清除 / 编辑（目标条）、/auth（设置 › 账号）、/browser /computer（面板）、
+ *   /sandbox graph（行为轨迹）、/skills（技能本来就在菜单里）、/tree（来源树 / 来源箭头）、/dock（= /dock-harness）；
+ * - 低频、偏高级：/think /protocol /hooks、/goal budget、/sandbox 的放行 / 直通 / 工作树 / 导出；
+ * - GUI 用不了：/workflow（终端专用）、/timestamps（只管终端滚动区）。
+ */
+const SLASH_HIDDEN = new Set([
+  "new",
+  "resume",
+  "help",
+  "model",
+  "effort",
+  "context",
+  "goal pause",
+  "goal resume",
+  "goal clear",
+  "goal edit",
+  "auth",
+  "browser",
+  "computer",
+  "sandbox graph",
+  "skills",
+  "tree",
+  "dock",
+  "think",
+  "protocol",
+  "hooks",
+  "goal budget",
+  "sandbox allow",
+  "sandbox allow-cmd",
+  "sandbox passthrough",
+  "sandbox worktree",
+  "sandbox inplace",
+  "sandbox export",
+  "workflow",
+  "timestamps",
+]);
 
 export interface AppState {
   connection: ConnectionState;
