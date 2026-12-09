@@ -1,5 +1,5 @@
 // 会话来源（docs/SUBAGENT-FORK.md 第 4 节）在界面上的样子：一句话怎么分的、侧栏按来源排成树、
-// 某个会话从哪一轮分出了谁。侧栏、会话头、对话流、矢量工作台共用。
+// 某个会话从哪一轮分出了谁。侧栏、会话头、对话流、Spatial Workspace 共用。
 
 import type { Lineage } from "dock-core";
 import type { SessionSummary } from "../model";

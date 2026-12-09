@@ -37,7 +37,7 @@ import { presetIcon } from "./presetIcon";
 import { ProjectContextMenu, SessionContextMenu, type ProjectAction, type SessionAction } from "./SessionMenu";
 import { SessionSearch } from "./SessionSearch";
 import { imeComposing } from "../dock/ime";
-import { navPageEntries, workspaceModeEntries } from "../features/registry";
+import { navPageEntries } from "../features/registry";
 import markUrl from "../assets/mark.png";
 
 export interface SidebarProps {
@@ -85,10 +85,6 @@ export interface SidebarProps {
   /** 右侧分屏里开着的会话（侧栏里一样标成选中）。 */
   splitSessionId: string | null;
   /** 侧栏搜索开着（替换导航和会话树）。 */
-  /** 正在用的工作区模式（features/registry 的 registerWorkspaceMode）；空 = 经典界面。 */
-  workspaceMode: string;
-  /** 切模式：再点一下正开着的那个回经典界面（传空串）。 */
-  onWorkspaceMode: (id: string) => void;
   searching: boolean;
   /** 打开 / 关闭搜索；侧栏收起时点搜索会先展开侧栏。 */
   onSearch: (open: boolean) => void;
@@ -311,19 +307,6 @@ export function Sidebar(props: SidebarProps) {
         <div className="mt-1 flex h-9 items-center justify-between px-1.5" data-tauri-drag-region>
           <BrandMenu {...props} />
           <div className="flex items-center gap-1">
-            {!props.searching &&
-              workspaceModeEntries().map((m) => {
-                const on = props.workspaceMode === m.id;
-                return (
-                  <IconButton
-                    key={m.id}
-                    icon={m.icon}
-                    label={on ? "回到经典界面" : m.label}
-                    onClick={() => props.onWorkspaceMode(on ? "" : m.id)}
-                    className={`size-7 ${on ? "bg-[#0a84ff1a]! text-accent! hover:bg-[#0a84ff26]!" : ""}`}
-                  />
-                );
-              })}
             {props.searching ? (
               <span className="enter-fade pr-1 text-[10px] text-ink-4">Esc 关闭</span>
             ) : (

@@ -1498,10 +1498,10 @@ function parseJson(s: string): unknown {
 }
 
 /** `awaiting_user`：在等用户回答或确认（不算完成，也不是模型欠的活）。 */
-type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled" | "awaiting_user";
+export type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled" | "awaiting_user";
 
 /** todo_write 输出里的「- [状态] id: 内容」行；后面给模型的提示不要。 */
-function todoItems(output: string): { status: TodoStatus; text: string }[] {
+export function todoItems(output: string): { status: TodoStatus; text: string }[] {
   return output
     .split("\n")
     .map((l) => l.match(/^- \[(\w+)\] [^:]+: (.*)$/))

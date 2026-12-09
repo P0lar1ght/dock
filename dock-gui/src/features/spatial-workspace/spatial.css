@@ -1,0 +1,271 @@
+/* Spatial Workspace：Excalidraw 的观感。React Flow 的默认样式之外只补这几条
+   （节点自己画手绘边，不要库自带的框和选中描边）。 */
+
+/* Excalidraw 的手写体 Excalifont（OFL-1.1，见 fonts/README.md）：只带拉丁子集，中文落到系统字体。 */
+@font-face {
+  font-family: "Excalifont";
+  src: url("./fonts/Excalifont-Latin.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+20-7E, U+A0-A3, U+A5-A6, U+A8-AB, U+AD-B1, U+B4, U+B6-B8, U+BA-FF, U+131, U+152-153, U+2BC, U+2C6, U+2DA,
+    U+2DC, U+304, U+308, U+2013-2014, U+2018-201A, U+201C-201E, U+2020, U+2022, U+2024-2026, U+2030, U+2039-203A, U+20AC,
+    U+2122, U+2212;
+}
+
+.sw-hand {
+  font-family: "Excalifont", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  letter-spacing: 0.01em;
+}
+
+/* 浮着的「岛」：白底、一圈很淡的描边 + 软影子（Excalidraw 的 --shadow-island）。 */
+.sw-island {
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.06),
+    0 1px 3px rgba(0, 0, 0, 0.05),
+    0 8px 20px rgba(0, 0, 0, 0.06);
+}
+
+.sw-flow {
+  background: #ffffff;
+}
+
+.sw-flow .react-flow__node {
+  cursor: pointer;
+}
+
+.sw-flow .react-flow__node.dragging {
+  cursor: grabbing;
+}
+
+/* 抓手（工具栏选了、或按住空格）：画布和卡片都是抓手，点卡片不打开。 */
+.sw-flow.sw-panning .react-flow__pane,
+.sw-flow.sw-panning .react-flow__node {
+  cursor: grab;
+}
+
+.sw-flow.sw-panning .react-flow__node {
+  pointer-events: none;
+}
+
+.sw-flow .react-flow__minimap {
+  overflow: hidden;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.06),
+    0 8px 20px rgba(0, 0, 0, 0.06);
+}
+
+/* 底部输入框浮在画布上：给它一点托底，免得和卡片糊在一起。 */
+.sw-hud {
+  filter: drop-shadow(0 10px 28px rgba(0, 0, 0, 0.08));
+}
+
+/* 远近两档换着画时淡入一下（缩放过了门槛，卡片 ↔ 大字）。 */
+.sw-swap {
+  animation: sw-swap 180ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+@keyframes sw-swap {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+/* 1D 聊天（sw-focus）：画布上别的东西淡出，只留点阵底子和这一段对话。
+   只过渡 opacity：React Flow 用 transform 摆节点，过渡 transform 会让拖动发黏。 */
+.sw-flow .react-flow__node,
+.sw-flow .react-flow__edge,
+.sw-flow [data-sw-chrome] {
+  transition: opacity 240ms ease-out;
+}
+
+.sw-flow.sw-focus .react-flow__node,
+.sw-flow.sw-focus .react-flow__edge,
+.sw-flow.sw-focus [data-sw-chrome] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 对话直接铺在画布上：会话区不铺底（子代理页也是）；中间那一列垫一层很淡的白，点阵不抢字。 */
+.sw-1d section.bg-pane,
+[data-material="glass"] .sw-1d section.glass-pane {
+  background-color: transparent;
+}
+
+/* 子代理页自带的面包屑头栏：不画分隔线，像写在画布上的一行。 */
+.sw-1d-body header {
+  border-bottom-color: transparent;
+}
+
+.sw-1d-body::before {
+  content: "";
+  position: absolute;
+  inset: 0 max(0px, calc(50% - 470px));
+  background: rgba(255, 255, 255, 0.72);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 72px, #000 calc(100% - 72px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 72px, #000 calc(100% - 72px), transparent);
+  pointer-events: none;
+  /* 垫在对话下面：不加的话定位过的伪元素会盖住字。 */
+  z-index: -1;
+}
+
+/* 点卡片 / Esc 回来后节点带着焦点：不要浏览器那圈蓝色焦点框（选中有自己的紫框）。 */
+.sw-flow .react-flow__node:focus,
+.sw-flow .react-flow__node:focus-visible {
+  outline: none;
+}
+
+/* ---- 输入框皮肤：输入框是经典界面那一个（Composer / NewChat），Spatial 里只换外观 ----
+   外框换成手绘线（frames.tsx 挂进去的 roughjs 外框），按钮从胶囊换成 Excalidraw 的小方角，
+   悬停 / 选中用浅紫，主按钮用 Excalidraw 的紫，占位字用手写体。只认 data-composer* 钩子和组件自带的类。 */
+.sw-flow [data-composer] {
+  border-color: transparent;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.04),
+    0 10px 28px rgba(0, 0, 0, 0.07);
+}
+
+.sw-flow [data-composer] textarea::placeholder {
+  font-family: "Excalifont", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  font-size: 17px;
+  color: #b0b0bb;
+}
+
+/* 胶囊 → 小方角；灰底 → 白底细边，悬停浅紫。 */
+.sw-flow [data-composer] button.rounded-full,
+.sw-flow [data-composer-strip] button.rounded-full {
+  border-radius: 8px;
+}
+
+.sw-flow [data-composer] button[class*="bg-[#f5f5f7]"] {
+  background-color: #ffffff;
+  box-shadow: inset 0 0 0 1px #e3e3ea;
+}
+
+.sw-flow [data-composer] button.rounded-full:hover:not(:disabled),
+.sw-flow [data-composer-strip] button.rounded-full:hover {
+  background-color: #f1f0ff;
+  color: #4a47b1;
+  box-shadow: inset 0 0 0 1px #d0bfff;
+}
+
+/* 发送 / 停止：Excalidraw 主色的小方块。 */
+.sw-flow [data-composer] button.bg-ink {
+  border-radius: 10px;
+  background-color: #6965db;
+}
+
+.sw-flow [data-composer] button.bg-ink:hover:not(:disabled) {
+  background-color: #5753d0;
+}
+
+.sw-flow [data-composer] button.bg-ink:disabled {
+  background-color: #d0cff5;
+}
+
+/* 新对话那条「在哪跑 / 项目 / 预设」：灰色标签页 → 白底细边的小岛页签。 */
+.sw-flow [data-composer-strip] {
+  border-radius: 10px 10px 0 0;
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px #e9ecef;
+}
+
+/* ---- 输入框、命令 / 提及菜单、回执：Spatial 里统一成 Excalidraw 的浮岛样式 ----
+   输入框是经典界面共用的组件（Composer），这里只按 data-composer* 钩子改外观，不改结构。 */
+
+.sw-flow [data-composer-menu],
+.sw-flow [data-composer-notice] {
+  border-radius: 12px;
+  border-color: rgba(30, 30, 30, 0.08);
+  background: #ffffff;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.04),
+    0 1px 3px rgba(0, 0, 0, 0.05),
+    0 10px 24px rgba(0, 0, 0, 0.08);
+}
+
+.sw-flow [data-composer-group] {
+  font-family: "Excalifont", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  color: #868e96;
+}
+
+.sw-flow [data-composer-option] {
+  border-radius: 8px;
+  align-items: center;
+}
+
+.sw-flow [data-composer-option][aria-selected="true"] {
+  background: #e0dfff;
+}
+
+/* 命令名用手写体（提及的名字自己带了手写体和主机色）。 */
+.sw-flow [data-composer-option] [data-composer-label].font-mono {
+  font-family: "Excalifont", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.2;
+  color: #1e1e1e;
+}
+
+.sw-flow [data-composer-option][aria-selected="true"] [data-composer-label].font-mono {
+  color: #030064;
+}
+
+/* 画布卡片里挂的 App 界面（经典面板同一个组件）：面板自己的头栏藏掉，头由卡片画；不铺面板底色。 */
+.sw-embed > aside > .panel-header {
+  display: none;
+}
+
+.sw-embed > aside {
+  background: transparent;
+}
+
+/* 拉大小的手柄：Excalidraw 的四角小方块，悬停那张卡才出来；边线不画（还能拉）。 */
+.sw-flow .react-flow__resize-control {
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+
+.sw-flow .react-flow__node:hover .react-flow__resize-control,
+.sw-flow .react-flow__node.resizing .react-flow__resize-control {
+  opacity: 1;
+}
+
+.sw-flow .react-flow__resize-control.handle.sw-resize-handle {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  border: 1px solid #6965db;
+  background: #ffffff;
+}
+
+.sw-flow .react-flow__resize-control.line.sw-resize-line {
+  border-color: transparent;
+}
+
+/* 缩放滑杆：轨道自己画（灰底 + 紫色已走过的一段），原生的只留一个白底紫边的圆钮。 */
+.sw-zoom-slider {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 20px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.sw-zoom-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid #6965db;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+}
+
+.sw-zoom-slider:active::-webkit-slider-thumb {
+  background: #e0dfff;
+}

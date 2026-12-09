@@ -86,6 +86,8 @@ export interface WorkspaceModeEntry {
   /** 存进偏好 `workspaceMode` 的 id。 */
   id: string;
   label: string;
+  /** 右上角模式开关里写的短名（不给用 `label`）。 */
+  short?: string;
   icon: LucideIcon;
   Mode: ComponentType<WorkspaceModeProps>;
 }
@@ -432,3 +434,94 @@ export function registerFileEditor(entry: FileEditorEntry) {
 }
 
 export const fileEditorEntry = () => fileEditor;
+
+// ---- 输入框 @ 提及 ----
+
+/** 输入框里 `@` 补全的一项。 */
+export interface MentionItem {
+  key: string;
+  /** 菜单里的名字（如 `@本机:s1`）。 */
+  label: string;
+  desc: string;
+  /** 名字的颜色 / 字体（工作区模式用自己的手写体）。 */
+  labelColor?: string;
+  labelClassName?: string;
+  /** 名字前的小圆点颜色（状态）。 */
+  dot?: string;
+}
+
+/**
+ * 输入框的 `@` 补全：谁在外面包了这个 context，输入框里打 `@` 就列它给的项；选中后调 `pick`，
+ * `rest` 是去掉 `@…` 之后输入框里剩下的话（交给它决定发到哪）。没包就没有 `@` 补全。
+ */
+export interface ComposerMentions {
+  group: string;
+  items: () => MentionItem[];
+  pick: (key: string, rest: string) => void;
+}
+
+export const ComposerMentionsContext = createContext<ComposerMentions | null>(null);
+
+// ---- 工具调用挂哪个面板 ----
+
+/**
+ * 某次工具调用有没有自己的界面面板（MCP App 的 `mcp-app:<server>:<uri>`）：功能登记一个解析器，
+ * 别的地方（Spatial Workspace 的画布）按调用问「它的界面是哪个面板 kind」，不用 import 那个功能。
+ * 解析器依赖异步拉到的工具表：`subscribe` 在表变了时通知。
+ */
+export interface ToolPanelResolver {
+  resolve: (toolName: string, args: Record<string, unknown>) => string | null;
+  subscribe: (fn: () => void) => () => void;
+}
+
+const toolPanelResolvers: ToolPanelResolver[] = [];
+let toolPanelVersion = 0;
+const toolPanelListeners = new Set<() => void>();
+
+export function registerToolPanelResolver(r: ToolPanelResolver) {
+  toolPanelResolvers.push(r);
+  r.subscribe(() => {
+    toolPanelVersion += 1;
+    toolPanelListeners.forEach((fn) => fn());
+  });
+}
+
+/** 这次调用的界面面板 kind；没有回 `null`。 */
+export function toolPanelFor(toolName: string, args: Record<string, unknown>): string | null {
+  for (const r of toolPanelResolvers) {
+    const kind = r.resolve(toolName, args);
+    if (kind) return kind;
+  }
+  return null;
+}
+
+/** 解析器背后的工具表变了就变的版本号（用它当依赖重算）。 */
+export function useToolPanelVersion(): number {
+  return useSyncExternalStore(
+    (fn) => {
+      toolPanelListeners.add(fn);
+      return () => {
+        toolPanelListeners.delete(fn);
+      };
+    },
+    () => toolPanelVersion,
+  );
+}
+
+// ---- 工作区模式接管面板 ----
+
+let workspacePanelHandler: ((kind: string) => boolean) | null = null;
+
+/**
+ * 工作区模式开着时，宿主要开面板先问模式：模式自己画（比如 Spatial 把 MCP App 画在画布卡片里）
+ * 就回 `true`，宿主不再开右侧面板。返回注销函数。
+ */
+export function setWorkspacePanelHandler(fn: (kind: string) => boolean): () => void {
+  workspacePanelHandler = fn;
+  return () => {
+    if (workspacePanelHandler === fn) workspacePanelHandler = null;
+  };
+}
+
+/** 宿主用：工作区模式接管了这个面板吗。 */
+export const workspaceTakesPanel = (kind: string): boolean => !!workspacePanelHandler?.(kind);

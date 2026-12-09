@@ -47,6 +47,8 @@ export interface SessionPaneProps {
   showConnection?: boolean;
   /** 斜杠命令要开插件面板（`kind: slot`）时调，App 接到右侧面板槽。 */
   onOpenSlot?: (slot: string) => void;
+  /** 直接画在别的底子上（Spatial Workspace 的画布）：不画头栏、不铺底色，标题由外面画。 */
+  bare?: boolean;
 }
 
 /**
@@ -67,107 +69,110 @@ export function SessionPane(props: SessionPaneProps) {
   useEffect(() => setRenaming(false), [id]);
 
   return (
-    <section className="glass-pane flex min-h-0 min-w-0 flex-1 flex-col bg-pane">
-      <header
-        className={`relative flex h-11 shrink-0 items-center justify-between gap-3 border-b border-line-soft pl-4 ${
-          // 右侧栏收起时，右上角空出来给那个「侧边面板」按钮（展开时它在右侧那一列的头栏里）：
-          // 收起 / 展开时按钮都在窗口右上角同一个位置（右边距都是 12px）。
-          props.panelOpen ? "pr-4" : "pr-3"
-        }`}
-        data-tauri-drag-region
-      >
-        <div className="flex min-w-0 items-center gap-2.5" data-tauri-drag-region>
-          {props.dragHandle}
-          {props.windowControls && (
-            // 侧栏收起时这组按钮由 App 固定画在左上角（FloatingWindowControls），盖着的遮罩也挡不住；
-            // 这里只留一块同样大小的透明占位，让标题从它后面开始（左边缘和固定按钮对齐：x=20）。
-            <div className="invisible ml-1 mr-1 shrink-0" aria-hidden>
-              <WindowControls {...props.windowControls} collapsed />
-            </div>
-          )}
-          {session && renaming ? (
-            <RenameInput
-              title={session.title}
-              onCancel={() => setRenaming(false)}
-              onSave={(title) => {
-                setRenaming(false);
-                store.rename(session.id, title);
-              }}
-            />
-          ) : (
-            <span
-              key={session?.id ?? "new"}
-              onDoubleClick={() => session && setRenaming(true)}
-              className="enter-fade truncate text-sm font-semibold text-ink"
-            >
-              {session?.title || "新对话"}
-            </span>
-          )}
-          {session && (
-            <span
-              title="Agent 预设（创建时选定）"
-              className="flex h-[22px] shrink-0 items-center gap-1 rounded-full bg-fill px-2 text-[11px] font-medium text-ink-3"
-            >
-              <PresetIcon size={11} />
-              {session.preset}
-            </span>
-          )}
-          {session && renaming && <span className="enter-fade shrink-0 text-[11px] text-ink-4">按 Enter 保存，Esc 取消</span>}
-          {session && running && !renaming && <Running startedAt={startedAt} />}
-          {session && !running && !renaming && subagentsRunning > 0 && (
-            <SubagentsRunning count={subagentsRunning} onClick={() => store.openSubagent(session.id, null)} />
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {session ? (
-            <SessionMenu
-              sessionId={session.id}
-              cwd={session.cwd}
-              onRename={() => setRenaming(true)}
-              onDelete={() => setDeleting(true)}
-            />
-          ) : (
-            <IconButton icon={Ellipsis} label="更多" disabled className="size-7 text-ink-5" />
-          )}
-          {session && props.onPopOut && (
-            <IconButton icon={AppWindow} label="在新窗口打开" size={14} onClick={props.onPopOut} className="size-7" />
-          )}
-          {session && props.onDock && (
-            <button
-              type="button"
-              title="收回壳内"
-              onClick={props.onDock}
-              className="motion-colors flex h-7 items-center gap-1 rounded-lg border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover"
-            >
-              <PanelBottom size={12} className="text-ink-3" />
-              重新停靠
-            </button>
-          )}
-          {session && !props.onDock && props.onDetach && (
-            <button
-              type="button"
-              title="拆到工作台（可再拖出成独立窗口）"
-              onClick={props.onDetach}
-              className="motion-colors flex h-7 items-center gap-1 rounded-lg border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover"
-            >
-              <SquareSplitHorizontal size={12} className="text-ink-3" />
-              单独面板
-            </button>
-          )}
-          {props.sideToggle}
-          {props.onClosePane && (
-            <button
-              type="button"
-              onClick={props.onClosePane}
-              className="motion-colors flex h-7 items-center gap-1 rounded-lg border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover"
-            >
-              <X size={12} className="text-ink-3" />
-              {props.closeLabel ?? "关闭面板"}
-            </button>
-          )}
-        </div>
-      </header>
-      {session?.lineage && <OriginStrip session={session} />}
+    <section className={`flex min-h-0 min-w-0 flex-1 flex-col ${props.bare ? "" : "glass-pane bg-pane"}`}>
+      {!props.bare && (
+        <header
+          className={`relative flex h-11 shrink-0 items-center justify-between gap-3 border-b border-line-soft pl-4 ${
+            // 右侧栏收起时，右上角空出来给那个「侧边面板」按钮（展开时它在右侧那一列的头栏里）：
+            // 收起 / 展开时按钮都在窗口右上角同一个位置（右边距都是 12px）。
+            props.panelOpen ? "pr-4" : "pr-3"
+          }`}
+          data-tauri-drag-region
+        >
+          <div className="flex min-w-0 items-center gap-2.5" data-tauri-drag-region>
+            {props.dragHandle}
+            {props.windowControls && (
+              // 侧栏收起时这组按钮由 App 固定画在左上角（FloatingWindowControls），盖着的遮罩也挡不住；
+              // 这里只留一块同样大小的透明占位，让标题从它后面开始（左边缘和固定按钮对齐：x=20）。
+              <div className="invisible ml-1 mr-1 shrink-0" aria-hidden>
+                <WindowControls {...props.windowControls} collapsed />
+              </div>
+            )}
+            {session && renaming ? (
+              <RenameInput
+                title={session.title}
+                onCancel={() => setRenaming(false)}
+                onSave={(title) => {
+                  setRenaming(false);
+                  store.rename(session.id, title);
+                }}
+              />
+            ) : (
+              <span
+                key={session?.id ?? "new"}
+                onDoubleClick={() => session && setRenaming(true)}
+                className="enter-fade truncate text-sm font-semibold text-ink"
+              >
+                {session?.title || "新对话"}
+              </span>
+            )}
+            {session && (
+              <span
+                title="Agent 预设（创建时选定）"
+                className="flex h-[22px] shrink-0 items-center gap-1 rounded-full bg-fill px-2 text-[11px] font-medium text-ink-3"
+              >
+                <PresetIcon size={11} />
+                {session.preset}
+              </span>
+            )}
+            {session && renaming && <span className="enter-fade shrink-0 text-[11px] text-ink-4">按 Enter 保存，Esc 取消</span>}
+            {session && running && !renaming && <Running startedAt={startedAt} />}
+            {session && !running && !renaming && subagentsRunning > 0 && (
+              <SubagentsRunning count={subagentsRunning} onClick={() => store.openSubagent(session.id, null)} />
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {session ? (
+              <SessionMenu
+                sessionId={session.id}
+                cwd={session.cwd}
+                onRename={() => setRenaming(true)}
+                onDelete={() => setDeleting(true)}
+              />
+            ) : (
+              <IconButton icon={Ellipsis} label="更多" disabled className="size-7 text-ink-5" />
+            )}
+            {session && props.onPopOut && (
+              <IconButton icon={AppWindow} label="在新窗口打开" size={14} onClick={props.onPopOut} className="size-7" />
+            )}
+            {session && props.onDock && (
+              <button
+                type="button"
+                title="收回壳内"
+                onClick={props.onDock}
+                className="motion-colors flex h-7 items-center gap-1 rounded-lg border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover"
+              >
+                <PanelBottom size={12} className="text-ink-3" />
+                重新停靠
+              </button>
+            )}
+            {session && !props.onDock && props.onDetach && (
+              <button
+                type="button"
+                title="拆到工作台（可再拖出成独立窗口）"
+                onClick={props.onDetach}
+                className="motion-colors flex h-7 items-center gap-1 rounded-lg border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover"
+              >
+                <SquareSplitHorizontal size={12} className="text-ink-3" />
+                单独面板
+              </button>
+            )}
+            {props.sideToggle}
+            {props.onClosePane && (
+              <button
+                type="button"
+                onClick={props.onClosePane}
+                className="motion-colors flex h-7 items-center gap-1 rounded-lg border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover"
+              >
+                <X size={12} className="text-ink-3" />
+                {props.closeLabel ?? "关闭面板"}
+              </button>
+            )}
+          </div>
+        </header>
+      )}
+      {/* 画布（bare）上卡片和 1D 的头已经写了来源，这里不重复。 */}
+      {!props.bare && session?.lineage && <OriginStrip session={session} />}
 
       {props.showConnection !== false && <ConnectionBanner app={app} onRestart={store.restartDock} />}
 
@@ -197,7 +202,7 @@ export function SessionPane(props: SessionPaneProps) {
 
 /**
  * 会话区底部的输入区：排队、待处理卡（权限 / 提问 / 计划 / elicitation）、目标条、后台任务、输入框。
- * 经典会话区和矢量工作台的底部共用；用的是前台网关的 store。
+ * 经典会话区和 Spatial Workspace 的底部共用；用的是前台网关的 store。
  * 输入区和对话流同一列宽：输入框两侧 mx-4，所以比阅读列宽 32px。
  * 最多占会话区 75%：问答卡题多、字长时被压矮（卡内滚动），头栏、对话流和「提交」都留在视野里。
  */

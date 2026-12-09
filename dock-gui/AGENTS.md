@@ -64,16 +64,27 @@
 - 轮次脚注插槽（registerTurnFooter）：一轮结束后、回复操作行上面；每轮改动卡用它（features/turn-changes）。
 - 会话后台插槽（registerThreadWatcher）：跟着当前会话、不画东西；MCP App 面板跟着流式参数走用它（features/mcp-apps/LiveInputs.tsx）。
 - 侧栏整页插槽（registerNavPage）：导航里多一项，key 是 `feature:<id>`；记忆页用它（features/memory-graph）。
-- 工作区模式插槽（registerWorkspaceMode）：侧栏品牌行多一个开关，选中的模式存在偏好 `workspaceMode`。
+- 工作区模式插槽（registerWorkspaceMode）：窗口右上角的模式开关（components/ModeSwitch）多一项，选中的模式存在偏好 `workspaceMode`。
+- 模式开关在经典界面跟着 sideToggle 走（挨在「侧边面板」按钮左边），模式里画在同一个位置；切换时盖层从开关圆形展开 / 收回（App 的 revealFrom）。
 - 模式画面盖住整个窗口（含侧栏），经典界面照旧挂着、设成 inert，切回来什么都不丢。
 - 模式里侧栏去别处（会话、整页、新对话、通知）先回经典界面（App 的 `leaving`）。
 - 模式要的会话区零件由宿主画好递进来（新对话输入框、会话输入区、完整会话区）：功能目录不认识 App 的状态。
 - 会话输入区是 SessionPane.tsx 的 `SessionInput`（经典和模式共用）；新对话输入框是 `NewChat bare`。
-- 矢量工作台用它（features/vector-workspace）：React Flow 画布 + roughjs 手绘描边。
-- 矢量工作台的数据只来自 gateways.ts（`gatewayStore` 取每台的 store），不改 dock.1。
-- 矢量工作台画所有 agent：会话卡下面一排是它的子代理（读 store 的子代理状态，派过的拉 `subagent/list`），
-  点了切回经典、子代理面板翻到它；会话之间按 `lineage.parent` 连虚线，子卡片写「分自〈标题〉· 怎么分的」。
-- 选中 / 放大别的主机上的会话先 `focusGateway`：输入区、会话区都按前台 store 画。
+- Spatial Workspace 用它（features/spatial-workspace）：React Flow 画布 + roughjs 手绘线，Excalidraw 观感。
+- 不画主机框：卡片标 `@本机:s1` / `@vps:s2`（短名按主机编号，存 localStorage，编过不变）。
+- 画布上放哪些会话空间自己记（成员），和经典界面开着哪些页无关；在跑 / 等你 / 刚跑完的自动上来。
+- 数据只来自 gateways.ts（`gatewayStore` 取每台的 store），不改 dock.1。
+- 分层：2D 卡片（最近 3 个动作）→ 点卡片进 1D 聊天（直接画在画布上），Esc 退回。
+- 分叉：子代理在卡片下面，TODO + 桌面 / 通用 MCP 卡在右边一列，浏览器卡（挂经典的 BrowserPanel，能操作）再右一列；
+  分叉卡能拖、能拉大小、能关（位置 / 大小 / 关掉记在 localStorage 的 branches，进撤销栈）；新的分叉照这个样子。
+- MCP App 界面在 Spatial 里画在画布卡片里：工具调用 → 面板 kind 走 registry 的 registerToolPanelResolver；
+  工作区模式开着时宿主开面板先问 `workspaceTakesPanel`（模式用 setWorkspacePanelHandler 接管）。
+- 画布上的字、颜色、线都走 `theme.ts`，规则在 `features/spatial-workspace/STYLE.md`；不在组件里另写一套。
+- 子代理（卡片下面的椭圆）也在画布的 1D 里开（`SubagentPage`），不切回经典。
+- 打开 / 发给别的主机上的会话先 `focusGateway`：输入区、会话区都按前台 store 画。
+- 摆放、成员、移出一起进撤销栈（⌘Z）；快捷键照 Excalidraw（V / H / 空格 / ⇧1 / ⌘0 / ?）。
+- 输入框复用经典的 Composer / NewChat，Spatial 里只换皮：spatial.css 认 `data-composer*` 钩子，手绘外框由 frames.tsx 挂进去；
+  `@` 补全走 registry 的 `ComposerMentionsContext`（谁包了谁给候选，没包就没有）。
 - 画布初次铺全景要等视口就绪（onInit）+ 节点量完；用户拖过 / 缩放过就不再自动挪。
 - 登记都在启动时完成：工具卡的 `useIcon` 是 hook，宿主按固定顺序调。
 - 老组件碰到再迁，不搬家式重构。
