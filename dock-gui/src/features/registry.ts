@@ -459,7 +459,8 @@ export interface MentionItem {
 export interface ComposerMentions {
   group: string;
   items: () => MentionItem[];
-  send: (keys: string[], message: string, images: ImageInput[], mode: SendMode) => Promise<boolean>;
+  /** 回没发出去的那几个 key（空 = 都发出去了）。 */
+  send: (keys: string[], message: string, images: ImageInput[], mode: SendMode) => Promise<string[]>;
   /** 外面（如快捷提及条）往输入框里插一个提及：订阅，回退订。 */
   subscribe?: (insert: (key: string) => void) => () => void;
 }

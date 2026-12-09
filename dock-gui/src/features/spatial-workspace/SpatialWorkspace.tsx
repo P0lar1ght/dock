@@ -605,18 +605,18 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
       group: "画布上的会话",
       items: mentionItems,
       send: async (keys, message, images, mode) => {
-        let ok = true;
+        const failed: string[] = [];
         for (const key of keys) {
           const [host, id] = key.split("\n");
           const target = gatewayStore(host);
           if (!target) {
             store.reportError(new Error(`${hostName(host)} 没连上，发不过去`));
-            ok = false;
+            failed.push(key);
             continue;
           }
-          if (!(await target.send(id, message, images, mode))) ok = false;
+          if (!(await target.send(id, message, images, mode))) failed.push(key);
         }
-        return ok;
+        return failed;
       },
       subscribe: (insert) => {
         inserters.current.add(insert);

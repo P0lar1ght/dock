@@ -488,6 +488,7 @@ export function useBrowserView(sessionId: string | null) {
   const canOpen = follow && !!sessionId && (phase.kind === "no_tab" || phase.kind === "exited");
 
   return {
+    sessionId,
     dock,
     store,
     tabs,

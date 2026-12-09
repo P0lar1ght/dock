@@ -9,7 +9,7 @@
 import { useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Lock, MousePointer2, CornerUpLeft, RotateCw } from "lucide-react";
 import { hostOf, Screen, splitUrl, useBrowserView } from "../../components/BrowserPanel";
-import { LINE_SOFT, PRIMARY, PRIMARY_DARK, PRIMARY_LIGHT, TONES, TYPE } from "./theme";
+import { CARD_BG, HOVER, LINE_SOFT, PAPER, PRIMARY, PRIMARY_DARK, PRIMARY_LIGHT, TONES, TYPE } from "./theme";
 
 type View = ReturnType<typeof useBrowserView>;
 
@@ -32,7 +32,7 @@ export function CanvasBrowser({ sessionId }: { sessionId: string }) {
               style={
                 t.active
                   ? { borderColor: PRIMARY, background: PRIMARY_LIGHT, color: PRIMARY_DARK }
-                  : { borderColor: LINE_SOFT, background: "#ffffff" }
+                  : { borderColor: LINE_SOFT, background: CARD_BG }
               }
             >
               <span className={`min-w-0 truncate ${TYPE.meta}`} style={t.active ? { color: PRIMARY_DARK } : undefined}>
@@ -64,7 +64,7 @@ export function CanvasBrowser({ sessionId }: { sessionId: string }) {
         {(v.phase.kind === "connecting" || (v.live && !v.hasFrame)) && <Hint label="连接中" text="正在连这个会话的浏览器…" />}
         {v.phase.kind === "no_tab" && <Hint label="还没有网页" text="Agent 打开网页后画面出现在这里；也可以在上面输网址直接开。" />}
         {v.phase.kind === "exited" && (
-          <Hint label="浏览器已退出" text={v.seenFrame ? "画面停在最后一帧。" : "Agent 再用浏览器时会重新打开。"}>
+          <Hint label="浏览器已退出" over={v.seenFrame} text={v.seenFrame ? "画面停在最后一帧。" : "Agent 再用浏览器时会重新打开。"}>
             <SmallButton onClick={() => v.setAttempt((n) => n + 1)}>重新连接</SmallButton>
           </Hint>
         )}
@@ -74,6 +74,14 @@ export function CanvasBrowser({ sessionId }: { sessionId: string }) {
           <Hint label="出错了" text={v.phase.message}>
             <SmallButton onClick={() => v.setAttempt((n) => n + 1)}>重试</SmallButton>
           </Hint>
+        )}
+        {/* 接手时 Agent 这一轮还在跑：两边可能同时操作这个页面，说清楚，给个停下这一轮。 */}
+        {v.live && v.control && v.agentBusy && (
+          <div className="sw-island enter-fade absolute inset-x-2 top-2 z-10 flex items-center gap-2 rounded-[8px] px-2.5 py-1.5" style={{ background: TONES.waiting.bg }}>
+            <span className="size-1.5 shrink-0 rounded-full" style={{ background: TONES.waiting.stroke }} />
+            <span className={`min-w-0 flex-1 ${TYPE.body}`}>Agent 这一轮还在跑，可能和你同时操作这个页面。</span>
+            <SmallButton onClick={() => v.sessionId && v.store.cancel(v.sessionId)}>{v.stopping ? "正在停止…" : "停止这一轮"}</SmallButton>
+          </div>
         )}
         {v.agentAction && v.live && v.hasFrame && (
           <div className="sw-island enter-up pointer-events-none absolute bottom-2 left-1/2 flex max-w-[92%] -translate-x-1/2 items-center gap-1.5 rounded-[8px] bg-white px-2.5 py-1">
@@ -107,8 +115,8 @@ function Toolbar({ v }: { v: View }) {
         <RotateCw size={12} />
       </IconBtn>
       <label
-        className="ml-0.5 flex h-7 min-w-0 flex-1 cursor-text items-center gap-1.5 overflow-hidden rounded-[8px] border bg-[#f8f9fa] px-2 focus-within:bg-white"
-        style={{ borderColor: draft !== null ? PRIMARY : LINE_SOFT }}
+        className="ml-0.5 flex h-7 min-w-0 flex-1 cursor-text items-center gap-1.5 overflow-hidden rounded-[8px] border px-2"
+        style={{ borderColor: draft !== null ? PRIMARY : LINE_SOFT, background: draft !== null ? CARD_BG : PAPER }}
       >
         {secure && draft === null && <Lock size={11} className="shrink-0 text-ink-4" />}
         {draft === null && url ? (
@@ -116,7 +124,7 @@ function Toolbar({ v }: { v: View }) {
             type="button"
             disabled={!editable}
             onClick={() => setDraft(url)}
-            className="flex min-w-0 flex-1 items-baseline overflow-hidden text-left font-mono text-[11px]"
+            className={`flex min-w-0 flex-1 items-baseline overflow-hidden text-left ${TYPE.monoBare}`}
           >
             <span className="min-w-0 max-w-full shrink truncate text-ink-2">{host}</span>
             <span className="min-w-0 flex-1 truncate text-ink-4">{rest}</span>
@@ -141,7 +149,7 @@ function Toolbar({ v }: { v: View }) {
                 e.currentTarget.blur();
               }
             }}
-            className="min-w-0 flex-1 bg-transparent font-mono text-[11px] text-ink outline-none placeholder:font-sans placeholder:text-ink-5"
+            className={`min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:font-sans placeholder:text-ink-5 ${TYPE.monoBare}`}
           />
         )}
       </label>
@@ -182,7 +190,7 @@ function Status({ v }: { v: View }) {
   return (
     <span className="flex h-6 shrink-0 items-center gap-1 rounded-full px-2" style={{ background: tone.pill }}>
       <span className="size-1.5 rounded-full" style={{ background: tone.stroke }} />
-      <span className="text-[11.5px] font-medium" style={{ color: tone.text }}>
+      <span className={TYPE.action} style={{ color: tone.text }}>
         {tone.label}
       </span>
     </span>
@@ -197,7 +205,7 @@ function IconBtn({ label, disabled, onClick, children }: { label: string; disabl
       aria-label={label}
       disabled={disabled}
       onClick={onClick}
-      className="motion-colors flex size-6 shrink-0 items-center justify-center rounded-[6px] text-ink-3 hover:bg-[#f1f0ff] hover:text-[#6965db] disabled:text-ink-5 disabled:hover:bg-transparent"
+      className={`motion-colors flex size-6 shrink-0 items-center justify-center rounded-[6px] text-ink-3 disabled:text-ink-5 disabled:hover:bg-transparent ${HOVER}`}
     >
       {children}
     </button>
@@ -209,8 +217,8 @@ function SmallButton({ onClick, children, icon, primary = false }: { onClick: ()
     <button
       type="button"
       onClick={onClick}
-      className="motion-colors flex h-6 shrink-0 items-center gap-1 rounded-[6px] border px-2 text-[11.5px] font-medium"
-      style={primary ? { background: PRIMARY, borderColor: PRIMARY, color: "#ffffff" } : { background: "#ffffff", borderColor: LINE_SOFT, color: PRIMARY_DARK }}
+      className={`motion-colors flex h-6 shrink-0 items-center gap-1 rounded-[6px] border px-2 ${TYPE.action}`}
+      style={primary ? { background: PRIMARY, borderColor: PRIMARY, color: CARD_BG } : { background: CARD_BG, borderColor: LINE_SOFT, color: PRIMARY_DARK }}
     >
       {icon}
       {children}
@@ -218,10 +226,16 @@ function SmallButton({ onClick, children, icon, primary = false }: { onClick: ()
   );
 }
 
-/** 没画面时的说明：手写小标签 + 一句正文。 */
-function Hint({ label, text, children }: { label: string; text: string; children?: ReactNode }) {
+/**
+ * 没画面时的说明：手写小标签 + 一句正文。`over`：底下还留着最后一帧（浏览器退出了），
+ * 底色半透明，让压暗的画面看得见。
+ */
+function Hint({ label, text, over = false, children }: { label: string; text: string; over?: boolean; children?: ReactNode }) {
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#f8f9fa] px-6 text-center">
+    <div
+      className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center"
+      style={{ background: over ? `${PAPER}99` : PAPER }}
+    >
       <span className={TYPE.handLabel}>{label}</span>
       <span className={`max-w-[320px] ${TYPE.body}`}>{text}</span>
       {children}

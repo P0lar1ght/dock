@@ -15,6 +15,11 @@ export const PRIMARY_LIGHT = "#e0dfff";
 export const PRIMARY_DARK = "#030064";
 /** 次要线（分隔、次级框）。 */
 export const LINE_SOFT = "#1e1e1e40";
+/** 卡片底（白）和卡片里的次级底色（输入框、空态，Excalidraw 的浅灰纸面）。 */
+export const CARD_BG = "#ffffff";
+export const PAPER = "#f8f9fa";
+/** 卡片里的小按钮悬停：浅紫底 + 主色字（Tailwind 类，整串写在这里才扫得到）。 */
+export const HOVER = "hover:bg-[#f1f0ff] hover:text-[#6965db]";
 
 // ---- 字（只有三种字体：手写 / 正文 / 等宽；字号只用这几档） ----
 
@@ -41,6 +46,10 @@ export const TYPE = {
   meta: "text-[11.5px] text-ink-4",
   /** 路径、命令。 */
   mono: "font-mono text-[11px] text-ink-3",
+  /** 卡片里的地址、输入（等宽，颜色由用的地方定）。 */
+  monoBare: "font-mono text-[11px]",
+  /** 卡片里的小按钮、状态胶囊的字。 */
+  action: "text-[11.5px] font-medium",
 } as const;
 
 // ---- 线（roughjs） ----

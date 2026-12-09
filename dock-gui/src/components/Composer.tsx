@@ -425,10 +425,16 @@ export function Composer({
       }
       setBusy(true);
       try {
-        if (await mentions.send([...new Set(hits.map((h) => h.key))], message, images, mode)) {
+        const failed = new Set(await mentions.send([...new Set(hits.map((h) => h.key))], message, images, mode));
+        const names = (keep: boolean) => [...new Set(hits.filter((h) => failed.has(h.key) === keep).map((h) => trimmed.slice(h.start, h.end)))].join(" ");
+        if (failed.size === 0) {
           setText("");
           setImages([]);
-          setNotice({ title: "", body: `已发给 ${[...new Set(hits.map((h) => trimmed.slice(h.start, h.end)))].join(" ")}` });
+          setNotice({ title: "", body: `已发给 ${names(false)}` });
+        } else if (failed.size < new Set(hits.map((h) => h.key)).size) {
+          // 一部分发出去了：输入框里拿掉已经发到的那几个提及，再发只发给没成功的（不重复发）。
+          setText(stripMentions(trimmed, hits.filter((h) => !failed.has(h.key))));
+          setNotice({ title: "", body: `已发给 ${names(false)}；${names(true)} 没发出去，再发一次只发给它` });
         }
       } finally {
         setBusy(false);
@@ -642,7 +648,7 @@ export function Composer({
         <div
           ref={mirrorRef}
           aria-hidden
-          className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[15px] leading-snug text-transparent"
+          className="thin-scroll pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[15px] leading-snug text-transparent [scrollbar-gutter:stable]"
         >
           {mentionHits.map((h, i) => (
             <Fragment key={`${h.start}`}>
@@ -683,7 +689,10 @@ export function Composer({
         }}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
-        className="thin-scroll relative min-w-0 resize-none bg-transparent text-[15px] leading-snug text-ink outline-none placeholder:text-ink-5 select-text"
+        // 有提及高亮（Spatial）时两边都留出同样的滚动条位置：出现滚动条时可视宽度一样，高亮不错位。
+        className={`thin-scroll relative min-w-0 resize-none bg-transparent text-[15px] leading-snug text-ink outline-none placeholder:text-ink-5 select-text ${
+          mentions ? "[scrollbar-gutter:stable]" : ""
+        }`}
       />
       </div>
       <div className="flex items-center justify-between gap-2">
