@@ -1071,6 +1071,17 @@ export class DockStore {
     }
   };
 
+  /**
+   * 页面要卸了（重载、关窗）：本窗口预开、还没说过话的新对话页关掉。React 的卸载清理这时
+   * 不跑，不关的话它们在 Dock 里一直开着、没人认领，侧栏 / 「放入会话」里冒出一排「新对话」。
+   * 空会话关掉就等于删了（Dock 不落盘）；日常聊天的空目录由网关一起收掉。
+   */
+  closePendingNow = () => {
+    for (const id of new Set([...this.pendingNew, ...this.unconfirmed])) {
+      if (this.getThread(id).turns.length === 0) this.client.sendNow("thread/close", { threadId: id });
+    }
+  };
+
   /** 新对话页确认留下这一页：不进侧栏，等发出去再 `revealPending`。 */
   hidePending = (id: string) => {
     this.unconfirmed.delete(id);
