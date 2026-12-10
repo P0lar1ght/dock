@@ -19,6 +19,8 @@ use dock_base::types::{
 pub const ITEM_CARRIED: &str = "todo.carried";
 /// 一轮中途清单落后于工作的催办。
 pub const ITEM_WATCH: &str = "todo.watch";
+/// 收尾前的记账票（`agent/turn-end`）。
+pub const VOTE_BOOKKEEPING: &str = "todo.bookkeeping";
 
 /// Turn-end bookkeeping steps per user prompt. One.
 ///
@@ -332,10 +334,16 @@ fn wire_todo_waterfalls(ctx: &Context) {
             // round, or the step can be skipped (no todo_write, Stop, compact
             // threshold) — then neither the quota nor `bookkept` moves.
             let (spent, ran) = (fires.clone(), bookkept.clone());
-            next.bookkeep_with(ORDER_TURN_END_TODO, body, BOOKKEEPING_TOOLS, move || {
-                spent.fetch_add(1, Ordering::Relaxed);
-                ran.store(true, Ordering::Relaxed);
-            });
+            next.bookkeep_with(
+                VOTE_BOOKKEEPING,
+                ORDER_TURN_END_TODO,
+                body,
+                BOOKKEEPING_TOOLS,
+                move || {
+                    spent.fetch_add(1, Ordering::Relaxed);
+                    ran.store(true, Ordering::Relaxed);
+                },
+            );
         }
         next
     });

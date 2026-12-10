@@ -4440,3 +4440,198 @@ async fn the_bundled_workspace_plugin_decides_isolation() {
     assert_eq!(found.path, user);
     assert_eq!(shadowed.unwrap(), bundled.join("workspace"));
 }
+
+// —— 效果 map（docs/HARNESS-POLICY.md 第 4–5 节）————————————————————————————
+
+/// 一颗插件每步排一条 `every` 尾部条目。
+const RHAI_NAGGER: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/step-start", |s| {
+            #{ context: [#{ id: "nag.tail", body: "<system-reminder>别忘了</system-reminder>" }] }
+        });
+    }
+}"#;
+
+/// 另一颗：排一条 `changed` 前导条目，并按前缀压掉 `nag.*`（不论那颗先挂还是后挂）。
+const RHAI_POLICY: &str = r##"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/step-start", |s| {
+            #{
+                context: [#{
+                    id: "rules.mine",
+                    place: "preamble",
+                    order: 1,
+                    refresh: "changed",
+                    body: "<system-reminder>\n# 我的规矩\n只说中文\n</system-reminder>",
+                }],
+                suppress: ["nag.*"],
+            }
+        });
+    }
+}"##;
+
+/// 脚本排的条目和内置的是同一种：`changed` 前导只发一次、排在首条用户消息之前；
+/// `suppress` 压得掉别的插件排的条目，和挂载先后无关。
+#[tokio::test]
+async fn rhai_effect_map_puts_items_and_suppresses_others() {
+    let root = boot_with_loop().await;
+    run_rhai(&root, "nagger", RHAI_NAGGER).await;
+    run_rhai(&root, "policy", RHAI_POLICY).await;
+    let handle = root.require::<LoopHandle>(AGENT_LOOP).unwrap();
+    handle.run("第一轮").await.unwrap();
+    handle.run("第二轮").await.unwrap();
+
+    let seen = reminders(&root);
+    assert!(
+        !seen.iter().any(|t| t.contains("别忘了")),
+        "nag.* 被压掉了：{seen:?}"
+    );
+    let rules: Vec<_> = seen.iter().filter(|t| t.contains("我的规矩")).collect();
+    assert_eq!(rules.len(), 1, "changed：没变就不重发：{seen:?}");
+    let events = root.require::<Sessions>(SESSIONS).unwrap().events();
+    let rule_at = events
+        .iter()
+        .position(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("我的规矩")))
+        .unwrap();
+    let user_at = events
+        .iter()
+        .position(|e| matches!(e, LogEvent::User(_)))
+        .unwrap();
+    assert!(rule_at < user_at, "新会话的前导排在首条用户消息之前");
+}
+
+/// 脚本的记账票：只再采一步、只给这几颗工具，然后收尾——和内置待办记账同一种。
+const RHAI_BOOKKEEP: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/turn-end", |e| {
+            if e.rounds < 1 {
+                #{ keep_working: #{ reason: "<system-reminder>记一笔</system-reminder>", only_tools: ["todo_write"] } }
+            } else { () }
+        });
+    }
+}"#;
+
+#[tokio::test]
+async fn rhai_turn_end_can_vote_a_bookkeeping_step() {
+    let root = boot_with_loop().await;
+    root.plugin(tool_todo(), ()).unwrap().wait().await.unwrap();
+    run_rhai(&root, "bk", RHAI_BOOKKEEP).await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    assert_eq!(samples(&root), 2, "记账就一步");
+    assert!(
+        reminders(&root).iter().any(|t| t.contains("记一笔")),
+        "{:?}",
+        reminders(&root)
+    );
+}
+
+/// 压掉内置的待办记账票：清单有没收完的项，这一轮也照样收尾。
+const RHAI_NO_BOOKKEEPING: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/turn-end", |e| { #{ suppress: ["todo.bookkeeping"] } });
+    }
+}"#;
+
+#[tokio::test]
+async fn rhai_can_suppress_the_builtin_todo_bookkeeping() {
+    let root = boot_with_loop().await;
+    root.plugin(tool_todo(), ()).unwrap().wait().await.unwrap();
+    run_rhai(&root, "quiet", RHAI_NO_BOOKKEEPING).await;
+    exec(
+        &root,
+        "todo_write",
+        r#"{"merge":false,"todos":[{"id":"a","content":"读代码","status":"in_progress"}]}"#,
+    )
+    .await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    assert_eq!(samples(&root), 1, "记账票被压掉了");
+    assert!(
+        !reminders(&root)
+            .iter()
+            .any(|t| t.contains(dock_spine::TODO_BOOKKEEPING_SENTINEL)),
+        "{:?}",
+        reminders(&root)
+    );
+}
+
+/// 系统提示的效果 map：加带 id 和槽位的段，压掉基座。
+const RHAI_PROMPT_MAP: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("system-prompt/assemble", |p| {
+            #{ sections: [#{ id: "mine", order: 1, body: "MY-SECTION" }], suppress: ["base"] }
+        });
+    }
+}"#;
+
+#[tokio::test]
+async fn rhai_prompt_map_adds_sections_and_suppresses_the_base() {
+    let root = boot_with_loop().await;
+    run_rhai(&root, "prompt", RHAI_PROMPT_MAP).await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    let prompt = root
+        .require::<Sessions>(SESSIONS)
+        .unwrap()
+        .events()
+        .iter()
+        .find_map(|e| match e {
+            LogEvent::Prompt(text) => Some(text.clone()),
+            _ => None,
+        })
+        .expect("这一轮记下了系统提示");
+    assert!(prompt.starts_with("MY-SECTION"), "{prompt}");
+    assert!(!prompt.contains("You are a test agent"), "{prompt}");
+}
+
+/// `host.view` 读这一页的状态；写错名字直接报错并列出有哪些。
+const RHAI_VIEW: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/step-start", |s| {
+            if s.step != 0 { return (); }
+            let v = host.view("session");
+            "<system-reminder>turns=" + v.turns + " main=" + v.main + "</system-reminder>"
+        });
+        host.register_tool(#{
+            name: "peek_view",
+            parameters: #{ type: "object", properties: #{} },
+            execute: |a| { host.view("nope") }
+        });
+    }
+}"#;
+
+#[tokio::test]
+async fn rhai_can_read_views() {
+    let root = boot_with_loop().await;
+    run_rhai(&root, "viewer", RHAI_VIEW).await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    assert!(
+        reminders(&root)
+            .iter()
+            .any(|t| t.contains("turns=1 main=true")),
+        "{:?}",
+        reminders(&root)
+    );
+    let out = exec(&root, "peek_view", "{}").await;
+    assert!(out.contains("没有视图") && out.contains("session"), "{out}");
+}

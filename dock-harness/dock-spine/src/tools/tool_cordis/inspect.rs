@@ -363,10 +363,10 @@ fn describe_events() -> Vec<String> {
     vec![
         "host.on(name, |payload| { ... }) — a throw or a non-matching return counts as no opinion; the chain always continues.".into(),
         "- session/event (observe) — line: user\\t… / assistant\\t… / tool\\tname / reminder\\t…; runs after append, in order".into(),
-        "- agent/step-start — #{ step, identity, main }; return a string to inject a <system-reminder> before this sample, or ()".into(),
-        "- agent/turn-end — #{ text, rounds, ended_with_text, queued_followups, identity, main }; return a string to keep working, or ()".into(),
+        "- agent/step-start — #{ step, identity, main }; return a string to inject a <system-reminder> before this sample, #{ context: [#{ id, place: \"preamble\"|\"tail\", order, body, refresh: \"every\"|\"changed\"|\"replace\"|\"once\", marker }], suppress: [id] }, or ()".into(),
+        "- agent/turn-end — #{ text, rounds, ended_with_text, queued_followups, identity, main }; return a string to keep working, #{ keep_working: reason | #{ reason, only_tools, order, id }, suppress: [id] }, or ()".into(),
         "- agent/pre-step — #{ user, identity, main }; return #{ deny: \"reason\" } to refuse the turn".into(),
-        "- system-prompt/assemble — #{ tools }; return a string to add one section".into(),
+        "- system-prompt/assemble — #{ tools }; return a string to add one section, or #{ sections: [#{ id, order, body }], suppress: [id] }".into(),
         "- tools/pre-execute — #{ called, name, arguments, identity, main }; return #{ deny: \"…\" } or #{ rewrite: #{ name, arguments } } (rewritten calls pass the permission gate again)".into(),
         "- tools/execute — #{ name, call_id, content, is_error }; return a string to replace the content".into(),
         "- llm/stream — #{ text, tool_calls }; return a string to replace the assistant text".into(),

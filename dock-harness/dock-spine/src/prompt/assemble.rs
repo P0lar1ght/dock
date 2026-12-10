@@ -40,6 +40,8 @@ pub struct PromptAssembly {
     replace: Option<String>,
     replace_id: Option<String>,
     sections: Vec<PromptSection>,
+    /// [`PromptAssembly::suppress`] 记下的 id 写法，渲染时统一跳过。
+    suppressed: Vec<String>,
 }
 
 /// One rendered slice of an assembled system prompt (`base` or a named section).
@@ -64,7 +66,42 @@ impl PromptAssembly {
             replace: None,
             replace_id: None,
             sections: Vec::new(),
+            suppressed: Vec::new(),
         }
+    }
+
+    /// 压掉 id 对得上的段（全名或 `前缀*`），头部（`base` 或替换它的那一份）也按它的
+    /// id 压。和段登记的先后无关：渲染时统一跳过（docs/HARNESS-POLICY.md 第 5 节）。
+    pub fn suppress(&mut self, pattern: impl Into<String>) {
+        self.suppressed.push(pattern.into());
+    }
+
+    fn is_suppressed(&self, id: &str) -> bool {
+        self.suppressed
+            .iter()
+            .any(|p| dock_base::types::id_matches(p, id))
+    }
+
+    /// 头部的 id 和正文：替换过就是替换的那份。
+    fn head(&self) -> (String, &str) {
+        match self.replace.as_ref() {
+            Some(body) => (
+                self.replace_id.clone().unwrap_or_else(|| "base".into()),
+                body.as_str(),
+            ),
+            None => ("base".into(), self.base.as_str()),
+        }
+    }
+
+    /// 没被压的段，按渲染顺序（order，同 order 按 id）。
+    fn live_sections(&self) -> Vec<&PromptSection> {
+        let mut secs: Vec<&PromptSection> = self
+            .sections
+            .iter()
+            .filter(|s| !self.is_suppressed(&s.id))
+            .collect();
+        secs.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+        secs
     }
 
     /// Set the base text the assembly starts from (the `system-prompt.base`
@@ -95,20 +132,20 @@ impl PromptAssembly {
     /// Head (base or replacement) plus each section, in render order.
     pub fn inspect(&self) -> Vec<PromptPart> {
         let mut parts = Vec::new();
-        if let Some(body) = self.replace.as_ref() {
+        let (head_id, head) = self.head();
+        if (self.replace.is_some() || !head.is_empty()) && !self.is_suppressed(&head_id) {
             parts.push(PromptPart {
-                id: self.replace_id.clone().unwrap_or_else(|| "base".into()),
+                id: head_id,
                 order: i32::MIN,
-                body: body.clone(),
-            });
-        } else if !self.base.is_empty() {
-            parts.push(PromptPart {
-                id: "base".into(),
-                order: i32::MIN,
-                body: self.base.clone(),
+                body: head.to_string(),
             });
         }
-        let mut secs: Vec<&PromptSection> = self.sections.iter().collect();
+        // 同 order 按登记先后（和以前一样）；`render` 才按 id 定序。
+        let mut secs: Vec<&PromptSection> = self
+            .sections
+            .iter()
+            .filter(|s| !self.is_suppressed(&s.id))
+            .collect();
         secs.sort_by_key(|s| s.order);
         for s in secs {
             parts.push(PromptPart {
@@ -145,10 +182,18 @@ impl PromptAssembly {
     /// 同 `order` 的段按 `id` 排：多个插件各挂一段时，顺序由 id 决定，不由
     /// 插件挂载先后决定 —— 提示词要字节稳定（前缀缓存）。
     pub fn render(&self) -> String {
-        let mut out = self.replace.clone().unwrap_or_else(|| self.base.clone());
-        let mut secs: Vec<&PromptSection> = self.sections.iter().collect();
-        secs.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
-        for s in secs {
+        let (head_id, head) = self.head();
+        if self.is_suppressed(&head_id) {
+            // 头部被压掉：剩下的段照样空一行连起来，开头不留空行。
+            return self
+                .live_sections()
+                .iter()
+                .map(|s| s.body.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+        }
+        let mut out = head.to_string();
+        for s in self.live_sections() {
             out.push_str("\n\n");
             out.push_str(&s.body);
         }
@@ -213,6 +258,23 @@ mod tests {
     use crate::session::log::Sessions;
     use crate::Goal;
     use dock_base::types::{LogEvent, PreStep};
+
+    /// 压掉的段不渲染、不进 inspect；压掉头部时剩下的段照样连起来。
+    #[test]
+    fn suppress_hides_sections_and_the_head() {
+        let mut a = PromptAssembly::new("BASE");
+        a.section(ORDER_PERSONA, "persona", "PERSONA");
+        a.section(ORDER_COLLAB, "collab", "COLLAB");
+        a.section(ORDER_HOOKS, "hook:x", "HOOK");
+        a.suppress("collab");
+        assert_eq!(a.render(), "BASE\n\nPERSONA\n\nHOOK");
+        a.suppress("base");
+        assert_eq!(a.render(), "PERSONA\n\nHOOK");
+        let ids: Vec<String> = a.inspect().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["persona", "hook:x"]);
+        a.suppress("hook:*");
+        assert_eq!(a.render(), "PERSONA");
+    }
 
     #[tokio::test]
     async fn assemble_omits_goal_offer_when_idle() {

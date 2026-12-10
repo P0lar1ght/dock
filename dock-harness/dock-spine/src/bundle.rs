@@ -56,6 +56,8 @@ pub async fn install_core(ctx: &Context) -> Result<()> {
     let fibers = [
         ctx.plugin(sessions(), ())?,
         ctx.plugin(context(), ())?,
+        // 只读视图（`host.view`）。各视图按页 live-lookup 自己的服务，挂在最前不依赖谁。
+        ctx.plugin(crate::host::views::views(), ())?,
         ctx.plugin(system_prompt(), ())?,
         ctx.plugin(agents(), ())?,
         // Rhai 宿主的扩展点（spine 之外的 crate 往插件的 `host` 上加函数）。

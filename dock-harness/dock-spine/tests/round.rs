@@ -1643,6 +1643,7 @@ async fn a_lower_slot_winner_does_not_spend_the_todo_quota() {
             let mut next = args.next::<TurnEnd>().unwrap_or(end);
             if next.rounds < 2 {
                 next.keep_working(
+                    "test.first",
                     ORDER_TURN_END_TODO - 1,
                     "<system-reminder>先做别的</system-reminder>",
                 );
@@ -1855,7 +1856,7 @@ async fn a_plugin_can_inject_a_reminder_before_every_step() {
         .on_waterfall(TURN_END, |end: TurnEnd, args| {
             let mut next = args.next::<TurnEnd>().unwrap_or(end);
             if next.rounds < 2 {
-                next.keep_working(90, "<system-reminder>再来</system-reminder>");
+                next.keep_working("test.again", 90, "<system-reminder>再来</system-reminder>");
             }
             next
         })

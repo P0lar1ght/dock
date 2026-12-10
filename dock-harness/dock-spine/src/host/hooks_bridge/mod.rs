@@ -40,6 +40,8 @@ use run::{Decision, Outcome};
 const ORDER: i32 = 55;
 /// hooks 附加的上下文（docs/HARNESS-POLICY.md 第 7 节）。
 pub const ITEM_ID: &str = "hooks.context";
+/// `Stop` / `SubagentStop` hook 挡住收尾时的续跑票（`agent/turn-end`）。
+pub const VOTE_STOP: &str = "hooks.stop";
 
 /// `Stop` hook 一轮里最多让它接着干几次（hook 自己该看 `stop_hook_active` 收手，这是兜底）。
 const MAX_STOP_ROUNDS: usize = 8;
@@ -376,6 +378,7 @@ pub fn hooks_bridge() -> Plugin {
                 Some(reason) if next.rounds < MAX_STOP_ROUNDS => {
                     b.stop_active.lock().unwrap().insert(next.identity.clone());
                     next.keep_working(
+                        VOTE_STOP,
                         ORDER,
                         crate::tools::task::format::wrap_reminder(&format!(
                             "{event} hook 要求继续：{reason}"

@@ -59,6 +59,8 @@ pub const TUI_SLOTS: &str = "tui.slots";
 pub const RHAI_BAGS: &str = "rhaiBags";
 /// Prompt-section inventory + occupancy snapshot (`ContextBook`).
 pub const CONTEXT: &str = "context";
+/// harness 状态的只读投影（[`crate::host::views::Views`]，Rhai 的 `host.view`）。
+pub const VIEWS: &str = "views";
 pub const SYSTEM_PROMPT: &str = "systemPrompt";
 pub const AGENTS: &str = "agents";
 pub const AGENT_LOOP: &str = "agentLoop";

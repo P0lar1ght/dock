@@ -19,8 +19,8 @@ from a plugins directory`。
 | 事件 | 时机 | 回调收到 | 返回 |
 | --- | --- | --- | --- |
 | `session/event` | 会话日志追加之后，异步 | 一行文本，见下 | 忽略 |
-| `agent/step-start` | 回合里**每次采样之前** | `#{ step, identity, main }` | 字符串 = 注入一条 `<system-reminder>`；`()` = 没意见 |
-| `agent/turn-end` | 模型回了正文、回合想结束时（采样出错、只有推理、原样重复被停下都不触发；所以 `ended_with_text` 恒为 `true`） | `#{ text, rounds, ended_with_text, queued_followups, identity, main }` | 字符串 = 注入提醒并让回合继续；`()` = 让它结束 |
+| `agent/step-start` | 回合里**每次采样之前** | `#{ step, identity, main }` | 字符串 = 注入一条 `<system-reminder>`；效果 map（见下）；`()` = 没意见 |
+| `agent/turn-end` | 模型回了正文、回合想结束时（采样出错、只有推理、原样重复被停下都不触发；所以 `ended_with_text` 恒为 `true`） | `#{ text, rounds, ended_with_text, queued_followups, identity, main }` | 字符串 = 注入提醒并让回合继续；效果 map（见下）；`()` = 让它结束 |
 
 ### `session/event`
 
@@ -62,6 +62,86 @@ host.on("session/event", |line| {
 - 用户已经排了下一条消息时，宿主**整个跳过**这个钩子（所以 `queued_followups` 在这里总是 `false`）。
 - 子代理的回合也会调：提醒落在那个子代理自己的记录里。只管主会话就看 `main`。
 
+## 效果 map：和 Dock 自己的注入同一套
+
+Dock 自己往上下文里放的东西（规约、记忆、目录、名册、待办催办、目标自查……）都是
+**带 id 的条目**，插件用的是同一种，所以内置能做的插件都能做，也能按 id 压掉内置的。
+
+### `agent/step-start` 回 `#{ context, suppress }`
+
+```rhai
+host.on("agent/step-start", |s| {
+    #{
+        context: [#{
+            id: "team.rules",          // 稳定名；suppress 按它压
+            place: "preamble",          // preamble = 整场对话的背景；tail（默认）= 对这一步的催办
+            order: 6,                   // 同一位置内的先后（内置：规约 5、记忆 7、待办 10…）
+            refresh: "changed",         // 见下表；默认 every
+            body: "<system-reminder>\n# 团队规矩\n……\n</system-reminder>",
+        }],
+        suppress: ["todo.watch"],       // 压掉这一步里 id 对得上的条目（全名或 前缀*）
+    }
+});
+```
+
+| `refresh` | 什么时候真的进历史 |
+| --- | --- |
+| `every` | 每次都进（催办） |
+| `changed` | 和模型看得到的历史里**最近一份副本**不同才进：会话开始、内容变了、压缩吃掉副本、`/resume` 回放旧版都会补，没变就不重发（不浪费缓存） |
+| `replace` | 发过副本、且这次不同才进（撤回说明） |
+| `once` | 整段会话发过一次就不再发（压缩后也不补） |
+
+认副本靠正文开头：默认是正文的标题行（以 `<system-reminder>` 开头时取头两行），所以
+**标题行要稳定**；也可以给 `marker: "开头文本"`（或数组）。
+
+`preamble` 条目在会话还没向模型发过请求时排在第一条用户消息**之前**（新会话请求头
+逐字节相同，跨会话命中前缀缓存），之后和 `tail` 一样追加在尾部。
+
+内置条目的 id：`instructions`、`memory`、`user-edits`、`mcp-apps.context`、
+`mcp-apps.views`、`todo.carried`、`todo.watch`、`skills.listing`、`workflows.listing`、
+`subagents.roster`、`subagents.team`、`subagents.checkin`、`chat.projects`、`goal.checkin`、
+`hooks.context`；脚本回字符串时是 `plugin:<插件id>`。
+
+### `agent/turn-end` 回 `#{ keep_working, suppress }`
+
+```rhai
+host.on("agent/turn-end", |e| {
+    if e.rounds > 0 { return (); }
+    #{
+        keep_working: #{ reason: "<system-reminder>先把清单记完</system-reminder>", only_tools: ["todo_write"] },
+        suppress: ["todo.bookkeeping"],
+    }
+});
+```
+
+- `keep_working: "理由"` = 接着干；`#{ reason, only_tools, order, id }` 带 `only_tools` 是**记账票**：
+  只再采一步、只给这几颗工具，然后收尾（和内置待办记账同一种）。
+- 键叫 `keep_working` 不叫 `continue`：`continue` 是 Rhai 关键字，map 字面量里当不了键。
+- 内置的票：`todo.bookkeeping`、`goal.continue`、`hooks.stop`；`suppress` 压掉它们就不参选。
+
+### `system-prompt/assemble` 回 `#{ sections, suppress }`（插件目录里的插件）
+
+```rhai
+host.on("system-prompt/assemble", |p| {
+    #{ sections: [#{ id: "team.persona", order: 1, body: "你是团队的发布助手。" }], suppress: ["persona"] }
+});
+```
+
+内置的段：`base`（基座）、`persona`（预设人设）、`collab`（协作方式）、`hook:<插件id>`。
+压掉 `base` 后剩下的段照样空一行连起来。
+
+## 读状态：`host.view(name)`
+
+钩子里要知道「现在什么情况」，读只读视图（按这段代码替哪一页跑取那一页的；没有就是 `()`）：
+
+| 视图 | 字段 |
+| --- | --- |
+| `session` | `identity`、`main`、`session`、`cwd`、`root`、`home`、`preset`（`#{ id, name }`）、`model`、`window`、`turns` |
+| `todos` | `items`（`[#{ id, content, status, priority }]`）、`total`、`open`、`settled`、`revision` |
+| `goal` | `active`、`paused`、`present`、`completed`、`objective`、`status`、`requests`、`elapsed_ms`、`owner` |
+
+写错名字会抛错并列出有哪些。只读：要改状态调工具。
+
 ## 五个流程钩子
 
 ### `agent/pre-step` —— 拒掉一整轮
@@ -89,11 +169,11 @@ host.on("system-prompt/assemble", |p| {
 });
 ```
 
-返回字符串 = 加一段；`()` = 没意见。
+返回字符串 = 加一段；`#{ sections, suppress }` 见上「效果 map」；`()` = 没意见。
 
-- 段落进固定槽位（`ORDER_HOOKS`），**按插件 id 排序** → 提示词字节稳定，前缀缓存不作废。
-- 同一个插件的段只写一次（第一次写赢）。
-- 只能**加段**：不能改 base，不能删别人的段。
+- 字符串段进固定槽位（`ORDER_HOOKS`，id `hook:<插件id>`）；同 order 按 id 排 → 提示词字节稳定，前缀缓存不作废。
+- 同一个 id 的段只写一次（第一次写赢）。
+- 系统提示每轮开头拼一次，轮内只有换预设 / 换目录才重拼：别在这里放每步都变的东西（放 `agent/step-start`）。
 
 ### `tools/pre-execute` —— 拦一次工具调用
 
@@ -166,9 +246,9 @@ host.on("llm/stream", |o| {
 ## 全部钩子的规矩
 
 - 它们在回合里**同步**执行，会卡住采样直到返回；写短，别在里面 `host.call_tool`。
-- 抛错 = 没意见（记日志，回合照常）。返回类型不对（该字符串的返回了 map 等）也当没意见。
-- 链由宿主往下传，脚本吞不掉；脚本也不能自己往会话里写，只能返回文字由循环写入。
-- 内置的优先：`agent/step-start` 上 `tool-todo`（10）、`tool-goal`（20）排在脚本（50）前面。`agent/turn-end` 上 `tool-goal`（20）的续跑先于脚本；`tool-todo` 在回合末只要求「记账」（再采一步、只给 `todo_write`、然后收尾），任何续跑——包括脚本返回的字符串——都排在记账前面，记账在续跑停下后才轮到。
+- 抛错 = 没意见（记日志，回合照常）。返回类型不对（数字、没有认得的键的 map）也当没意见；效果 map 里写错的单条条目跳过并记日志。
+- 链由宿主往下传，脚本吞不掉；脚本也不能自己往会话里写，只能返回条目 / 文字由循环写入。
+- 先后看槽位：`agent/step-start` 上内置的规约 5、记忆 7、待办 10、目标 20，脚本回字符串时是 50，回条目时自己定 `order`。`agent/turn-end` 上任何续跑票都排在记账票前面；同类里 order 小的赢（`tool-goal` 20，脚本默认 50）。要让内置的别出声，用 `suppress`，不用抢槽位。
 - reload 换版或 `cordis_plugin disable` 会连监听一起摘掉。
 
 ## 实测踩过的坑

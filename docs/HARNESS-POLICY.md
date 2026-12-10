@@ -89,7 +89,7 @@ let s = host.view("session");    // #{ identity, main, cwd, root, preset, model,
 #{
     context:  [ #{ id, place, order, body, refresh, marker } ],  // agent/step-start
     sections: [ #{ id, order, body } ],                           // system-prompt/assemble
-    continue: #{ reason, only_tools },                            // agent/turn-end
+    keep_working: #{ reason, only_tools },                        // agent/turn-end（不叫 continue：Rhai 关键字）
     suppress: [ "todo.watch", "goal.*" ],                         // 压掉别人的条目 / 段 / 续跑票
     deny, ask, rewrite,                                           // 现有的拦截效果不变
 }

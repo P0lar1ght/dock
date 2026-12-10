@@ -1105,6 +1105,14 @@ impl ContextItem {
     }
 }
 
+/// 压掉条目 / 段 / 续跑票用的 id 写法：全名，或 `前缀*`（与预设常驻工具名单同一写法）。
+pub fn id_matches(pattern: &str, id: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => id.starts_with(prefix),
+        None => pattern == id,
+    }
+}
+
 /// 没给标记时认副本用的开头：正文头一行；正文以 `<system-reminder>` 那一行开头时
 /// 取头两行（只取第一行的话，所有提醒都长一个样）。所以正文的标题行要稳定。
 pub fn default_marker(body: &str) -> String {
@@ -1139,6 +1147,7 @@ pub struct StepStart {
     /// for why it rides the payload.
     pub identity: String,
     items: Vec<ContextItem>,
+    suppressed: Vec<String>,
 }
 
 impl StepStart {
@@ -1147,6 +1156,7 @@ impl StepStart {
             step,
             identity: identity.into(),
             items: Vec::new(),
+            suppressed: Vec::new(),
         }
     }
 
@@ -1155,20 +1165,36 @@ impl StepStart {
         self.items.push(item);
     }
 
-    /// 这一步排进来的条目，按放进来的先后（还没解析）。
+    /// 压掉这一步里 id 对得上的条目（全名或 `前缀*`，[`id_matches`]）——不论谁排的、
+    /// 排在压之前还是之后：在 [`Self::into_items`] 里统一做，和插件挂载先后无关。
+    pub fn suppress(&mut self, pattern: impl Into<String>) {
+        self.suppressed.push(pattern.into());
+    }
+
+    /// 这一步排进来的条目，按放进来的先后（还没解析、还没压）。
     pub fn items(&self) -> &[ContextItem] {
         &self.items
     }
 
-    pub fn into_items(self) -> Vec<ContextItem> {
-        self.items
+    /// 这一步要压的 id 写法。
+    pub fn suppressed(&self) -> &[String] {
+        &self.suppressed
     }
 
-    /// 全部条目的正文，按槽位排（同槽前导在前、再按先后），**不对照历史**——
+    /// 压过之后的条目，按放进来的先后（还没对照历史）。
+    pub fn into_items(self) -> Vec<ContextItem> {
+        let suppressed = self.suppressed;
+        self.items
+            .into_iter()
+            .filter(|i| !suppressed.iter().any(|p| id_matches(p, &i.id)))
+            .collect()
+    }
+
+    /// 压过之后全部条目的正文，按槽位排（同槽前导在前、再按先后），**不对照历史**——
     /// 只用来看「这一步各插件想注什么」。真正进历史的是循环解析之后的那些。
     pub fn into_reminders(self) -> Vec<String> {
         let (mut all, tail): (Vec<_>, Vec<_>) = self
-            .items
+            .into_items()
             .into_iter()
             .partition(|i| i.place == ContextPlace::Preamble);
         all.extend(tail);
@@ -1228,12 +1254,16 @@ pub struct TurnEnd {
     /// instead of looking up `"sessions"` itself.
     pub identity: String,
     continuations: Vec<Continuation>,
+    suppressed: Vec<String>,
 }
 
 /// One handler's vote, plus the bookkeeping it wants to run only if that vote
 /// is the one the loop acts on.
 #[derive(Clone)]
 struct Continuation {
+    /// 票的 id（`"todo.bookkeeping"`、`"goal.continue"`、`"plugin:<id>"`），
+    /// [`TurnEnd::suppress`] 按它压。
+    id: String,
     order: i32,
     reminder: String,
     on_win: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
@@ -1303,6 +1333,7 @@ impl Eq for TurnEndRound {}
 impl fmt::Debug for Continuation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Continuation")
+            .field("id", &self.id)
             .field("order", &self.order)
             .field("reminder", &self.reminder)
             .field("on_win", &self.on_win.is_some())
@@ -1326,13 +1357,21 @@ impl TurnEnd {
             queued_followups,
             identity: identity.into(),
             continuations: Vec::new(),
+            suppressed: Vec::new(),
         }
+    }
+
+    /// 压掉 id 对得上的票（全名或 `前缀*`，[`id_matches`]），不论投在压之前还是
+    /// 之后：选赢家时统一跳过。
+    pub fn suppress(&mut self, pattern: impl Into<String>) {
+        self.suppressed.push(pattern.into());
     }
 
     /// Vote for another round. `reminder` is the `<system-reminder>` body the
     /// loop appends if this vote wins.
-    pub fn keep_working(&mut self, order: i32, reminder: impl Into<String>) {
+    pub fn keep_working(&mut self, id: impl Into<String>, order: i32, reminder: impl Into<String>) {
         self.continuations.push(Continuation {
+            id: id.into(),
             order,
             reminder: reminder.into(),
             on_win: None,
@@ -1350,11 +1389,13 @@ impl TurnEnd {
     /// handler never got.
     pub fn keep_working_with(
         &mut self,
+        id: impl Into<String>,
         order: i32,
         reminder: impl Into<String>,
         on_win: impl Fn() + Send + Sync + 'static,
     ) {
         self.continuations.push(Continuation {
+            id: id.into(),
             order,
             reminder: reminder.into(),
             on_win: Some(std::sync::Arc::new(on_win)),
@@ -1375,12 +1416,14 @@ impl TurnEnd {
     /// knows the step is not skipped (tool missing, Stop, compact threshold).
     pub fn bookkeep_with(
         &mut self,
+        id: impl Into<String>,
         order: i32,
         reminder: impl Into<String>,
         only_tools: &[&str],
         on_win: impl Fn() + Send + Sync + 'static,
     ) {
         self.continuations.push(Continuation {
+            id: id.into(),
             order,
             reminder: reminder.into(),
             on_win: Some(std::sync::Arc::new(on_win)),
@@ -1439,10 +1482,11 @@ impl TurnEnd {
     }
 
     /// Keep-working votes beat bookkeeping votes; within a kind the smallest
-    /// order wins, ties go to whoever voted first.
+    /// order wins, ties go to whoever voted first. 被压掉的票不参选。
     fn winner(&self) -> Option<&Continuation> {
         self.continuations
             .iter()
+            .filter(|c| !self.suppressed.iter().any(|p| id_matches(p, &c.id)))
             .min_by_key(|c| (c.only_tools.is_some(), c.order))
     }
 
@@ -1488,6 +1532,21 @@ mod step_start_tests {
         assert!(!item.is_copy("<system-reminder>\n# 别的\n正文"));
     }
 
+    /// 压是最后统一做的：压在排之前也算；`前缀*` 一次压一组。
+    #[test]
+    fn suppress_drops_matching_items_whenever_it_was_asked() {
+        let mut step = StepStart::new(0, "main");
+        step.suppress("todo.*");
+        step.put(ContextItem::tail("todo.watch", 10, "watch"));
+        step.put(ContextItem::tail("todo.carried", 10, "carried"));
+        step.put(ContextItem::preamble("memory", 7, "memory"));
+        step.suppress("memory");
+        step.put(ContextItem::tail("goal.checkin", 20, "goal"));
+        assert_eq!(step.into_reminders(), ["goal"]);
+        assert!(id_matches("plugin:*", "plugin:guard"));
+        assert!(!id_matches("plugin:guard", "plugin:guard2"));
+    }
+
     /// 显式标记可以有几个（目录 / 撤回说明），任一开头都算副本。
     #[test]
     fn explicit_markers_replace_the_default() {
@@ -1503,11 +1562,36 @@ mod step_start_tests {
 mod turn_end_tests {
     use super::*;
 
+    /// 压掉的票不参选：不论投在压之前还是之后，下一张票接着赢。
+    #[test]
+    fn a_suppressed_vote_never_wins() {
+        let mut end = TurnEnd::new("ok", 0, true, false, "main");
+        end.suppress("goal.*");
+        end.keep_working("goal.continue", ORDER_TURN_END_GOAL, "继续目标");
+        end.bookkeep_with(
+            "todo.bookkeeping",
+            ORDER_TURN_END_TODO,
+            "记账",
+            &["todo_write"],
+            || {},
+        );
+        assert_eq!(end.decision(), None);
+        assert_eq!(end.decision_tools(), Some(&["todo_write".to_string()][..]));
+        end.suppress("todo.bookkeeping");
+        assert!(end.settle_round().is_none());
+    }
+
     #[test]
     fn a_keep_working_vote_beats_a_lower_slot_bookkeeping_vote() {
         let mut end = TurnEnd::new("ok", 0, true, false, "main");
-        end.bookkeep_with(ORDER_TURN_END_TODO, "记账", &["todo_write"], || {});
-        end.keep_working(ORDER_TURN_END_GOAL, "继续目标");
+        end.bookkeep_with(
+            "todo.bookkeeping",
+            ORDER_TURN_END_TODO,
+            "记账",
+            &["todo_write"],
+            || {},
+        );
+        end.keep_working("goal.continue", ORDER_TURN_END_GOAL, "继续目标");
         assert_eq!(end.decision(), Some("继续目标"));
         assert_eq!(end.decision_tools(), None);
         assert_eq!(
@@ -1521,9 +1605,15 @@ mod turn_end_tests {
         let charged = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut end = TurnEnd::new("ok", 0, true, false, "main");
         let c = charged.clone();
-        end.bookkeep_with(ORDER_TURN_END_TODO, "记账", &["todo_write"], move || {
-            c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        });
+        end.bookkeep_with(
+            "todo.bookkeeping",
+            ORDER_TURN_END_TODO,
+            "记账",
+            &["todo_write"],
+            move || {
+                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+        );
         assert_eq!(end.decision_tools(), Some(&["todo_write".to_string()][..]));
         assert_eq!(end.decision(), None, "bookkeeping is not keep-working");
         let mut round = end.settle_round().unwrap();
@@ -1546,7 +1636,7 @@ mod turn_end_tests {
         let charged = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut end = TurnEnd::new("ok", 0, true, false, "main");
         let c = charged.clone();
-        end.keep_working_with(ORDER_TURN_END_GOAL, "继续", move || {
+        end.keep_working_with("goal.continue", ORDER_TURN_END_GOAL, "继续", move || {
             c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         });
         let mut round = end.settle_round().unwrap();
@@ -1561,9 +1651,15 @@ mod turn_end_tests {
         let charged = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut end = TurnEnd::new("ok", 0, true, false, "main");
         let c = charged.clone();
-        end.bookkeep_with(ORDER_TURN_END_TODO, "记账", &["todo_write"], move || {
-            c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        });
+        end.bookkeep_with(
+            "todo.bookkeeping",
+            ORDER_TURN_END_TODO,
+            "记账",
+            &["todo_write"],
+            move || {
+                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+        );
         assert_eq!(end.settle(), None);
         assert_eq!(charged.load(std::sync::atomic::Ordering::SeqCst), 0);
     }

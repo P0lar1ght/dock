@@ -113,6 +113,7 @@ pub use host::turn_changes::{
     TurnChangesChanged, TurnSummary,
 };
 pub use host::user_edits::{record_user_edit, user_edits, UserEdits};
+pub use host::views::{views, Views};
 pub use llm::compact::{
     compact, compact_command, estimate_text_tokens, exceeds_threshold, Compact,
     DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
@@ -132,7 +133,7 @@ pub use names::{
     STATUS_ITEMS, STEP_START, SUBAGENTS, SUBAGENT_CHANGED, SYSTEM_PROMPT, TABS, TABS_PAGE_CLOSED,
     TABS_PAGE_OPENED, TODOS, TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TOOL_VIEWS,
     TOOL_VIEWS_CHANGED, TUI_SLOTS, TUI_SLOTS_CHANGED, TURN, TURN_CARDS, TURN_CARDS_CHANGED,
-    TURN_CHANGES, TURN_CHANGES_CHANGED, TURN_END, USER_EDITS, WORKFLOWS, WORKFLOW_CHANGED,
+    TURN_CHANGES, TURN_CHANGES_CHANGED, TURN_END, USER_EDITS, VIEWS, WORKFLOWS, WORKFLOW_CHANGED,
 };
 pub use prompt::assemble::{system_prompt, PromptAssembly, PromptPart, SystemPrompt};
 pub use prompt::context_book::{context, own_sections, ContextBook};
