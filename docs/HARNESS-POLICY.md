@@ -146,7 +146,7 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 |---|---|---|---|
 | `system-prompt` | `system-prompt/assemble` | 基座正文（写在脚本里）+ 预设人设 + 协作方式；`replace_prompt` 整份替换 | `base`、`persona` 20、`collab` 22、`persona-replace` |
 | `instructions` | `agent/step-start` | `AGENTS.md` / `USER.md` 进对话 | `instructions` 前导 5 changed |
-| `memory` | `agent/step-start` | `MEMORY.md` 索引进对话 | `memory` 前导 7 changed |
+| `memory` | `agent/step-start` | `MEMORY.md` 索引进对话；之后只发变了的条目（从历史还原模型眼里的索引来比） | `memory` 前导 7 changed（完整的一份）+ 尾部 every（增量） |
 | `listings` | `agent/step-start` | 技能 / 工作流目录，叫不动时撤回 | `skills.listing` 11、`workflows.listing` 12（changed / replace） |
 | `roster` | `agent/step-start` | 子代理名册、同组成员 | `subagents.roster` 前导 13、`subagents.team` 尾部 13 |
 | `chat` | `agent/step-start` | 日常聊天页的背景 | `chat.projects` 前导 14 once |

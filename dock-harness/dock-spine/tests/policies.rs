@@ -250,3 +250,110 @@ async fn loop_guard_handles_empty_samples() {
         ))
     );
 }
+
+// —— memory：只发变了的条目 ——————————————————————————————————————————————————
+
+/// 跑一步 step-start，把这一步真的会落的提醒追加进会话（和循环一样），回它们。
+fn step(root: &Context, n: usize) -> Vec<String> {
+    let got = dock_spine::step_start_reminders(root, n);
+    let sessions = root
+        .require::<dock_spine::Sessions>(dock_spine::SESSIONS)
+        .unwrap();
+    for r in &got {
+        sessions.append(dock_spine::LogEvent::SystemReminder(r.clone()));
+    }
+    got
+}
+
+fn memory_only(got: Vec<String>) -> Vec<String> {
+    got.into_iter()
+        .filter(|t| t.starts_with("<system-reminder>\n# 长期记忆"))
+        .collect()
+}
+
+/// 记忆变了只发变了的条目：开局完整一份；加删条目只发那几条；没变不发；增量会叠上去
+/// （再加一条只发新的那条）；压缩之后、外框变了，再发完整的一份。
+#[tokio::test]
+async fn memory_sends_only_the_changed_entries() {
+    let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+    let root = tree(None).await;
+    root.plugin(dock_spine::tool_memory(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let mem = root
+        .require::<dock_spine::Memory>(dock_spine::MEMORY)
+        .unwrap();
+    let global = mem.root().global.root.clone();
+    // 索引（MEMORY.md）是 Dock 按 topics/ 生成的：像真的那样写笔记，让它自己生成。
+    let topics = global.join("topics");
+    std::fs::create_dir_all(&topics).unwrap();
+    let note = |name: &str| {
+        std::fs::write(
+            topics.join(format!("{name}.md")),
+            format!("# {name}\n\n关于 {name}。\n"),
+        )
+        .unwrap()
+    };
+    let drop_note = |name: &str| std::fs::remove_file(topics.join(format!("{name}.md"))).unwrap();
+
+    note("alpha");
+    note("beta");
+    let first = memory_only(step(&root, 0));
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(
+        first[0].starts_with("<system-reminder>\n# 长期记忆\n\n<memory>"),
+        "完整的一份"
+    );
+    assert!(
+        first[0].contains("**alpha**") && first[0].contains("**beta**"),
+        "{}",
+        first[0]
+    );
+
+    drop_note("alpha");
+    note("gamma");
+    let delta = memory_only(step(&root, 1));
+    assert_eq!(delta.len(), 1, "{delta:?}");
+    let d = &delta[0];
+    assert!(
+        d.starts_with("<system-reminder>\n# 长期记忆 · 索引更新"),
+        "{d}"
+    );
+    assert!(d.contains("删掉：\n- **alpha**"), "{d}");
+    assert!(d.contains("新增：\n- **gamma**"), "{d}");
+    assert!(!d.contains("**beta**"), "没变的条目不发：{d}");
+    assert!(!d.contains("<memory>"), "外框不重发：{d}");
+
+    assert!(memory_only(step(&root, 2)).is_empty(), "没变就不发");
+
+    note("delta");
+    let more = memory_only(step(&root, 3));
+    assert_eq!(more.len(), 1, "{more:?}");
+    assert!(more[0].contains("新增：\n- **delta**"), "{}", more[0]);
+    assert!(
+        !more[0].contains("**gamma**"),
+        "上一次的增量已经叠上了：{}",
+        more[0]
+    );
+    assert!(!more[0].contains("删掉："), "{}", more[0]);
+
+    // 压缩吃掉了完整的那份和增量：重新发完整的一份，内容是现在的。
+    root.require::<dock_spine::Sessions>(dock_spine::SESSIONS)
+        .unwrap()
+        .replace_compacted(vec![dock_spine::LogEvent::SystemReminder("摘要".into())]);
+    let after = memory_only(step(&root, 4));
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert!(after[0].starts_with("<system-reminder>\n# 长期记忆\n\n<memory>"));
+    assert!(after[0].contains("**delta**") && !after[0].contains("**alpha**"));
+
+    // 外框变了（多了一条待整理的观察，索引里多出「Pending observations」这一节）：发完整的一份。
+    let inbox = global.join("observations").join("_inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::write(inbox.join("seen.md"), "# 看到的\n\n一条观察。\n").unwrap();
+    let framed = memory_only(step(&root, 5));
+    assert_eq!(framed.len(), 1, "{framed:?}");
+    assert!(framed[0].starts_with("<system-reminder>\n# 长期记忆\n\n<memory>"));
+    assert!(framed[0].contains("Pending observations"), "{}", framed[0]);
+}

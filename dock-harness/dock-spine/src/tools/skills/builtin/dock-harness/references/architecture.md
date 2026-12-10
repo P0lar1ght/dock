@@ -122,7 +122,7 @@ Esc / Stop 在每个采样边界检查。
 | 槽位 | id | 来源 |
 | --- | --- | --- |
 | 5 | `instructions` | 工程规约（`AGENTS.md`、`USER.md`，`<agents>` 包裹）——自带插件 `instructions` |
-| 7 | `memory` | 长期记忆（各范围的 `MEMORY.md` 索引；记忆开着时）——自带插件 `memory` |
+| 7 | `memory` | 长期记忆（各范围的 `MEMORY.md` 索引；记忆开着时）——自带插件 `memory`：先发完整的一份，之后只发变了的条目 |
 | 8 | `user-edits` | 用户在 GUI 里改过的文件 |
 | 9 | `mcp-apps.*` | MCP App 界面交给模型的状态 |
 | 10 | `todo.*` | 待办（`todo_write`）该更新了的提醒 |

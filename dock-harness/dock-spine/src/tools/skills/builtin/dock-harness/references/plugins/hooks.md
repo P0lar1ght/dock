@@ -181,7 +181,7 @@ host.on("system-prompt/assemble", |p| {
 | `goal` | `active`、`paused`、`present`、`completed`、`objective`、`status`、`requests`、`elapsed_ms`、`owner` |
 | `preset` | `id`、`name`、`replace_prompt`、`persona`（要放进系统提示的那份：`<persona>…</persona>` 段，或 `replace_prompt` 时的整份正文；没有是 `()`）、`collab`（协作方式段或 `()`） |
 | `instructions` | `body`（拼好的规约块，`()` = 没有可读的 AGENTS.md）、`marker`、`layers`（`[#{ label, path, text }]`，各层原文）、`budget_chars` |
-| `memory` | `enabled`、`body`（没开是 `()`）、`marker` |
+| `memory` | `enabled`、`body`（没开是 `()`）、`marker`（认完整一份的开头）、`history`（模型看得到的历史里以 `# 长期记忆` 开头的提醒原文，按先后：完整的一份和之后的增量）——自带 `memory` 拿它还原模型眼里的索引，只发变了的条目 |
 | `chat` | `chat`（是不是日常聊天页）、`home`、`body`（不适用是 `()`）、`marker`、`projects` |
 | `skills` / `workflows` | `allowed`（这一页叫得动加载工具）、`body`（目录或 `()`）、`retract`（撤回那句）、`markers` |
 | `roster` | `body`（子代理名册或 `()`）、`marker` |

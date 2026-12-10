@@ -34,6 +34,11 @@ pub use ops::{run_dream, run_flush, run_remember, run_remember_async};
 /// 每份记忆注入块固定的开头结构化标记。
 pub const MEMORY_MARKER: &str = "<system-reminder>\n# 长期记忆";
 
+/// 认「完整的一份」记忆块用的开头（[`MEMORY_MARKER`] 后面紧跟空行）。自带插件 `memory`
+/// 之后只发变了的条目，那种增量的标题是 `# 长期记忆 · 索引更新`：也以 [`MEMORY_MARKER`]
+/// 开头，但不是完整的一份，认副本时不能算进来。
+pub const MEMORY_COPY_MARKER: &str = "<system-reminder>\n# 长期记忆\n\n";
+
 /// 渲染出来的注入块（含 `<system-reminder>` 包裹与 [`MEMORY_MARKER`] 开头）。
 ///
 /// `MEMORY.md` 是会话内容沉淀出来的，与 `AGENTS.md` 一样先中和里面的
@@ -57,13 +62,23 @@ pub(crate) fn memory_body(mem: &Memory) -> Option<String> {
     Some(render_reminder_body(&root))
 }
 
-/// `host.view("memory")`：`enabled`、`body`（[`memory_body`]，没开是 `null`）、`marker`。
+/// `host.view("memory")`：`enabled`、`body`（[`memory_body`]，没开是 `null`）、`marker`
+/// （认完整一份的开头，[`MEMORY_COPY_MARKER`]）、`history`（模型看得到的历史里以
+/// [`MEMORY_MARKER`] 开头的提醒原文，按先后：完整的一份和之后的增量都在）。
+///
+/// 自带插件 `memory` 拿 `history` 还原「模型眼里现在的索引」，只发变了的条目；压缩、
+/// `/resume`、撤回之后历史变了，还原出来的也跟着变，插件自己不记状态。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let mem = exec.get::<Memory>(MEMORY)?;
+    let history = exec
+        .get::<Sessions>(SESSIONS)
+        .map(|s| s.model_reminders(|t| t.starts_with(MEMORY_MARKER)))
+        .unwrap_or_default();
     Some(serde_json::json!({
-        "marker": MEMORY_MARKER,
+        "marker": MEMORY_COPY_MARKER,
         "enabled": mem.enabled(),
         "body": memory_body(&mem),
+        "history": history,
     }))
 }
 
@@ -73,7 +88,7 @@ pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
 pub fn injected_copy(exec: &Context) -> Option<String> {
     crate::prompt::items::latest_with_markers(
         &exec.get::<Sessions>(SESSIONS)?.model_history(),
-        &[MEMORY_MARKER],
+        &[MEMORY_COPY_MARKER],
     )
 }
 
@@ -527,7 +542,7 @@ mod tests {
             .map(|body| {
                 dock_base::types::ContextItem::preamble("memory", 7, body)
                     .refresh(dock_base::types::Refresh::Changed)
-                    .marker(MEMORY_MARKER)
+                    .marker(MEMORY_COPY_MARKER)
             })
             .into_iter()
             .collect();
