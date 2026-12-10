@@ -6,10 +6,9 @@ import { useContext, useEffect, useState, type CSSProperties, type ReactNode } f
 import { Check, ChevronDown, Copy, Folder, Image as ImageIcon } from "lucide-react";
 
 import { ImageViewer } from "../ImageViewer";
-import { usePrefs } from "../../dock/prefs";
 import { FOLDER_COLOR, fileType } from "../fileType";
 import { isDark, Tokens } from "../markdown/CodeBlock";
-import { useHighlight } from "../markdown/highlight";
+import { useCodeTheme, useHighlight } from "../markdown/highlight";
 import { PathLinkContext } from "../markdown/pathLink";
 
 /** 收起时最多露这么多行。 */
@@ -95,7 +94,7 @@ export function usePeek<T>(rows: T[], peek = PEEK_LINES) {
  * 太长的先露 PEEK_LINES 行。
  */
 export function CodeView({ code, lang, numbers }: { code: string; lang: string; numbers?: number[] }) {
-  const { codeTheme } = usePrefs();
+  const codeTheme = useCodeTheme();
   const hl = useHighlight(lang === "text" ? "" : code, lang, codeTheme);
   const lines = code.split("\n");
   const tokens = hl && hl.code === code ? hl.lines : null;

@@ -1145,7 +1145,7 @@ export function Screen({
     <div className={`flex min-h-0 flex-1 overflow-auto ${flush ? "" : "p-3"}`}>
       <div
         style={box ? { width: box.width, height: box.height } : undefined}
-        className={`glass-keep motion-colors relative m-auto flex overflow-hidden bg-white ${
+        className={`glass-keep theme-keep motion-colors relative m-auto flex overflow-hidden bg-white ${
           box
             ? ""
             : `max-h-full max-w-full ${

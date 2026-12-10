@@ -4,8 +4,8 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { Check, Copy, WrapText } from "lucide-react";
 import type { ThemedToken } from "shiki";
-import { usePrefs } from "../../dock/prefs";
-import { useHighlight } from "./highlight";
+import { useCodeTheme, useHighlight } from "./highlight";
+import { ld } from "../../dock/colors";
 
 export type CodeSize = "body" | "small";
 
@@ -38,7 +38,7 @@ export function CodeBlock({
   /** 代替代码正文画的内容（Mermaid 的图）。 */
   children?: ReactNode;
 }) {
-  const { codeTheme } = usePrefs();
+  const codeTheme = useCodeTheme();
   const [wrap, setWrap] = useState(false);
   const shown = children === undefined;
   const hl = useHighlight(shown ? code : "", lang, codeTheme);
@@ -58,7 +58,7 @@ export function CodeBlock({
         <pre
           className={`md-code thin-scroll overflow-x-auto font-mono text-ink-2 ${PRE[size]} ${wrap ? "whitespace-pre-wrap break-words" : ""}`}
           // 底色走变量：玻璃材质下 styles.css 把它调半透（深色主题留得厚，字才读得清）。
-          style={{ "--code-bg": hl?.bg || "#fbfbfc" } as CSSProperties}
+          style={{ "--code-bg": hl?.bg || ld("#fbfbfc", "#1c1c1f") } as CSSProperties}
           data-dark={isDark(hl?.bg || "") || undefined}
         >
           <code>{hl && code.startsWith(hl.code) ? <Tokens lines={hl.lines} tail={code.slice(hl.code.length)} /> : code}</code>

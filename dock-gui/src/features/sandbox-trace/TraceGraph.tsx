@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { humanBytes, type NodeKind, type TraceEdge, type TraceNode } from "./api";
+import { ld } from "../../dock/colors";
 
 const ROW = 30;
 const NODE_H = 22;
@@ -142,7 +143,7 @@ export function TraceGraph({
           const y2 = b.y + NODE_H / 2;
           const mid = (x1 + x2) / 2;
           const on = !lit || lit.lines.has(i);
-          const stroke = e.errors > 0 ? "#ff6b5e" : on && lit ? "var(--color-accent)" : "#c7c7cc";
+          const stroke = e.errors > 0 ? "#ff6b5e" : on && lit ? "var(--color-accent)" : ld("#c7c7cc", "#4f4f55");
           const strokeWidth = 1 + (3.5 * Math.log(e.n + 1)) / Math.log(maxN + 1);
           return (
             <path
@@ -179,8 +180,8 @@ export function TraceGraph({
                 width={n.w}
                 height={NODE_H}
                 rx={n.kind === "host" || n.kind === "others" ? NODE_H / 2 : 6}
-                fill={isSel ? "#eaf3ff" : n.kind === "session" ? "#f0f0f2" : "#ffffff"}
-                stroke={isSel ? "var(--color-accent)" : n.errors ? "#ffb3ab" : "#e5e5ea"}
+                fill={isSel ? ld("#eaf3ff", "#243449") : n.kind === "session" ? ld("#f0f0f2", "#2c2c30") : ld("#ffffff", "#28282b")}
+                stroke={isSel ? "var(--color-accent)" : n.errors ? ld("#ffb3ab", "#7a3a35") : ld("#e5e5ea", "#3a3a3e")}
                 strokeWidth={isSel ? 1.5 : 1}
                 style={{ transition: "fill 160ms ease, stroke 160ms ease" }}
               />

@@ -18,12 +18,13 @@ import {
   type PlanUsageState,
 } from "../dock/planUsage";
 import { Popover } from "./Popover";
+import { ld } from "../dock/colors";
 
 /** 三档水色：充足（蓝）、偏少（橙）、见底（红）。 */
 const WATER = {
-  ok: { top: "#7dd3fc", bottom: "#0284c7", ring: ["#38bdf8", "#2563eb"], text: "#0369a1" },
-  low: { top: "#fcd34d", bottom: "#ea580c", ring: ["#fbbf24", "#ea580c"], text: "#b45309" },
-  empty: { top: "#fca5a5", bottom: "#dc2626", ring: ["#f87171", "#dc2626"], text: "#b91c1c" },
+  ok: { top: "#7dd3fc", bottom: "#0284c7", ring: ["#38bdf8", "#2563eb"], text: ld("#0369a1", "#7cc4f5") },
+  low: { top: "#fcd34d", bottom: "#ea580c", ring: ["#fbbf24", "#ea580c"], text: ld("#b45309", "#f6b26b") },
+  empty: { top: "#fca5a5", bottom: "#dc2626", ring: ["#f87171", "#dc2626"], text: ld("#b91c1c", "#ff8f8f") },
 } as const;
 
 /** 一条可平铺的水波（宽 200 = 两个周期，横移 100 刚好接上）。`y` 是波心高度。 */

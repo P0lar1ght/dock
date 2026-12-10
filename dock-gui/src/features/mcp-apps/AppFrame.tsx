@@ -18,6 +18,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { IN_TAURI } from "../../components/chrome";
 import { useDockStore, useDockClient } from "../../dock/store";
+import { useDarkTheme } from "../../dock/prefs";
 import { currentClient, type DockClient } from "../../dock/client";
 import { appCall, appContext, appRead, appResource, appViewExpose, handleViewCalls, viewToolsSupported } from "./api";
 
@@ -50,7 +51,7 @@ export interface AppFrameProps {
 
 const HOST_INFO = { name: "Dock", version: "0.1.0" };
 
-/** 规范的主题变量（和 GUI 同一套颜色）。界面可以不用。 */
+/** 规范的主题变量（和 GUI 同一套颜色；深色主题见 DARK_COLORS）。界面可以不用。 */
 const STYLE_VARIABLES = {
   "--color-background-primary": "#ffffff",
   "--color-background-secondary": "#fafafa",
@@ -77,6 +78,36 @@ const STYLE_VARIABLES = {
   "--border-radius-md": "8px",
   "--border-radius-lg": "12px",
 } as Record<string, string>;
+
+/** 深色主题下换掉的那些颜色（和 styles.css 的深色色板一致）。 */
+const DARK_COLORS: Record<string, string> = {
+  "--color-background-primary": "#28282b",
+  "--color-background-secondary": "#202022",
+  "--color-background-tertiary": "#2c2c30",
+  "--color-background-inverse": "#f2f2f5",
+  "--color-background-info": "#1f3350",
+  "--color-background-danger": "#3a2224",
+  "--color-background-success": "#1d3526",
+  "--color-background-warning": "#3a2f1b",
+  "--color-text-primary": "#f2f2f5",
+  "--color-text-secondary": "#d6d6db",
+  "--color-text-tertiary": "#a6a6ad",
+  "--color-text-inverse": "#1c1c1e",
+  "--color-text-info": "#64a8ff",
+  "--color-text-danger": "#ff8a80",
+  "--color-text-success": "#6cd38a",
+  "--color-text-warning": "#ffad66",
+  "--color-border-primary": "#3a3a3e",
+  "--color-border-secondary": "#2e2e31",
+};
+
+type StyleVariables = McpUiHostContext["styles"] extends { variables?: infer V } ? V : never;
+
+/** 按主题给界面的主题和样式变量（MCP Apps 的 hostContext.theme / styles）。 */
+function themeContext(dark: boolean): Pick<McpUiHostContext, "theme" | "styles"> {
+  const variables = dark ? { ...STYLE_VARIABLES, ...DARK_COLORS } : STYLE_VARIABLES;
+  return { theme: dark ? "dark" : "light", styles: { variables: variables as StyleVariables } };
+}
 
 /**
  * 沙箱里（只有 allow-scripts，不同源）碰 localStorage / sessionStorage 会抛 SecurityError。
@@ -143,8 +174,9 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
   const frame = useRef<HTMLIFrameElement>(null);
   const bridge = useRef<AppBridge | null>(null);
   // 处理函数里读最新值，不为它们重建桥。
-  const live = useRef({ threadId, onRequestMode, displayMode });
-  live.current = { threadId, onRequestMode, displayMode };
+  const dark = useDarkTheme();
+  const live = useRef({ threadId, onRequestMode, displayMode, dark });
+  live.current = { threadId, onRequestMode, displayMode, dark };
 
   useEffect(() => {
     let alive = true;
@@ -166,7 +198,7 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
     const win = frame.current?.contentWindow;
     if (!resource || !win) return;
     const hostContext: McpUiHostContext = {
-      theme: "light",
+      ...themeContext(live.current.dark),
       platform: "desktop",
       locale: navigator.language,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -174,7 +206,6 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
       availableDisplayModes: ["inline", "fullscreen"],
       // 内联：宽度跟对话流、高度最多 720（界面报尺寸，宿主照着撑开）；面板：铺满，量出来的实际尺寸。
       containerDimensions: containerOf(frame.current, live.current.displayMode),
-      styles: { variables: STYLE_VARIABLES as McpUiHostContext["styles"] extends { variables?: infer V } ? V : never },
       ...(tool
         ? {
             toolInfo: {
@@ -318,6 +349,11 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
   useEffect(() => {
     if (ready) void bridge.current?.sendHostContextChange({ displayMode, containerDimensions: containerOf(frame.current, displayMode) });
   }, [ready, displayMode]);
+
+  // 换了主题（设置里切、跟随系统时系统切了）告诉界面：白板之类的界面跟着换深浅。
+  useEffect(() => {
+    if (ready) void bridge.current?.sendHostContextChange(themeContext(dark));
+  }, [ready, dark]);
 
   // 调用：先发输入，结果到了再发结果。
   const sentInput = useRef<string | null>(null);

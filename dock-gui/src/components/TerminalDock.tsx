@@ -9,7 +9,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { Plus, SquareTerminal, X } from "lucide-react";
 import { IconButton, IN_TAURI } from "./chrome";
-import { usePrefs, type Material } from "../dock/prefs";
+import { effectiveTheme, usePrefs, type Material } from "../dock/prefs";
 
 const MIN_HEIGHT = 120;
 const DEFAULT_HEIGHT = 196;
@@ -39,9 +39,35 @@ const THEME: ITheme = {
   brightWhite: "#c7c7cc",
 };
 
-/** 玻璃材质下终端底透明，露出外层的 glass-pane（和会话区同一层玻璃）。 */
-function themeFor(material: Material): ITheme {
-  return material === "glass" ? { ...THEME, background: "#00000000" } : THEME;
+/** 深色主题，跟深色的阅读面 #202022 一致；ANSI 色取在深底上读得清的（macOS 终端深色那一档）。 */
+const DARK_THEME: ITheme = {
+  background: "#202022",
+  foreground: "#e5e5ea",
+  cursor: "#e5e5ea",
+  cursorAccent: "#202022",
+  selectionBackground: "#0a84ff55",
+  black: "#3a3a3c",
+  red: "#ff6961",
+  green: "#5fd179",
+  yellow: "#ffb340",
+  blue: "#5aa9ff",
+  magenta: "#da8fff",
+  cyan: "#70d7ff",
+  white: "#c7c7cc",
+  brightBlack: "#8e8e93",
+  brightRed: "#ff8a80",
+  brightGreen: "#7ee08f",
+  brightYellow: "#ffd36b",
+  brightBlue: "#82bdff",
+  brightMagenta: "#e5a8ff",
+  brightCyan: "#9ae4ff",
+  brightWhite: "#f2f2f7",
+};
+
+/** 按主题选配色；玻璃材质下终端底透明，露出外层的 glass-pane（和会话区同一层玻璃）。 */
+function themeFor(material: Material, dark: boolean): ITheme {
+  const base = dark ? DARK_THEME : THEME;
+  return material === "glass" ? { ...base, background: "#00000000" } : base;
 }
 
 interface Tab {
@@ -183,20 +209,22 @@ function TermView({
   const termRef = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
   const cb = useRef({ onTitle, onExit });
   cb.current = { onTitle, onExit };
-  const { material } = usePrefs();
-  const materialRef = useRef(material);
-  materialRef.current = material;
+  const p = usePrefs();
+  const material = p.material;
+  const dark = effectiveTheme(p) === "dark";
+  const lookRef = useRef({ material, dark });
+  lookRef.current = { material, dark };
 
-  // 切材质时换底色，不重建终端。
+  // 切材质、换主题时换配色，不重建终端。
   useEffect(() => {
-    if (termRef.current) termRef.current.term.options.theme = themeFor(material);
-  }, [material]);
+    if (termRef.current) termRef.current.term.options.theme = themeFor(material, dark);
+  }, [material, dark]);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     const term = new Terminal({
-      theme: themeFor(materialRef.current),
+      theme: themeFor(lookRef.current.material, lookRef.current.dark),
       allowTransparency: true,
       // 装了 Nerd Font 就用它，提示符里的图标字形才画得出来。
       fontFamily: '"Liga SFMono Nerd Font", "SFMono Nerd Font", "Symbols Nerd Font Mono", "SF Mono", Menlo, monospace',

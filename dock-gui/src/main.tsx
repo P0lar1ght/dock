@@ -6,11 +6,13 @@ import { PanelWindow } from "./components/PanelWindow";
 import type { SidePanel } from "./components/ToolPanel";
 import { panelFor } from "./features/registry";
 import "./styles.css";
+// 深色主题下组件里手写色值的换法（scripts/dark-colors.mjs 扫 src/ 生成）。
+import "virtual:dark-colors.css";
 import "./features";
 import { bootGateways } from "./dock/gateways";
 import { applyAppearance } from "./dock/prefs";
 
-// 强调色、界面字号（设置 › 外观）：第一帧之前就套上。
+// 主题、强调色、界面字号（设置 › 外观）：第一帧之前就套上。
 applyAppearance();
 // 每台网关一份连接。要等 store 模块求值完再建，否则 DockStore 还没初始化。
 bootGateways();

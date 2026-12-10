@@ -25,6 +25,7 @@ import type { PresetDraft, PresetPreview, SharedStateDraft, SubagentDraft, TeamD
 import { store, useApp } from "../../dock/store";
 import { SectionHeader, Segmented } from "./ui";
 import { collabProblems, input, MAIN_OWNER, promptPartLabel, reminderTitle } from "./util";
+import { ld } from "../../dock/colors";
 
 type Patch = (p: Partial<PresetDraft>) => void;
 
@@ -351,7 +352,7 @@ export function CollabDiagram({
   }, [measure]);
 
   const stroke: Record<Edge["kind"], string> = {
-    task: "#1d1d1f",
+    task: ld("#1d1d1f", "#e5e5ea"),
     reply: "#007aff",
     hub: "#af52de",
     peer: "#af52de",
@@ -472,7 +473,7 @@ export function CollabDiagram({
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-ink-4">
-        <Legend color="#1d1d1f" text="task 派活" />
+        <Legend color={ld("#1d1d1f", "#e5e5ea")} text="task 派活" />
         <Legend color="#007aff" dashed text="send_message 回报 / 回合结束通知" />
         {teams.length > 0 && <Legend color="#af52de" dashed text="组员直接互发（交给枢纽）" />}
         {shared.some((s) => s.owner) && <Legend color="#8e8e93" dotted text="写共享状态" />}

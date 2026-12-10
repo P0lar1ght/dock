@@ -29,6 +29,7 @@ import { MenuButton } from "./Popover";
 import { PlanUsageBadge } from "./PlanUsage";
 import { refreshPlanUsage, usePlanUsage } from "../dock/planUsage";
 import { imeComposing } from "../dock/ime";
+import { withAlpha } from "../dock/colors";
 
 const MAX_HEIGHT = 200;
 
@@ -657,8 +658,8 @@ export function Composer({
                 data-composer-mention
                 className="rounded-[4px] text-transparent"
                 style={{
-                  background: `${h.color ?? "#0a84ff"}24`,
-                  boxShadow: `0 0 0 2px ${h.color ?? "#0a84ff"}24`,
+                  background: withAlpha(h.color ?? "#0a84ff", "24"),
+                  boxShadow: `0 0 0 2px ${withAlpha(h.color ?? "#0a84ff", "24")}`,
                 }}
               >
                 {text.slice(h.start, h.end)}

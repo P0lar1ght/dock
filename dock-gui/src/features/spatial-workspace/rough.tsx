@@ -4,6 +4,7 @@
 import rough from "roughjs";
 import { memo, useRef } from "react";
 import { useDraw } from "./pen";
+import { ex } from "./theme";
 
 const gen = rough.generator();
 type Paths = { d: string; stroke: string; strokeWidth: number; fill: string }[];
@@ -138,7 +139,7 @@ export function roughLine(d: string, seed: number, stroke: string, strokeWidth: 
 }
 
 /** 手绘的下划线（标题下面那一笔）。 */
-export const RoughUnderline = memo(function RoughUnderline({ width, seed, stroke = "#1e1e1e" }: { width: number; seed: number; stroke?: string }) {
+export const RoughUnderline = memo(function RoughUnderline({ width, seed, stroke = ex("#1e1e1e") }: { width: number; seed: number; stroke?: string }) {
   const d = `M 2 4 Q ${width / 2} ${1} ${width - 2} 5`;
   return (
     <svg aria-hidden className="pointer-events-none block overflow-visible" width={width} height={8}>

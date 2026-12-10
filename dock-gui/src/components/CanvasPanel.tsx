@@ -400,7 +400,7 @@ function Frame({ loaded, onMessage }: { loaded: Loaded; onMessage: (m: FromCanva
 
   const missing = unknownLibs(loaded.html);
   return (
-    <div className="glass-keep relative flex min-h-0 flex-1 flex-col bg-white">
+    <div className="glass-keep theme-keep relative flex min-h-0 flex-1 flex-col bg-white">
       {missing.length > 0 && (
         <div className="shrink-0 border-b border-[#ffcc00]/40 bg-[#fffbea] px-4 py-1.5 text-xs text-[#8a6d00]">
           没有内置这些库：{missing.map((n) => `dock:lib/${n}`).join("、")}。目前内置 chart.js；别的库请用 CDN 地址。
@@ -414,7 +414,7 @@ function Frame({ loaded, onMessage }: { loaded: Loaded; onMessage: (m: FromCanva
           title={loaded.meta.title}
           srcDoc={doc}
           sandbox="allow-scripts allow-forms allow-popups allow-modals"
-          className="glass-keep enter-fade min-h-0 w-full flex-1 border-0 bg-white"
+          className="glass-keep theme-keep enter-fade min-h-0 w-full flex-1 border-0 bg-white"
         />
       )}
     </div>

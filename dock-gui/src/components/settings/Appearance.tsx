@@ -1,12 +1,11 @@
 // 外观（zad）：主题、强调色、材质、界面字号、字体与代码、对话显示、侧栏。GUI 自己的偏好，改了立即生效。
-// 第一版只做浅色：深色 / 跟随系统保留外观，标「即将推出」。
+// 主题：浅色 / 深色 / 跟随系统（macOS 外观），界面、Spatial 画布、原生窗口一起换。
 // 字体只换对话正文（回复 + 你发的消息）和等宽字；界面外壳固定用系统字体。
 
 import { Check } from "lucide-react";
-import { CHAT_FONTS, CODE_FONTS, prefs, usePrefs, type ChatFont, type CodeFont, type Prefs } from "../../dock/prefs";
-import { COMING_SOON } from "../chrome";
+import { CHAT_FONTS, CODE_FONTS, effectiveTheme, prefs, usePrefs, type ChatFont, type CodeFont, type Prefs, type Theme } from "../../dock/prefs";
 import { Markdown } from "../Markdown";
-import { CODE_THEMES, preloadTheme } from "../markdown/highlight";
+import { CODE_THEMES, codeThemeFor, preloadTheme } from "../markdown/highlight";
 import { Card, Page, Range, Row, Section, Segmented, Select, Toggle, flashSaved } from "./ui";
 
 const SAMPLE = [
@@ -27,16 +26,16 @@ export function AppearancePane() {
       <Section title="主题与强调色">
         <Card>
           <div className="flex gap-3 border-b border-[#f0f0f3] px-4 py-3">
-            <ThemeCard label="浅色" selected>
-              <div className="h-full rounded-[6px] bg-[#f5f5f7]" />
+            <ThemeCard label="浅色" value="light" current={p.theme} onPick={(v) => set("theme", v)}>
+              <div className="glass-keep theme-keep h-full rounded-[6px] bg-[#f5f5f7]" />
             </ThemeCard>
-            <ThemeCard label="深色" soon>
-              <div className="h-full rounded-[6px] bg-[#1d1d1f]" />
+            <ThemeCard label="深色" value="dark" current={p.theme} onPick={(v) => set("theme", v)}>
+              <div className="glass-keep theme-keep h-full rounded-[6px] bg-[#1d1d1f]" />
             </ThemeCard>
-            <ThemeCard label="跟随系统" soon>
+            <ThemeCard label="跟随系统" value="system" current={p.theme} onPick={(v) => set("theme", v)}>
               <div className="flex h-full overflow-hidden rounded-[6px]">
-                <div className="flex-1 bg-[#f5f5f7]" />
-                <div className="flex-1 bg-[#1d1d1f]" />
+                <div className="glass-keep theme-keep flex-1 bg-[#f5f5f7]" />
+                <div className="glass-keep theme-keep flex-1 bg-[#1d1d1f]" />
               </div>
             </ThemeCard>
           </div>
@@ -123,13 +122,13 @@ export function AppearancePane() {
               onChange={(v) => set("codeFont", v as CodeFont)}
             />
           </Row>
-          <Row label="代码高亮配色">
+          <Row label="代码高亮配色" desc="深色界面里自动用这套配色的深色版">
             <Select
               width={190}
               value={p.codeTheme}
               options={CODE_THEMES}
               onChange={(v) => {
-                preloadTheme(v);
+                preloadTheme(codeThemeFor(v, effectiveTheme(p) === "dark"));
                 set("codeTheme", v);
               }}
             />
@@ -165,28 +164,37 @@ export function AppearancePane() {
   );
 }
 
+/** 主题卡：小图（浅 / 深 / 一半一半）+ 名字；选中的描强调色边。小图本身是示意，不跟着主题换色（theme-keep）。 */
 function ThemeCard({
   label,
-  selected,
-  soon,
+  value,
+  current,
+  onPick,
   children,
 }: {
   label: string;
-  selected?: boolean;
-  soon?: boolean;
+  value: Theme;
+  current: Theme;
+  onPick: (value: Theme) => void;
   children: React.ReactNode;
 }) {
+  const selected = value === current;
   return (
-    <div title={soon ? COMING_SOON : undefined} className={`flex w-[120px] flex-col items-center gap-1.5 ${soon ? "cursor-not-allowed" : ""}`}>
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={() => onPick(value)}
+      className="group flex w-[120px] flex-col items-center gap-1.5"
+    >
       <div
-        className={`relative h-16 w-full rounded-lg p-1 ${selected ? "border-2 border-accent" : "border border-[#d1d1d6]"} ${soon ? "opacity-60" : ""}`}
+        className={`motion-colors relative h-16 w-full rounded-lg ${
+          selected ? "border-2 border-accent p-[3px]" : "border border-[#d1d1d6] p-1 group-hover:border-ink-4"
+        }`}
       >
         {children}
-        {soon && (
-          <span className="absolute right-1.5 top-1.5 rounded bg-[#ff9f0a] px-1 text-[9px] font-semibold text-white">即将推出</span>
-        )}
       </div>
       <span className={`text-[12px] ${selected ? "font-medium text-ink" : "text-ink-3"}`}>{label}</span>
-    </div>
+    </button>
   );
 }

@@ -179,7 +179,7 @@ export function Toggle({
       className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${on ? "bg-accent" : "bg-line-strong"}`}
     >
       <span
-        className={`glass-keep size-4 rounded-full bg-white shadow transition-transform duration-200 ease-out ${on ? "translate-x-4" : ""}`}
+        className={`glass-keep theme-keep size-4 rounded-full bg-white shadow transition-transform duration-200 ease-out ${on ? "translate-x-4" : ""}`}
       />
     </button>
   );

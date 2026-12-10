@@ -111,6 +111,7 @@ import {
   type WorkspaceActions,
 } from "./nodes";
 import { RoughEdge, type RoughEdgeType } from "./edges";
+import { ex } from "./theme";
 import { ComposerFrames } from "./frames";
 import { lineageLabel, originOf } from "./origin";
 import { roleFigure } from "./figure";
@@ -702,7 +703,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           noPanClassName="nopan"
           proOptions={{ hideAttribution: true }}
         >
-          <Background variant={BackgroundVariant.Dots} gap={24} size={1.2} color="#dcdce2" />
+          <Background variant={BackgroundVariant.Dots} gap={24} size={1.2} color={ex("#dcdce2")} />
           {minimap && (
             <MiniMap
               position="bottom-right"
@@ -1145,7 +1146,7 @@ function buildEdges(nodes: AnyNode[]): RoughEdgeType[] {
         selectable: false,
         // 子代理：虚线牵着（和分出去的会话一样是「人」，不是工具）；线上写最近一条发给它的话（笔写出来）。
         data: {
-          color: n.data.agentId ? agentColor(n.data.status) : "#ced4da",
+          color: n.data.agentId ? agentColor(n.data.status) : ex("#ced4da"),
           width: 1.2,
           dashed: true,
           ...(n.data.agentId && (n.data.message || n.data.description)
@@ -1163,7 +1164,7 @@ function buildEdges(nodes: AnyNode[]): RoughEdgeType[] {
         targetHandle: "in",
         selectable: false,
         data: {
-          color: n.data.use ? appColor(n.data.use.kind) : "#ced4da",
+          color: n.data.use ? appColor(n.data.use.kind) : ex("#ced4da"),
           width: 1.2,
           // 线中间一颗折叠钮（「+N 个」那张没有）。
           ...(n.data.use ? { fold: { host: n.data.host, sessionId: n.data.sessionId, branch: n.data.branch, folded: n.data.folded } } : {}),
@@ -1178,7 +1179,7 @@ function buildEdges(nodes: AnyNode[]): RoughEdgeType[] {
         target: n.id,
         targetHandle: "in",
         selectable: false,
-        data: { color: n.data.more ? "#ced4da" : todoColor(n.data.status), width: 1.2 },
+        data: { color: n.data.more ? ex("#ced4da") : todoColor(n.data.status), width: 1.2 },
       });
     }
   }
@@ -1197,7 +1198,7 @@ function buildEdges(nodes: AnyNode[]): RoughEdgeType[] {
       target: s.id,
       targetHandle: "in",
       selectable: false,
-      data: { color: "#868e96", dashed: true, width: 1.4, label: lineageLabel(l) },
+      data: { color: ex("#868e96"), dashed: true, width: 1.4, label: lineageLabel(l) },
     });
   }
   return out;

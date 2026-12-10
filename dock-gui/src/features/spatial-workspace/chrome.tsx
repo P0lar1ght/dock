@@ -25,7 +25,7 @@ import type { Host } from "./hosts";
 import { hostLabel, mention, ZOOM_MAX, ZOOM_MIN } from "./layout";
 import { FAR_ZOOM, hostColor, statusColor, TONES } from "./nodes";
 import { RoughUnderline, seedOf } from "./rough";
-import { TYPE } from "./theme";
+import { TYPE, ex } from "./theme";
 import type { CardStatus } from "./hosts";
 
 export const ISLAND = "sw-island pointer-events-auto flex items-center rounded-[10px] bg-white";
@@ -89,7 +89,7 @@ export function TitleBlock({
       <RoughUnderline width={214} seed={seedOf("title")} />
       {/* 统计 + 主机写在标题下面一行：点主机在那台开新对话，没连上的点了连接。 */}
       <span className="mt-1 flex items-center gap-1.5 text-[12px] text-ink-3">
-        <span className={`size-2 rounded-full ${running ? "animate-pulse" : ""}`} style={{ background: running ? TONES.running.stroke : "#adb5bd" }} />
+        <span className={`size-2 rounded-full ${running ? "animate-pulse" : ""}`} style={{ background: running ? TONES.running.stroke : ex("#adb5bd") }} />
         {running} 个在跑
         {waiting > 0 && <span className="font-medium text-[#b45309]">· {waiting} 个等你</span>}
         <span className="text-ink-5">·</span>
@@ -101,7 +101,7 @@ export function TitleBlock({
             onClick={() => (h.connected ? onNewChat(h.id) : onConnect(h.id))}
             className="motion-colors flex items-center gap-0.5 rounded px-1 hover:bg-[#f1f0ff]"
           >
-            <span className="sw-hand text-[14px] leading-none" style={{ color: h.connected ? hostColor(h.id) : "#adb5bd" }}>
+            <span className="sw-hand text-[14px] leading-none" style={{ color: h.connected ? hostColor(h.id) : ex("#adb5bd") }}>
               @{hostLabel(h.id, h.name)}
             </span>
             {!h.connected && <PlugZap size={11} className="text-[#6965db]" />}

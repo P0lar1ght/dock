@@ -3,8 +3,9 @@
 
 import { useEffect, useState } from "react";
 import type { ThemedToken } from "shiki";
+import { effectiveTheme, usePrefs } from "../../dock/prefs";
 
-/** 设置 › 外观里可选的配色（只放浅色：GUI 第一版只做浅色）。 */
+/** 设置 › 外观里可选的配色（选的是浅色那套；深色界面用 DARK_PAIRS 里对应的深色版）。 */
 export const CODE_THEMES = [
   { value: "github-light", label: "GitHub" },
   { value: "one-light", label: "One Light" },
@@ -13,6 +14,27 @@ export const CODE_THEMES = [
   { value: "solarized-light", label: "Solarized" },
   { value: "min-light", label: "Min" },
 ];
+
+/** 每套浅色配色的深色版（都是 Shiki 自带的主题）。 */
+const DARK_PAIRS: Record<string, string> = {
+  "github-light": "github-dark",
+  "one-light": "one-dark-pro",
+  "vitesse-light": "vitesse-dark",
+  "catppuccin-latte": "catppuccin-mocha",
+  "solarized-light": "solarized-dark",
+  "min-light": "min-dark",
+};
+
+/** 实际用的配色：深色界面换成对应的深色版（没配对的照原样）。 */
+export function codeThemeFor(theme: string, dark: boolean): string {
+  return dark ? (DARK_PAIRS[theme] ?? theme) : theme;
+}
+
+/** 代码高亮现在用哪套配色（订阅：换主题、系统外观变了会重渲染）。 */
+export function useCodeTheme(): string {
+  const p = usePrefs();
+  return codeThemeFor(p.codeTheme, effectiveTheme(p) === "dark");
+}
 
 export interface Highlighted {
   /** 高亮的是哪段代码：流式时旧结果是新代码的前缀，就先画旧的、尾巴按原文补上。 */

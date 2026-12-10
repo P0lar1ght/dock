@@ -17,6 +17,7 @@ import {
   Presentation,
   type LucideIcon,
 } from "lucide-react";
+import { ld } from "../dock/colors";
 
 export interface FileType {
   /** 底栏显示的名字。 */
@@ -27,7 +28,13 @@ export interface FileType {
   color: string;
 }
 
-const T = (label: string, lang: string, icon: LucideIcon, color: string): FileType => ({ label, lang, icon, color });
+// 深色里这些压暗过的颜色和白混一点提亮（色相不变），深底上照样认得出。
+const T = (label: string, lang: string, icon: LucideIcon, color: string): FileType => ({
+  label,
+  lang,
+  icon,
+  color: ld(color, `color-mix(in oklab, ${color} 62%, #fff)`),
+});
 
 const GRAY = "#8e8e93";
 

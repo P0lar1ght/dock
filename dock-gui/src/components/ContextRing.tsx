@@ -6,13 +6,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Shrink } from "lucide-react";
 import type { ContextBreakdown, ContextDetailGroup, ContextSlice, ContextUsage } from "../model";
+import { ld } from "../dock/colors";
 
 const SLICE_COLOR: Record<ContextSlice["id"], string> = {
   system: "#5e5ce6",
   tools: "#0a84ff",
   messages: "#ff375f",
   overhead: "#ff9f0a",
-  free: "#f2f2f7",
+  free: ld("#f2f2f7", "#36363a"),
 };
 
 const GROUPS: { id: ContextSlice["group"]; title: string }[] = [
@@ -24,9 +25,9 @@ const GROUPS: { id: ContextSlice["group"]; title: string }[] = [
 const NEAR_POINTS = 10;
 
 function ringTone(usage: ContextUsage): { arc: string; track: string } {
-  if (usage.percent >= usage.triggerPercent) return { arc: "#ff3b30", track: "#ffd6d3" };
-  if (usage.percent >= usage.triggerPercent - NEAR_POINTS) return { arc: "#ff9f0a", track: "#e5e5ea" };
-  return { arc: "#636366", track: "#e5e5ea" };
+  if (usage.percent >= usage.triggerPercent) return { arc: "#ff3b30", track: ld("#ffd6d3", "#5a2a28") };
+  if (usage.percent >= usage.triggerPercent - NEAR_POINTS) return { arc: "#ff9f0a", track: ld("#e5e5ea", "#3a3a3e") };
+  return { arc: ld("#636366", "#a6a6ad"), track: ld("#e5e5ea", "#3a3a3e") };
 }
 
 /** `812` / `18.4K` / `128K`。 */
@@ -76,8 +77,8 @@ export function RingSvg({
 
 /** 子代理那套颜色：过了自动压缩门槛是橙的（主会话那边是红）。 */
 function arcTone(usage: ContextUsage): { arc: string; track: string } {
-  if (usage.percent >= usage.triggerPercent) return { arc: "#ff9f0a", track: "#e5e5ea" };
-  return { arc: "#636366", track: "#e5e5ea" };
+  if (usage.percent >= usage.triggerPercent) return { arc: "#ff9f0a", track: ld("#e5e5ea", "#3a3a3e") };
+  return { arc: ld("#636366", "#a6a6ad"), track: ld("#e5e5ea", "#3a3a3e") };
 }
 
 /**
@@ -328,7 +329,7 @@ function Donut({ slices, span, percent }: { slices: ContextSlice[]; span: number
   return (
     <div className="relative flex size-16 shrink-0 items-center justify-center">
       <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden>
-        <circle cx="32" cy="32" r={r} fill="none" stroke="#f2f2f7" strokeWidth="6" />
+        <circle cx="32" cy="32" r={r} fill="none" stroke={ld("#f2f2f7", "#36363a")} strokeWidth="6" />
         <g transform="rotate(-90 32 32)">
           {slices.map((s) => {
             const len = (s.tokens / span) * C;

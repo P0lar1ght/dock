@@ -7,6 +7,7 @@ import { GraphEngine, type GraphTip } from "./engine";
 import { GraphSettingsPanel } from "./GraphSettingsPanel";
 import type { GraphSettings } from "./settings";
 import { GROUP_COLOR, GROUP_LABEL, type NodeGroup, type ViewEdge, type ViewNode } from "./view";
+import { useDarkTheme } from "../../dock/prefs";
 
 export interface GraphHandle {
   /** 把一篇笔记挪到可见区域中间。 */
@@ -86,6 +87,11 @@ export const GraphCanvas = forwardRef<GraphHandle, GraphCanvasProps>(function Gr
   useEffect(() => {
     engine.current?.setSettings(props.settings);
   }, [props.settings]);
+  // 换主题：canvas 按新颜色重画。
+  const dark = useDarkTheme();
+  useEffect(() => {
+    engine.current?.redraw();
+  }, [dark]);
   useEffect(() => {
     engine.current?.setData(props.nodes, props.edges, props.scopeLabels, props.currentScope);
   }, [props.nodes, props.edges, props.scopeLabels, props.currentScope]);

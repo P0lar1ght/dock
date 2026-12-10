@@ -21,6 +21,7 @@ import { AGENT_TONES, APP_TONES, CARD_BG, hostColor as hostColorOf, LINE_SOFT, P
 import { figureFor } from "./figure";
 import { HandWrite, PenText } from "./handwrite";
 import { forgetDraw, useDraw } from "./pen";
+import { withAlpha } from "../../dock/colors";
 
 export { INK, PRIMARY, TONES } from "./theme";
 
@@ -281,7 +282,7 @@ export function StatusPill({ status }: { status: CardStatus }) {
   return (
     <span
       className="flex h-[22px] shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11.5px] font-medium"
-      style={{ background: tone.pill, color: tone.text, borderColor: `${tone.stroke}55` }}
+      style={{ background: tone.pill, color: tone.text, borderColor: withAlpha(tone.stroke, "55") }}
     >
       <span className={`size-[7px] rounded-full ${status === "running" ? "animate-pulse" : ""}`} style={{ background: tone.stroke }} />
       {tone.label}
