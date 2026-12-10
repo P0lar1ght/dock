@@ -70,7 +70,10 @@ function usePen(text: string, writeOnMount: boolean, drawKey: string | undefined
     while (same < a.length && same < b.length && a[same] === b[same]) same++;
     let from = Math.min(shownRef.current, same);
     if (from >= n) {
+      // 新的字已经全露着（比如删短了）：不用写，上一段留下的任务也撤掉（不然笔层一直空转）。
       setShown(n);
+      setPen(false);
+      release();
       return;
     }
     setShown(from);

@@ -193,7 +193,11 @@ export function useDraw(ref: RefObject<SVGElement | null>, key: string | null | 
       hide(false);
     };
     const tick = (now: number) => {
-      if (!root.isConnected) return dropJob(id);
+      // 画到一半被摘下来（没走卸载清理）：线条恢复成完整的再撤任务。
+      if (!root.isConnected) {
+        restore();
+        return dropJob(id);
+      }
       if (!mayDraw(id, now)) {
         last = now;
         raf = requestAnimationFrame(tick);

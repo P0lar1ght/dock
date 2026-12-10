@@ -12,7 +12,7 @@ import { calledTool } from "../../components/toolCall";
 import { specFor, todoItems, type TodoStatus } from "../../components/tools/specs";
 import { formatElapsed } from "../../components/chrome";
 import type { CardStatus } from "./hosts";
-import { AGENT_H, AGENT_W, APP_H, APP_W, BROWSER_H, BROWSER_W, CARD_H, CARD_W, CUA_H, EMBED_H, EMBED_W, FOLD_H, FOLD_W, TODO_H, TODO_W } from "./layout";
+import { AGENT_H, AGENT_W, APP_H, APP_W, BROWSER_H, BROWSER_W, CARD_H, CARD_MIN_H, CARD_MIN_W, CARD_W, CUA_H, EMBED_H, EMBED_W, FOLD_H, FOLD_W, TODO_H, TODO_W } from "./layout";
 import { CanvasBrowser } from "./browser";
 import { panelFor } from "../registry";
 import { roughLine, RoughShape, seedOf } from "./rough";
@@ -43,10 +43,12 @@ export interface WorkspaceActions {
   resizeBranch: (host: string, sessionId: string, branch: string, box: { x: number; y: number; width: number; height: number }) => void;
   /** 折叠 / 展开一张应用卡（连线中点那颗钮、点小标签）。 */
   foldBranch: (host: string, sessionId: string, branch: string, fold: boolean) => void;
+  /** 拉完会话的大小（左上角拉会挪位置）。 */
+  resizeCard: (host: string, sessionId: string, box: { x: number; y: number; width: number; height: number }) => void;
 }
 
 const noop = () => {};
-export const ActionsContext = createContext<WorkspaceActions>({ target: noop, open: noop, hide: noop, openAgent: noop, closeBranch: noop, resizeBranch: noop, foldBranch: noop });
+export const ActionsContext = createContext<WorkspaceActions>({ target: noop, open: noop, hide: noop, openAgent: noop, closeBranch: noop, resizeBranch: noop, foldBranch: noop, resizeCard: noop });
 
 /** 分叉卡的共有字段：分叉键、关掉时记的签名。 */
 type BranchData = { host: string; sessionId: string; branch: string; sig: string };
@@ -249,14 +251,14 @@ function ago(at: number): string {
 const HIDE_HANDLE = "!pointer-events-none !min-h-0 !min-w-0 !border-0 !bg-transparent !opacity-0";
 
 /** 连线的挂点（看不见、不能手拉）：来源线从左进右出，TODO 从右边、应用从右下、子代理从底下分叉。 */
-function Anchors() {
+function Anchors({ h = CARD_H }: { h?: number }) {
   return (
     <>
       <Handle type="target" position={Position.Left} id="in" isConnectable={false} className={HIDE_HANDLE} />
       <Handle type="source" position={Position.Right} id="out" isConnectable={false} className={HIDE_HANDLE} />
       <Handle type="source" position={Position.Right} id="todos" isConnectable={false} className={HIDE_HANDLE} />
       <Handle type="source" position={Position.Bottom} id="agents" isConnectable={false} className={HIDE_HANDLE} />
-      <Handle type="source" position={Position.Right} id="apps" isConnectable={false} className={HIDE_HANDLE} style={{ top: CARD_H - 28 }} />
+      <Handle type="source" position={Position.Right} id="apps" isConnectable={false} className={HIDE_HANDLE} style={{ top: h - 28 }} />
     </>
   );
 }
@@ -316,15 +318,15 @@ export type SessionNode = Node<SessionNodeData, "session">;
  * 远看：只剩字（短名、标题、状态），没有框——Excalidraw 缩远了也就是一行行手写字。
  * 字号按缩放反着放大，屏幕上始终读得清；字可以比卡片宽（格子留了详情的位置，不会压到邻居）。
  */
-function FarText({ data }: { data: SessionNodeData }) {
+function FarText({ data, w, h }: { data: SessionNodeData; w: number; h: number }) {
   const tone = TONES[data.status];
   const zoom = useViewportStore((v) => v.transform[2]);
   // 缩到 10% 以下字也跟着变小：不然最小那几档字比卡片间距还大，互相压。
   const px = (screen: number) => Math.round(screen / Math.max(zoom, 0.1));
   return (
-    <div className={`sw-swap relative flex flex-col justify-center transition-opacity ${data.dimmed ? "opacity-30" : ""}`} style={{ width: CARD_W, height: CARD_H }}>
-      <Anchors />
-      <div className="relative flex flex-col" style={{ width: Math.max(CARD_W, px(260)), gap: px(4) }}>
+    <div className={`sw-swap relative flex flex-col justify-center transition-opacity ${data.dimmed ? "opacity-30" : ""}`} style={{ width: w, height: h }}>
+      <Anchors h={h} />
+      <div className="relative flex flex-col" style={{ width: Math.max(w, px(260)), gap: px(4) }}>
         <span className="sw-hand leading-none" style={{ color: hostColor(data.host), fontSize: px(15) }}>
           {data.mention}
         </span>
@@ -341,28 +343,49 @@ function FarText({ data }: { data: SessionNodeData }) {
   );
 }
 
-export const SessionCard = memo(function SessionCard({ data }: NodeProps<SessionNode>) {
+export const SessionCard = memo(function SessionCard({ data, width, height }: NodeProps<SessionNode>) {
   const far = useViewportStore((s) => s.transform[2] < FAR_ZOOM);
-  return far ? <FarText data={data} /> : <SessionFigure data={data} />;
+  // 大小跟着节点（拉过的 / 正在拉的），没给就是默认。
+  const w = width ?? CARD_W;
+  const h = height ?? CARD_H;
+  return far ? <FarText data={data} w={w} h={h} /> : <SessionFigure data={data} w={w} h={h} />;
 });
 
 // ---- 会话节点：小人 + 名字 + 一个气泡（不套卡片） ----
 
 /** 小人脚底（节点坐标）；名字、说明在它下面。 */
-const FEET_Y = 150;
+/** 名字 + 说明那一块的高（小人脚底到节点底）。 */
+const NAME_H = 42;
 const FIGURE_H = 92;
-/** 气泡：在小人右上方，尾巴指着小人的头。 */
+/** 气泡：在小人右上方，尾巴指着小人的头；底边离脚底这么高（尾巴够得着头）。 */
 const BUBBLE_X = 70;
-const BUBBLE_W = CARD_W - BUBBLE_X;
+const BUBBLE_ABOVE_FEET = 70;
 const BUBBLE_H = 80;
-/** 气泡摆在哪、多大（节点坐标）；`lines` = 内容最多几行。会话用默认这一份，子代理用小一号的。 */
-type BubbleBox = { x: number; w: number; h: number; lines: 1 | 2 };
-const SESSION_BOX: BubbleBox = { x: BUBBLE_X, w: BUBBLE_W, h: BUBBLE_H, lines: 2 };
-/** 等你批准的气泡要放两颗按钮，高一点。 */
+/** 气泡里一行字多高、一个字大概多宽（手写 14px）：按气泡大小算露几行、放多少字。 */
+const LINE_PX = 19;
+const CHAR_PX = 14;
+/** 气泡摆在哪、多大（节点坐标）；`lines` = 内容最多几行。会话按节点大小算，子代理用小一号的。 */
+type BubbleBox = { x: number; w: number; h: number; lines: number };
+/** 等你批准的气泡要放两颗按钮，至少这么高。 */
 const BUBBLE_H_PENDING = 108;
 
-/** 一段话里最近的一句（去掉 Markdown 记号）：从句首开始显示，长了尾部截断（CSS line-clamp）。 */
-export function lastSentence(text: string): string {
+/** 会话节点里各块的位置：拉大了，气泡跟着变宽变高（多露几行），小人和名字贴着底。 */
+function figureLayout(w: number, h: number): { feet: number; box: BubbleBox } {
+  const feet = h - NAME_H;
+  const bh = Math.max(BUBBLE_H, feet - BUBBLE_ABOVE_FEET);
+  // 动词一行 + 上下内边距之外，剩下的按行高能放几行。
+  const lines = Math.max(1, Math.floor((bh - 16 - 22) / LINE_PX));
+  return { feet, box: { x: BUBBLE_X, w: w - BUBBLE_X, h: bh, lines } };
+}
+const SESSION_BOX = figureLayout(CARD_W, CARD_H).box;
+/** 气泡大概放得下多少字（截断前挑多少句用）。 */
+const budgetOf = (box: BubbleBox) => box.lines * Math.max(8, Math.floor((box.w - 24) / CHAR_PX));
+
+/**
+ * 一段话里最近的几句（去掉 Markdown 和列表记号）：从句首开始显示，长了尾部截断（CSS line-clamp）。
+ * `budget` = 气泡大概放得下的字数：放得下就往前多带几句（节点拉大了多露上下文），至少一句。
+ */
+export function lastSentence(text: string, budget = 0): string {
   const flat = text
     .replace(/[`*_#>]+/g, "")
     .replace(/^\s*(?:[-•]|\d+[.)])\s+/gm, "")
@@ -371,8 +394,11 @@ export function lastSentence(text: string): string {
   const parts = flat.split(/(?<=[。！？!?；;]|\.\s)/).map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0) return flat;
   let out = parts[parts.length - 1];
+  let i = parts.length - 2;
   // 最后一句太短（还在流式写、或者只是「好的。」）：带上前一句。
-  if ([...out].length < 8 && parts.length > 1) out = `${parts[parts.length - 2]} ${out}`;
+  if ([...out].length < 8 && i >= 0) out = `${parts[i--]} ${out}`;
+  // 放得下就再往前带。
+  while (i >= 0 && [...out].length + [...parts[i]].length + 1 <= budget) out = `${parts[i--]} ${out}`;
   return out;
 }
 
@@ -397,13 +423,13 @@ function toolSpeech(item: ToolItem): Extract<Speech, { kind: "tool" }> {
 }
 
 /** 最新的一段话放进气泡；最新的工具调用写成气泡下的注脚（已经在气泡里就不重复）。 */
-function speechOf(live: Live): { bubble: Speech; footnote: Extract<Speech, { kind: "tool" }> | null } {
+function speechOf(live: Live, budget = 0): { bubble: Speech; footnote: Extract<Speech, { kind: "tool" }> | null } {
   const text = live.actions.find((a) => a.kind !== "tool") as Extract<Action, { kind: "thinking" | "reply" }> | undefined;
   const tool = live.actions.find((a) => a.kind === "tool") as Extract<Action, { kind: "tool" }> | undefined;
   const latest = live.actions[0];
   if (!latest) return { bubble: { kind: "empty", verb: live.loaded ? "空闲" : "", text: live.loaded ? "这一轮还没有动作" : "点开看对话" }, footnote: null };
   if (text) {
-    const bubble: Speech = { kind: text.kind, verb: text.kind === "thinking" ? "思考" : "回复", text: lastSentence(text.text) };
+    const bubble: Speech = { kind: text.kind, verb: text.kind === "thinking" ? "思考" : "回复", text: lastSentence(text.text, budget) };
     // 工具比这段话新才写注脚（正在跑的那一步）。
     const newer = tool && live.actions.indexOf(tool) < live.actions.indexOf(text);
     return { bubble, footnote: newer ? toolSpeech(tool.item) : null };
@@ -457,7 +483,7 @@ function ThoughtDots({ seed, box }: { seed: string; box: BubbleBox }) {
   );
 }
 
-function SessionFigure({ data }: { data: SessionNodeData }) {
+function SessionFigure({ data, w, h }: { data: SessionNodeData; w: number; h: number }) {
   const act = useActions();
   const store = gatewayStore(data.host);
   const live = useLive(store, data.sessionId);
@@ -467,10 +493,16 @@ function SessionFigure({ data }: { data: SessionNodeData }) {
   const tone = TONES[status];
   const seed = `${data.host}/${data.sessionId}`;
   const stamp = figureFor(status, data.role);
-  // 小人换了样子（角色 ↔ 笑脸 ↔ ಠ_ಠ）：别的样子忘掉，换回来时笔再画一遍。
-  for (const other of new Set([data.role, "person/happy", "person/sad"] as StampId[])) if (other !== stamp) forgetDraw(`fig:${seed}:${other}`);
+  const { feet, box } = figureLayout(w, h);
+  const pending = !!live.pending;
+  // 小人换了样子（角色 ↔ 笑脸 ↔ ಠ_ಠ）：别的样子忘掉，换回来时笔再画一遍。放在 effect 里：渲染可能被丢弃。
+  useEffect(() => {
+    for (const other of new Set([data.role, "person/happy", "person/sad"] as StampId[])) if (other !== stamp) forgetDraw(`fig:${seed}:${other}`);
+  }, [stamp, data.role, seed]);
   // 等你处理时普通气泡收起：之后回来要重画。
-  if (live.pending) forgetBubble(seed, "both");
+  useEffect(() => {
+    if (pending) forgetBubble(seed, "both");
+  }, [pending, seed]);
   // 小孩本来就矮一截（素材 95 / 115）。
   const figH = stamp === "person/child" ? Math.round(FIGURE_H * 0.82) : FIGURE_H;
   const sub = goal ? `目标：${goal}` : data.origin ? `↳ ${data.origin}` : `${basename(data.home) || "日常聊天"} · ${data.preset}`;
@@ -486,27 +518,36 @@ function SessionFigure({ data }: { data: SessionNodeData }) {
     ) : null;
 
   return (
-    <div data-pen-group={`s:${seed}`} className={`sw-swap group relative transition-opacity ${data.dimmed ? "opacity-30" : ""}`} style={{ width: CARD_W, height: CARD_H }}>
+    <div data-pen-group={`s:${seed}`} className={`sw-swap group relative transition-opacity ${data.dimmed ? "opacity-30" : ""}`} style={{ width: w, height: h }}>
+      {/* 拉四角调大小：拉大了气泡跟着变大，多露几行 */}
+      <NodeResizer
+        minWidth={CARD_MIN_W}
+        minHeight={CARD_MIN_H}
+        color={PRIMARY}
+        handleClassName="sw-resize-handle"
+        lineClassName="sw-resize-line"
+        onResizeEnd={(_e, p) => act.resizeCard(data.host, data.sessionId, p)}
+      />
       <span className={`pointer-events-none absolute -top-[26px] left-1 ${TYPE.handMention}`} style={{ color: hostColor(data.host) }}>
         <PenText text={data.mention} drawKey={`mention:${seed}`} />
       </span>
-      <Anchors />
+      <Anchors h={h} />
 
       {/* 小人：角色定样子，状态定表情；头顶一个记号 */}
-      <span className="pointer-events-none absolute left-1" style={{ top: FEET_Y - figH }}>
+      <span className="pointer-events-none absolute left-1" style={{ top: feet - figH }}>
         <StampIcon id={stamp} height={figH} drawKey={`fig:${seed}:${stamp}`} />
       </span>
-      <HeadMark status={status} top={FEET_Y - figH} />
+      <HeadMark status={status} top={feet - figH} />
 
       {/* 气泡：只放最新的一段；等你处理时换成处理气泡 */}
       {live.pending ? (
-        <PendingBubble host={data.host} sessionId={data.sessionId} item={live.pending} seed={seed} />
+        <PendingBubble host={data.host} sessionId={data.sessionId} item={live.pending} seed={seed} box={box} />
       ) : (
-        <SpeechBubble live={live} status={status} seed={seed} />
+        <SpeechBubble live={live} status={status} seed={seed} box={box} />
       )}
 
       {/* 名字 + 一行说明（来历 / 用时 / 子代理）；悬停出操作 */}
-      <div className="absolute inset-x-0 flex min-w-0 flex-col gap-0.5" style={{ top: FEET_Y + 6 }}>
+      <div className="absolute inset-x-0 flex min-w-0 flex-col gap-0.5" style={{ top: feet + 6 }}>
         <span className={`truncate pr-14 ${TYPE.handName}`} title={data.title || "新对话"}>
           <PenText text={data.title || "新对话"} drawKey={`title:${seed}`} />
         </span>
@@ -518,7 +559,7 @@ function SessionFigure({ data }: { data: SessionNodeData }) {
           {data.subagents > 0 && <span className="shrink-0">· {data.subagents} 个子代理在跑</span>}
         </span>
       </div>
-      <div className="nodrag nopan absolute right-0 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100" style={{ top: FEET_Y + 2 }}>
+      <div className="nodrag nopan absolute right-0 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100" style={{ top: feet + 2 }}>
         <IconBtn title="打开 1D 聊天（点小人也行）" onClick={() => act.open(data.host, data.sessionId)}>
           <Maximize2 size={12} />
         </IconBtn>
@@ -546,7 +587,7 @@ function forgetBubble(seed: string, shape: "rect" | "cloud" | "both") {
 
 /** 普通气泡：回复 / 工具方角、思考云朵；空闲、没动作的淡一点虚线，出错的红虚线。工具注脚在气泡下面。 */
 function SpeechBubble({ live, status, seed, box = SESSION_BOX }: { live: Live; status: CardStatus; seed: string; box?: BubbleBox }) {
-  const spoken = speechOf(live);
+  const spoken = speechOf(live, budgetOf(box));
   const failed = status === "failed";
   // 出错：气泡写失败原因（没有原因就照旧放最后一段）。
   const bubble: Speech = failed && live.error ? { kind: "reply", verb: "出错", text: live.error } : spoken.bubble;
@@ -559,13 +600,14 @@ function SpeechBubble({ live, status, seed, box = SESSION_BOX }: { live: Live; s
   const dashed = quiet || failed;
   const verb = failed ? "出错" : status === "done" && bubble.kind === "reply" ? "完成" : bubble.verb;
   const running = live.startedAt !== null;
-  // 换了形状（云朵 ↔ 方角）：另一种忘掉，换回来时笔再画一遍。
-  forgetBubble(seed, thinking ? "rect" : "cloud");
+  // 换了形状（云朵 ↔ 方角）：另一种忘掉，换回来时笔再画一遍（effect 里：渲染可能被丢弃）。
+  useEffect(() => forgetBubble(seed, thinking ? "rect" : "cloud"), [seed, thinking]);
   return (
     <>
       <div
         // 云朵：字只放在椭圆的内接框里（宽约 0.7），左右留出 15% 的边。
-        className={`absolute flex flex-col justify-center ${box.lines === 1 ? "gap-0.5" : "gap-1"} ${thinking ? "items-center rounded-[50%] text-center" : "rounded-[12px] px-3"} ${quiet ? "opacity-70" : ""}`}
+        // 拉大的方角气泡内容靠上排（居中会在上面空一大块）；两行以内和云朵照旧居中。
+        className={`absolute flex flex-col ${!thinking && box.lines > 2 ? "justify-start pt-3" : "justify-center"} ${box.lines === 1 ? "gap-0.5" : "gap-1"} ${thinking ? "items-center rounded-[50%] text-center" : "rounded-[12px] px-3"} ${quiet ? "opacity-70" : ""}`}
         style={{ left: box.x, top: 0, width: box.w, height: box.h, background: bg, ...(thinking ? { paddingInline: Math.round(box.w * 0.15) } : {}) }}
       >
         <RoughShape shape={thinking ? "ellipse" : "rect"} width={box.w} height={box.h} seed={seedOf(`${seed}/bubble`)} stroke={stroke} strokeWidth={width} roughness={ROUGHNESS.branch} radius={12} dashed={dashed} drawKey={`bubble:${seed}:${thinking ? "cloud" : "rect"}`} />
@@ -577,7 +619,11 @@ function SpeechBubble({ live, status, seed, box = SESSION_BOX }: { live: Live; s
             {running && !quiet && <span className="size-1.5 animate-pulse rounded-full" style={{ background: stroke }} />}
           </span>
         )}
-        <span className={`relative break-all ${box.lines === 1 ? "line-clamp-1" : "line-clamp-2"} ${TYPE.handBody}`} title={bubble.text}>
+        <span
+          className={`relative overflow-hidden break-all ${TYPE.handBody}`}
+          style={{ display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: box.lines }}
+          title={bubble.text}
+        >
           <PenText text={bubble.text} drawKey={`body:${seed}`} />
         </span>
       </div>
@@ -808,6 +854,12 @@ export const AppCard = memo(function AppCard({ data, width, height }: NodeProps<
     e.stopPropagation();
     act.open(data.host, data.sessionId);
   };
+  // 折叠 / 展开：另一种形态忘掉，切回来时笔再画一遍（effect 里：渲染可能被丢弃）。
+  const cardKey = cardKeyOf(data);
+  const foldKey = foldKeyOf(data);
+  useEffect(() => {
+    if (use) forgetDraw(data.folded ? cardKey : foldKey);
+  }, [use, data.folded, cardKey, foldKey]);
   if (!use) {
     return (
       <Closable data={data}>
@@ -819,11 +871,7 @@ export const AppCard = memo(function AppCard({ data, width, height }: NodeProps<
       </Closable>
     );
   }
-  if (data.folded) {
-    forgetDraw(cardKeyOf(data));
-    return <FoldedApp data={data} use={use} />;
-  }
-  forgetDraw(foldKeyOf(data));
+  if (data.folded) return <FoldedApp data={data} use={use} />;
   if (use.kind === "browser") return <BrowserBranch data={data} use={use} w={width ?? BROWSER_W} h={height ?? BROWSER_H} />;
   if (data.panel) return <EmbedBranch data={data} use={use} kind={data.panel} w={width ?? EMBED_W} h={height ?? EMBED_H} />;
   const tone = APP_TONES[use.kind];
@@ -997,7 +1045,6 @@ export type AgentNodeData = BranchData & {
   doing: string | null;
   /** 最近一条发给它的话（连线上写）。 */
   message: string | null;
-  startedAt: number;
   /** 「还有 N 个」。 */
   more: number;
   dimmed: boolean;
@@ -1062,6 +1109,13 @@ export const AgentCard = memo(function AgentCard({ data, width, height }: NodePr
     <Closable data={data}>
       <div
         role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          e.stopPropagation();
+          act.openAgent(data.host, data.sessionId, data.agentId);
+        }}
         data-pen-group={`a:${data.sessionId}/${data.agentId}`}
         title={`${data.role}（${tone.label}）${data.description ? `：${data.description}` : ""} · 点开看它的对话`}
         onClick={open}
@@ -1089,22 +1143,22 @@ export const AgentCard = memo(function AgentCard({ data, width, height }: NodePr
 });
 
 /** 等你处理的气泡：权限直接允许 / 拒绝；提问、表单要点开了答。动词手写出来。 */
-function PendingBubble({ host, sessionId, item, seed }: { host: string; sessionId: string; item: PendingItem; seed: string }) {
+function PendingBubble({ host, sessionId, item, seed, box }: { host: string; sessionId: string; item: PendingItem; seed: string; box: BubbleBox }) {
   const act = useActions();
   const tone = TONES.waiting;
   const permission = item.kind === "permission";
-  const h = permission ? BUBBLE_H_PENDING : BUBBLE_H;
-  const box = (
+  const h = permission ? Math.max(BUBBLE_H_PENDING, box.h) : box.h;
+  const outline = (
     <>
-      <RoughShape width={BUBBLE_W} height={h} seed={seedOf(`${seed}/pending`)} stroke={tone.stroke} strokeWidth={STROKE.emphasis} roughness={ROUGHNESS.branch} radius={12} drawKey={`pending:${seed}:${item.id}`} />
+      <RoughShape width={box.w} height={h} seed={seedOf(`${seed}/pending`)} stroke={tone.stroke} strokeWidth={STROKE.emphasis} roughness={ROUGHNESS.branch} radius={12} drawKey={`pending:${seed}:${item.id}`} />
       <BubbleTail h={h} stroke={tone.stroke} bg={tone.bg} width={STROKE.emphasis} seed={`${seed}/pending-tail/${item.id}`} />
     </>
   );
   const frame = "absolute flex flex-col justify-center gap-1.5 rounded-[12px] px-3";
   if (!permission) {
     return (
-      <div className={frame} style={{ left: BUBBLE_X, top: 0, width: BUBBLE_W, height: h, background: tone.bg }}>
-        {box}
+      <div className={frame} style={{ left: box.x, top: 0, width: box.w, height: h, background: tone.bg }}>
+        {outline}
         <span className="relative flex items-center gap-2">
           <HandWrite text={item.kind === "question" ? "有问题问你" : "要你填表"} color={tone.text} className={TYPE.handVerb} drawKey={`pverb:${seed}:${item.id}`} />
           <span className={`min-w-0 truncate ${TYPE.handMeta}`}>{item.kind === "question" ? "" : item.server}</span>
@@ -1124,8 +1178,8 @@ function PendingBubble({ host, sessionId, item, seed }: { host: string; sessionI
   }
   const resolve = (allow: boolean) => gatewayStore(host)?.resolvePermission(sessionId, allow);
   return (
-    <div className={frame} style={{ left: BUBBLE_X, top: 0, width: BUBBLE_W, height: h, background: tone.bg }}>
-      {box}
+    <div className={frame} style={{ left: box.x, top: 0, width: box.w, height: h, background: tone.bg }}>
+      {outline}
       <span className="relative flex min-w-0 items-center gap-2">
         <HandWrite text="请求批准" color={tone.text} className={TYPE.handVerb} drawKey={`pverb:${seed}:${item.id}`} />
         <span className={`min-w-0 truncate ${TYPE.handStrong}`}>

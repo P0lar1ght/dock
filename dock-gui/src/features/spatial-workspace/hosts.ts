@@ -116,8 +116,6 @@ export interface AgentChip {
   doing: string | null;
   /** 最近一条发给它的话（派发时的 prompt，或之后父级发来的）；对话还没到就是 null。 */
   message: string | null;
-  /** 派出来的时刻（unix 毫秒）。 */
-  startedAt: number;
 }
 
 /** 子代理对话里最近一条用户消息（派发的 prompt / 父级后来发的）。 */
@@ -185,7 +183,6 @@ export function useAgents(groups: { host: Host; sessions: SessionSummary[] }[]):
           status: i.status,
           doing: i.status === "running" ? doingOf(i.activity) : null,
           message: lastMessage(thread),
-          startedAt: i.startedAt,
         }))
         .sort((a, b) => ORDER[a.status] - ORDER[b.status]);
       map.set(cardKey(host, id), chips);
