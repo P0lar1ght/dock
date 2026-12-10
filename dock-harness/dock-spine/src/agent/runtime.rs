@@ -13,31 +13,32 @@ use crate::error::{Error, Result};
 use crate::llm::compact::Compact;
 use crate::llm::sampler::Llm;
 use crate::names::{
-    AGENTS, AGENT_PRESETS, COMPACT, LLM, MCP, PRE_STEP, SESSIONS, SUBAGENTS, SYSTEM_PROMPT, TOOLS,
-    TURN, TURN_END,
+    AGENTS, AGENT_PRESETS, COMPACT, LLM, MCP, PRE_STEP, SESSIONS, STEP_END, SUBAGENTS,
+    SYSTEM_PROMPT, TOOLS, TURN, TURN_END,
 };
 use crate::prompt::assemble::SystemPrompt;
 use crate::session::log::{Sessions, TurnEndStatus};
 use crate::tools::goal::continuation_reminder as goal_continuation_reminder;
 use crate::tools::registry::{with_exec_ctx_async, Tools};
 use crate::tools::task::Subagents;
-use dock_base::types::{LogEvent, PreStep, PromptRequest, TurnEnd, TurnEndRound, TurnOutcome};
+use dock_base::types::{
+    LogEvent, PreStep, PromptRequest, RepeatClass, StepEnd, StepKind, TurnEnd, TurnEndRound,
+    TurnOutcome,
+};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// 连着几次采样都是 [`Sampled::Empty`] 就停下。
+/// 连着几次 [`Sampled::Empty`] 就无论如何停下——`agent/step-end` 上的策略（内置
+/// `loop.empty` 第 3 次就停）全被插件压掉时的兜底，插件压不掉。
 ///
-/// 只回了推理的一步什么都没交出来；重采是一次新的请求，算一步。连着这么多次
-/// 都这样，就当这条线上的模型答不出东西，按失败收尾，看得见而不是静音。中间只要
-/// 有一步交出了东西就重新数。
-const MAX_EMPTY_SAMPLES: usize = 3;
-/// 空采样之后、重采之前落的提醒。
-///
-/// 不能原样重采：chat wire 在推理或 `thinking_blocks` 非空时、messages wire 在
-/// `thinking_blocks` 非空时，会把这一步回放成一条空正文的 assistant 消息，请求就以
-/// 它结尾（responses wire 直接丢掉这一步）。落一条 user 角色的提醒，消息照常一来
-/// 一回，也告诉模型上一步什么都没交出来（常见成因是把工具调用写进了推理）。
-const EMPTY_SAMPLE_REMINDER: &str = "<system-reminder>\n上一步只有推理，没有正文也没有工具调用，什么都没有交出来。接着做你打算做的下一步：要调用工具就用工具调用发出来（不要写在推理里）；已经做完了就直接回复。\n</system-reminder>";
+/// 只回了推理的一步什么都没交出来；重采是一次新的请求，算一步。空采样之后重采前
+/// 要落一条提醒（策略给的）：不能原样重采——chat wire 在推理或 `thinking_blocks`
+/// 非空时、messages wire 在 `thinking_blocks` 非空时，会把这一步回放成一条空正文的
+/// assistant 消息，请求就以它结尾。策略要是连提醒也压掉，这里照样会在上限停下。
+const HARD_EMPTY_SAMPLES: u32 = 10;
+/// 连着几步一模一样就无论如何停下：同上，`loop.stationary`（最晚第 12 步停）全被压掉
+/// 时的兜底。
+const HARD_REPEAT_RUN: u32 = 32;
 /// Hard stop on `agent/turn-end` continuations. Handlers self-limit, but
 /// continuation is plugin-territory now (a dynamic Cordis plugin on disk can
 /// register one), so the loop keeps its own backstop. Esc — the per-step
@@ -152,9 +153,10 @@ async fn grok_sample_loop(
     let mut steps = 0usize;
     // 连着几次 [`Sampled::Empty`]。交出东西的一步（工具调用或正文）清零；跨
     // turn-end 续跑不清零，要清也得先有一步正文。
-    let mut empty_streak = 0usize;
+    let mut empty_streak = 0u32;
     // 没有步数上限（grok-build 的 `max_turns` 默认不限，Codex 也不设）。兜底是连续
-    // 相同步检测：原地打转先提醒，还不改就停下，见 `agent::stationarity`。
+    // 相同步检测：这里只数，提醒 / 停下是 `agent/step-end` 上的策略（内置
+    // `agent::guard`），见 `agent::stationarity`。
     let mut identical = super::stationarity::IdenticalSteps::default();
     loop {
         tokio::task::yield_now().await;
@@ -234,19 +236,37 @@ async fn grok_sample_loop(
                 }
                 Sampled::Empty => {
                     empty_streak += 1;
-                    if empty_streak >= MAX_EMPTY_SAMPLES {
+                    let end = step_end(
+                        ctx,
+                        StepEnd::new(
+                            steps - 1,
+                            sessions.identity(),
+                            StepKind::Empty,
+                            Vec::new(),
+                            empty_streak,
+                            0,
+                            "",
+                            RepeatClass::Normal,
+                        ),
+                    );
+                    let stop = end
+                        .decision()
+                        .map(|(_, reason)| reason.to_string())
+                        .or_else(|| {
+                            (empty_streak >= HARD_EMPTY_SAMPLES)
+                                .then(|| crate::agent::guard::empty_stop_reason(empty_streak))
+                        });
+                    if let Some(reason) = stop {
                         // 原因放 `error`：三条 wire 都不回放它，`end_turn` 和子代理
                         // 照「本轮最后一次采样出错」记成失败。
                         sessions.append(LogEvent::LlmStream(dock_base::types::LlmOutput {
-                            error: Some(format!(
-                                "模型连续 {MAX_EMPTY_SAMPLES} 次只给了推理，没有正文也没有工具调用，已停下。发一条新消息可继续。"
-                            )),
+                            error: Some(reason),
                             stopped_by_loop: true,
                             ..dock_base::types::LlmOutput::default()
                         }));
                         return Ok(TurnOutcome::Text(String::new()));
                     }
-                    sessions.append(LogEvent::SystemReminder(EMPTY_SAMPLE_REMINDER.into()));
+                    append_step_end_items(sessions, &end);
                     continue;
                 }
                 // 错误已经落在这次采样的事件里，`end_turn` / 子代理据此记失败。
@@ -255,6 +275,7 @@ async fn grok_sample_loop(
             };
             empty_streak = 0;
             let step = super::stationarity::Step::of(&calls);
+            let called: Vec<String> = calls.iter().map(|c| c.name.clone()).collect();
             // 连在一起的只读调用（读文件、搜索、看目录…）一起跑，别的一颗一颗跑，结果
             // 按模型给的顺序记（参考 Codex：能并行的拿读锁，别的拿写锁）。
             for batch in parallel_batches(calls) {
@@ -282,24 +303,53 @@ async fn grok_sample_loop(
                 }
             }
             // 这一步的结果都落完了才判断，提醒 / 停下不会夹在 tool_calls 和结果中间。
-            match identical.observe(step) {
-                super::stationarity::Verdict::Go => {}
-                super::stationarity::Verdict::Nudge(reminder) => {
-                    sessions.append(LogEvent::SystemReminder(reminder));
-                }
-                super::stationarity::Verdict::Stop { tool, run } => {
-                    let stop = Error::Stationary { tool, run };
-                    // 跟空采样一样把说明放 `error`：看得见（`stopped_by_loop` 让 TUI 标
-                    // 「已停下」而不是「请求失败」），不进模型历史。返回 `Err` 让 actor 不排 goal 续跑——续跑只会把卡住的循环
-                    // 重新拉起来（grok-build 同样不排）。
-                    sessions.append(LogEvent::LlmStream(dock_base::types::LlmOutput {
-                        error: Some(stop.to_string()),
-                        stopped_by_loop: true,
-                        ..dock_base::types::LlmOutput::default()
-                    }));
-                    return Err(stop);
-                }
+            let repeat = identical.observe(step);
+            let end = step_end(
+                ctx,
+                StepEnd::new(
+                    steps - 1,
+                    sessions.identity(),
+                    StepKind::Tools,
+                    called,
+                    0,
+                    repeat.run,
+                    repeat.tool.clone(),
+                    repeat.class,
+                ),
+            );
+            let stop = end
+                .decision()
+                .map(|(id, reason)| (id.to_string(), reason.to_string()))
+                .or_else(|| {
+                    (repeat.run >= HARD_REPEAT_RUN).then(|| {
+                        (
+                            crate::agent::guard::ITEM_STATIONARY.to_string(),
+                            crate::agent::guard::stationary_stop_reason(&repeat.tool, repeat.run),
+                        )
+                    })
+                });
+            if let Some((id, reason)) = stop {
+                // 内置的原地打转仍报 `Error::Stationary`（文案同一句）；插件投的停下
+                // 报 `Error::Stopped`。
+                let stop = if id == crate::agent::guard::ITEM_STATIONARY {
+                    Error::Stationary {
+                        tool: repeat.tool,
+                        run: repeat.run,
+                    }
+                } else {
+                    Error::Stopped { by: id, reason }
+                };
+                // 跟空采样一样把说明放 `error`：看得见（`stopped_by_loop` 让 TUI 标
+                // 「已停下」而不是「请求失败」），不进模型历史。返回 `Err` 让 actor 不排
+                // goal 续跑——续跑只会把卡住的循环重新拉起来（grok-build 同样不排）。
+                sessions.append(LogEvent::LlmStream(dock_base::types::LlmOutput {
+                    error: Some(stop.to_string()),
+                    stopped_by_loop: true,
+                    ..dock_base::types::LlmOutput::default()
+                }));
+                return Err(stop);
             }
+            append_step_end_items(sessions, &end);
         };
         // 模型要收尾时还有插话没送达（这一步采样期间到的）：不收尾，送达后再采
         // 一步——插话是给这一轮的，不该等到下一轮（Codex 的 pending input 同理）。
@@ -517,6 +567,21 @@ pub fn preview_first_request(ctx: &Context, prompt: &str) -> Result<FirstRequest
             tools: tools.specs_for_model_on(ctx),
         },
     })
+}
+
+/// 跑一次 `agent/step-end`（挂好 task-local，handler 才看得到这个 agent 的 ctx）。
+fn step_end(ctx: &Context, end: StepEnd) -> StepEnd {
+    let seed = end.clone();
+    crate::tools::registry::with_exec_ctx(ctx, || ctx.waterfall(STEP_END, end, move || seed))
+}
+
+/// `agent/step-end` 排的条目：同 step-start，按 `refresh` 对照历史解析之后落进尾部
+/// （这时这一步的请求已经发过，前导也只能追加）。
+fn append_step_end_items(sessions: &Sessions, end: &StepEnd) {
+    let (preamble, tail) = crate::prompt::items::resolve(sessions, end.items());
+    for reminder in preamble.into_iter().chain(tail) {
+        sessions.append(LogEvent::SystemReminder(reminder));
+    }
 }
 
 /// Run `agent/turn-end` and return the winning vote, if any. No handlers

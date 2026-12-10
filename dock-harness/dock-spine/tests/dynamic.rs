@@ -4688,3 +4688,85 @@ async fn rhai_can_replace_the_builtin_instructions_with_its_own() {
         "{seen:?}"
     );
 }
+
+/// 每次都调同一颗 `cordis_inspect`（同样的参数）的采样器：拿来造原地打转。数着采了几次。
+struct Repeats(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl dock_spine::Sampler for Repeats {
+    fn sample<'a>(
+        &'a self,
+        _request: dock_spine::PromptRequest,
+        _on_delta: Box<dyn FnMut(dock_spine::StreamDelta) + Send + 'a>,
+    ) -> dock_spine::BoxFuture<'a, dock_spine::LlmOutput> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            dock_spine::LlmOutput {
+                tool_calls: vec![ToolCall {
+                    id: "c".into(),
+                    name: "cordis_inspect".into(),
+                    arguments: r#"{"what":"services"}"#.into(),
+                }],
+                ..dock_spine::LlmOutput::default()
+            }
+        })
+    }
+}
+
+/// Rhai 换掉内置的原地打转策略：压掉 `loop.stationary`，第 3 次重复时自己提醒、
+/// 第 3 次之后的那一步停下，说明是脚本给的。
+const RHAI_STEP_END: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/step-end", |e| {
+            if e.kind != "tools" { return (); }
+            if e.repeat_run >= 4 {
+                return #{ stop: "脚本：重复 " + e.repeat_run + " 次，停下", suppress: ["loop.stationary"] };
+            }
+            if e.repeat_run == 3 {
+                return #{
+                    context: [#{ id: "mine.nudge", body: "<system-reminder>别再查了：" + e.repeat_tool + "</system-reminder>" }],
+                    suppress: ["loop.stationary"],
+                };
+            }
+            #{ suppress: ["loop.stationary"] }
+        });
+    }
+}"#;
+
+#[tokio::test]
+async fn rhai_step_end_replaces_the_stationary_policy() {
+    let root = boot().await;
+    let sampled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    root.provide(
+        dock_spine::LLM,
+        dock_spine::Llm::from_sampler(root.clone(), std::sync::Arc::new(Repeats(sampled.clone()))),
+    )
+    .unwrap();
+    root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
+    run_rhai(&root, "loopy", RHAI_STEP_END).await;
+    let out = root
+        .require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await;
+    match out {
+        Err(dock_spine::Error::Stopped { ref by, ref reason }) => {
+            assert_eq!(by, "plugin:loopy");
+            assert_eq!(reason, "脚本：重复 4 次，停下");
+        }
+        other => panic!("脚本的停下票要生效：{other:?}"),
+    }
+    assert_eq!(sampled.load(std::sync::atomic::Ordering::SeqCst), 4);
+    let seen = reminders(&root);
+    assert_eq!(
+        seen.iter()
+            .filter(|t| t.contains("别再查了：cordis_inspect"))
+            .count(),
+        1,
+        "{seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|t| t.contains("完全相同的参数")),
+        "{seen:?}"
+    );
+}

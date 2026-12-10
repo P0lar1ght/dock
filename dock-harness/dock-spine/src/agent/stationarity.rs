@@ -1,4 +1,5 @@
-//! 连续相同步检测：模型原地打转时先提醒，还不改就停下这一轮。
+//! 连续相同步**检测**：数这一步和前面连着几步一模一样。要不要提醒、到几次停下是
+//! 策略，在 `agent/step-end` 上（内置的是 [`super::guard`]，插件可以按 id 换掉）。
 //!
 //! 循环本身没有步数上限：grok-build 的 `max_turns` 默认不限，Codex 也不设。兜底的
 //! 是这里，照 grok-build 的 `IdenticalToolCallRun`
@@ -16,7 +17,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use dock_base::types::ToolCall;
+use dock_base::types::{RepeatClass, ToolCall};
 
 /// 原样重复几乎不会有进展的工具：读同一个文件、写同一份清单。
 ///
@@ -24,13 +25,6 @@ use dock_base::types::ToolCall;
 /// `todo_write` 原样重复了 12 次（那一轮一共调了 224 次）。搜索、列目录、查后台
 /// 任务都在宽档。
 const TIGHT_TOOLS: &[&str] = &["read_file", "todo_write"];
-const NUDGE_TIGHT: u32 = 4;
-const STOP_TIGHT: u32 = 8;
-const NUDGE: u32 = 8;
-const STOP: u32 = 12;
-const STOP_TRUE_NOOP: u32 = 4;
-const _: () = assert!(NUDGE_TIGHT < STOP_TIGHT);
-const _: () = assert!(NUDGE < STOP);
 
 /// 一步工具调用的身份。要在调用交给执行之前算：执行会把它们拿走。
 pub(crate) struct Step {
@@ -91,16 +85,12 @@ fn canonical(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Verdict {
-    Go,
-    /// 落这条 `<system-reminder>` 再接着跑。同一串重复只提醒一次。
-    Nudge(String),
-    /// 停下这一轮。
-    Stop {
-        tool: String,
-        run: u32,
-    },
+/// 这一步收尾时的重复情况：连着几步一模一样（这一步算在内）、报哪颗工具、哪一档。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Repeat {
+    pub run: u32,
+    pub tool: String,
+    pub class: RepeatClass,
 }
 
 /// 连着几步一模一样。一轮一份，放在循环的局部变量里。
@@ -108,7 +98,6 @@ pub(crate) enum Verdict {
 pub(crate) struct IdenticalSteps {
     last: Option<u64>,
     run: u32,
-    nudged: bool,
 }
 
 /// 只有一颗 `bash true` 的步不管参数里别的字段写了什么，都算同一种空转。
@@ -116,7 +105,7 @@ const TRUE_NOOP_KEY: u64 = 0;
 
 impl IdenticalSteps {
     /// 这一步的工具结果都落完之后调用。
-    pub(crate) fn observe(&mut self, step: Step) -> Verdict {
+    pub(crate) fn observe(&mut self, step: Step) -> Repeat {
         let key = if step.true_noop {
             TRUE_NOOP_KEY
         } else {
@@ -127,26 +116,18 @@ impl IdenticalSteps {
         } else {
             self.last = Some(key);
             self.run = 1;
-            self.nudged = false;
         }
-        let (nudge, stop) = if step.true_noop {
-            (None, STOP_TRUE_NOOP)
-        } else if step.tight {
-            (Some(NUDGE_TIGHT), STOP_TIGHT)
-        } else {
-            (Some(NUDGE), STOP)
-        };
-        if self.run >= stop {
-            return Verdict::Stop {
-                tool: step.tool,
-                run: self.run,
-            };
+        Repeat {
+            run: self.run,
+            tool: step.tool,
+            class: if step.true_noop {
+                RepeatClass::Noop
+            } else if step.tight {
+                RepeatClass::Tight
+            } else {
+                RepeatClass::Normal
+            },
         }
-        if !self.nudged && nudge.is_some_and(|n| self.run >= n) {
-            self.nudged = true;
-            return Verdict::Nudge(nudge_reminder(&step.tool, self.run));
-        }
-        Verdict::Go
     }
 
     /// 模型回了正文：这一段到头了，turn-end 续跑之后重新数。
@@ -155,17 +136,10 @@ impl IdenticalSteps {
     }
 }
 
-fn nudge_reminder(tool: &str, run: u32) -> String {
-    format!(
-        "<system-reminder>\n你已经连着 {run} 步用完全相同的参数调用 `{tool}`，看起来卡在了循环里。\
-         别再重复这一步。在等后台命令或任务的话，它跑完会自动通知你，不用反复查。没法推进就停下，\
-         告诉用户你在等什么。同样的调用再重复下去，这一轮会被自动停下。\n</system-reminder>"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::guard::{stationary_verdict, Verdict};
 
     fn call(name: &str, arguments: &str) -> ToolCall {
         ToolCall {
@@ -175,11 +149,12 @@ mod tests {
         }
     }
 
+    /// 检测（这里）+ 内置策略（`guard`）连起来：每一步的结论。
     fn run(steps: impl IntoIterator<Item = Vec<ToolCall>>) -> Vec<Verdict> {
         let mut identical = IdenticalSteps::default();
         steps
             .into_iter()
-            .map(|calls| identical.observe(Step::of(&calls)))
+            .map(|calls| stationary_verdict(&identical.observe(Step::of(&calls))))
             .collect()
     }
 
@@ -286,10 +261,8 @@ mod tests {
             identical.observe(Step::of(&[call("read_file", r#"{"path":"a"}"#)]));
         }
         identical.reset();
-        assert_eq!(
-            identical.observe(Step::of(&[call("read_file", r#"{"path":"a"}"#)])),
-            Verdict::Go
-        );
+        let again = identical.observe(Step::of(&[call("read_file", r#"{"path":"a"}"#)]));
+        assert_eq!(stationary_verdict(&again), Verdict::Go);
         assert_eq!(identical.run, 1);
     }
 }

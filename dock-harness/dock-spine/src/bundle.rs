@@ -58,6 +58,9 @@ pub async fn install_core(ctx: &Context) -> Result<()> {
         ctx.plugin(context(), ())?,
         // 只读视图（`host.view`）。各视图按页 live-lookup 自己的服务，挂在最前不依赖谁。
         ctx.plugin(crate::host::views::views(), ())?,
+        // `agent/step-end` 上的默认策略（空采样、原地打转）。无状态，根上一份，分页和
+        // 子代理都经它；插件按 id 压掉它换自己的。
+        ctx.plugin(crate::agent::guard::loop_guard(), ())?,
         ctx.plugin(system_prompt(), ())?,
         ctx.plugin(agents(), ())?,
         // Rhai 宿主的扩展点（spine 之外的 crate 往插件的 `host` 上加函数）。

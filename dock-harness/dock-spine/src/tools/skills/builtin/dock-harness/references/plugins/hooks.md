@@ -4,7 +4,7 @@
 
 | 档 | 事件 | 谁能用 |
 | --- | --- | --- |
-| 观察 + 插提醒 | `session/event`、`session/entry`、`agent/step-start`、`agent/turn-end` | 任何插件 |
+| 观察 + 插提醒 | `session/event`、`session/entry`、`agent/step-start`、`agent/step-end`、`agent/turn-end` | 任何插件 |
 | 拦流程 | `agent/pre-step`、`system-prompt/assemble`、`tools/pre-execute`、`tools/execute`、`llm/stream` | 从插件目录装载的插件 |
 
 插件目录里的插件（启动 / 开项目时自动装、设置里启用、`cordis_plugin reload`）都能挂
@@ -20,6 +20,7 @@ from a plugins directory`。
 | --- | --- | --- | --- |
 | `session/event` | 会话日志追加之后，异步 | 一行文本，见下 | 忽略 |
 | `agent/step-start` | 回合里**每次采样之前** | `#{ step, identity, main }` | 字符串 = 注入一条 `<system-reminder>`；效果 map（见下）；`()` = 没意见 |
+| `agent/step-end` | 一步的工具结果都落完（或一次只有推理的空采样）之后、下一次采样之前 | `#{ step, identity, main, kind, tools, empty_streak, repeat_run, repeat_tool, repeat_class }` | 字符串 = 下一次采样前落一条提醒；效果 map（见下）；`()` = 没意见 |
 | `agent/turn-end` | 模型回了正文、回合想结束时（采样出错、只有推理、原样重复被停下都不触发；所以 `ended_with_text` 恒为 `true`） | `#{ text, rounds, ended_with_text, queued_followups, identity, main }` | 字符串 = 注入提醒并让回合继续；效果 map（见下）；`()` = 让它结束 |
 
 ### `session/event`
@@ -118,6 +119,32 @@ host.on("agent/turn-end", |e| {
   只再采一步、只给这几颗工具，然后收尾（和内置待办记账同一种）。
 - 键叫 `keep_working` 不叫 `continue`：`continue` 是 Rhai 关键字，map 字面量里当不了键。
 - 内置的票：`todo.bookkeeping`、`goal.continue`、`hooks.stop`；`suppress` 压掉它们就不参选。
+
+### `agent/step-end` 回 `#{ context, stop, suppress }`：换掉「卡住了」的判断
+
+循环只数事实，放进载荷：`kind`（`"tools"` / `"empty"`：只有推理、没有正文也没有工具调用）、
+`tools`（这一步调了哪些）、`empty_streak`（连着几次空采样）、`repeat_run`（和前面连着
+几步一模一样，参数键序不算变化）、`repeat_tool`、`repeat_class`（`"tight"`：全是
+`read_file` / `todo_write`；`"noop"`：只有一颗 `bash true`；其余 `"normal"`）。
+
+内置策略是两张带 id 的票（提醒条目和停下票同 id）：
+
+| id | 默认 |
+| --- | --- |
+| `loop.empty` | 空采样前两次提醒「把工具调用发出来」，第 3 次停下 |
+| `loop.stationary` | tight 第 4 次提醒、第 8 次停；normal 第 8 次提醒、第 12 次停；noop 第 4 次停 |
+
+```rhai
+host.on("agent/step-end", |e| {
+    if e.kind != "tools" { return (); }
+    if e.repeat_run >= 5 { return #{ stop: "同一步重复 5 次，停下", suppress: ["loop.stationary"] }; }
+    #{ suppress: ["loop.stationary"] }
+});
+```
+
+- `stop: "理由"`（或 `#{ reason, id, order }`）= 停下这一轮：理由记成这一轮的失败原因，不进模型历史；
+  不跑 `agent/turn-end`，也不排目标续跑。
+- 压得掉内置票，压不掉循环的**兜底上限**（空采样 10 次、相同 32 步）：策略写错了也不会无限空转。
 
 ### `system-prompt/assemble` 回 `#{ sections, suppress }`（插件目录里的插件）
 

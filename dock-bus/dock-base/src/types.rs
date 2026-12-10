@@ -1208,6 +1208,148 @@ impl StepStart {
     }
 }
 
+/// `agent/step-end` 上这一步交出了什么（docs/HARNESS-POLICY.md P4）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepKind {
+    /// 发了工具调用，结果都已经落进历史。
+    Tools,
+    /// 只有推理，没有正文也没有工具调用。
+    Empty,
+}
+
+/// 连续相同的工具步属于哪一档（检测在循环里，阈值在策略里）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepeatClass {
+    /// 全是原样重复几乎不会有进展的工具（读同一个文件、写同一份清单）。
+    Tight,
+    Normal,
+    /// 只有一颗 `bash true` 的空转。
+    Noop,
+}
+
+impl RepeatClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tight => "tight",
+            Self::Normal => "normal",
+            Self::Noop => "noop",
+        }
+    }
+}
+
+/// 内置循环守卫（`loop-guard`）的槽位；脚本默认 50。
+pub const ORDER_STEP_END_GUARD: i32 = 10;
+pub const ORDER_STEP_END_DYNAMIC: i32 = 50;
+
+#[derive(Clone, Debug)]
+struct StopVote {
+    id: String,
+    order: i32,
+    reason: String,
+}
+
+/// `agent/step-end` payload：一步收尾之后（工具结果都落完，或一次空采样之后）、下一次
+/// 采样之前。载荷是循环数出来的**事实**（这一步交出了什么、连着几次空采样、连着几步
+/// 一模一样）；要提醒什么、到几次停下是**策略**，由 handler 排条目、投停下票
+/// （docs/HARNESS-POLICY.md P4）。内置策略是 `loop-guard` 的 `loop.empty` /
+/// `loop.stationary`，插件按 id 压掉它们换自己的。
+///
+/// 循环自己留一道压不掉的兜底上限：策略全被压掉也不会无限空转。
+#[derive(Clone, Debug)]
+pub struct StepEnd {
+    /// 这一步是这一轮的第几次采样（从 0 数，同 [`StepStart::step`]）。
+    pub step: usize,
+    pub identity: String,
+    pub kind: StepKind,
+    /// 这一步调了哪些工具（按模型给的顺序）。空采样时为空。
+    pub tools: Vec<String>,
+    /// 连着几次空采样（这一步算在内）。工具步为 0。
+    pub empty_streak: u32,
+    /// 和前面连着几步一模一样（这一步算在内；参数键序、同一步里调用的先后不算变化）。
+    /// 空采样时为 0。
+    pub repeat_run: u32,
+    /// 这串重复报的工具名（这一步里字典序最小的那颗）。
+    pub repeat_tool: String,
+    pub repeat_class: RepeatClass,
+    items: Vec<ContextItem>,
+    stops: Vec<StopVote>,
+    suppressed: Vec<String>,
+}
+
+impl StepEnd {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        step: usize,
+        identity: impl Into<String>,
+        kind: StepKind,
+        tools: Vec<String>,
+        empty_streak: u32,
+        repeat_run: u32,
+        repeat_tool: impl Into<String>,
+        repeat_class: RepeatClass,
+    ) -> Self {
+        Self {
+            step,
+            identity: identity.into(),
+            kind,
+            tools,
+            empty_streak,
+            repeat_run,
+            repeat_tool: repeat_tool.into(),
+            repeat_class,
+            items: Vec::new(),
+            stops: Vec::new(),
+            suppressed: Vec::new(),
+        }
+    }
+
+    /// 排一条下一次采样前要落的条目（同 [`StepStart::put`]，循环按 [`Refresh`] 解析）。
+    pub fn put(&mut self, item: ContextItem) {
+        self.items.push(item);
+    }
+
+    /// 投一张「停下这一轮」的票。`reason` 是给用户看的说明（记成这一轮的失败原因，
+    /// 不进模型历史）。没被压掉的票里 order 最小的说了算。
+    pub fn stop(&mut self, id: impl Into<String>, order: i32, reason: impl Into<String>) {
+        self.stops.push(StopVote {
+            id: id.into(),
+            order,
+            reason: reason.into(),
+        });
+    }
+
+    /// 压掉 id 对得上的条目和停下票（全名或 `前缀*`）。
+    pub fn suppress(&mut self, pattern: impl Into<String>) {
+        self.suppressed.push(pattern.into());
+    }
+
+    fn is_suppressed(&self, id: &str) -> bool {
+        self.suppressed.iter().any(|p| id_matches(p, id))
+    }
+
+    /// 赢的停下票：`(id, reason)`。`None` = 接着跑。
+    pub fn decision(&self) -> Option<(&str, &str)> {
+        self.stops
+            .iter()
+            .filter(|s| !self.is_suppressed(&s.id))
+            .min_by_key(|s| s.order)
+            .map(|s| (s.id.as_str(), s.reason.as_str()))
+    }
+
+    /// 压过之后的条目（还没对照历史）。
+    pub fn items(&self) -> Vec<ContextItem> {
+        self.items
+            .iter()
+            .filter(|i| !self.is_suppressed(&i.id))
+            .cloned()
+            .collect()
+    }
+
+    pub fn is_main_session(&self) -> bool {
+        is_main_identity(&self.identity)
+    }
+}
+
 /// Order slots on the `agent/turn-end` waterfall. Among votes of the same
 /// kind the smaller order wins, so the outcome does not depend on plugin mount
 /// order (same reason [`crate::PromptAssembly`] uses slots).

@@ -364,6 +364,7 @@ fn describe_events() -> Vec<String> {
         "host.on(name, |payload| { ... }) — a throw or a non-matching return counts as no opinion; the chain always continues.".into(),
         "- session/event (observe) — line: user\\t… / assistant\\t… / tool\\tname / reminder\\t…; runs after append, in order".into(),
         "- agent/step-start — #{ step, identity, main }; return a string to inject a <system-reminder> before this sample, #{ context: [#{ id, place: \"preamble\"|\"tail\", order, body, refresh: \"every\"|\"changed\"|\"replace\"|\"once\", marker }], suppress: [id] }, or ()".into(),
+        "- agent/step-end — #{ step, identity, main, kind: \"tools\"|\"empty\", tools, empty_streak, repeat_run, repeat_tool, repeat_class: \"tight\"|\"normal\"|\"noop\" }; after a step's tool results (or an empty sample): return a string to remind before the next sample, #{ context: [item], stop: reason | #{ reason, id, order }, suppress: [id] } (Dock's own: loop.empty, loop.stationary), or ()".into(),
         "- agent/turn-end — #{ text, rounds, ended_with_text, queued_followups, identity, main }; return a string to keep working, #{ keep_working: reason | #{ reason, only_tools, order, id }, suppress: [id] }, or ()".into(),
         "- agent/pre-step — #{ user, identity, main }; return #{ deny: \"reason\" } to refuse the turn".into(),
         "- system-prompt/assemble — #{ tools }; return a string to add one section, or #{ sections: [#{ id, order, body }], suppress: [id] }".into(),

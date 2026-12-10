@@ -18,15 +18,16 @@ use crate::host::tool_views::{ToolViewFn, ToolViewInput, ToolViews};
 use crate::host::tui_slots::{SlotAction, SlotHandler, SlotKeyResult, TuiSlots};
 use crate::names::{
     LLM_STREAM, PLUGIN_SETTINGS, PRE_STEP, PROMPT_ASSEMBLE, RHAI_BAGS, SESSION_EVENT,
-    SESSION_SPAWN, SLASH, STATUS_ITEMS, STEP_START, TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE,
-    TOOL_VIEWS, TUI_SLOTS, TURN_END,
+    SESSION_SPAWN, SLASH, STATUS_ITEMS, STEP_END, STEP_START, TOOLS, TOOLS_EXECUTE,
+    TOOLS_PRE_EXECUTE, TOOL_VIEWS, TUI_SLOTS, TURN_END,
 };
 use crate::prompt::assemble::{PromptAssembly, ORDER_HOOKS};
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use dock_base::plugin_settings::SettingsSchema;
 use dock_base::types::{
-    ContextItem, LlmOutput, LogEvent, PreExecute, PreStep, StepStart, ToolCall, ToolResult,
-    ToolSpec, TurnEnd, ORDER_STEP_START_DYNAMIC, ORDER_TURN_END_DYNAMIC,
+    ContextItem, LlmOutput, LogEvent, PreExecute, PreStep, StepEnd, StepKind, StepStart, ToolCall,
+    ToolResult, ToolSpec, TurnEnd, ORDER_STEP_END_DYNAMIC, ORDER_STEP_START_DYNAMIC,
+    ORDER_TURN_END_DYNAMIC,
 };
 use dock_base::view::ViewNode;
 
@@ -169,7 +170,7 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "host.on",
-        "Observe \"session/event\" (a short line: user\\t… / assistant\\t… / tool\\tname / reminder\\t…) or \"session/entry\" (structured: #{ kind: user|assistant|tool|reminder|notice|turn-end, identity, main, replay, … }; assistant entries carry the final text, tool_calls, model, usage #{ prompt_tokens, completion_tokens, cached_prompt_tokens, … }, cache_hit, elapsed_ms, cost_usd; tool entries carry name, arguments, args, content, is_error), both handled after emit returns, one at a time in emit order; or intercept the scriptable waterfalls. \"agent/step-start\" (#{ step, identity, main }) runs before every sample and \"agent/turn-end\" (#{ text, rounds, ended_with_text, queued_followups, identity, main }) runs when the turn wants to end; return a <system-reminder> string to inject / keep working, or () for no opinion. Either can instead return an effect map, the same shapes Dock's own injections use: step-start #{ context: [#{ id, place: \"preamble\" (standing context, placed before the first user message of a fresh session) | \"tail\", order, body, refresh: \"every\" | \"changed\" (only when it differs from the latest copy in the model-visible history; re-sent after compaction) | \"replace\" (only if a copy was sent before) | \"once\", marker: prefix that identifies earlier copies (default: the body's heading line) }], suppress: [id or prefix*] } — suppress drops any item with that id this step, Dock's included (instructions, memory, skills.listing, workflows.listing, subagents.roster, subagents.team, subagents.checkin, chat.projects, todo.carried, todo.watch, goal.checkin, user-edits, mcp-apps.context, mcp-apps.views, hooks.context, plugin:<id>); turn-end #{ keep_working: reason | #{ reason, only_tools: [tool] (one restricted bookkeeping step, then the turn ends), order, id }, suppress: [id] } (Dock's votes: todo.bookkeeping, goal.continue, hooks.stop). Six more hooks are for plugins loaded from a plugins directory (.dock/plugins/<id>/ via cordis_plugin reload or autoload; a package defined programmatically cannot register them): \"agent/pre-step\" (#{ user, identity, main }) — return #{ deny: \"reason\" } to refuse the turn; \"system-prompt/assemble\" (#{ tools }) — return a string to add one section to the system prompt, or #{ sections: [#{ id, order, body }], suppress: [id] } (Dock's sections: base, persona, collab, hook:<id>); \"tools/pre-execute\" (#{ called, name, arguments, args, identity, main }) — return #{ deny: \"reason\" } to refuse the call, #{ ask: \"reason\" } to require the user's go-ahead even under auto-approve, or #{ rewrite: #{ name, arguments } } to redirect it; \"tools/execute\" (#{ name, call_id, arguments, args, content, is_error, identity, main }) — return a string to replace the content; \"llm/stream\" (#{ text, tool_calls }) — return a string to replace the assistant text; \"session/spawn\" (#{ kind, parent, identity, agent, context, read_only, cwd, git, isolate, reminder }) — before a subagent / independent session starts, return #{ isolate: bool, reminder: \"…\" } to give it its own git worktree and / or a reminder. Hooks run inline and block the turn, bounded by max_operations; a throw is treated as no opinion. Built-in slots outrank a script. Stop unregisters the listener.",
+        "Observe \"session/event\" (a short line: user\\t… / assistant\\t… / tool\\tname / reminder\\t…) or \"session/entry\" (structured: #{ kind: user|assistant|tool|reminder|notice|turn-end, identity, main, replay, … }; assistant entries carry the final text, tool_calls, model, usage #{ prompt_tokens, completion_tokens, cached_prompt_tokens, … }, cache_hit, elapsed_ms, cost_usd; tool entries carry name, arguments, args, content, is_error), both handled after emit returns, one at a time in emit order; or intercept the scriptable waterfalls. \"agent/step-start\" (#{ step, identity, main }) runs before every sample and \"agent/turn-end\" (#{ text, rounds, ended_with_text, queued_followups, identity, main }) runs when the turn wants to end; return a <system-reminder> string to inject / keep working, or () for no opinion. Either can instead return an effect map, the same shapes Dock's own injections use: step-start #{ context: [#{ id, place: \"preamble\" (standing context, placed before the first user message of a fresh session) | \"tail\", order, body, refresh: \"every\" | \"changed\" (only when it differs from the latest copy in the model-visible history; re-sent after compaction) | \"replace\" (only if a copy was sent before) | \"once\", marker: prefix that identifies earlier copies (default: the body's heading line) }], suppress: [id or prefix*] } — suppress drops any item with that id this step, Dock's included (instructions, memory, skills.listing, workflows.listing, subagents.roster, subagents.team, subagents.checkin, chat.projects, todo.carried, todo.watch, goal.checkin, user-edits, mcp-apps.context, mcp-apps.views, hooks.context, plugin:<id>); \"agent/step-end\" (#{ step, identity, main, kind: \"tools\" | \"empty\", tools, empty_streak, repeat_run, repeat_tool, repeat_class: \"tight\" | \"normal\" | \"noop\" }) runs after a step's tool results land (or after a sample that carried only reasoning) and returns a reminder string or #{ context: [item], stop: reason | #{ reason, id, order }, suppress: [id] } — Dock's own policy votes loop.empty (remind, stop at 3 empty samples) and loop.stationary (remind, then stop on identical repeats); suppress them to set your own thresholds (a hard backstop the loop keeps cannot be suppressed); turn-end #{ keep_working: reason | #{ reason, only_tools: [tool] (one restricted bookkeeping step, then the turn ends), order, id }, suppress: [id] } (Dock's votes: todo.bookkeeping, goal.continue, hooks.stop). Six more hooks are for plugins loaded from a plugins directory (.dock/plugins/<id>/ via cordis_plugin reload or autoload; a package defined programmatically cannot register them): \"agent/pre-step\" (#{ user, identity, main }) — return #{ deny: \"reason\" } to refuse the turn; \"system-prompt/assemble\" (#{ tools }) — return a string to add one section to the system prompt, or #{ sections: [#{ id, order, body }], suppress: [id] } (Dock's sections: base, persona, collab, hook:<id>); \"tools/pre-execute\" (#{ called, name, arguments, args, identity, main }) — return #{ deny: \"reason\" } to refuse the call, #{ ask: \"reason\" } to require the user's go-ahead even under auto-approve, or #{ rewrite: #{ name, arguments } } to redirect it; \"tools/execute\" (#{ name, call_id, arguments, args, content, is_error, identity, main }) — return a string to replace the content; \"llm/stream\" (#{ text, tool_calls }) — return a string to replace the assistant text; \"session/spawn\" (#{ kind, parent, identity, agent, context, read_only, cwd, git, isolate, reminder }) — before a subagent / independent session starts, return #{ isolate: bool, reminder: \"…\" } to give it its own git worktree and / or a reminder. Hooks run inline and block the turn, bounded by max_operations; a throw is treated as no opinion. Built-in slots outrank a script. Stop unregisters the listener.",
         &[
             "host.on(\"session/event\", |line| { ... })",
             "host.on(\"agent/step-start\", |step| { ... })",
@@ -1451,6 +1452,7 @@ impl Host {
             SESSION_EVENT => self.on_session_event(handler),
             SESSION_ENTRY => self.on_session_entry(handler),
             STEP_START => self.on_step_start(handler),
+            STEP_END => self.on_step_end(handler),
             TURN_END => self.on_turn_end(handler),
             PRE_STEP | PROMPT_ASSEMBLE | TOOLS_PRE_EXECUTE | TOOLS_EXECUTE | LLM_STREAM
             | SESSION_SPAWN => {
@@ -1474,7 +1476,7 @@ impl Host {
                 }
             }
             _ => err(format!(
-                "host.on supports {SESSION_EVENT:?}, {SESSION_ENTRY:?}, {STEP_START:?}, {TURN_END:?}, {PRE_STEP:?}, \
+                "host.on supports {SESSION_EVENT:?}, {SESSION_ENTRY:?}, {STEP_START:?}, {STEP_END:?}, {TURN_END:?}, {PRE_STEP:?}, \
                  {PROMPT_ASSEMBLE:?}, {TOOLS_PRE_EXECUTE:?}, {TOOLS_EXECUTE:?}, {SESSION_SPAWN:?} and \
                  {LLM_STREAM:?} (got {name:?})"
             )),
@@ -1518,6 +1520,64 @@ impl Host {
                 };
                 for item in hook_items(&map, &default_id, &plugin_id) {
                     next.put(item);
+                }
+                for pattern in hook_suppress(&map) {
+                    next.suppress(pattern);
+                }
+                next
+            })
+            .map_err(|e| eval_err(e.to_string()))?;
+        self.own(d)?;
+        Ok(())
+    }
+
+    /// `agent/step-end`：一步收尾之后（工具结果落完、或一次空采样之后）看事实，回字符串 =
+    /// 下一次采样前落一条提醒；回效果 map `#{ context: [条目], stop: "理由" | #{ reason,
+    /// id, order }, suppress: [id] }`。内置策略的 id 是 `loop.empty` / `loop.stationary`
+    /// （提醒和停下票同 id），压掉就换成自己的。
+    fn on_step_end(&mut self, handler: FnPtr) -> Result<(), Box<rhai::EvalAltResult>> {
+        let script = self.script_hook_raw(handler);
+        let plugin_id = self.inner.plugin_id.clone();
+        let d = self
+            .inner
+            .ctx
+            .on_waterfall(STEP_END, move |end: StepEnd, args| {
+                let mut next = args.next::<StepEnd>().unwrap_or(end);
+                let mut payload = Map::new();
+                payload.insert("step".into(), (next.step as i64).into());
+                payload.insert("identity".into(), next.identity.clone().into());
+                payload.insert("main".into(), next.is_main_session().into());
+                payload.insert(
+                    "kind".into(),
+                    match next.kind {
+                        StepKind::Tools => "tools",
+                        StepKind::Empty => "empty",
+                    }
+                    .into(),
+                );
+                let tools: Array = next.tools.iter().map(|t| t.clone().into()).collect();
+                payload.insert("tools".into(), tools.into());
+                payload.insert("empty_streak".into(), (next.empty_streak as i64).into());
+                payload.insert("repeat_run".into(), (next.repeat_run as i64).into());
+                payload.insert("repeat_tool".into(), next.repeat_tool.clone().into());
+                payload.insert("repeat_class".into(), next.repeat_class.as_str().into());
+                let Some(value) = script(payload) else {
+                    return next;
+                };
+                let default_id = format!("plugin:{plugin_id}");
+                if let Some(body) = hook_text(&value) {
+                    next.put(ContextItem::tail(default_id, ORDER_STEP_END_DYNAMIC, body));
+                    return next;
+                }
+                let Some(map) = value.try_cast::<Map>() else {
+                    eprintln!("[cordis:{plugin_id}] agent/step-end: 要回字符串、效果 map 或 ()");
+                    return next;
+                };
+                for item in hook_items(&map, &default_id, &plugin_id) {
+                    next.put(item);
+                }
+                if let Some((id, order, reason)) = hook_stop(&map, &default_id) {
+                    next.stop(id, order, reason);
                 }
                 for pattern in hook_suppress(&map) {
                     next.suppress(pattern);
@@ -2387,6 +2447,21 @@ fn hook_sections(map: &Map, default_id: &str, plugin_id: &str) -> Vec<(i32, Stri
             Some((map_int(&m, "order").unwrap_or(ORDER_HOOKS), id, body))
         })
         .collect()
+}
+
+/// `agent/step-end` 效果 map 的 `stop`：`"理由"` 或 `#{ reason, id, order }`。
+fn hook_stop(map: &Map, default_id: &str) -> Option<(String, i32, String)> {
+    let value = map.get("stop")?;
+    if let Some(reason) = hook_text(value) {
+        return Some((default_id.to_string(), ORDER_STEP_END_DYNAMIC, reason));
+    }
+    let m = value.clone().try_cast::<Map>()?;
+    let reason = map_raw_str(&m, "reason").filter(|r| !r.trim().is_empty())?;
+    Some((
+        map_str(&m, "id").unwrap_or_else(|| default_id.to_string()),
+        map_int(&m, "order").unwrap_or(ORDER_STEP_END_DYNAMIC),
+        reason,
+    ))
 }
 
 /// `agent/turn-end` 效果 map 的 `keep_working`（不叫 `continue`：那是 Rhai 关键字，

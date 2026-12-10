@@ -149,6 +149,9 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 | `plugin:<id>` | 尾部 50 | every | 磁盘 Rhai 插件（旧形状） |
 | `hooks.context` | 尾部 55 | every | `hooks-bridge` |
 
+`agent/turn-end` 的票：`todo.bookkeeping`（记账）、`goal.continue`（目标续跑）、`hooks.stop`（Stop hook）、
+`plugin:<id>`。`agent/step-end`（P4）的票与提醒：`loop.empty`、`loop.stationary`（`loop-guard`）。
+
 ---
 
 ## 8. 阶段
@@ -157,9 +160,14 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 |---|---|---|
 | P1 | 内核条目原语：`ContextItem` + 循环里统一解析；7 处注入改用它，id 全部登记 | 行为不变：现有用例 + 第一次请求逐字节一致 |
 | P2 | `host.view` + 效果词表：step-start / turn-end / assemble 认 map，`suppress` 按 id | 新用例：脚本压掉内置条目、加前导条目、读视图 |
-| P3 | 第一批搬进自带 Rhai：规约、记忆、日常聊天、目标自查 | 第一次请求逐字节一致；同名覆盖用例 |
-| P4 | 循环策略挖钩子：空采样、原地打转、记账续跑 | 现有循环用例不变 |
+| P3 | ~~第一批搬进自带 Rhai~~ **不做**（见下）；只补了内置各项的视图（`instructions` / `memory` / `chat`） | 插件压掉内置规约、用视图原文自拼的用例 |
+| P4 | 新 waterfall `agent/step-end`：循环只数事实（空采样、相同步），提醒 / 停下是 `loop-guard` 的票（`loop.empty` / `loop.stationary`），插件按 id 换；循环留压不掉的兜底（空采样 10 次、相同 32 步）。记账续跑 P2 已可换（`todo.bookkeeping`）；目标自查已是可压的条目（`goal.checkin`），视图给 `requests` | 现有循环用例不变；换策略、兜底各有用例 |
 | P5 | 看数据定：hooks-bridge 并到效果词表、要不要 JS 绑定 | — |
+
+**P3 为什么不做**：规约 / 记忆 / 聊天背景改成自带 Rhai 插件之后，预设 `plugins` 名单会管住它们
+（自带的 `workspace` 就是这样），用户自建预设里写了名单的，升级后会悄悄丢掉 AGENTS.md 和记忆；
+磁盘插件启动时在后台装，第一轮理论上可能赶不上（测试里没复现出来）。P2 之后插件已经能压掉
+并替换这几项（`suppress` + 视图里的原文），把默认实现本身搬过去收益不抵风险，留在 Rust。
 
 「逐字节一致」用 `preview_first_request`：搬迁前后同一份输入，第一次请求的 `system` 与 `history` 必须相同。
 
