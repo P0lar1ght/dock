@@ -74,18 +74,20 @@
 - 模式要的会话区零件由宿主画好递进来（新对话输入框、会话输入区、完整会话区）：功能目录不认识 App 的状态。
 - 会话输入区是 SessionPane.tsx 的 `SessionInput`（经典和模式共用）；新对话输入框是 `NewChat bare`。
 - Spatial Workspace 用它（features/spatial-workspace）：React Flow 画布 + roughjs 手绘线，Excalidraw 观感。
-- 不画主机框：卡片标 `@本机:s1` / `@vps:s2`（短名按主机编号，存 localStorage，编过不变）。
+- 不画主机框：会话标 `@本机:s1` / `@vps:s2`（短名按主机编号，存 localStorage，编过不变）。
 - 画布上放哪些会话空间自己记（成员），和经典界面开着哪些页无关；在跑 / 等你 / 刚跑完的自动上来。
 - 数据只来自 gateways.ts（`gatewayStore` 取每台的 store），不改 dock.1。
-- 分层：2D 卡片（最近 3 个动作）→ 点卡片进 1D 聊天（直接画在画布上），Esc 退回。
-- 分叉：子代理在卡片下面，TODO + 桌面 / 通用 MCP 卡在右边一列，浏览器卡再右一列；
+- 分层：2D 会话节点（小人 + 名字 + 一个最新的气泡，不套卡片；能拉大小，拉大了气泡多露几行）→ 点它进 1D 聊天（直接画在画布上），Esc 退回。
+- 分叉：子代理（小一号的小孩 + 气泡，虚线牵着，线上写发给它的话）在会话下面，TODO + 桌面 / 通用 MCP 卡在右边一列
+  （从会话或子代理那一排的右边缘之后开始），浏览器卡再右一列；应用卡能在连线中点折叠成小标签；
 - 浏览器卡是画布自己的外壳（spatial-workspace/browser.tsx），机制和经典面板共用 `useBrowserView`；
   卡片里不放窗口拖手（经典的标签栏是拖手，挂进来一拖就拖动窗口）。
   分叉卡能拖、能拉大小、能关（位置 / 大小 / 关掉记在 localStorage 的 branches，进撤销栈）；新的分叉照这个样子。
 - MCP App 界面在 Spatial 里画在画布卡片里：工具调用 → 面板 kind 走 registry 的 registerToolPanelResolver；
   工作区模式开着时宿主开面板先问 `workspaceTakesPanel`（模式用 setWorkspacePanelHandler 接管）。
 - 画布上的字、颜色、线都走 `theme.ts`，规则在 `features/spatial-workspace/STYLE.md`；不在组件里另写一套。
-- 子代理（卡片下面的椭圆）也在画布的 1D 里开（`SubagentPage`），不切回经典。
+- 子代理（会话下面的小孩）也在画布的 1D 里开（`SubagentPage`），不切回经典。
+- 画布上新出现的线条、图形、字都由全局的笔画出来（pen.tsx / handwrite.tsx），规则见 STYLE.md。
 - 别的主机上的会话不切前台：输入区、1D、浏览器 / MCP App 卡都包 `GatewayScope`；
   离开 Spatial 回经典（`openClassic(id, host)`）、或别台会话要开经典面板时，宿主才切前台。
 - 摆放、成员、移出一起进撤销栈（⌘Z）；快捷键照 Excalidraw（V / H / 空格 / ⇧1 / ⌘0 / ?）。

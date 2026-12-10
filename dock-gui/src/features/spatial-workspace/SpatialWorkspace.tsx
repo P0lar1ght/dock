@@ -1,4 +1,4 @@
-// Spatial Workspace：把整个窗口换成一张 Excalidraw 风格的无限画布。会话是画布上的手绘卡片，
+// Spatial Workspace：把整个窗口换成一张 Excalidraw 风格的无限画布。会话是画布上的手绘小人（不套卡片），
 // 不按主机圈框——卡片自己标 `@本机:s1` / `@vps:s2`。画布上放哪些会话由空间自己记（和经典界面
 // 开着哪些页无关）；在跑 / 等你的自动上来。
 //
@@ -48,9 +48,8 @@ import {
   AGENT_GAP,
   AGENT_MAX,
   AGENT_W,
-  CARD_H,
-  CARD_W,
   cardKey,
+  cardSize,
   TODO_GAP,
   AGENT_H,
   APP_GAP,
@@ -61,6 +60,8 @@ import {
   BROWSER_W,
   EMBED_H,
   EMBED_W,
+  FOLD_H,
+  FOLD_W,
   branchKey,
   CUA_H,
   LANE_GAP,
@@ -72,7 +73,7 @@ import {
   type Branches as BranchState,
   TODO_H,
   TODO_MAX,
-  TODO_X,
+  LANE_X_GAP,
   handleOf,
   hostLabel,
   loadHidden,
@@ -112,6 +113,8 @@ import {
 import { RoughEdge, type RoughEdgeType } from "./edges";
 import { ComposerFrames } from "./frames";
 import { lineageLabel, originOf } from "./origin";
+import { roleFigure } from "./figure";
+import { PenLayer } from "./pen";
 import { ModeSwitch } from "../../components/ModeSwitch";
 import { StampIcon } from "./stamps";
 import {
@@ -312,7 +315,11 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
       if (!moved.length && !forked.length) return;
       commit((cur) => {
         const layout = moved.length ? { ...cur.layout } : cur.layout;
-        for (const n of moved) layout[cardKey(n.data.host, n.data.sessionId)] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
+        for (const n of moved) {
+          const k = cardKey(n.data.host, n.data.sessionId);
+          // 拉过的大小留着，只换位置。
+          layout[k] = { ...layout[k], x: Math.round(n.position.x), y: Math.round(n.position.y) };
+        }
         const branches = forked.length ? { ...cur.branches } : cur.branches;
         for (const n of forked) {
           const k = branchKey(cardKey(n.data.host, n.data.sessionId), n.data.branch);
@@ -445,11 +452,23 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           return { ...cur, members, hidden: { ...cur.hidden, [key]: updatedAt } };
         }),
       openAgent: (host, id, agentId) => doOpen(host, id, agentId),
+      resizeCard: (host, id, box) =>
+        commit((cur) => {
+          const k = cardKey(host, id);
+          const next = { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) };
+          return { ...cur, layout: { ...cur.layout, [k]: next } };
+        }),
       resizeBranch: (host, id, branch, box) =>
         commit((cur) => {
           const k = branchKey(cardKey(host, id), branch);
           const next = { ...cur.branches[k], x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) };
           return { ...cur, branches: { ...cur.branches, [k]: next } };
+        }),
+      foldBranch: (host, id, branch, fold) =>
+        commit((cur) => {
+          const k = branchKey(cardKey(host, id), branch);
+          const { folded: _was, ...rest } = cur.branches[k] ?? {};
+          return { ...cur, branches: { ...cur.branches, [k]: fold ? { ...rest, folded: true } : rest } };
         }),
       closeBranch: (host, id, branch, sig) => {
         if (branch.startsWith("app:mcp:")) {
@@ -476,7 +495,15 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   );
 
   const tidy = useCallback(() => {
-    commit((cur) => ({ ...cur, layout: {} }));
+    // 整理只清位置，拉过的大小留着。
+    commit((cur) => ({
+      ...cur,
+      layout: Object.fromEntries(
+        Object.entries(cur.layout)
+          .filter(([, v]) => v.w !== undefined || v.h !== undefined)
+          .map(([k, v]) => [k, { w: v.w, h: v.h }]),
+      ),
+    }));
     window.setTimeout(() => fitAll(), 60);
   }, [commit, fitAll]);
 
@@ -694,6 +721,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
             />
           )}
         </ReactFlow>
+        {/* 全局的笔：哪里在写字就飞过去（handwrite.tsx） */}
+        <PenLayer />
 
         {/* 左上：红绿灯 + 标题 + 统计 / 主机（整条能拖窗口） */}
         <TopLeft>
@@ -861,11 +890,12 @@ function sizeOf(n: TodoNode | AppNode | AgentNode): { w: number; h: number } {
   if (n.type === "app") {
     const use = n.data.use;
     if (!use) return { w: 88, h: 40 };
+    if (n.data.folded) return { w: FOLD_W, h: FOLD_H };
     if (use.kind === "browser") return { w: BROWSER_W, h: BROWSER_H };
     if (n.data.panel) return { w: EMBED_W, h: EMBED_H };
     return { w: APP_W, h: use.kind === "cua" ? CUA_H : APP_H };
   }
-  return { w: AGENT_W, h: AGENT_H };
+  return n.data.agentId === null ? { w: 88, h: 40 } : { w: AGENT_W, h: AGENT_H };
 }
 
 function buildNodes(
@@ -886,12 +916,18 @@ function buildNodes(
     const host = g.host.id;
     const status = g.host.app ? statusOf(g.host.app, s.id) : "idle";
     const dimmed = filter !== "all" && status !== filter;
+    const card = cardSize(layout, key);
+    const isOpen = (n: TodoNode | AppNode | AgentNode) => saved[branchKey(key, n.data.branch)]?.closed !== n.data.sig;
+    // 子代理一排在会话下面，可能比会话宽：右边 TODO / 应用那一列从这排的右边缘之后开始，不压上去。
+    const agentKids = agentNodes(host, s.id, agents.get(key) ?? [], dimmed, card).filter(isOpen);
+    const agentsRight = agentKids.reduce((r, n) => Math.max(r, n.position.x + sizeOf(n).w), 0);
+    const laneX = Math.max(card.w, agentsRight) + LANE_X_GAP;
     const kids: (TodoNode | AppNode | AgentNode)[] = [
-      ...forkNodes(host, s.id, forks.todos.get(key) ?? [], forks.apps.get(key) ?? [], dimmed, opened[key] ?? []),
-      ...agentNodes(host, s.id, agents.get(key) ?? [], dimmed),
-    ].filter((n) => saved[branchKey(key, n.data.branch)]?.closed !== n.data.sig);
-    let w = CARD_W;
-    let h = CARD_H;
+      ...forkNodes(host, s.id, forks.todos.get(key) ?? [], forks.apps.get(key) ?? [], dimmed, opened[key] ?? [], (b) => !!saved[branchKey(key, b)]?.folded, laneX).filter(isOpen),
+      ...agentKids,
+    ];
+    let w = card.w;
+    let h = card.h;
     for (const n of kids) {
       const sz = sizeOf(n);
       w = Math.max(w, n.position.x + sz.w);
@@ -905,7 +941,9 @@ function buildNodes(
         // 拉过的大小也照拉过的；没拉过用默认大小（卡片里按节点的 width / height 铺）。
         const at = saved[branchKey(key, n.data.branch)];
         const sz = sizeOf(n);
-        const sized = { ...n, width: at?.w ?? sz.w, height: at?.h ?? sz.h };
+        // 折叠成小标签的不认拉过的大小（展开回来再用）。
+        const folded = n.type === "app" && n.data.folded;
+        const sized = { ...n, width: folded ? sz.w : (at?.w ?? sz.w), height: folded ? sz.h : (at?.h ?? sz.h) };
         return at && at.x !== undefined && at.y !== undefined ? { ...sized, position: { x: at.x, y: at.y } } : sized;
       }),
     );
@@ -913,17 +951,21 @@ function buildNodes(
   const at = placeCards(
     all.map((c) => c.key),
     layout,
-    (k) => footprint.get(k) ?? { w: CARD_W, h: CARD_H },
+    (k) => footprint.get(k) ?? cardSize(layout, k),
   );
   const out: AnyNode[] = [];
   for (const { g, s, key } of all) {
     const host = g.host.id;
     const status = g.host.app ? statusOf(g.host.app, s.id) : "idle";
     const dimmed = filter !== "all" && status !== filter;
+    const card = cardSize(layout, key);
     out.push({
       id: sessionNodeId(host, s.id),
       type: "session",
       position: at.get(key)!,
+      // 会话能拉大小（拉大了气泡跟着变大，多露几行）。
+      width: card.w,
+      height: card.h,
       zIndex: 1,
       data: {
         host,
@@ -939,6 +981,7 @@ function buildNodes(
         updatedAt: s.updatedAt,
         targeted: !!target && target.host === host && target.id === s.id,
         dimmed,
+        role: roleFigure(s.preset, s.presetId, s.lineage),
       },
     });
     out.push(...(kidsOf.get(key) ?? []));
@@ -946,18 +989,19 @@ function buildNodes(
   return out;
 }
 
-/** 会话卡下面那一排子代理：在跑的在前，放不下就留最后一格写「+N」（点开看那个会话）。 */
-function agentNodes(host: string, sessionId: string, chips: AgentChip[], dimmed: boolean): AgentNode[] {
+/** 会话下面那一排子代理（小孩）：在跑的在前，放不下就留最后一格写「+N」（点开看那个会话）。 */
+function agentNodes(host: string, sessionId: string, chips: AgentChip[], dimmed: boolean, card: { w: number; h: number }): AgentNode[] {
   if (chips.length === 0) return [];
   const shown = chips.length > AGENT_MAX ? chips.slice(0, AGENT_MAX - 1) : chips;
   const more = chips.length - shown.length;
-  const step = AGENT_W + (CARD_W - AGENT_MAX * AGENT_W) / (AGENT_MAX - 1);
+  // 一排铺满会话的宽度；放不下就挨着排（至少留 12 的空）。
+  const step = Math.max(AGENT_W + 12, AGENT_W + (card.w - AGENT_MAX * AGENT_W) / (AGENT_MAX - 1));
   const parentId = sessionNodeId(host, sessionId);
   const node = (i: number, data: AgentNode["data"]): AgentNode => ({
     id: `agent:${host}:${sessionId}:${data.branch}`,
     type: "agent",
     parentId,
-    position: { x: i * step, y: CARD_H + AGENT_GAP },
+    position: { x: i * step, y: card.h + AGENT_GAP },
     zIndex: 1,
     data,
   });
@@ -972,13 +1016,14 @@ function agentNodes(host: string, sessionId: string, chips: AgentChip[], dimmed:
       description: c.description,
       status: c.status,
       doing: c.doing,
+      message: c.message,
       more: 0,
       dimmed,
     }),
   );
   if (more > 0)
     out.push(
-      node(shown.length, { host, sessionId, branch: "agent:+", sig: String(more), agentId: null, role: "", description: "", status: "idle", doing: null, more, dimmed }),
+      node(shown.length, { host, sessionId, branch: "agent:+", sig: String(more), agentId: null, role: "", description: "", status: "idle", doing: null, message: null, more, dimmed }),
     );
   return out;
 }
@@ -996,6 +1041,9 @@ function forkNodes(
   uses: AppUse[],
   dimmed: boolean,
   opened: string[],
+  folded: (branch: string) => boolean,
+  /** TODO / 应用那一列的 x（相对会话）：会话右边，或子代理一排的右边。 */
+  laneX: number,
 ): (TodoNode | AppNode)[] {
   const parentId = sessionNodeId(host, sessionId);
   const out: (TodoNode | AppNode)[] = [];
@@ -1007,7 +1055,7 @@ function forkNodes(
     const shown = sorted.length > TODO_MAX ? sorted.slice(0, TODO_MAX - 1) : sorted;
     const more = sorted.length - shown.length;
     const todo = (data: TodoNode["data"]): TodoNode => {
-      const n: TodoNode = { id: `todo:${host}:${sessionId}:${data.branch}`, type: "todo", parentId, position: { x: TODO_X, y }, zIndex: 1, data };
+      const n: TodoNode = { id: `todo:${host}:${sessionId}:${data.branch}`, type: "todo", parentId, position: { x: laneX, y }, zIndex: 1, data };
       y += TODO_H + TODO_GAP;
       return n;
     };
@@ -1034,13 +1082,15 @@ function forkNodes(
   }
   const shownApps = all.length > APP_MAX ? all.slice(0, APP_MAX - 1) : all;
   const moreApps = all.length - shownApps.length;
-  // 大卡（能操作的：浏览器、带界面的 App）放第二列，小卡（桌面、通用 MCP）接在 TODO 下面。
-  const isBig = (a: { use: AppUse; panel: string | null }) => a.use.kind === "browser" || !!a.panel;
+  // 大卡（能操作的：浏览器、带界面的 App）放第二列，小卡（桌面、通用 MCP）和折叠起来的小标签接在 TODO 下面。
+  const branchOf = (u: AppUse) => `app:${u.kind}:${u.server}`;
+  const isFolded = (a: { use: AppUse }) => folded(branchOf(a.use));
+  const isBig = (a: { use: AppUse; panel: string | null }) => !isFolded(a) && (a.use.kind === "browser" || !!a.panel);
   const big = shownApps.filter(isBig);
   const lane = shownApps.filter((a) => !isBig(a));
   const app = (a: { use: AppUse; panel: string | null } | null, pos: { x: number; y: number }, more = 0): AppNode => {
     const use = a?.use ?? null;
-    const branch = use ? `app:${use.kind}:${use.server}` : "app:+";
+    const branch = use ? branchOf(use) : "app:+";
     const bigCard = !!a && isBig(a);
     return {
       id: `app:${host}:${sessionId}:${branch}`,
@@ -1050,15 +1100,15 @@ function forkNodes(
       zIndex: bigCard ? 2 : 1,
       // 浏览器 / App 界面里面要留给操作：只认头上那条拖手。
       ...(bigCard ? { dragHandle: ".sw-drag" } : {}),
-      data: { host, sessionId, branch, sig: use ? String(use.calls) : String(more), use, more, dimmed, panel: a?.panel ?? null },
+      data: { host, sessionId, branch, sig: use ? String(use.calls) : String(more), use, more, dimmed, panel: a?.panel ?? null, folded: !!a && isFolded(a) },
     };
   };
   for (const a of lane) {
-    out.push(app(a, { x: TODO_X, y }));
-    y += (a.use.kind === "cua" ? CUA_H : APP_H) + APP_GAP;
+    out.push(app(a, { x: laneX, y }));
+    y += (isFolded(a) ? FOLD_H : a.use.kind === "cua" ? CUA_H : APP_H) + APP_GAP;
   }
-  if (moreApps > 0) out.push(app(null, { x: TODO_X, y }, moreApps));
-  const x2 = out.length > 0 ? TODO_X + APP_W + LANE_GAP : TODO_X;
+  if (moreApps > 0) out.push(app(null, { x: laneX, y }, moreApps));
+  const x2 = out.length > 0 ? laneX + APP_W + LANE_GAP : laneX;
   let y2 = 0;
   for (const a of big) {
     out.push(app(a, { x: x2, y: y2 }));
@@ -1066,6 +1116,14 @@ function forkNodes(
   }
   return out;
 }
+
+/** 发给子代理的话压成一行（去掉 Markdown 记号和开头的角色标签「[general-purpose]」：节点上已经写了角色）。 */
+const oneLine = (text: string) =>
+  text
+    .replace(/^\s*\[[^\]\n]{1,40}\]\s*/, "")
+    .replace(/[`*_#>]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 
 /**
  * 手绘箭头：会话 → 子代理 / TODO / 应用卡（都是分叉，用它们的状态色 / 应用色）；父会话 → 从它分出来的会话
@@ -1085,7 +1143,15 @@ function buildEdges(nodes: AnyNode[]): RoughEdgeType[] {
         target: n.id,
         targetHandle: "in",
         selectable: false,
-        data: { color: n.data.agentId ? agentColor(n.data.status) : "#ced4da", width: 1.2 },
+        // 子代理：虚线牵着（和分出去的会话一样是「人」，不是工具）；线上写最近一条发给它的话（笔写出来）。
+        data: {
+          color: n.data.agentId ? agentColor(n.data.status) : "#ced4da",
+          width: 1.2,
+          dashed: true,
+          ...(n.data.agentId && (n.data.message || n.data.description)
+            ? { say: { text: oneLine(n.data.message || n.data.description) } }
+            : {}),
+        },
       });
     } else if (n.type === "app") {
       out.push({
@@ -1096,7 +1162,12 @@ function buildEdges(nodes: AnyNode[]): RoughEdgeType[] {
         target: n.id,
         targetHandle: "in",
         selectable: false,
-        data: { color: n.data.use ? appColor(n.data.use.kind) : "#ced4da", width: 1.2 },
+        data: {
+          color: n.data.use ? appColor(n.data.use.kind) : "#ced4da",
+          width: 1.2,
+          // 线中间一颗折叠钮（「+N 个」那张没有）。
+          ...(n.data.use ? { fold: { host: n.data.host, sessionId: n.data.sessionId, branch: n.data.branch, folded: n.data.folded } } : {}),
+        },
       });
     } else if (n.type === "todo") {
       out.push({
@@ -1179,7 +1250,7 @@ function EmptyHint() {
           <StampIcon id="arch/web-globe" height={46} />
         </div>
         <div className="sw-hand text-[34px] leading-none text-[#b5b5c0]">Spatial Workspace</div>
-        <div className="text-[13.5px] text-[#a5a5b0]">每个会话是一张卡片，标着它在哪台 Dock 上（@本机:s1、@vps:s2）</div>
+        <div className="text-[13.5px] text-[#a5a5b0]">每个会话是一个小人，标着它在哪台 Dock 上（@本机:s1、@vps:s2）</div>
         <div className="text-[13px] text-[#a5a5b0]">在下面输入开新对话，或用工具栏的「放入会话」把已有的会话摆进来</div>
       </div>
     </div>

@@ -1,7 +1,9 @@
 /* Spatial Workspace：Excalidraw 的观感。React Flow 的默认样式之外只补这几条
    （节点自己画手绘边，不要库自带的框和选中描边）。 */
 
-/* Excalidraw 的手写体 Excalifont（OFL-1.1，见 fonts/README.md）：只带拉丁子集，中文落到系统字体。 */
+@import "./fonts/xiaolai.css";
+
+/* Excalidraw 的手写体 Excalifont（OFL-1.1，见 fonts/README.md）：只带拉丁子集，中文交给下面的 Xiaolai。 */
 @font-face {
   font-family: "Excalifont";
   src: url("./fonts/Excalifont-Latin.woff2") format("woff2");
@@ -12,7 +14,8 @@
 }
 
 .sw-hand {
-  font-family: "Excalifont", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  /* 和 Excalidraw 一样：拉丁字母 Excalifont，中文 Xiaolai（fonts/xiaolai.css），生僻字落到楷体。 */
+  font-family: "Excalifont", "Xiaolai", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
   letter-spacing: 0.01em;
 }
 
@@ -129,7 +132,8 @@
 }
 
 .sw-flow [data-composer] textarea::placeholder {
-  font-family: "Excalifont", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  /* 和 Excalidraw 一样：拉丁字母 Excalifont，中文 Xiaolai（fonts/xiaolai.css），生僻字落到楷体。 */
+  font-family: "Excalifont", "Xiaolai", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
   font-size: 17px;
   color: #b0b0bb;
 }
@@ -188,7 +192,8 @@
 }
 
 .sw-flow [data-composer-group] {
-  font-family: "Excalifont", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  /* 和 Excalidraw 一样：拉丁字母 Excalifont，中文 Xiaolai（fonts/xiaolai.css），生僻字落到楷体。 */
+  font-family: "Excalifont", "Xiaolai", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
   font-size: 14px;
   font-weight: 400;
   color: #868e96;
@@ -205,7 +210,8 @@
 
 /* 命令名用手写体（提及的名字自己带了手写体和主机色）。 */
 .sw-flow [data-composer-option] [data-composer-label].font-mono {
-  font-family: "Excalifont", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  /* 和 Excalidraw 一样：拉丁字母 Excalifont，中文 Xiaolai（fonts/xiaolai.css），生僻字落到楷体。 */
+  font-family: "Excalifont", "Xiaolai", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
   font-size: 16px;
   line-height: 1.2;
   color: #1e1e1e;
@@ -268,4 +274,55 @@
 
 .sw-zoom-slider:active::-webkit-slider-thumb {
   background: #e0dfff;
+}
+
+/* 全局的笔（handwrite.tsx 的 PenLayer）：写字时笔尖上下点、笔杆来回晃；闲着就停住。 */
+.sw-pen-tip {
+  transform-origin: 3px 29px;
+}
+
+.sw-pen-writing .sw-pen-tip {
+  animation: sw-pen-bob 220ms ease-in-out infinite alternate;
+}
+
+@keyframes sw-pen-bob {
+  from {
+    transform: translate(0, 0) rotate(-6deg);
+  }
+  to {
+    transform: translate(1px, 2px) rotate(5deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sw-pen {
+    display: none;
+  }
+}
+
+/* 笔在画外框时（pen.tsx 的 useDraw）：框的底色、阴影和框里的东西先藏着，画完淡进来。 */
+.sw-drawing {
+  background-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.sw-drawing > :not(svg) {
+  opacity: 0;
+}
+
+.sw-drawing,
+.sw-drawing > * {
+  transition:
+    background-color 220ms ease-out,
+    opacity 220ms ease-out;
+}
+
+/* 连线中点的折叠钮（edges.tsx）：平时淡一点，悬停那条线才显眼。 */
+.sw-fold-btn {
+  opacity: 0.85;
+}
+
+.sw-fold-btn:hover,
+.sw-fold-btn.sw-fold-btn-on {
+  opacity: 1;
 }

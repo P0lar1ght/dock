@@ -9,8 +9,17 @@ export interface XY {
   y: number;
 }
 
-/** 会话卡左上角（画布坐标），键见 `cardKey`。 */
-export type Layout = Record<string, XY>;
+/**
+ * 会话左上角（画布坐标），键见 `cardKey`；`w / h` 是拉过的大小（没拉过用 CARD_W / CARD_H）。
+ * 整理（重排）只清位置、留着大小，所以可能只有 `w / h` 没有 `x / y`。
+ */
+export type Layout = Record<string, Partial<XY> & { w?: number; h?: number }>;
+
+/** 这张会话的大小：拉过的，或默认。 */
+export const cardSize = (layout: Layout, key: string): Footprint => ({ w: layout[key]?.w ?? CARD_W, h: layout[key]?.h ?? CARD_H });
+/** 会话最小能拉到多小（小人 + 两行气泡 + 名字放得下）。 */
+export const CARD_MIN_W = 280;
+export const CARD_MIN_H = 172;
 
 /** 画布能缩到多小 / 放到多大（缩放滑杆的两头）。 */
 export const ZOOM_MIN = 0.05;
@@ -19,13 +28,15 @@ export const ZOOM_MAX = 2;
 /** 会话卡固定宽高：内容变了也不跳。 */
 export const CARD_W = 320;
 export const CARD_H = 192;
-/** 卡片下面挂子代理的那一排：椭圆的大小、离卡片的距离、一排最多几个。 */
-export const AGENT_W = 96;
-export const AGENT_H = 40;
-export const AGENT_GAP = 30;
+/** 会话下面挂子代理的那一排：每个（小孩 + 气泡 + 手写名字）的大小、离会话的距离、一排最多几个。 */
+export const AGENT_W = 250;
+export const AGENT_H = 142;
+/** 会话和子代理之间留的空：线上要写派发的那句话。 */
+export const AGENT_GAP = 90;
 export const AGENT_MAX = 3;
 /** 卡片右边分叉出去的 TODO：每项一个小手绘框，从卡片顶上往下排，最多几项（多的收成「+N」）。 */
-export const TODO_X = CARD_W + 64;
+/** TODO / 应用那一列离会话（或子代理那一排）右边缘多远。 */
+export const LANE_X_GAP = 64;
 export const TODO_W = 232;
 export const TODO_H = 30;
 export const TODO_GAP = 10;
@@ -43,6 +54,9 @@ export const BROWSER_H = 400;
 export const EMBED_W = 600;
 export const EMBED_H = 440;
 export const LANE_GAP = 44;
+/** 折叠起来的应用（浏览器 / 桌面 / MCP）：缩成一个小标签，接在 TODO 那一列里。 */
+export const FOLD_W = 150;
+export const FOLD_H = 34;
 /** 两张会话之间、一行之间留的空。 */
 const GAP_X = 96;
 const GAP_Y = 80;
@@ -86,8 +100,8 @@ export function placeCards(keys: string[], layout: Layout, size: (key: string) =
   const taken: Rect[] = [];
   for (const k of keys) {
     const at = layout[k];
-    if (!at) continue;
-    out.set(k, at);
+    if (at?.x === undefined || at.y === undefined) continue;
+    out.set(k, { x: at.x, y: at.y });
     const f = size(k);
     taken.push({ x: at.x, y: at.y, w: f.w, h: f.h });
   }
@@ -121,8 +135,9 @@ export function placeCards(keys: string[], layout: Layout, size: (key: string) =
 /**
  * 键 `cardKey + "\n" + 分叉键`（`todo:<文字>` / `agent:<id>` / `app:<种类>:<服务>`）。
  * `x / y` 是拖过的位置（相对会话卡），`w / h` 是拉过的大小；`closed` 是关掉时的「签名」——签名变了（有新动静）就再出来。
+ * `folded`：应用卡折叠成小标签（连线中点那颗钮切换）；有新动静也不自己展开。
  */
-export type Branches = Record<string, { x?: number; y?: number; w?: number; h?: number; closed?: string }>;
+export type Branches = Record<string, { x?: number; y?: number; w?: number; h?: number; closed?: string; folded?: boolean }>;
 export const loadBranches = (): Branches => read<Branches>("branches", {});
 export const saveBranches = (b: Branches) => write("branches", b);
 export const branchKey = (card: string, branch: string) => `${card}\n${branch}`;
