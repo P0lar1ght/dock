@@ -125,8 +125,10 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 
 - **整颗换**：自带插件装在 `$DOCK_HOME/bundled/plugins/<id>/`；用户 / 项目目录里有同名插件就盖住它。
 - **按条压**：`suppress` 压一条，不必整颗换。
-- **关掉**：`cordis_plugin disable <id>`（写进 bundled 目录的 `plugin.toml`，重启保留）。
-  GUI 设置页的插件列表目前不列自带插件（`plugin/list` 只扫用户级 / 项目级）——后续项。
+- **看和关**：GUI 侧栏「插件」有一组「Dock 自带」：源码只读、能启停（写进 bundled 目录的
+  `plugin.toml`，重启保留）、不能删；「复制一份来改」把它复制到 `~/.dock/plugins/<id>/` 并立刻换上
+  （`plugin/customize`），删掉那份自带的又装回来。模型那边是 `cordis_plugin disable <id>`。
+  预设页的插件勾选不列自带策略（名单管不住它们）。
 - **预设名单管不住自带策略**：预设 YAML 的 `plugins` 名单只管第三方行为插件；自带插件的 id
   （以及盖住它的同名插件）总在（`AgentPresets::allows_plugin`）。否则写了名单的预设会悄悄丢掉
   系统提示、AGENTS.md 和记忆。

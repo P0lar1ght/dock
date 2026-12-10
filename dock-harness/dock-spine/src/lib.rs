@@ -193,11 +193,11 @@ pub use tools::cron::{
 };
 pub use tools::dynamic_runner::extend::{rhai_extensions, RhaiExtension, RhaiExtensions, RhaiHost};
 pub use tools::dynamic_runner::{
-    builtins_lines, bundled_root, delete_secret, dynamic_runner, find_disk, is_bundled_id,
-    persist_root, plugin_roots, project_root, secret_names, set_secret, DisableReceipt,
-    DiskPluginView, DiskSpec, DynEcho, DynNote, DynamicRunner, PersistScope, PluginOrigin,
-    PluginReference, PluginSel, ReloadReceipt, ReloadStatus, RhaiBag, RhaiBags, RunMode,
-    SourceInput, Surface, DYN_ECHO, DYN_ECHO_TOOL, DYN_NOTE, RHAI_FACTORY,
+    builtins_lines, bundled_root, delete_secret, dynamic_runner, find_disk, is_bundled_dir,
+    is_bundled_id, persist_root, plugin_roots, project_root, secret_names, set_secret,
+    DisableReceipt, DiskPluginView, DiskSpec, DynEcho, DynNote, DynamicRunner, PersistScope,
+    PluginOrigin, PluginReference, PluginSel, ReloadReceipt, ReloadStatus, RhaiBag, RhaiBags,
+    RunMode, SourceInput, Surface, DYN_ECHO, DYN_ECHO_TOOL, DYN_NOTE, RHAI_FACTORY,
 };
 pub use tools::goal::{
     goal_command, goal_composer_fill, goal_continuation_directive, goal_instruction,

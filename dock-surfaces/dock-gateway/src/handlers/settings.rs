@@ -923,12 +923,16 @@ fn known_projects(gateway: &GatewayHandle) -> Vec<std::path::PathBuf> {
     out
 }
 
-/// 用户级 + 每个已知项目的插件根。
+/// Dock 自带 + 用户级 + 每个已知项目的插件根。自带那层（`$DOCK_HOME/bundled/plugins`）是
+/// harness 自己的策略插件（docs/HARNESS-POLICY.md）：能看、能启停、能复制到用户级去改，不能删。
 fn plugin_roots_all(gateway: &GatewayHandle) -> Vec<(PersistScope, std::path::PathBuf)> {
-    let mut roots = vec![(
-        PersistScope::User,
-        dock_spine::persist_root(PersistScope::User),
-    )];
+    let mut roots = vec![
+        (PersistScope::User, dock_spine::bundled_root()),
+        (
+            PersistScope::User,
+            dock_spine::persist_root(PersistScope::User),
+        ),
+    ];
     for project in known_projects(gateway) {
         roots.push((PersistScope::Project, dock_spine::project_root(&project)));
     }
@@ -956,7 +960,9 @@ fn plugin_dir(gateway: &GatewayHandle, params: &Value) -> Result<std::path::Path
     Ok(canon)
 }
 
-/// `plugin/list`：插件目录（用户级 + 每个已知项目，按根分组、按目录认）。
+/// `plugin/list`：插件目录（Dock 自带 + 用户级 + 每个已知项目，按根分组、按目录认）。
+/// `scope` 是 `bundled` / `user` / `project`；`policy` = 这个 id 是 Dock 自带的策略（不论现在
+/// 这份是自带的还是盖住它的同名插件）：预设的 `plugins` 名单管不住它。
 pub fn plugin_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
     let runner = runner(gateway)?;
     let projects = known_projects(gateway);
@@ -965,6 +971,11 @@ pub fn plugin_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
         .disk_plugins_in(&roots)
         .into_iter()
         .map(|p| {
+            let scope = if dock_spine::is_bundled_dir(&p.path) {
+                "bundled"
+            } else {
+                scope_name(p.scope)
+            };
             let project = p
                 .root
                 .parent()
@@ -972,10 +983,11 @@ pub fn plugin_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
                 .filter(|_| p.scope == PersistScope::Project)
                 .map(|d| d.display().to_string());
             json!({
+                "policy": dock_spine::is_bundled_id(&p.id),
                 "id": p.id,
                 "name": p.name,
                 "purpose": p.purpose,
-                "scope": scope_name(p.scope),
+                "scope": scope,
                 "project": project,
                 "root": p.root.display().to_string(),
                 "path": p.path.display().to_string(),
@@ -991,6 +1003,7 @@ pub fn plugin_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
     Ok(json!({
         "disk": disk,
         "userRoot": dock_spine::persist_root(PersistScope::User).display().to_string(),
+        "bundledRoot": dock_spine::bundled_root().display().to_string(),
         "projects": projects.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()
     }))
 }
@@ -1006,7 +1019,22 @@ pub async fn plugin_enable(gateway: &GatewayHandle, params: Value) -> Result<Val
     plugin_list(gateway)
 }
 
-/// `plugin/delete { path }`：停掉并删这个插件目录。
+/// `plugin/customize { path }`：把 Dock 自带的插件复制一份到用户级并换上它（自带的源码随
+/// Dock 更新、启动时重写，要改就改这份）。用户级已经有同名的、或复制的那份跑不起来都报错
+/// （跑不起来时已经换回自带的）。
+pub async fn plugin_customize(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
+    let dir = plugin_dir(gateway, &params)?;
+    let copied = runner(gateway)?
+        .customize_bundled(&dir)
+        .await
+        .map_err(|e| RpcError::app("plugin_failed", e))?;
+    let mut listing = plugin_list(gateway)?;
+    listing["path"] = json!(copied.display().to_string());
+    Ok(listing)
+}
+
+/// `plugin/delete { path }`：停掉并删这个插件目录。自带的不能删；删的是盖住自带策略的那份
+/// 时，自带的会装回来。
 pub async fn plugin_delete(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let dir = plugin_dir(gateway, &params)?;
     runner(gateway)?
@@ -1471,6 +1499,11 @@ pub fn gateway_settings() -> Plugin {
                         protocol::PLUGIN_ENABLE,
                         TRUSTED_DETACHED,
                         method(|gw, params| async move { plugin_enable(&gw, params).await }),
+                    ),
+                    (
+                        protocol::PLUGIN_CUSTOMIZE,
+                        TRUSTED_DETACHED,
+                        method(|gw, params| async move { plugin_customize(&gw, params).await }),
                     ),
                 ],
             )?;

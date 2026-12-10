@@ -1,6 +1,8 @@
-// 侧栏「插件」整页。左栏按用户级 / 当前项目 / 其他项目列目录，右边看状态、改源码、改设置卡。
+// 侧栏「插件」整页。左栏按用户级 / 当前项目 / 其他项目 / Dock 自带列目录，右边看状态、改源码、改设置卡。
 // 启停、删除、重新加载走现成的 plugin/enable、plugin/delete。源码按绝对路径经 fs/read、fs/write 改，
 // 不绑会话（见 files.ts）。设置卡由功能登记的表单画，宿主不认识具体字段。
+// Dock 自带的策略插件（系统提示、规约、记忆、循环守卫…）源码随 Dock 更新、启动时重写：这里只读、不能删，
+// 要改就 plugin/customize 复制一份到用户级（同名盖住它，删掉那份自带的又回来）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FolderOpen, LoaderCircle, RotateCw, Search, SquareDashed, Trash2 } from "lucide-react";
@@ -10,6 +12,7 @@ import { dock } from "../../dock/client";
 import { useApp } from "../../dock/store";
 import {
   errorText,
+  pluginCustomize,
   pluginDelete,
   pluginEnable,
   pluginList,
@@ -33,6 +36,7 @@ import { PluginRole } from "./PluginRole";
 import { WorkflowPane, type WorkflowScript } from "./WorkflowFlow";
 
 const tilde = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
+const scopeLabel = (p: DiskPlugin) => (p.scope === "bundled" ? "Dock 自带" : p.scope === "user" ? "用户级" : "项目级");
 const baseName = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
 const dangerButton = "motion-colors flex h-7 items-center rounded-md bg-[#ff3b30] px-2.5 text-[11.5px] font-medium text-white hover:bg-[#e0352b]";
 
@@ -244,6 +248,7 @@ function PluginList({
   const here = cwd ? norm(cwd) : "";
   const isCurrent = (p: DiskPlugin) => !!here && !!p.project && (norm(p.project) === here || here.startsWith(`${norm(p.project)}/`) || norm(p.project).startsWith(`${here}/`));
   const user = data.disk.filter((p) => p.scope === "user" && match(p));
+  const bundled = data.disk.filter((p) => p.scope === "bundled" && match(p));
   const projectPlugins = data.disk.filter((p) => p.scope === "project" && match(p));
   const currentRows = projectPlugins.filter(isCurrent);
   const rest = new Map<string, DiskPlugin[]>();
@@ -251,7 +256,7 @@ function PluginList({
     if (isCurrent(p) || !p.project) continue;
     rest.set(p.project, [...(rest.get(p.project) ?? []), p]);
   }
-  const empty = user.length + currentRows.length + rest.size === 0;
+  const empty = user.length + currentRows.length + rest.size + bundled.length === 0;
   return (
     <div className="flex flex-col gap-3">
       {(!q || user.length > 0) && (
@@ -261,6 +266,7 @@ function PluginList({
       {[...rest].map(([project, rows]) => (
         <Group key={project} title={baseName(project)} hint={tilde(project)} rows={rows} selected={selected} onPick={onPick} />
       ))}
+      {bundled.length > 0 && <Group title="Dock 自带" hint={data.bundledRoot ? tilde(data.bundledRoot) : undefined} rows={bundled} selected={selected} onPick={onPick} />}
       {empty && <div className="px-2 py-3 text-[12px] text-ink-4">{q ? "没有匹配的插件" : "打开过的项目里还没有 .dock/plugins"}</div>}
     </div>
   );
@@ -323,7 +329,7 @@ function Group({
   return (
     <div className="flex flex-col gap-0.5">
       <div className="flex items-baseline gap-2 px-2 pb-1">
-        <span className="text-[11px] font-semibold text-ink-4">{title}</span>
+        <span className="shrink-0 text-[11px] font-semibold whitespace-nowrap text-ink-4">{title}</span>
         {hint && <span className="min-w-0 truncate font-mono text-[10.5px] text-ink-5">{hint}</span>}
       </div>
       {rows.length === 0 && empty && <div className="px-2 py-1 text-[12px] text-ink-4">{empty}</div>}
@@ -377,6 +383,7 @@ function PluginDetail({
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadNote, setReloadNote] = useState<string | null>(null);
   const Settings = pluginSettingsPanelEntry();
+  const bundled = plugin.scope === "bundled";
   const canLoad = plugin.enabled && !plugin.loaded && !plugin.shadowedBy && !plugin.error;
   const canReload = plugin.enabled && plugin.loaded;
   const owner = plugin.shadowedBy ? plugins.find((p) => norm(p.path) === norm(plugin.shadowedBy!)) : undefined;
@@ -386,6 +393,14 @@ function PluginDetail({
     setReloadNote(null);
     void onAct(f).catch((e) => setActionError(errorText(e)));
   };
+
+  // 复制到用户级之后选中复制出来的那份：要改的是它。
+  const customize = () =>
+    run(async () => {
+      const r = await pluginCustomize(plugin.path);
+      setTimeout(() => onPick(r.path));
+      return r;
+    });
 
   return (
     <>
@@ -398,7 +413,7 @@ function PluginDetail({
               <Pill kind={st.kind} title={st.title}>
                 {st.label}
               </Pill>
-              <Pill>{plugin.scope === "user" ? "用户级" : "项目级"}</Pill>
+              <Pill>{scopeLabel(plugin)}</Pill>
             </div>
             {plugin.purpose && <span className="text-[12.5px] text-ink-3">{plugin.purpose}</span>}
             <span className="truncate font-mono text-[11px] text-ink-4" title={plugin.path}>
@@ -436,7 +451,13 @@ function PluginDetail({
               disabled={busy || (!!plugin.error && !plugin.loaded)}
               onChange={(v) => run(() => pluginEnable(plugin.path, v))}
             />
-            {confirmDelete ? (
+            {bundled && !plugin.shadowedBy && (
+              <button type="button" disabled={busy} onClick={customize} className={smallButton} title="复制到 ~/.dock/plugins 并换上它：同名的那份盖住自带的，在那份里改">
+                {busy && <LoaderCircle size={11} className="animate-spin" />}
+                复制一份来改
+              </button>
+            )}
+            {bundled ? null : confirmDelete ? (
               <span className="enter-fade flex items-center gap-1.5">
                 <button type="button" onClick={() => onConfirmDelete(false)} className={smallButton}>
                   取消
@@ -467,6 +488,14 @@ function PluginDetail({
             同名插件正在跑 {owner.id}（{tilde(owner.path)}）
           </button>
         )}
+        {bundled && (
+          <span className="text-[12px] text-ink-3">
+            Dock 自带的策略插件：源码随 Dock 更新，这里只读。想改就「复制一份来改」，复制到用户级的那份会盖住它；停用后这部分行为就没有了。预设的插件名单管不住它。
+          </span>
+        )}
+        {!bundled && plugin.policy && (
+          <span className="text-[12px] text-ink-3">盖住了 Dock 自带的 {plugin.id}。删掉这份，自带的那份就回来。</span>
+        )}
         {plugin.untrusted && <span className="text-[12px] text-ink-3">待确认：点「加载」就是同意现在这份文件。之后只改实现不用再点；多挂一个钩子或多声明一个 HTTP 主机要再同意一次。</span>}
         {Settings && (
           <button type="button" onClick={() => setSettingsOpen((v) => !v)} className="self-start text-[12px] font-medium text-accent hover:underline">
@@ -479,18 +508,21 @@ function PluginDetail({
           <Settings pluginId={plugin.id} />
         </div>
       )}
-      <SourcePane plugin={plugin} onDirty={onDirty} onReloaded={(msg) => setReloadNote(msg)} onReloadDisk={() => onAct(() => pluginEnable(plugin.path, true))} />
+      <SourcePane plugin={plugin} readOnly={bundled} onDirty={onDirty} onReloaded={(msg) => setReloadNote(msg)} onReloadDisk={() => onAct(() => pluginEnable(plugin.path, true))} />
     </>
   );
 }
 
 function SourcePane({
   plugin,
+  readOnly = false,
   onDirty,
   onReloaded,
   onReloadDisk,
 }: {
   plugin: DiskPlugin;
+  /** 只看不改（Dock 自带的插件：源码启动时会被重写，改了也留不住）。 */
+  readOnly?: boolean;
   onDirty: (v: boolean) => void;
   onReloaded: (msg: string | null) => void;
   onReloadDisk: () => Promise<void>;
@@ -596,7 +628,7 @@ function SourcePane({
 
   const grants = workspace ? declaredGrants(workspace.files) : { hooks: [], http: [] };
   const editor = fileEditorEntry();
-  const editable = !!file && !file.binary && !file.truncated && canSavePluginFiles();
+  const editable = !readOnly && !!file && !file.binary && !file.truncated && canSavePluginFiles();
   const shown = draft ?? file?.text ?? "";
 
   const lang = file ? file.name.slice(file.name.lastIndexOf(".") + 1).toLowerCase() : "";
@@ -700,14 +732,17 @@ function SourcePane({
                 {cursor.line}:{cursor.column}
               </span>
             )}
-            {mode === "code" && <span className="hidden shrink-0 text-[11px] text-ink-5 sm:inline">⌘S 保存 · ⌘F 查找</span>}
+            {mode === "code" && !readOnly && <span className="hidden shrink-0 text-[11px] text-ink-5 sm:inline">⌘S 保存 · ⌘F 查找</span>}
+            {readOnly && <span className="shrink-0 text-[11px] text-ink-4">只读</span>}
             {file.truncated && <span className="text-[11px] text-[#c93400]">文件超过接口能读的长度，这里不能保存</span>}
             {file.binary && <span className="text-[11px] text-ink-4">不是文本</span>}
-            {!canSavePluginFiles() && !file.binary && <span className="text-[11px] text-ink-4">这版 Dock 不能从界面改文件</span>}
-            <button type="button" disabled={!editable || !dirty || saving} onClick={() => void save(false)} className={smallButton}>
-              {saving && <LoaderCircle size={11} className="animate-spin" />}
-              保存
-            </button>
+            {!readOnly && !canSavePluginFiles() && !file.binary && <span className="text-[11px] text-ink-4">这版 Dock 不能从界面改文件</span>}
+            {!readOnly && (
+              <button type="button" disabled={!editable || !dirty || saving} onClick={() => void save(false)} className={smallButton}>
+                {saving && <LoaderCircle size={11} className="animate-spin" />}
+                保存
+              </button>
+            )}
             {plugin.enabled && (
               <button type="button" disabled={dirty || saving} onClick={() => void reload()} className={smallButton} title={dirty ? "先保存，再按磁盘上的文件重新加载" : "按目录里最新的文件重新加载"}>
                 <RotateCw size={11} />
@@ -744,7 +779,7 @@ function SourcePane({
             {grants.http.length > 0 && <span>免确认出网 {grants.http.join("、")}</span>}
           </div>
         )}
-        {file?.name === "plugin.toml" && (
+        {file?.name === "plugin.toml" && !readOnly && (
           <p className="shrink-0 px-3 pt-2 text-[11.5px] text-ink-4">停用用上面的开关。在这里把 enabled 改成 false 再重新加载，加载会把它改回启用。</p>
         )}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">

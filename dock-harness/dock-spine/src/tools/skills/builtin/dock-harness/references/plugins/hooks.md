@@ -106,7 +106,8 @@ host.on("agent/step-start", |s| {
 其中规约、记忆、两份目录、名册、日常聊天背景本身就是 **Dock 自带的 Rhai 插件**排的
 （`instructions`、`memory`、`listings`、`roster`、`chat`，源码在 `$DOCK_HOME/bundled/plugins/<id>/source.rhai`），
 和你写的插件用的是同一套 API：想改它们的写法，照着那份源码改一份放到 `~/.dock/plugins/<同一个 id>/`
-就整颗盖住了。预设的 `plugins` 名单管不住自带插件；要关掉一颗用 `cordis_plugin disable <id>`。
+就整颗盖住了（GUI 侧栏「插件」→「Dock 自带」→「复制一份来改」做的就是这一步）。预设的 `plugins` 名单
+管不住自带插件；要关掉一颗用 `cordis_plugin disable <id>`，或在 GUI 的插件页停用。
 
 ### `agent/turn-end` 回 `#{ keep_working, suppress }`
 

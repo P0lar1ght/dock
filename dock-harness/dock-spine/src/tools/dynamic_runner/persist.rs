@@ -170,6 +170,28 @@ pub(crate) const BUILTIN_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// `dir` 是不是自带插件根（`$DOCK_HOME/bundled/plugins/`）下的一个插件目录。
+pub fn is_bundled_dir(dir: &Path) -> bool {
+    dir.parent()
+        .is_some_and(|root| same_dir(root, &dock_home().join("bundled").join("plugins")))
+}
+
+/// 复制一个插件目录（连子目录，不跟符号链接）。
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let dest = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_dir(&entry.path(), &dest)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), dest)?;
+        }
+    }
+    Ok(())
+}
+
 /// `id` 是不是一颗 Dock 自带插件的 id（不论现在跑的是自带那份，还是盖住它的同名插件）。
 /// 预设的 `plugins` 名单不管它们（[`crate::agent::presets::AgentPresets::allows_plugin`]）。
 pub fn is_bundled_id(id: &str) -> bool {
@@ -1210,6 +1232,11 @@ impl DynamicRunner {
             .filter(|id| valid_disk_id(id))
             .ok_or("不是插件目录")?
             .to_string();
+        if is_bundled_dir(dir) {
+            return Err(format!(
+                "{id} 是 Dock 自带的插件，不能删（删了下次启动也会放回来）。不想要它就停用；想改就复制一份到用户级去改"
+            ));
+        }
         if !dir.join("plugin.toml").is_file() && !dir.is_dir() {
             return Err(format!("{} 不存在", dir.display()));
         }
@@ -1224,7 +1251,76 @@ impl DynamicRunner {
             self.stop_any(&id).await?;
             self.inner.lock().unwrap().registry.delete(&id);
         }
-        std::fs::remove_dir_all(dir).map_err(|e| format!("删除 {} 失败：{e}", dir.display()))
+        std::fs::remove_dir_all(dir).map_err(|e| format!("删除 {} 失败：{e}", dir.display()))?;
+        // 删的是盖住自带策略的那份：把自带的装回来，这项策略不能一直缺到下次重启。
+        if ours && is_bundled_id(&id) {
+            self.boot_bundled_id(&id).await;
+        }
+        Ok(())
+    }
+
+    /// 把自带插件 `dir` 复制一份到用户级（`~/.dock/plugins/<id>/`）并换上它：自带那份的源码
+    /// 随 Dock 更新、启动时重写，要改就改这份。卸下自带那份时不碰它的 `plugin.toml`（删掉
+    /// 用户那份，[`Self::delete_disk_at`] 会把自带的装回来）。用户那份跑不起来就回滚：删掉
+    /// 复制出来的目录、装回自带的。回用户那份的目录。
+    pub async fn customize_bundled(&self, dir: &Path) -> Result<PathBuf, String> {
+        if !is_bundled_dir(dir) {
+            return Err("只有 Dock 自带的插件能这样复制".into());
+        }
+        let spec = Self::disk_spec_at(dir)?;
+        let target = persist_root(PersistScope::User).join(&spec.id);
+        if target.exists() {
+            return Err(format!(
+                "用户级已经有 {}（{}），直接改那份",
+                spec.id,
+                target.display()
+            ));
+        }
+        copy_dir(dir, &target).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&target);
+            format!("复制到 {} 失败：{e}", target.display())
+        })?;
+        let ours = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .registry
+                .get(&spec.id)
+                .is_some_and(|r| disk_path_of(r).is_some_and(|p| same_dir(p, dir)))
+        };
+        if ours {
+            self.stop_any(&spec.id).await?;
+            self.inner.lock().unwrap().registry.delete(&spec.id);
+        }
+        let copied = Self::disk_spec_at(&target)?;
+        let failed = match self.reload_disk(&copied).await {
+            Ok(receipt) => receipt.error,
+            Err(e) => Some(e),
+        };
+        if let Some(e) = failed {
+            {
+                let mut inner = self.inner.lock().unwrap();
+                let landed = inner
+                    .registry
+                    .get(&spec.id)
+                    .is_some_and(|r| disk_path_of(r).is_some_and(|p| same_dir(p, &target)));
+                if landed {
+                    inner.registry.delete(&spec.id);
+                }
+            }
+            let _ = std::fs::remove_dir_all(&target);
+            self.boot_bundled_id(&spec.id).await;
+            return Err(format!("复制出来的那份没跑起来，已经换回自带的：{e}"));
+        }
+        Ok(target)
+    }
+
+    /// 装上自带 id `id` 现在的赢家（自带那份，或盖住它的已信任插件）。
+    async fn boot_bundled_id(&self, id: &str) {
+        for spec in scan(&plugin_roots()) {
+            if spec.id == id && self.disk_plugin_trusted(&spec) {
+                self.boot_one(&spec).await;
+            }
+        }
     }
 
     /// 打开某个项目的会话时装上它的永久插件（同名已装的跳过）。没确认过的在打开它的

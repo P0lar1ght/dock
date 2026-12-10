@@ -18,7 +18,10 @@ use dock_tui::{carry_back, prompt, theme, PromptWidget, TUI_PROMPT};
 fn isolated_home() {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // 按 pid 起名、先清空：进程号会复用，不清的话会接着用上一轮某个同号进程留下的
+    // `$DOCK_HOME`。活着的进程不会同号，清它是安全的。
     let dir = std::env::temp_dir().join(format!("dock-tabs-test-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::env::set_var("DOCK_HOME", &dir);
     std::env::set_var("DOCK_CUA_DRIVER", "off");
