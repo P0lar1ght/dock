@@ -9,6 +9,9 @@
 // - 中性色按 styles.css 的深色色板定标：浅色里是哪一级，深色里就是同一级（卡片白 → 深色卡片）。
 // - 浅色底（各种浅红、浅蓝、浅黄…）→ 同色相的深色底；深色的字 → 同色相的浅色字。
 // - 饱和色（强调蓝、红、绿的按钮和点）不动；带透明度的彩色（#0a84ff14 这种）不动。
+// - bg-ink / bg-ink-2（深色块：主按钮、提示条、深色代码块、日志）：主题变量 ink 在深色里是浅色字，
+//   底要另给一个「反相的面」（styles.css 的 --color-inverse），不然块变浅、上面的浅色字
+//   （text-white、text-white/90、text-[#e5e5ea]…）看不见。
 // - 黑色的浅叠层（hover、细线）→ 白色的浅叠层；厚的白色半透底（bg-white/95）→ 深色卡片半透底。
 // - `.theme-keep` 和它里面的不换：内容本身就是浅色的（网页画面、PDF 页、HTML 画布、主题示意图、开关圆钮）。
 //
@@ -258,7 +261,7 @@ const UTILITY_RE = Object.keys(UTILITIES)
   .sort((a, b) => b.length - a.length)
   .join("|");
 const CLASS_RE = new RegExp(
-  String.raw`(?<![\w\-:\[])((?:[a-z][a-z-]*:)*)(${UTILITY_RE})-(\[#[0-9a-fA-F]{3,8}\]|white|black)(?:\/(\d{1,3}))?(?![\w\-\[])`,
+  String.raw`(?<![\w\-:\[])((?:[a-z][a-z-]*:)*)(${UTILITY_RE})-(\[#[0-9a-fA-F]{3,8}\]|white|black|ink-2|ink)(?:\/(\d{1,3}|\[0?\.\d+\]))?(?![\w\-\[])`,
   "g",
 );
 
@@ -266,6 +269,12 @@ const CLASS_RE = new RegExp(
 const escapeClass = (cls) => cls.replace(/[^a-zA-Z0-9_-]/g, (c) => "\\" + c);
 
 const NAMED = { white: "#ffffff", black: "#000000" };
+
+/** 深色块的底：深色里换成反相的面（styles.css 的 --color-inverse），不跟着 ink 变浅。 */
+const INVERSE = { ink: "var(--color-inverse)", "ink-2": "var(--color-inverse-2)" };
+
+/** 透明度后缀：`/90` → 0.9，`/[0.04]` → 0.04。 */
+const alphaOf = (opacity) => (opacity.startsWith("[") ? Number(opacity.slice(1, -1)) : Number(opacity) / 100);
 
 /** 扫 `dir` 下的 .ts / .tsx，生成深色换色 CSS。`warn` 收认不出的变体。 */
 export function buildDarkCss(dir, warn = () => {}) {
@@ -289,14 +298,23 @@ export function buildDarkCss(dir, warn = () => {}) {
     // text-white 这类：白字落在彩色 / 深色底上，深色里照样是白字；黑底的遮罩照旧。
     if (rawColor === "white" && role !== "surface") continue;
     if (rawColor === "black" && !opacity) continue;
-    let color = NAMED[rawColor] ?? rawColor.slice(1, -1);
-    if (opacity) {
-      const { r, g, b } = parseHex(color);
-      color = toHex({ r, g, b }, Number(opacity) / 100);
-    }
     const variants = variantStr.split(":").filter(Boolean);
-    const isState = variants.some((v) => VARIANTS[v]?.state);
-    const dark = darken(color, role === "surface" && isState && utility === "bg" ? "fill" : role);
+    let dark;
+    if (rawColor in INVERSE) {
+      // 只有底色要换（text-ink、border-ink 走主题变量就对了）。
+      if (utility !== "bg") continue;
+      dark = opacity
+        ? `color-mix(in oklab, ${INVERSE[rawColor]} ${Math.round(alphaOf(opacity) * 1000) / 10}%, transparent)`
+        : INVERSE[rawColor];
+    } else {
+      let color = NAMED[rawColor] ?? rawColor.slice(1, -1);
+      if (opacity) {
+        const { r, g, b } = parseHex(color);
+        color = toHex({ r, g, b }, alphaOf(opacity));
+      }
+      const isState = variants.some((v) => VARIANTS[v]?.state);
+      dark = darken(color, role === "surface" && isState && utility === "bg" ? "fill" : role);
+    }
     if (!dark) continue;
 
     let prefix = "";

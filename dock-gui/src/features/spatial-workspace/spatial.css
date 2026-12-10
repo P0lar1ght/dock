@@ -163,6 +163,8 @@
 .sw-flow [data-composer] button.bg-ink {
   border-radius: 10px;
   background-color: light-dark(#6965db, #a8a5ff);
+  /* 深色里是浅紫底：图标换深色（同 Excalidraw 深色的主按钮）。 */
+  color: light-dark(#ffffff, #121212);
 }
 
 .sw-flow [data-composer] button.bg-ink:hover:not(:disabled) {

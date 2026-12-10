@@ -10,6 +10,7 @@ import { useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Lock, MousePointer2, CornerUpLeft, RotateCw } from "lucide-react";
 import { hostOf, Screen, splitUrl, useBrowserView } from "../../components/BrowserPanel";
 import { CARD_BG, HOVER, LINE_SOFT, PAPER, PRIMARY, PRIMARY_DARK, PRIMARY_LIGHT, TONES, TYPE } from "./theme";
+import { withAlpha } from "../../dock/colors";
 
 type View = ReturnType<typeof useBrowserView>;
 
@@ -256,7 +257,7 @@ function Hint({ label, text, over = false, children }: { label: string; text: st
   return (
     <div
       className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center"
-      style={{ background: over ? `${PAPER}99` : PAPER }}
+      style={{ background: over ? withAlpha(PAPER, "99") : PAPER }}
     >
       <span className={TYPE.handLabel}>{label}</span>
       <span className={`max-w-[320px] ${TYPE.body}`}>{text}</span>

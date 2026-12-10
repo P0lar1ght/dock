@@ -53,13 +53,11 @@
   --color-ink-3: #a6a6ad;
   --color-ink-4: #85858c;
   --color-ink-5: #58585e;
-}
-/* 主按钮（bg-ink + 白字）：深色里底变成浅色，字换成深色（反相的主按钮）。和工具类同层、:where 不加具体度。 */
-@layer utilities {
-  :where(:root[data-theme="dark"]) :where(.bg-ink, .bg-ink-2) .text-white,
-  :where(:root[data-theme="dark"]) :is(.bg-ink, .bg-ink-2).text-white {
-    color: var(--color-window);
-  }
+
+  /* 深色块（bg-ink / bg-ink-2：主按钮、提示条、深色代码块、日志）的底。ink 在深色里是浅色字，
+     块不能跟着变浅：换色表把 bg-ink 换成这里，上面的浅色字照样读得清。 */
+  --color-inverse: #4a4a4f;
+  --color-inverse-2: #58585e;
 }
 
 html,
