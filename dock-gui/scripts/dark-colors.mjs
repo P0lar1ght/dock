@@ -12,6 +12,8 @@
 // - bg-ink / bg-ink-2（深色块：主按钮、提示条、深色代码块、日志）：主题变量 ink 在深色里是浅色字，
 //   底要另给一个「反相的面」（styles.css 的 --color-inverse），不然块变浅、上面的浅色字
 //   （text-white、text-white/90、text-[#e5e5ea]…）看不见。
+// - 深色块本身和它里面的手写色值都不换：那些颜色本来就是照着深底配的（白色停止方块、浅灰说明字、
+//   白色圆点）。换了会把它们也压成深色，和块撞色。
 // - 黑色的浅叠层（hover、细线）→ 白色的浅叠层；厚的白色半透底（bg-white/95）→ 深色卡片半透底。
 // - `.theme-keep` 和它里面的不换：内容本身就是浅色的（网页画面、PDF 页、HTML 画布、主题示意图、开关圆钮）。
 //
@@ -291,6 +293,13 @@ export function buildDarkCss(dir, warn = () => {}) {
   };
   walk(dir);
 
+  // 深色块（不带变体的 bg-ink、bg-ink-2、bg-ink/90…）：它和它里面的手写色值不换，见文件头。
+  const inverseBlocks = [...found.entries()]
+    .filter(([, m]) => !m[1] && m[2] === "bg" && m[3] in INVERSE)
+    .map(([cls]) => `.${escapeClass(cls)}`)
+    .sort();
+  const blockSkip = inverseBlocks.flatMap((b) => [b, `${b} *`]).join(", ");
+
   const rules = [];
   for (const [cls, m] of [...found.entries()].sort((x, y) => x[0].localeCompare(y[0]))) {
     const [, variantStr, utility, rawColor, opacity] = m;
@@ -336,8 +345,9 @@ export function buildDarkCss(dir, warn = () => {}) {
     }
     if (!ok) continue;
     const self = `.${escapeClass(cls)}${suffix}`;
-    // 不换 theme-keep 和它里面的；:where 不加具体度。
-    const keep = ":not(:where(.theme-keep, .theme-keep *))";
+    // 不换 theme-keep 和它里面的；深色块的底照换，块里的手写色不换。:where 不加具体度。
+    const skip = rawColor in INVERSE || !blockSkip ? ".theme-keep, .theme-keep *" : `.theme-keep, .theme-keep *, ${blockSkip}`;
+    const keep = `:not(:where(${skip}))`;
     const sel = selection
       ? `${prefix}${self}${keep} *::selection, ${prefix}${self}${keep}::selection`
       : `${prefix}${self}${keep}${after}${pseudo}`;

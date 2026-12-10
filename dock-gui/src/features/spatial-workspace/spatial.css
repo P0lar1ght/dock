@@ -167,6 +167,11 @@
   color: light-dark(#ffffff, #121212);
 }
 
+/* 停止钮里的白方块：深色里底是浅紫，方块跟图标一样换深色。 */
+.sw-flow [data-composer] button.bg-ink .bg-white {
+  background-color: light-dark(#ffffff, #121212);
+}
+
 .sw-flow [data-composer] button.bg-ink:hover:not(:disabled) {
   background-color: light-dark(#5753d0, #b2aeff);
 }
