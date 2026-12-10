@@ -52,14 +52,15 @@ pub use dock_base::types::{
     approval_timed_out_tool_result, AgentMessageNote, ApprovalBy, ApprovalNote,
 };
 pub use dock_base::types::{
-    side_note_reminder, side_note_text, LlmOutput, LogEvent, NoticeKind, PreExecute, PreStep,
-    PromptRequest, StepStart, ThinkingBlock, ToolCall, ToolResult, ToolSpec, TurnEnd, TurnEndRound,
-    TurnOutcome, UserImage, AUTO_COMPACT_FAILED_PREFIX, COMPACT_NOTICE, INTERRUPTED_TOOL_RESULT,
-    ORDER_STEP_START_DYNAMIC, ORDER_STEP_START_INSTRUCTIONS, ORDER_STEP_START_MCP_APPS,
-    ORDER_STEP_START_MEMORY, ORDER_STEP_START_ROSTER, ORDER_STEP_START_SKILLS,
-    ORDER_STEP_START_TODO, ORDER_STEP_START_USER_EDITS, ORDER_STEP_START_WORKFLOWS,
-    ORDER_TURN_END_DYNAMIC, ORDER_TURN_END_GOAL, ORDER_TURN_END_TODO,
-    PERMISSION_DENIED_TOOL_RESULT, SIDE_NOTE_MAX_CHARS, STEER_REMINDER, TURN_STOPPED_REMINDER,
+    side_note_reminder, side_note_text, ContextItem, ContextPlace, LlmOutput, LogEvent, NoticeKind,
+    PreExecute, PreStep, PromptRequest, Refresh, StepStart, ThinkingBlock, ToolCall, ToolResult,
+    ToolSpec, TurnEnd, TurnEndRound, TurnOutcome, UserImage, AUTO_COMPACT_FAILED_PREFIX,
+    COMPACT_NOTICE, INTERRUPTED_TOOL_RESULT, ORDER_STEP_START_DYNAMIC,
+    ORDER_STEP_START_INSTRUCTIONS, ORDER_STEP_START_MCP_APPS, ORDER_STEP_START_MEMORY,
+    ORDER_STEP_START_ROSTER, ORDER_STEP_START_SKILLS, ORDER_STEP_START_TODO,
+    ORDER_STEP_START_USER_EDITS, ORDER_STEP_START_WORKFLOWS, ORDER_TURN_END_DYNAMIC,
+    ORDER_TURN_END_GOAL, ORDER_TURN_END_TODO, PERMISSION_DENIED_TOOL_RESULT, SIDE_NOTE_MAX_CHARS,
+    STEER_REMINDER, TURN_STOPPED_REMINDER,
 };
 pub use dock_base::usage::{
     calls_breakdown, format_cost, format_duration, group_thousands, hit_rate_spark, hit_rate_trend,
@@ -139,6 +140,9 @@ pub use prompt::context_usage::{
     anchor_tokens, base_of, context_usage, history_tokens, occupancy_detail, skill_item_detail,
     snapshot_context, usage_from, workflow_item_detail, ContextBase, ContextCategory,
     ContextSnapshot, ContextUsage, DetailGroup, DetailRow, OccupancyDetail, OccupancyKind,
+};
+pub use prompt::items::{
+    resolve as resolve_context_items, step_start as resolve_step_start, step_start_reminders,
 };
 pub use prompt::project_instructions::{project_instructions, INSTRUCTIONS_FILE, USER_FILE};
 pub use session::attachments::{

@@ -13,17 +13,15 @@ use crate::error::{Error, Result};
 use crate::llm::compact::Compact;
 use crate::llm::sampler::Llm;
 use crate::names::{
-    AGENTS, AGENT_PRESETS, COMPACT, LLM, MCP, PRE_STEP, SESSIONS, STEP_START, SUBAGENTS,
-    SYSTEM_PROMPT, TOOLS, TURN, TURN_END,
+    AGENTS, AGENT_PRESETS, COMPACT, LLM, MCP, PRE_STEP, SESSIONS, SUBAGENTS, SYSTEM_PROMPT, TOOLS,
+    TURN, TURN_END,
 };
 use crate::prompt::assemble::SystemPrompt;
 use crate::session::log::{Sessions, TurnEndStatus};
 use crate::tools::goal::continuation_reminder as goal_continuation_reminder;
 use crate::tools::registry::{with_exec_ctx_async, Tools};
 use crate::tools::task::Subagents;
-use dock_base::types::{
-    LogEvent, PreStep, PromptRequest, StepStart, TurnEnd, TurnEndRound, TurnOutcome,
-};
+use dock_base::types::{LogEvent, PreStep, PromptRequest, TurnEnd, TurnEndRound, TurnOutcome};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -191,7 +189,7 @@ async fn grok_sample_loop(
             // 前导那一份（规约、记忆、目录、名册）在还没发过请求时排到首条用户
             // 消息之前，见 `Sessions::insert_preamble`；其余一律追加在尾部。
             let (preamble, tail) = crate::tools::registry::with_exec_ctx(ctx, || {
-                step_start_reminders(ctx, sessions, steps)
+                crate::prompt::items::step_start(ctx, sessions, steps)
             });
             for reminder in preamble {
                 sessions.insert_preamble(LogEvent::SystemReminder(reminder));
@@ -499,8 +497,9 @@ pub fn preview_first_request(ctx: &Context, prompt: &str) -> Result<FirstRequest
     let system_prompt = ctx.require::<SystemPrompt>(SYSTEM_PROMPT)?;
     sessions.append(LogEvent::User(prompt.to_string().into()));
     let assembly = system_prompt.assemble_parts_on(ctx);
-    let (preamble, tail) =
-        crate::tools::registry::with_exec_ctx(ctx, || step_start_reminders(ctx, &sessions, 0));
+    let (preamble, tail) = crate::tools::registry::with_exec_ctx(ctx, || {
+        crate::prompt::items::step_start(ctx, &sessions, 0)
+    });
     for reminder in preamble {
         sessions.insert_preamble(LogEvent::SystemReminder(reminder));
     }
@@ -538,19 +537,6 @@ fn turn_end_decision(
     );
     let seed = end.clone();
     ctx.waterfall(TURN_END, end, move || seed).settle_round()
-}
-
-/// Run `agent/step-start` and collect what to inject before this sample as
-/// `(preamble, tail)`, each in slot order. No handlers means no reminders —
-/// fail-open.
-fn step_start_reminders(
-    ctx: &Context,
-    sessions: &Sessions,
-    step: usize,
-) -> (Vec<String>, Vec<String>) {
-    let start = StepStart::new(step, sessions.identity());
-    let seed = start.clone();
-    ctx.waterfall(STEP_START, start, move || seed).into_parts()
 }
 
 /// Continuable `subagent` mailbox: inject after a complete tool round (or at

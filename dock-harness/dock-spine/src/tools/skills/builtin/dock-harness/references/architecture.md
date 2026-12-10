@@ -30,7 +30,8 @@ pub fn user_edits() -> Plugin {
         let handle = ctx.on_waterfall(STEP_START, move |start: StepStart, args| {
             let mut next = args.next::<StepStart>().unwrap_or(start); // 先让后面的人处理
             if let Some(body) = edits.take_reminder(&next.identity) {
-                next.remind(ORDER_STEP_START_USER_EDITS, body);       // 往这一步前插一条提醒
+                // 往这一步前排一条带 id 的条目；放哪、要不要重发由循环判
+                next.put(ContextItem::tail("user-edits", ORDER_STEP_START_USER_EDITS, body));
             }
             next                                                     // 必须交回去，链不能吞
         })?;

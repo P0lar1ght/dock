@@ -24,7 +24,8 @@ use crate::prompt::listing::wants_listing;
 use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use dock_base::types::{
-    LogEvent, StepStart, ToolCall, ToolResult, ToolSpec, ORDER_STEP_START_WORKFLOWS,
+    ContextItem, LogEvent, Refresh, StepStart, ToolCall, ToolResult, ToolSpec,
+    ORDER_STEP_START_WORKFLOWS,
 };
 
 pub use args::{workflow_command_arguments, workflow_slash_arguments};
@@ -357,46 +358,46 @@ const LISTING_MARKER: &str = "<system-reminder>\n可用工作流";
 /// 切换预设后旧目录还在历史里，补一句让它失效，免得模型照着调一颗已经不存在的工具。
 const RETRACT_MARKER: &str = "<system-reminder>\n工作流目录不再适用";
 
-/// 历史里最近一条目录相关提醒：`Some(Some(copy))` 是目录副本，`Some(None)` 是
-/// 停用说明，`None` 是还没发过。
-fn latest_state(history: &[LogEvent]) -> Option<Option<String>> {
-    history.iter().rev().find_map(|e| match e {
-        LogEvent::SystemReminder(text) if text.starts_with(LISTING_MARKER) => {
-            Some(Some(text.clone()))
-        }
-        LogEvent::SystemReminder(text) if text.starts_with(RETRACT_MARKER) => Some(None),
-        _ => None,
-    })
-}
+/// 工作流目录条目的 id（docs/HARNESS-POLICY.md 第 7 节）。同技能目录：目录与撤回
+/// 说明是同一项的两种形态。
+pub const ITEM_ID: &str = "workflows.listing";
 
-fn latest_listing(history: &[LogEvent]) -> Option<String> {
-    latest_state(history).flatten()
-}
-
-/// 本会话实际注入的那份目录（`/context` 用它报「已计入消息」）。
+/// 本会话实际注入的那份目录（`/context` 用它报「已计入消息」）。最近一条是撤回说明
+/// 时算没有。
 pub(crate) fn injected_copy(exec: &Context) -> Option<String> {
-    latest_listing(&exec.get::<Sessions>(SESSIONS)?.model_history())
+    crate::prompt::items::latest_with_markers(
+        &exec.get::<Sessions>(SESSIONS)?.model_history(),
+        &[LISTING_MARKER, RETRACT_MARKER],
+    )
+    .filter(|t| t.starts_with(LISTING_MARKER))
 }
 
-/// 这一步该注入的目录。`None` = 预设调不动 `workflow`、目录为空、或历史里最近
-/// 一份已经一致。目录内容首帧冻结；压缩抹掉旧副本后重新注入同一份。
-fn pending_listing(exec: &Context) -> Option<String> {
-    let state = exec
-        .get::<Sessions>(SESSIONS)
-        .and_then(|s| latest_state(&s.model_history()));
+/// 这一步的目录条目。目录 `changed`；预设调不动 `workflow` 时换成撤回说明
+/// （`replace`：发过目录才撤）。`None` = 目录为空。目录内容首帧冻结；压缩抹掉旧副本
+/// 后重新注入同一份。
+fn listing_item(exec: &Context) -> Option<ContextItem> {
+    let item = |body: String, refresh: Refresh| {
+        ContextItem::preamble(ITEM_ID, ORDER_STEP_START_WORKFLOWS, body)
+            .refresh(refresh)
+            .marker(LISTING_MARKER)
+            .marker(RETRACT_MARKER)
+    };
     if !wants_listing(exec, WORKFLOW_TOOL_NAME) {
-        return state.flatten().map(|_| {
+        return Some(item(
             format!(
                 "{RETRACT_MARKER}：当前预设调不动 `workflow`，上面那份清单照着调会被拒绝。\n</system-reminder>"
-            )
-        });
+            ),
+            Refresh::Replace,
+        ));
     }
     let listing = exec.get::<Workflows>(WORKFLOWS)?.listing_text();
     if listing.trim().is_empty() {
         return None;
     }
-    let body = format!("<system-reminder>\n{listing}</system-reminder>");
-    (state != Some(Some(body.clone()))).then_some(body)
+    Some(item(
+        format!("<system-reminder>\n{listing}</system-reminder>"),
+        Refresh::Changed,
+    ))
 }
 
 pub fn tool_workflow() -> Plugin {
@@ -435,8 +436,8 @@ pub fn tool_workflow() -> Plugin {
         let step = ctx.on_waterfall(STEP_START, move |start: StepStart, args| {
             let mut next = args.next::<StepStart>().unwrap_or(start);
             let exec = crate::tools::registry::exec_ctx().unwrap_or_else(|| ctx_step.clone());
-            if let Some(body) = pending_listing(&exec) {
-                next.remind_preamble(ORDER_STEP_START_WORKFLOWS, body);
+            if let Some(item) = listing_item(&exec) {
+                next.put(item);
             }
             next
         })?;
@@ -807,10 +808,13 @@ mod tests {
     fn catalog_reminder(exec: &Context, identity: &str) -> Option<String> {
         let start = StepStart::new(0, identity);
         let seed = start.clone();
+        // 和循环一样：各插件排条目，再由内核对照这一页的历史解析（去重在那里）。
         crate::tools::registry::with_exec_ctx(exec, || {
-            exec.waterfall(STEP_START, start, move || seed)
-                .into_reminders()
-                .into_iter()
+            let items = exec.waterfall(STEP_START, start, move || seed).into_items();
+            let sessions = exec.get::<Sessions>(SESSIONS)?;
+            let (pre, tail) = crate::prompt::items::resolve(&sessions, items);
+            pre.into_iter()
+                .chain(tail)
                 .find(|text| text.starts_with(LISTING_MARKER) || text.starts_with(RETRACT_MARKER))
         })
     }

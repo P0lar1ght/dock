@@ -28,7 +28,7 @@ use crate::prompt::project_instructions::neutralize_reminder_tags;
 use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use dock_base::types::{
-    LogEvent, StepStart, ToolCall, ToolResult, ToolSpec, ORDER_STEP_START_MEMORY,
+    ContextItem, Refresh, StepStart, ToolCall, ToolResult, ToolSpec, ORDER_STEP_START_MEMORY,
 };
 
 pub use ops::{run_dream, run_flush, run_remember, run_remember_async};
@@ -45,37 +45,39 @@ pub fn render_reminder_body(root: &MemoryRoot) -> String {
     format!("{MEMORY_MARKER}\n\n{body}\n</system-reminder>")
 }
 
-/// 这一步该注入的记忆块，`None` = 未启用或历史里最新一份已经和当前一致。
+/// 记忆条目的 id（docs/HARNESS-POLICY.md 第 7 节）。
+pub const ITEM_ID: &str = "memory";
+
+/// 这一步的记忆条目（`changed`），`None` = 未启用。
 ///
 /// 与 `AGENTS.md` 同一条规则：只追加、不原地改写。内容与历史里最近一份一致就
 /// 不注入，前缀一个字节不动；记忆变了就在尾部追加新版本；压缩吃掉旧副本后
-/// 历史里找不到，下一步重新注入。
-pub(crate) fn pending_memory_reminder(exec: &Context, mem: &Memory) -> Option<String> {
+/// 历史里找不到，下一步重新注入——都由循环按 `refresh` 判（[`crate::prompt::items`]）。
+pub(crate) fn memory_item(mem: &Memory) -> Option<ContextItem> {
     if !mem.enabled() {
         return None;
     }
     let root = mem.root();
     let _ = root.ensure_layout();
-    let body = render_reminder_body(&root);
-    let latest = exec
-        .get::<Sessions>(SESSIONS)
-        .and_then(|s| latest_copy(&s.model_history()));
-    (latest.as_deref() != Some(body.as_str())).then_some(body)
+    Some(
+        ContextItem::preamble(
+            ITEM_ID,
+            ORDER_STEP_START_MEMORY,
+            render_reminder_body(&root),
+        )
+        .refresh(Refresh::Changed)
+        .marker(MEMORY_MARKER),
+    )
 }
 
 /// 本会话历史里那份记忆副本的原文，`None` = 还没注入过。
 ///
 /// `/context` 用它把记忆从「消息」里单列出来统计实际注入的 token 数。
 pub fn injected_copy(exec: &Context) -> Option<String> {
-    latest_copy(&exec.get::<Sessions>(SESSIONS)?.model_history())
-}
-
-/// 历史里最近一份记忆副本。认的是 [`MEMORY_MARKER`] 开头。
-fn latest_copy(history: &[LogEvent]) -> Option<String> {
-    history.iter().rev().find_map(|e| match e {
-        LogEvent::SystemReminder(text) if text.starts_with(MEMORY_MARKER) => Some(text.clone()),
-        _ => None,
-    })
+    crate::prompt::items::latest_with_markers(
+        &exec.get::<Sessions>(SESSIONS)?.model_history(),
+        &[MEMORY_MARKER],
+    )
 }
 
 const SEARCH_PARAMS: &str = r#"{"type":"object","properties":{"query":{"type":"string","description":"Search query. Prefer specific technical terms."},"max_results":{"type":"integer"},"min_score":{"type":"number"}},"required":["query"]}"#;
@@ -307,8 +309,8 @@ pub fn tool_memory() -> Plugin {
             let Some(mem) = exec.get::<Memory>(MEMORY) else {
                 return next;
             };
-            if let Some(body) = pending_memory_reminder(&exec, &mem) {
-                next.remind_preamble(ORDER_STEP_START_MEMORY, body);
+            if let Some(item) = memory_item(&mem) {
+                next.put(item);
             }
             next
         })?;
@@ -502,6 +504,7 @@ pub async fn maybe_flush_before_compact(ctx: &Context) {
 mod tests {
     use super::*;
     use crate::names::CONTEXT;
+    use dock_base::types::LogEvent;
     use dock_memory::index::MemoryIndex;
     use dock_memory::search_memory;
     use dock_memory::storage::save_remember_note;
@@ -534,6 +537,14 @@ mod tests {
             !rendered.contains("<memory>"),
             "system prompt must never contain <memory> section to protect KV cache"
         );
+    }
+
+    /// 这一步真的会进历史的那份记忆：条目经循环同一个解析。
+    fn pending_memory_reminder(exec: &Context, mem: &Memory) -> Option<String> {
+        let sessions = exec.get::<Sessions>(crate::names::SESSIONS)?;
+        let items = memory_item(mem).into_iter().collect();
+        let (pre, tail) = crate::prompt::items::resolve(&sessions, items);
+        pre.into_iter().chain(tail).next()
     }
 
     #[tokio::test]

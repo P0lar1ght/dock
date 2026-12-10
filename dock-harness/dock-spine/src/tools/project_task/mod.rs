@@ -31,7 +31,9 @@ use crate::tools::jobs::{route, JobRoute};
 use crate::tools::registry::{exec_ctx, own_registered, tool_result, ToolBody, Tools};
 use crate::tools::task::Subagents;
 use crate::SessionRef;
-use dock_base::types::{is_main_identity, LogEvent, StepStart, ToolCall, ToolResult, ToolSpec};
+use dock_base::types::{
+    is_main_identity, ContextItem, LogEvent, Refresh, StepStart, ToolCall, ToolResult, ToolSpec,
+};
 
 pub const PROJECT_TASK: &str = "project_task";
 
@@ -103,8 +105,8 @@ pub fn tool_project_task() -> Plugin {
                     return next;
                 }
                 if let Some(exec) = exec_ctx() {
-                    if let Some(body) = chat_reminder(&root, &exec) {
-                        next.remind_preamble(ORDER_STEP_START_CHAT, body);
+                    if let Some(item) = chat_item(&root, &exec) {
+                        next.put(item);
                     }
                 }
                 next
@@ -140,9 +142,12 @@ pub fn tool_project_task() -> Plugin {
     })
 }
 
-/// 日常聊天这一页该发的背景提醒：不是日常聊天、叫不到 `project_task`、或者这段会话里
-/// 已经发过，都是 `None`。
-fn chat_reminder(root: &Context, exec: &Context) -> Option<String> {
+/// 日常聊天背景条目的 id（docs/HARNESS-POLICY.md 第 7 节）。
+pub const ITEM_ID: &str = "chat.projects";
+
+/// 日常聊天这一页的背景条目（`once`：这段会话里发过就不再发，由循环判）。不是日常
+/// 聊天、叫不到 `project_task` 都是 `None`。
+fn chat_item(root: &Context, exec: &Context) -> Option<ContextItem> {
     let sessions = exec.get::<Sessions>(SESSIONS)?;
     if !sessions.is_main() {
         return None;
@@ -157,15 +162,15 @@ fn chat_reminder(root: &Context, exec: &Context) -> Option<String> {
     {
         return None;
     }
-    let sent = sessions.with_log(|events, _| {
-        events
-            .iter()
-            .any(|e| matches!(e, LogEvent::SystemReminder(t) if t.starts_with(CHAT_MARKER)))
-    });
-    if sent {
-        return None;
-    }
-    Some(render_chat_reminder(&home, &known_projects(root)))
+    Some(
+        ContextItem::preamble(
+            ITEM_ID,
+            ORDER_STEP_START_CHAT,
+            render_chat_reminder(&home, &known_projects(root)),
+        )
+        .refresh(Refresh::Once)
+        .marker(CHAT_MARKER),
+    )
 }
 
 fn render_chat_reminder(home: &Path, known: &[PathBuf]) -> String {

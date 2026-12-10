@@ -58,9 +58,11 @@ use crate::host::settings::AppSettings;
 use crate::names::{SESSIONS, SETTINGS, STEP_START};
 use crate::session::log::Sessions;
 use dock_base::config::dock_home;
-use dock_base::types::{LogEvent, StepStart, ORDER_STEP_START_INSTRUCTIONS};
+use dock_base::types::{ContextItem, Refresh, StepStart, ORDER_STEP_START_INSTRUCTIONS};
 
 pub const INSTRUCTIONS_FILE: &str = "AGENTS.md";
+/// 规约条目的 id（docs/HARNESS-POLICY.md 第 7 节）。
+pub const ITEM_ID: &str = "instructions";
 /// `~/.dock/USER.md`：关于用户（背景、长期偏好）。和用户级规约同一个注入块，排在它后面。
 pub const USER_FILE: &str = "USER.md";
 
@@ -173,15 +175,16 @@ pub(crate) fn render(exec: &Context) -> Option<String> {
     ))
 }
 
-/// 这一步该注入的块，`None` = 历史里最近一份已经和当前文件一致。
-///
-/// 见模块文档：这一个比较同时覆盖会话开始 / 中途改文件 / 压缩之后 / `/resume`。
-fn pending(exec: &Context) -> Option<String> {
+/// 这一步的规约条目（`changed`）：和历史里最近一份一致就不注，由循环判
+/// （[`crate::prompt::items`]）。见模块文档：这一个比较同时覆盖会话开始 / 中途改文件 /
+/// 压缩之后 / `/resume`。`None` = 两层都没有可读内容。
+fn item(exec: &Context) -> Option<ContextItem> {
     let body = render(exec)?;
-    let latest = exec
-        .get::<Sessions>(SESSIONS)
-        .and_then(|s| latest_copy(&s.model_history()));
-    (latest.as_deref() != Some(body.as_str())).then_some(body)
+    Some(
+        ContextItem::preamble(ITEM_ID, ORDER_STEP_START_INSTRUCTIONS, body)
+            .refresh(Refresh::Changed)
+            .marker(MARKER),
+    )
 }
 
 /// 本会话历史里那份规约副本的原文，`None` = 还没注入过。
@@ -189,15 +192,10 @@ fn pending(exec: &Context) -> Option<String> {
 /// `/context` 用它把规约从「消息」里单列出来：占用的是**实际注入的那份**，不是
 /// 磁盘上的当前内容——文件刚改过、还没注入新版本时，两者并不相等。
 pub(crate) fn injected_copy(exec: &Context) -> Option<String> {
-    latest_copy(&exec.get::<Sessions>(SESSIONS)?.model_history())
-}
-
-/// 历史里最近一份规约副本。认的是 [`MARKER`] 开头。
-fn latest_copy(history: &[LogEvent]) -> Option<String> {
-    history.iter().rev().find_map(|e| match e {
-        LogEvent::SystemReminder(text) if text.starts_with(MARKER) => Some(text.clone()),
-        _ => None,
-    })
+    crate::prompt::items::latest_with_markers(
+        &exec.get::<Sessions>(SESSIONS)?.model_history(),
+        &[MARKER],
+    )
 }
 
 /// Truncate from the tail on a char boundary, leaving room for the notice.
@@ -223,8 +221,8 @@ pub fn project_instructions() -> Plugin {
             let Some(exec) = crate::tools::registry::exec_ctx() else {
                 return next;
             };
-            if let Some(body) = pending(&exec) {
-                next.remind_preamble(ORDER_STEP_START_INSTRUCTIONS, body);
+            if let Some(item) = item(&exec) {
+                next.put(item);
             }
             next
         })?;
@@ -236,6 +234,15 @@ pub fn project_instructions() -> Plugin {
 mod tests {
     use super::*;
     use crate::names::SESSIONS;
+    use dock_base::types::LogEvent;
+
+    /// 这一步真的会进历史的那份：条目经循环同一个解析（[`crate::prompt::items::resolve`]）。
+    fn pending(exec: &Context) -> Option<String> {
+        let sessions = exec.get::<Sessions>(SESSIONS)?;
+        let (pre, tail) =
+            crate::prompt::items::resolve(&sessions, item(exec).into_iter().collect());
+        pre.into_iter().chain(tail).next()
+    }
 
     fn ctx_with_session() -> (Context, Sessions) {
         let ctx = Context::new();

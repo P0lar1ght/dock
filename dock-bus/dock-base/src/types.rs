@@ -1008,16 +1008,127 @@ pub const ORDER_STEP_START_GOAL: i32 = 20;
 /// the built-ins: a script may add to the turn's discipline, not outrank it.
 pub const ORDER_STEP_START_DYNAMIC: i32 = 50;
 
+/// 上下文条目放在哪（docs/HARNESS-POLICY.md 第 3 节）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextPlace {
+    /// 整场对话的背景（规约、记忆、目录、名册）。会话还没向模型发过任何请求时，
+    /// 循环把它放在第一条用户消息**之前**：每个新会话的请求在用户消息之前逐字节
+    /// 相同，上游前缀缓存能跨会话命中。已经发过之后和 [`Self::Tail`] 一样追加到
+    /// 尾部——那时再往前插会改写已经发出去的前缀。
+    Preamble,
+    /// 对这一步的催办，追加在历史尾部。
+    Tail,
+}
+
+/// 一条上下文条目什么时候真的进历史。判据都对照**模型看得到的历史**里这一项最近
+/// 的一份副本（认副本靠 [`ContextItem::markers`]），所以会话开始、中途变了、压缩
+/// 吃掉副本、`/resume` 回放旧版都由同一条规则覆盖。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refresh {
+    /// 每次都注（催办）。
+    Every,
+    /// 和最近一份副本不同才注；没有副本也注（规约、记忆、目录、名册）。
+    Changed,
+    /// 有过副本、且最近一份和这次不同才注（撤回说明：从没发过目录就不必撤回）。
+    Replace,
+    /// 整段会话日志里出现过一次就不再注，压缩后也不补（一次性的背景说明）。
+    Once,
+}
+
+/// `agent/step-start` 上的一条注入：带 id，放哪、要不要注由循环按 [`Refresh`]
+/// 统一判断（docs/HARNESS-POLICY.md 第 3 节）。内置和插件用的是同一种条目。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextItem {
+    /// 稳定名（`"memory"`、`"todo.watch"`、`"plugin:guard"`）。同 id 可以有多条。
+    pub id: String,
+    pub place: ContextPlace,
+    /// 同一位置内的先后；同 order 按放进来的先后。
+    pub order: i32,
+    /// 原样进模型历史（自带 `<system-reminder>` 包裹）。
+    pub body: String,
+    pub refresh: Refresh,
+    /// 认历史里哪几条是这一项的副本：文本以其中之一开头。空 = [`default_marker`]。
+    /// 一项有两种形态（目录 / 撤回说明）时两个都列上，最近的那条才算数。
+    pub markers: Vec<String>,
+}
+
+impl ContextItem {
+    /// 每次都注的一条（[`Refresh::Every`]）。
+    pub fn new(
+        id: impl Into<String>,
+        place: ContextPlace,
+        order: i32,
+        body: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            place,
+            order,
+            body: body.into(),
+            refresh: Refresh::Every,
+            markers: Vec::new(),
+        }
+    }
+
+    pub fn tail(id: impl Into<String>, order: i32, body: impl Into<String>) -> Self {
+        Self::new(id, ContextPlace::Tail, order, body)
+    }
+
+    pub fn preamble(id: impl Into<String>, order: i32, body: impl Into<String>) -> Self {
+        Self::new(id, ContextPlace::Preamble, order, body)
+    }
+
+    pub fn refresh(mut self, refresh: Refresh) -> Self {
+        self.refresh = refresh;
+        self
+    }
+
+    pub fn marker(mut self, marker: impl Into<String>) -> Self {
+        self.markers.push(marker.into());
+        self
+    }
+
+    /// 认副本用的开头：显式给的，没给就按正文推（[`default_marker`]）。
+    pub fn effective_markers(&self) -> Vec<String> {
+        if self.markers.is_empty() {
+            vec![default_marker(&self.body)]
+        } else {
+            self.markers.clone()
+        }
+    }
+
+    /// `text` 是不是这一项的一份副本。
+    pub fn is_copy(&self, text: &str) -> bool {
+        self.effective_markers()
+            .iter()
+            .any(|m| !m.is_empty() && text.starts_with(m.as_str()))
+    }
+}
+
+/// 没给标记时认副本用的开头：正文头一行；正文以 `<system-reminder>` 那一行开头时
+/// 取头两行（只取第一行的话，所有提醒都长一个样）。所以正文的标题行要稳定。
+pub fn default_marker(body: &str) -> String {
+    let mut lines = body.split_inclusive('\n');
+    let first = lines.next().unwrap_or_default();
+    if first.trim_end() == "<system-reminder>" {
+        let second = lines.next().unwrap_or_default();
+        format!("{first}{}", second.trim_end_matches('\n'))
+    } else {
+        first.trim_end_matches('\n').to_string()
+    }
+}
+
 /// `agent/step-start` payload. Runs before every sampling step, including the
 /// first one of the turn and the ones after an `agent/turn-end` continuation.
-/// Handlers call [`StepStart::remind`] to inject a `<system-reminder>` ahead of
-/// the sample.
+/// Handlers call [`StepStart::put`] to queue a [`ContextItem`] ahead of the
+/// sample.
 ///
 /// This is the "every step" grain. `agent/pre-step` fires once per user prompt
 /// and `agent/turn-end` once per ending — neither can watch a turn as it runs.
 ///
-/// Handlers **return text only**: the loop owns the append, so a reminder can
-/// never land between a `tool_calls` row and its `ToolExecute` rows.
+/// Handlers **return items only**: the loop resolves them against the history
+/// ([`Refresh`]) and owns the append, so a reminder can never land between a
+/// `tool_calls` row and its `ToolExecute` rows.
 #[derive(Clone, Debug, Default)]
 pub struct StepStart {
     /// Sampling steps already taken in this turn — 0 on the first step, and it
@@ -1027,9 +1138,7 @@ pub struct StepStart {
     /// `Sessions::identity()` of the running turn — see [`TurnEnd::identity`]
     /// for why it rides the payload.
     pub identity: String,
-    reminders: Vec<(i32, String)>,
-    /// [`Self::remind_preamble`] 排进来的：整场对话的背景，不是对这一步的催办。
-    preamble: Vec<(i32, String)>,
+    items: Vec<ContextItem>,
 }
 
 impl StepStart {
@@ -1037,52 +1146,40 @@ impl StepStart {
         Self {
             step,
             identity: identity.into(),
-            reminders: Vec::new(),
-            preamble: Vec::new(),
+            items: Vec::new(),
         }
     }
 
-    /// Queue a `<system-reminder>` body for this step.
-    pub fn remind(&mut self, order: i32, reminder: impl Into<String>) {
-        self.reminders.push((order, reminder.into()));
+    /// 排一条条目。注不注、放哪由循环解析（[`Refresh`]、[`ContextPlace`]）。
+    pub fn put(&mut self, item: ContextItem) {
+        self.items.push(item);
     }
 
-    /// Queue a `<system-reminder>` that is standing context for the whole
-    /// conversation (workspace conventions, long-term memory) rather than a
-    /// nudge about this step.
-    ///
-    /// 会话还没向模型发过任何请求时，循环把它放在第一条用户消息**之前**：这样
-    /// 每个新会话的请求在用户消息之前逐字节相同，上游前缀缓存能跨会话命中。已经
-    /// 发过之后就和 [`Self::remind`] 一样追加到尾部——那时再往前插会改写已经
-    /// 发出去的前缀。
-    pub fn remind_preamble(&mut self, order: i32, reminder: impl Into<String>) {
-        self.preamble.push((order, reminder.into()));
+    /// 这一步排进来的条目，按放进来的先后（还没解析）。
+    pub fn items(&self) -> &[ContextItem] {
+        &self.items
     }
 
-    /// Every queued reminder in slot order (ties keep registration order),
-    /// preamble ones included — for a caller that only knows how to append.
+    pub fn into_items(self) -> Vec<ContextItem> {
+        self.items
+    }
+
+    /// 全部条目的正文，按槽位排（同槽前导在前、再按先后），**不对照历史**——
+    /// 只用来看「这一步各插件想注什么」。真正进历史的是循环解析之后的那些。
     pub fn into_reminders(self) -> Vec<String> {
-        let mut all = self.preamble;
-        all.extend(self.reminders);
-        ordered(all)
-    }
-
-    /// `(preamble, tail)`, each in slot order. The loop places the first list
-    /// with [`Self::remind_preamble`]'s rule and appends the second.
-    pub fn into_parts(self) -> (Vec<String>, Vec<String>) {
-        (ordered(self.preamble), ordered(self.reminders))
+        let (mut all, tail): (Vec<_>, Vec<_>) = self
+            .items
+            .into_iter()
+            .partition(|i| i.place == ContextPlace::Preamble);
+        all.extend(tail);
+        all.sort_by_key(|i| i.order);
+        all.into_iter().map(|i| i.body).collect()
     }
 
     /// True for the user-facing session (root or any tab). Subagent turns are `child-*`.
     pub fn is_main_session(&self) -> bool {
         is_main_identity(&self.identity)
     }
-}
-
-/// Stable sort by slot, bodies only.
-fn ordered(mut slots: Vec<(i32, String)>) -> Vec<String> {
-    slots.sort_by_key(|(order, _)| *order);
-    slots.into_iter().map(|(_, body)| body).collect()
 }
 
 /// Order slots on the `agent/turn-end` waterfall. Among votes of the same
@@ -1359,18 +1456,46 @@ impl TurnEnd {
 mod step_start_tests {
     use super::*;
 
-    /// 前导与尾部各自按槽位排；只会追加的旧调用方拿到的是全部，一条都不丢。
+    /// 不对照历史的全量视图按槽位排，一条都不丢。
     #[test]
-    fn preamble_and_tail_split_but_nothing_is_dropped() {
+    fn into_reminders_sorts_by_slot_and_drops_nothing() {
         let mut step = StepStart::new(0, "main");
-        step.remind(ORDER_STEP_START_TODO, "todo");
-        step.remind_preamble(ORDER_STEP_START_MEMORY, "memory");
-        step.remind_preamble(ORDER_STEP_START_INSTRUCTIONS, "rules");
-
-        let (preamble, tail) = step.clone().into_parts();
-        assert_eq!(preamble, ["rules", "memory"]);
-        assert_eq!(tail, ["todo"]);
+        step.put(ContextItem::tail("todo", ORDER_STEP_START_TODO, "todo"));
+        step.put(ContextItem::preamble(
+            "memory",
+            ORDER_STEP_START_MEMORY,
+            "memory",
+        ));
+        step.put(ContextItem::preamble(
+            "rules",
+            ORDER_STEP_START_INSTRUCTIONS,
+            "rules",
+        ));
         assert_eq!(step.into_reminders(), ["rules", "memory", "todo"]);
+    }
+
+    /// 没给标记就认正文的标题行；`<system-reminder>` 那一行不算标题。
+    #[test]
+    fn default_marker_is_the_heading_line() {
+        assert_eq!(
+            default_marker("<system-reminder>\n# 长期记忆\n\n正文\n</system-reminder>"),
+            "<system-reminder>\n# 长期记忆"
+        );
+        assert_eq!(default_marker("plain line\nmore"), "plain line");
+        assert_eq!(default_marker("single"), "single");
+        let item = ContextItem::tail("x", 1, "<system-reminder>\n# 标题\n正文");
+        assert!(item.is_copy("<system-reminder>\n# 标题\n旧正文"));
+        assert!(!item.is_copy("<system-reminder>\n# 别的\n正文"));
+    }
+
+    /// 显式标记可以有几个（目录 / 撤回说明），任一开头都算副本。
+    #[test]
+    fn explicit_markers_replace_the_default() {
+        let item = ContextItem::preamble("skills.listing", 11, "<system-reminder>\n可用技能…")
+            .marker("<system-reminder>\n可用技能")
+            .marker("<system-reminder>\n技能目录不再适用");
+        assert!(item.is_copy("<system-reminder>\n技能目录不再适用：…"));
+        assert!(!item.is_copy("<system-reminder>\n可用工作流"));
     }
 }
 

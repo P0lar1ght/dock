@@ -31,13 +31,15 @@ use crate::names::{
     PERMISSIONS, PRE_STEP, SESSIONS, SLASH, STEP_START, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TURN_END,
 };
 use crate::session::log::Sessions;
-use dock_base::types::{PreExecute, PreStep, StepStart, ToolResult, TurnEnd};
+use dock_base::types::{ContextItem, PreExecute, PreStep, StepStart, ToolResult, TurnEnd};
 
 use config::{claude_tool_input, claude_tool_name, CommandHook, Source};
 use run::{Decision, Outcome};
 
 /// 排在内建（todo 10、goal 20）和 Rhai 钩子（50）后面。
 const ORDER: i32 = 55;
+/// hooks 附加的上下文（docs/HARNESS-POLICY.md 第 7 节）。
+pub const ITEM_ID: &str = "hooks.context";
 
 /// `Stop` hook 一轮里最多让它接着干几次（hook 自己该看 `stop_hook_active` 收手，这是兜底）。
 const MAX_STOP_ROUNDS: usize = 8;
@@ -341,13 +343,14 @@ pub fn hooks_bridge() -> Plugin {
                 }
             }
             if let Some(context) = b.pending.lock().unwrap().remove(&next.identity) {
-                next.remind(
+                next.put(ContextItem::tail(
+                    ITEM_ID,
                     ORDER,
                     crate::tools::task::format::wrap_reminder(&format!(
                         "hooks 附加的上下文：\n{}",
                         context.join("\n\n")
                     )),
-                );
+                ));
             }
             next
         })?);

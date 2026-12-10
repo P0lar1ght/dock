@@ -25,8 +25,8 @@ use crate::prompt::assemble::{PromptAssembly, ORDER_HOOKS};
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use dock_base::plugin_settings::SettingsSchema;
 use dock_base::types::{
-    LlmOutput, LogEvent, PreExecute, PreStep, StepStart, ToolCall, ToolResult, ToolSpec, TurnEnd,
-    ORDER_STEP_START_DYNAMIC, ORDER_TURN_END_DYNAMIC,
+    ContextItem, LlmOutput, LogEvent, PreExecute, PreStep, StepStart, ToolCall, ToolResult,
+    ToolSpec, TurnEnd, ORDER_STEP_START_DYNAMIC, ORDER_TURN_END_DYNAMIC,
 };
 use dock_base::view::ViewNode;
 
@@ -1456,6 +1456,7 @@ impl Host {
     /// gets to add, never to swallow — and the loop does the append.
     fn on_step_start(&mut self, handler: FnPtr) -> Result<(), Box<rhai::EvalAltResult>> {
         let script = self.script_hook(handler);
+        let item_id = format!("plugin:{}", self.inner.plugin_id);
         let d = self
             .inner
             .ctx
@@ -1466,7 +1467,11 @@ impl Host {
                 payload.insert("identity".into(), next.identity.clone().into());
                 payload.insert("main".into(), next.is_main_session().into());
                 if let Some(body) = script(payload) {
-                    next.remind(ORDER_STEP_START_DYNAMIC, body);
+                    next.put(ContextItem::tail(
+                        item_id.clone(),
+                        ORDER_STEP_START_DYNAMIC,
+                        body,
+                    ));
                 }
                 next
             })

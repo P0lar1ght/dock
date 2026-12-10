@@ -4,10 +4,10 @@ use std::sync::Arc;
 use cordis::{plugin, Context, FiberState, Inject};
 use dock_spine::{
     agent_loop, install_fakes, install_without_llm, tool_goal, tool_todo, turn, Agent, Agents,
-    BoxFuture, Driver, Error, Goal, Llm, LlmOutput, LoopHandle, PreStep, PromptRequest, Sampler,
-    Sessions, StepStart, StreamDelta, ToolCall, TurnControl, TurnEnd, TurnOutcome, AGENTS,
-    AGENT_LOOP, GOAL, LLM, ORDER_TURN_END_TODO, PRE_STEP, SESSIONS, STEP_START, SYSTEM_PROMPT,
-    TODOS, TOOLS, TURN, TURN_END,
+    BoxFuture, ContextItem, Driver, Error, Goal, Llm, LlmOutput, LoopHandle, PreStep,
+    PromptRequest, Sampler, Sessions, StepStart, StreamDelta, ToolCall, TurnControl, TurnEnd,
+    TurnOutcome, AGENTS, AGENT_LOOP, GOAL, LLM, ORDER_TURN_END_TODO, PRE_STEP, SESSIONS,
+    STEP_START, SYSTEM_PROMPT, TODOS, TOOLS, TURN, TURN_END,
 };
 
 /// 整个测试二进制共用一个隔离的 `DOCK_HOME`：第一次调用时建临时目录并设好，
@@ -1868,14 +1868,22 @@ async fn a_plugin_can_inject_a_reminder_before_every_step() {
         .on_waterfall(STEP_START, move |start: StepStart, args| {
             let mut next = args.next::<StepStart>().unwrap_or(start);
             steps.lock().unwrap().push(next.step);
-            next.remind(-5, "<system-reminder>早</system-reminder>");
+            next.put(ContextItem::tail(
+                "test.early",
+                -5,
+                "<system-reminder>早</system-reminder>",
+            ));
             next
         })
         .unwrap();
     let _late = root
         .on_waterfall(STEP_START, move |start: StepStart, args| {
             let mut next = args.next::<StepStart>().unwrap_or(start);
-            next.remind(90, "<system-reminder>晚</system-reminder>");
+            next.put(ContextItem::tail(
+                "test.late",
+                90,
+                "<system-reminder>晚</system-reminder>",
+            ));
             next
         })
         .unwrap();
