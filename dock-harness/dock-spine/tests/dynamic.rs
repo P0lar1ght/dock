@@ -4635,3 +4635,56 @@ async fn rhai_can_read_views() {
     let out = exec(&root, "peek_view", "{}").await;
     assert!(out.contains("没有视图") && out.contains("session"), "{out}");
 }
+
+/// 换掉内置规约的写法：压掉 `instructions`，拿视图里的各层原文自己拼一条前导。
+const RHAI_OWN_RULES: &str = r##"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/step-start", |s| {
+            let v = host.view("instructions");
+            if v.layers.len() == 0 { return #{ suppress: ["instructions"] }; }
+            let text = "<system-reminder>\n# 我拼的规约\n";
+            for layer in v.layers { text += layer.text + "\n"; }
+            text += "</system-reminder>";
+            #{
+                context: [#{ id: "rules.own", place: "preamble", order: 5, refresh: "changed", body: text }],
+                suppress: ["instructions"],
+            }
+        });
+    }
+}"##;
+
+#[tokio::test]
+async fn rhai_can_replace_the_builtin_instructions_with_its_own() {
+    // 用户级的 `~/.dock/AGENTS.md` 指向临时目录，不读本机的。
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot_with_loop().await;
+    // `boot` 把会话钉在临时项目目录上：规约写在那里。
+    let project = root
+        .require::<Sessions>(SESSIONS)
+        .unwrap()
+        .workspace_cwd()
+        .expect("boot pins a project");
+    std::fs::write(project.join("AGENTS.md"), "先跑测试。\n").unwrap();
+    root.plugin(dock_spine::project_instructions(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    run_rhai(&root, "own-rules", RHAI_OWN_RULES).await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    let seen = reminders(&root);
+    assert!(
+        !seen.iter().any(|t| t.contains("# 工作区工程规约")),
+        "内置的被压掉了：{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|t| t.contains("# 我拼的规约") && t.contains("先跑测试。")),
+        "{seen:?}"
+    );
+}

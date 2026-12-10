@@ -187,6 +187,33 @@ fn item(exec: &Context) -> Option<ContextItem> {
     )
 }
 
+/// `host.view("instructions")`：规约这一项的现状（docs/HARNESS-POLICY.md 第 4 节）。
+/// `body` 是内置会注入的那份（含标记与包裹，`null` = 两层都没有可读内容）；`layers` 是
+/// 各层原文（已中和标签、没截断），想自己拼的插件用它；`budget_chars` 是内置拼的预算。
+pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
+    let layers: Vec<serde_json::Value> = instruction_paths()
+        .into_iter()
+        .filter_map(|(label, path)| {
+            let raw = std::fs::read_to_string(&path).ok()?;
+            (!raw.trim().is_empty()).then(|| {
+                serde_json::json!({
+                    "label": label,
+                    "path": path.display().to_string(),
+                    "text": neutralize_frame_tags(raw.trim_end()),
+                })
+            })
+        })
+        .collect();
+    Some(serde_json::json!({
+        "id": ITEM_ID,
+        "order": ORDER_STEP_START_INSTRUCTIONS,
+        "marker": MARKER,
+        "body": render(exec),
+        "layers": layers,
+        "budget_chars": budget_chars(window_tokens(exec)),
+    }))
+}
+
 /// 本会话历史里那份规约副本的原文，`None` = 还没注入过。
 ///
 /// `/context` 用它把规约从「消息」里单列出来：占用的是**实际注入的那份**，不是

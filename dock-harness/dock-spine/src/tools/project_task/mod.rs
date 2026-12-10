@@ -173,6 +173,26 @@ fn chat_item(root: &Context, exec: &Context) -> Option<ContextItem> {
     )
 }
 
+/// `host.view("chat")`：日常聊天背景这一项的现状。`chat` = 这一页是不是日常聊天；
+/// `body` 是内置会注入的那份（`null` = 不适用：不是日常聊天、不是主会话、叫不到
+/// `project_task`）；`projects` 是认识的项目。
+pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
+    let home = crate::session::cwd::session_home(exec);
+    let projects: Vec<String> = known_projects(exec)
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    Some(serde_json::json!({
+        "id": ITEM_ID,
+        "order": ORDER_STEP_START_CHAT,
+        "marker": CHAT_MARKER,
+        "chat": is_chat_dir(&home),
+        "home": home.display().to_string(),
+        "body": chat_item(exec, exec).map(|i| i.body),
+        "projects": projects,
+    }))
+}
+
 fn render_chat_reminder(home: &Path, known: &[PathBuf]) -> String {
     format!(
         "{CHAT_MARKER}：没有绑定项目，工作目录 {} 只是这段聊天自己的空目录。用户要在某个项目里真的动手（改代码、跑命令、查仓库）时，用 project_task 在那个项目里开一个会话去做（按需工具：先用 search_tool 按名字拿到它），结果会自动送回这里；不要在这里用 bash 或文件工具跨目录直接去动别的项目。\n{}\n</system-reminder>",

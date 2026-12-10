@@ -139,6 +139,12 @@ host.on("system-prompt/assemble", |p| {
 | `session` | `identity`、`main`、`session`、`cwd`、`root`、`home`、`preset`（`#{ id, name }`）、`model`、`window`、`turns` |
 | `todos` | `items`（`[#{ id, content, status, priority }]`）、`total`、`open`、`settled`、`revision` |
 | `goal` | `active`、`paused`、`present`、`completed`、`objective`、`status`、`requests`、`elapsed_ms`、`owner` |
+| `instructions` | 内置规约条目现在会注入的：`id`、`order`、`marker`、`body`（`()` = 没有可读的 AGENTS.md）、`layers`（`[#{ label, path, text }]`，各层原文）、`budget_chars` |
+| `memory` | `id`、`order`、`marker`、`enabled`、`body`（没开是 `()`） |
+| `chat` | `id`、`order`、`marker`、`chat`（是不是日常聊天页）、`home`、`body`（不适用是 `()`）、`projects` |
+
+后三份是「内置那一项现在会注入什么」：想换写法就 `suppress` 掉内置 id，拿 `body` 或
+`layers` 自己拼一条，放到自己想要的位置。
 
 写错名字会抛错并列出有哪些。只读：要改状态调工具。
 

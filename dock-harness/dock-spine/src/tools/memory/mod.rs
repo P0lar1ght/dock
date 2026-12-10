@@ -70,6 +70,18 @@ pub(crate) fn memory_item(mem: &Memory) -> Option<ContextItem> {
     )
 }
 
+/// `host.view("memory")`：记忆这一项的现状。`body` 是内置会注入的那份（`null` = 没开）。
+pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
+    let mem = exec.get::<Memory>(MEMORY)?;
+    Some(serde_json::json!({
+        "id": ITEM_ID,
+        "order": ORDER_STEP_START_MEMORY,
+        "marker": MEMORY_MARKER,
+        "enabled": mem.enabled(),
+        "body": memory_item(&mem).map(|i| i.body),
+    }))
+}
+
 /// 本会话历史里那份记忆副本的原文，`None` = 还没注入过。
 ///
 /// `/context` 用它把记忆从「消息」里单列出来统计实际注入的 token 数。

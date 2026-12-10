@@ -123,7 +123,7 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "host.view",
-        "Read-only view of the harness state on the page that triggered this script, as a map; () when that page has none. Views: session (#{ identity, main, session, cwd, root, home, preset: #{ id, name }, model, window, turns }), todos (#{ items: [#{ id, content, status, priority }], total, open, settled, revision }), goal (#{ active, paused, present, completed, objective, status, requests, elapsed_ms, owner }). An unknown name throws and lists the views. To change state, call a tool.",
+        "Read-only view of the harness state on the page that triggered this script, as a map; () when that page has none. Views: session (#{ identity, main, session, cwd, root, home, preset: #{ id, name }, model, window, turns }), todos (#{ items: [#{ id, content, status, priority }], total, open, settled, revision }), goal (#{ active, paused, present, completed, objective, status, requests, elapsed_ms, owner }); and what Dock's own context items would inject right now — instructions (#{ id, order, marker, body, layers: [#{ label, path, text }], budget_chars }), memory (#{ id, order, marker, enabled, body }), chat (#{ id, order, marker, chat, home, body, projects }); body is () when that item does not apply. An unknown name throws and lists the views. To change state, call a tool.",
         &["host.view(name: String) -> Map | ()"],
     ),
     (
