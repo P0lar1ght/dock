@@ -29,7 +29,7 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     // `browser/view/*`：看会话正在用的浏览器标签页（CDP 画面流）并能接手操作。
     ("browserView", true),
     // `browser/view/open` 的 `url` / `viewport` + `browser/view/resize`：没标签页时替会话开页，
-    // 页面视口跟着面板走。
+    // 画面按屏幕像素截静止帧，用户能在画面里改页面尺寸（全网关共用一份，开画面不改尺寸）。
     ("browserViewport", true),
     // `browser/view/tabs`（会话的标签页列表推送）+ `browser/view/tab`（切换 / 新开 / 关闭）：
     // 面板的标签栏。和 agent 共用当前页。

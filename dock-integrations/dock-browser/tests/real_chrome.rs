@@ -2079,3 +2079,71 @@ async fn sandbox_host_rules_block_tab_requests() {
     assert!(out.text.starts_with("ok"), "规则清空就恢复：{}", out.text);
     hub.shutdown().await;
 }
+
+/// 无头时每个标签页默认都是笔记本大小（[`DEFAULT_VIEWPORT`]）：agent 和看画面的人默认看到的是
+/// 同一个、完整的桌面版页面，不是无头窗口默认的 756×469。新开的标签页也一样。
+/// 整页截图不能把视口改回去：以前 chromiumoxide 的 `full_page` 截完清掉覆盖，页面回到窗口大小，
+/// 面板定的尺寸也没了（看画面的人眼看着页面重排）。
+#[tokio::test]
+#[ignore = "needs a real Chrome; page text and snapshots differ by Chrome version/locale"]
+async fn tabs_default_to_laptop_viewport_and_full_page_shot_keeps_it() {
+    use dock_browser::session::DEFAULT_VIEWPORT;
+    let dock_home = tempfile::tempdir().unwrap();
+    let _env = dock_base::test_env::scoped().set("DOCK_HOME", dock_home.path());
+    if !chrome_or_skip("default viewport") {
+        return;
+    }
+    let hub = BrowserHub::new();
+    let size = json!({"code": "return await page.evaluate(() => `${innerWidth}x${innerHeight}`)"});
+    let laptop = format!("{}x{}", DEFAULT_VIEWPORT.0, DEFAULT_VIEWPORT.1);
+    ok(
+        &hub,
+        "a",
+        "browser_open",
+        json!({"url": "data:text/html,<div style='height:3000px'>tall</div>"}),
+    )
+    .await;
+    let first = ok(&hub, "a", "browser_js", size.clone()).await;
+    assert!(first.text.contains(&laptop), "第一页：{}", first.text);
+    ok(
+        &hub,
+        "a",
+        "browser_tabs",
+        json!({"action": "new", "url": "data:text/html,<p>second</p>"}),
+    )
+    .await;
+    let second = ok(&hub, "a", "browser_js", size.clone()).await;
+    assert!(second.text.contains(&laptop), "新标签页：{}", second.text);
+
+    ok(
+        &hub,
+        "a",
+        "browser_tabs",
+        json!({"action": "switch", "index": 0}),
+    )
+    .await;
+    ok(&hub, "a", "browser_screenshot", json!({"full_page": true})).await;
+    let after = ok(&hub, "a", "browser_js", size.clone()).await;
+    assert!(
+        after.text.contains(&laptop),
+        "整页截图后的默认视口：{}",
+        after.text
+    );
+
+    // 用户在画面里改过尺寸（网关经 browser_resize）：整页截图后还是那个尺寸。
+    ok(
+        &hub,
+        "a",
+        "browser_resize",
+        json!({"width": 900, "height": 642}),
+    )
+    .await;
+    ok(&hub, "a", "browser_screenshot", json!({"full_page": true})).await;
+    let resized = ok(&hub, "a", "browser_js", size).await;
+    assert!(
+        resized.text.contains("900x642"),
+        "整页截图后的自定尺寸：{}",
+        resized.text
+    );
+    hub.shutdown().await;
+}

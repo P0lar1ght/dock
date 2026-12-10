@@ -230,6 +230,12 @@ Codex 那套是闭源插件，这里用开源的 playwright-core 自己实现。
   - framed snapshot 的 refs 只对该 frame 有效。
 - `LAUNCH_ARGS` 不带前导 `--`（`launch_args` 补上）。
 - 有头启动给初始窗口大小、不模拟视口，避免默认 800×600 只画一角。
+- 无头时每个进会话的标签页（第一页、新标签页、页面自己开的新页、脚本开的页）都套笔记本大小的视口 1440×900（`DEFAULT_VIEWPORT`）。
+  - agent 和看画面的人（GUI 面板、Spatial 卡、独立窗口）默认是同一个尺寸，站点按桌面版排。以前无头窗口默认 800×600，页面只有 756×469。
+  - 窗口也给 1440×900：还没收进会话的页按它排，不按 800×600。
+  - 用户在画面里改尺寸经网关调 `browser_resize`（不对模型暴露），见 dock-gateway README「页面尺寸」。
+- `browser_screenshot` 整页（`full_page`）按内容大小裁、`captureBeyondViewport` 截，不改视口。
+  - 以前截完会清掉视口覆盖，页面回到窗口大小，画面里看着重排一次。
 - CUA 像素点击不做；桌面操作走 cua-driver（见 [computer](computer.md)）。
 
 ## 测试

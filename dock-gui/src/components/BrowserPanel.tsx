@@ -6,8 +6,13 @@
 // agent 没在跑时像普通浏览器一样直接点、滚、打字；agent 跑的时候只读，点「接手操作」才发给页面。
 // Dock 不锁页面：接手时 agent 这一轮还在跑的话两边会同时操作，界面要说清楚，不假装「暂停了 agent」。
 //
-// 网关支持 `browserViewport` 时：页面视口跟着面板大小走（按设备像素比推流，Retina 上清楚），
-// 会话还没开网页时地址栏能直接开（经浏览器 MCP，和 agent 共用这一页）。
+// 页面尺寸：默认是笔记本大小（DEFAULT_VIEWPORT，和 Dock 浏览器 MCP 给每页套的一样），agent 和
+// 各处画面（经典面板、拖出去的独立窗口、Spatial 画布卡）看到的是同一页、同一尺寸；画面按帧的
+// 实际宽高等比缩进面板，页面始终完整。菜单里能改（自适应 / 固定尺寸），改了大家一起变（网关记一份，
+// 最后改的算）；开画面、拖面板不改页面，几个画面同时开着也不会互相把尺寸改来改去。
+//
+// 网关支持 `browserViewport` 时：静止帧按屏幕像素截（Retina 上清楚），会话还没开网页时地址栏能
+// 直接开（经浏览器 MCP，和 agent 共用这一页）。
 //
 // 网关支持 `browserTabs` 时头栏是标签栏（BrowserTabs）：会话的全部标签页，能切、新开、关，
 // 和 agent 共用当前页。状态和「接手 / 交还」挪到地址栏右边。
@@ -45,11 +50,20 @@ const RETRY_MS = 1500;
 const RESIZE_SETTLE_MS = 220;
 /** 页面视口最窄这么宽（CSS 像素）：常见桌面站点（B 站、微博）的最小宽度都在这以内。 */
 const MIN_VIEWPORT_WIDTH = 800;
+/**
+ * 页面默认的视口（CSS 像素）：一台常见笔记本的分辨率，和 Dock 浏览器 MCP 给每个标签页套的一样
+ * （dock-browser 的 `DEFAULT_VIEWPORT`）。站点按桌面版排，agent 和人看到的内容是完整的。
+ */
+export const DEFAULT_VIEWPORT = { width: 1440, height: 900 } as const;
+/** 静止帧最多按几倍截：再高帧太大。 */
+const MAX_STILL_SCALE = 2;
 const OPEN_DELAY_MS = 120;
 const EXAMPLE = "打开 github.com/trending，总结今天的热门项目";
 
 type Phase =
   | { kind: "idle" }
+  /** 同一个窗口里别处（Spatial 卡 / 经典面板）正开着这个会话的画面：让给它，它走了再接回来。 */
+  | { kind: "elsewhere" }
   | { kind: "connecting" }
   | { kind: "live"; viewId: string }
   | { kind: "no_tab" }
@@ -92,12 +106,51 @@ interface Queued {
 
 /** 一个标签页自己的画面设置：切回来还是这一套（缩放、自适应、页面尺寸）。 */
 interface TabView {
-  /** 画面缩放：1 = 铺满面板。 */
+  /** 画面缩放：1 = 整页正好放进面板。 */
   zoom: number;
-  /** 自适应：页面视口跟着面板大小走。 */
+  /** 自适应：页面视口跟着面板大小走（默认不跟，保持页面自己的尺寸）。 */
   fit: boolean;
-  /** 记住的页面视口（关掉自适应、或选了固定尺寸时用它）。 */
+  /** 在这个画面里给这页定过的尺寸（帧来之前按它画）；页面的尺寸网关按标签页记着。 */
   viewport: Viewport | null;
+}
+
+const defaultViewport = (): Viewport => ({ ...DEFAULT_VIEWPORT, deviceScaleFactor: 1 });
+
+/**
+ * 同一条连接上，一个会话同时只能有一个画面：网关只留最后开的那个，先开的收到 `closed: replaced`。
+ * 同一个窗口里经典面板和 Spatial 卡可能同时挂着同一个会话（Spatial 盖在经典界面上，经典照旧挂着）：
+ * 以前两边被顶掉就隔一会儿重开、再把对方顶掉，画面来回闪。这里排队：后挂上的用，先挂上的让出来
+ * （不开视图），用的那个走了再接回去。按连接分：别的主机、拖出去的独立窗口各是一条连接，互不相干。
+ */
+type Lease = { hold: (held: boolean) => void };
+const leases = new WeakMap<object, Map<string, Lease[]>>();
+
+/** `null`：还没排上（刚挂上，先别动画面）；`true`：这个会话的画面归我；`false`：让给了别处。 */
+function useViewLease(client: object, sessionId: string | null): boolean | null {
+  const [held, setHeld] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!sessionId) {
+      setHeld(null);
+      return;
+    }
+    let sessions = leases.get(client);
+    if (!sessions) leases.set(client, (sessions = new Map()));
+    let queue = sessions.get(sessionId);
+    if (!queue) sessions.set(sessionId, (queue = []));
+    const me: Lease = { hold: setHeld };
+    queue[queue.length - 1]?.hold(false);
+    queue.push(me);
+    me.hold(true);
+    const [byClient, line] = [sessions, queue];
+    return () => {
+      const at = line.indexOf(me);
+      if (at >= 0) line.splice(at, 1);
+      // 我在队尾（正用着）：交给排在后面的最后一个。
+      if (at === line.length) line[line.length - 1]?.hold(true);
+      if (!line.length) byClient.delete(sessionId);
+    };
+  }, [client, sessionId]);
+  return held;
 }
 
 /**
@@ -130,6 +183,10 @@ export function useBrowserView(sessionId: string | null) {
   const [seenFrame, setSeenFrame] = useState(false);
   const [control, setControl] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  /** 同一个窗口里同一会话只开一个画面（见 `useViewLease`）。 */
+  const held = useViewLease(dock, sessionId);
+  const heldRef = useRef(held);
+  heldRef.current = held;
   /** 点开的下拉框（网关回的选项）；选了或关了是 null。 */
   const [picker, setPicker] = useState<SelectPicker | null>(null);
   /** Dock 的浏览器是有头的（配置 `[browser] headed`）：真窗口可以单独操作。 */
@@ -143,37 +200,50 @@ export function useBrowserView(sessionId: string | null) {
   const viewId = phase.kind === "live" ? phase.viewId : null;
   /** 网关能让页面视口跟着面板走、能替会话开页。 */
   const follow = connected && !!dock.capabilities.browserViewport;
-  /** 画面区域（地址栏以下）；量它定页面视口。 */
+  /** 画面区域（地址栏以下）；自适应时量它定页面视口，平时量它算缩放比。 */
   const area = useRef<HTMLDivElement>(null);
-  /** 最近量到的视口：开视图时带上，开着时变了就发 resize。 */
-  const viewport = useRef<Viewport | null>(null);
-  /** 当前要的视口（渲染用）：画面按它的大小画，帧换了也不缩放。 */
-  const [want, setWant] = useState<Viewport | null>(null);
-  /** 画面区域的尺寸：算「铺满面板」的缩放比用。 */
+  /** 这个画面要的页面尺寸：默认笔记本大小；自适应 / 选了固定尺寸时是那个。开视图时带上。 */
+  const viewport = useRef<Viewport>(defaultViewport());
+  /** 同上（渲染用）：帧来之前画面按它的比例画。 */
+  const [want, setWant] = useState<Viewport>(defaultViewport);
+  /**
+   * 页面实际的尺寸（帧的 CSS 宽高）：画面按它画。别的画面改了尺寸、agent 换了页，这里跟着变，
+   * 画面按新的比例缩进面板，始终完整。只在尺寸变了时更新（不是每帧都重渲染）。
+   */
+  const [pageSize, setPageSize] = useState<FrameSize | null>(null);
+  /** 画面区域的尺寸：算「整页放进面板」的缩放比用。 */
   const [areaSize, setAreaSize] = useState({ width: 0, height: 0 });
-  /** 画面缩放：1 = 铺满面板。 */
+  /** 画面缩放：1 = 整页正好放进面板。 */
   const [zoom, setZoom] = useState(1);
-  /** 自适应：页面视口跟着面板大小走（关掉就用这个标签页记住的尺寸）。 */
-  const [fit, setFit] = useState(true);
+  /** 自适应：页面视口跟着面板大小走。默认不跟：页面保持自己的尺寸，画面缩放显示。 */
+  const [fit, setFit] = useState(false);
   /** 每个标签页自己的设置：切回去还是这一套。 */
   const tabViews = useRef(new Map<string, TabView>());
   /** `fit` 的同步副本：量尺寸的回调里要用（那个 effect 只在连上 / 断开时重跑）。 */
-  const fitRef = useRef(true);
+  const fitRef = useRef(false);
+  /** 静止帧按几倍截（发 resize / open 时带上的那个，见下面的 `stillScale`）。 */
+  const stillScaleRef = useRef(1);
   /** 当前活动的标签页：它的设置是画面现在这套。 */
   const activeTab = tabs.find((t) => t.active)?.targetId ?? null;
 
-  /** 让页面按这个视口渲染（并记成当前标签页的尺寸）。 */
+  /**
+   * 让页面按这个尺寸渲染：用户在这个画面里明确改的（自适应、固定尺寸）。网关记下来，agent 和
+   * 别的画面都跟着变（最后改的算）。开画面、平时拖面板不走这里，不改页面。
+   */
   const applyViewport = useCallback((next: Viewport) => {
     viewport.current = next;
     setWant(next);
     const id = view.current;
-    if (id) dock.call("browser/view/resize", { viewId: id, ...next }).catch(() => {});
+    if (id)
+      dock
+        .call("browser/view/resize", { viewId: id, width: next.width, height: next.height, deviceScaleFactor: stillScaleRef.current })
+        .catch(() => {});
   }, []);
 
   /** 记住当前标签页的设置（缩放 / 自适应 / 尺寸）。 */
   const rememberTab = useCallback((targetId: string | null, patch: Partial<TabView>) => {
     if (!targetId) return;
-    const before = tabViews.current.get(targetId) ?? { zoom: 1, fit: true, viewport: null };
+    const before = tabViews.current.get(targetId) ?? { zoom: 1, fit: false, viewport: null };
     tabViews.current.set(targetId, { ...before, ...patch });
   }, []);
 
@@ -184,8 +254,12 @@ export function useBrowserView(sessionId: string | null) {
     // 换会话：每个标签页的设置也重来（缩放、自适应、页面尺寸）。
     tabViews.current.clear();
     setZoom(1);
-    fitRef.current = true;
-    setFit(true);
+    fitRef.current = false;
+    setFit(false);
+    viewport.current = defaultViewport();
+    setWant(viewport.current);
+    size.current = { width: 0, height: 0 };
+    setPageSize(null);
     if (img.current) img.current.removeAttribute("src");
   }, [sessionId]);
 
@@ -200,6 +274,8 @@ export function useBrowserView(sessionId: string | null) {
     if (!sessionId) return;
     return dock.onNotification((n: Notification) => {
       if (!n.method.startsWith("browser/view/")) return;
+      // 让给了同一窗口里的别处：它的视图推的东西不归这里。
+      if (heldRef.current !== true) return;
       const p = n.params as Record<string, unknown>;
       if (p.threadId !== sessionId || (view.current && p.viewId !== view.current)) return;
       // 被同一会话更新的 open 顶掉的旧视图（网关 #158 起会推）：不是当前这个就不管。
@@ -211,6 +287,8 @@ export function useBrowserView(sessionId: string | null) {
         const frameSize = { width: Number(p.width) || 0, height: Number(p.height) || 0 };
         const show = () => {
           if (seq !== frameSeq.current || !img.current) return;
+          if (frameSize.width !== size.current.width || frameSize.height !== size.current.height)
+            setPageSize(frameSize.width && frameSize.height ? frameSize : null);
           size.current = frameSize;
           img.current.src = url;
           setHasFrame(true);
@@ -247,6 +325,12 @@ export function useBrowserView(sessionId: string | null) {
       setPhase({ kind: "idle" });
       return;
     }
+    // 刚挂上还没排上：先别动（不然闪一下「让给别处」）。
+    if (held === null) return;
+    if (!held) {
+      setPhase({ kind: "elsewhere" });
+      return;
+    }
     if (!client.capabilities.browserView) {
       setPhase({ kind: "unsupported" });
       return;
@@ -257,7 +341,11 @@ export function useBrowserView(sessionId: string | null) {
       client
         .call<{ viewId: string; url: string; title: string; tabs?: BrowserTab[]; headed?: boolean }>(
           "browser/view/open",
-          openParams(sessionId, follow ? viewport.current : null, pendingUrl.current),
+          openParams(
+            sessionId,
+            follow ? { ...viewport.current, deviceScaleFactor: stillScaleRef.current } : null,
+            pendingUrl.current,
+          ),
         )
         .then(
           (r) => {
@@ -272,6 +360,10 @@ export function useBrowserView(sessionId: string | null) {
             setTabs(r.tabs ?? []);
             setHeaded(r.headed === true);
             setPhase({ kind: "live", viewId: r.viewId });
+            // `open` 不改页面尺寸：这一页在这个画面里是自适应的，就明说一次（按这个面板量）。
+            const el = area.current;
+            const measured = follow && fitRef.current && el ? measure(el) : null;
+            if (measured) applyViewport(measured);
           },
           (e) => {
             pendingUrl.current = null;
@@ -298,7 +390,7 @@ export function useBrowserView(sessionId: string | null) {
     };
     // `follow` 只在连上 / 断开时变，跟 `connected` 一起重开；视口变了走 resize，不重开。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dock, sessionId, connected, attempt]);
+  }, [dock, sessionId, connected, attempt, held]);
 
   // 量画面区域：停下来 RESIZE_SETTLE_MS 才定，拖分隔线（html.split-dragging）时等松手。
   useEffect(() => {
@@ -310,16 +402,18 @@ export function useBrowserView(sessionId: string | null) {
       timer = window.setTimeout(() => {
         if (document.documentElement.classList.contains("split-dragging")) return settle();
         setAreaSize({ width: el.clientWidth, height: el.clientHeight });
-        // 关掉自适应：页面尺寸是这个标签页记住的那个，面板变了也不改。
+        // 不是自适应：页面尺寸不动，面板变了只改画面的缩放（和静止帧倍数，见 `stillScale`）。
         if (!fitRef.current) return;
         const next = measure(el);
         if (!next || sameViewport(next, viewport.current)) return;
         applyViewport(next);
       }, RESIZE_SETTLE_MS);
     };
-    const first = measure(el);
-    viewport.current = first;
-    setWant(first);
+    const first = fitRef.current ? measure(el) : null;
+    if (first) {
+      viewport.current = first;
+      setWant(first);
+    }
     setAreaSize({ width: el.clientWidth, height: el.clientHeight });
     const ro = new ResizeObserver(settle);
     ro.observe(el);
@@ -411,18 +505,24 @@ export function useBrowserView(sessionId: string | null) {
   };
   const supportsTabs = connected && !!dock.capabilities.browserTabs;
 
-  /** 切到某个标签页：把那个页自己的设置拿回来（缩放、自适应、页面尺寸）。 */
+  /**
+   * 切到某个标签页：把那个页自己的设置拿回来（缩放、自适应）。自适应的页按这个面板量；别的页
+   * 不发尺寸——页面尺寸网关按标签页记着、切过去自己套上，这里再发会把别的画面刚给它定的改回去。
+   */
   const applyTabView = useCallback(
     (targetId: string) => {
       const saved = tabViews.current.get(targetId);
-      const nextZoom = saved?.zoom ?? 1;
-      const nextFit = saved?.fit ?? true;
-      setZoom(nextZoom);
+      const nextFit = saved?.fit ?? false;
+      setZoom(saved?.zoom ?? 1);
       fitRef.current = nextFit;
       setFit(nextFit);
-      // 自适应：跟着面板量；固定：用这个标签页记住的尺寸。
-      const next = nextFit ? viewport.current : saved?.viewport ?? viewport.current;
-      if (next && !sameViewport(next, viewport.current)) applyViewport(next);
+      const el = area.current;
+      const measured = nextFit && el ? measure(el) : null;
+      if (measured) applyViewport(measured);
+      else {
+        viewport.current = saved?.viewport ?? defaultViewport();
+        setWant(viewport.current);
+      }
     },
     [applyViewport],
   );
@@ -433,13 +533,13 @@ export function useBrowserView(sessionId: string | null) {
     applyTabView(activeTab);
   }, [activeTab, applyTabView]);
 
-  /** 画面缩放：1 = 铺满面板。每个标签页各记各的。 */
+  /** 画面缩放：1 = 整页正好放进面板。每个标签页各记各的。 */
   const changeZoom = (next: number) => {
     setZoom(next);
     rememberTab(activeTab, { zoom: next });
   };
 
-  /** 自适应（页面视口跟着面板走）/ 固定（用记住的尺寸，面板变了也不改）。 */
+  /** 自适应（页面视口跟着这个面板走）/ 关掉（页面停在现在的尺寸，面板变了也不改）。 */
   const changeFit = (nextFit: boolean) => {
     fitRef.current = nextFit;
     setFit(nextFit);
@@ -451,9 +551,6 @@ export function useBrowserView(sessionId: string | null) {
         applyViewport(measured);
         rememberTab(activeTab, { viewport: measured });
       }
-    } else {
-      // 关掉自适应：把现在这个尺寸记下来，之后面板变了也不动它。
-      rememberTab(activeTab, { viewport: viewport.current });
     }
   };
 
@@ -476,14 +573,29 @@ export function useBrowserView(sessionId: string | null) {
     dock.call("browser/view/navigate", { viewId, action: "hard_reload" }).catch(store.reportError);
   };
 
-  /** 画面在面板里的缩放比：铺满面板是 1（再乘用户选的缩放）。 */
-  const scale = useMemo(() => fitScale(want, areaSize, zoom), [want, areaSize, zoom]);
+  /** 画面按这个尺寸画：页面实际的尺寸（帧来之前用要的那个）。 */
+  const shown = pageSize ?? want;
+  /** 画面在面板里的缩放比：整页正好放进面板是 1（再乘用户选的缩放）。 */
+  const scale = useMemo(() => fitScale(shown, areaSize, zoom), [shown, areaSize, zoom]);
+  /** 画面盒子（客户端像素）。没量到面板（老网关不跟面板）就按 contain 画。 */
+  const box = follow && areaSize.width && areaSize.height && scale > 0 ? { width: shown.width * scale, height: shown.height * scale } : null;
+  /**
+   * 静止帧按几倍截：画面上一个页面像素占几个屏幕像素（缩小显示就不用截那么大）。只告诉网关这个
+   * 画面的倍数，不改页面尺寸；老网关不认只带倍数的 resize，回错就算了。
+   */
+  const stillScale = Math.min(MAX_STILL_SCALE, Math.max(1, Math.round(scale * (window.devicePixelRatio || 1) * 100) / 100));
+  useEffect(() => {
+    stillScaleRef.current = stillScale;
+    if (viewId && follow) dock.call("browser/view/resize", { viewId, deviceScaleFactor: stillScale }).catch(() => {});
+  }, [stillScale, viewId, follow, dock]);
 
   const agentAction = agentBusy && !control ? lastAction : null;
   const title = page.title || hostOf(page.url) || "浏览器";
   const live = phase.kind === "live";
   /** 鼠标键盘发给页面：agent 没在跑，或者你接手了。 */
   const interactive = live && hasFrame && (!agentBusy || control);
+  /** 你接手了、agent 这一轮也还在跑：两边可能同时操作这个页面。提醒画在画面外面，别盖住页面。 */
+  const sharing = live && control && agentBusy;
   /** 地址栏能用：开着画面时导航；没标签页 / 浏览器退出时直接开页（要网关支持）。 */
   const canOpen = follow && !!sessionId && (phase.kind === "no_tab" || phase.kind === "exited");
 
@@ -525,13 +637,15 @@ export function useBrowserView(sessionId: string | null) {
     seenFrame,
     img,
     size,
-    want,
+    pageSize,
+    box,
     scale,
     send,
     picker,
     pick,
     setAttempt,
     agentAction,
+    sharing,
     running,
   };
 }
@@ -586,13 +700,14 @@ export function BrowserPanel({
     seenFrame,
     img,
     size,
-    want,
-    scale,
+    pageSize,
+    box,
     send,
     picker,
     pick,
     setAttempt,
     agentAction,
+    sharing,
   } = useBrowserView(sessionId);
   return (
     <aside className="glass-pane enter-fade flex min-h-0 min-w-0 flex-1 flex-col bg-white">
@@ -672,6 +787,8 @@ export function BrowserPanel({
             <BrowserMenu
               zoom={zoom}
               fit={fit}
+              page={pageSize}
+              laptop={DEFAULT_VIEWPORT}
               canHardReload={connected && !!dock.capabilities.browserHardReload}
               onZoom={changeZoom}
               onFit={changeFit}
@@ -685,28 +802,15 @@ export function BrowserPanel({
       <div
         ref={area}
         className={`relative flex min-h-0 flex-1 flex-col ${
-          phase.kind === "no_tab" ? "bg-sidebar" : follow ? "bg-white" : "bg-[#f2f2f4]"
+          // 自适应时页面正好铺满，白底；默认 / 固定尺寸时整页按比例缩进来，四周留浅灰，看得出页面到哪为止。
+          phase.kind === "no_tab" ? "bg-sidebar" : follow && fit ? "bg-white" : "bg-[#f2f2f4]"
         }`}
       >
-        {live && control && agentBusy && (
-          <div className="enter-fade absolute inset-x-3 top-3 z-10 flex items-center gap-2 rounded-lg border border-[#ffe0a8] bg-[#fff8eb] px-3 py-2 shadow-[0px_4px_14px_rgba(0,0,0,0.06)]">
-            <TriangleAlert size={14} className="shrink-0 text-[#b25e00]" />
-            <span className="flex-1 text-xs text-[#7a4100]">Agent 这一轮还在跑，可能和你同时操作这个页面。</span>
-            <button
-              type="button"
-              disabled={stopping}
-              onClick={() => sessionId && store.cancel(sessionId)}
-              className="shrink-0 text-xs font-medium text-[#0a6fd6] hover:underline disabled:text-ink-4 disabled:no-underline"
-            >
-              {stopping ? "正在停止…" : "停止这一轮"}
-            </button>
-          </div>
-        )}
         {(live || (phase.kind === "exited" && seenFrame)) && (
           <Screen
             img={img}
             size={size}
-            box={want && scale > 0 ? { width: want.width * scale, height: want.height * scale } : null}
+            box={box}
             control={interactive}
             flush={follow}
             dimmed={phase.kind === "exited"}
@@ -720,6 +824,7 @@ export function BrowserPanel({
         {phase.kind === "no_tab" && <NoTab sessionId={sessionId} canOpen={canOpen} />}
         {phase.kind === "exited" && <Exited onRetry={() => setAttempt((n) => n + 1)} />}
         {phase.kind === "idle" && <Notice text={sessionId ? "等待连接 Dock…" : "先选一个会话"} />}
+        {phase.kind === "elsewhere" && <Notice text="这个会话的浏览器画面正开在本窗口的另一处（比如 Spatial），那边关掉就回到这里。" />}
         {phase.kind === "unsupported" && <Notice text="当前 Dock 不支持浏览器画面（缺 browser/view），请更新 Dock 后重启。" />}
         {phase.kind === "error" && <Notice text={phase.message} onRetry={() => setAttempt((n) => n + 1)} />}
         {agentAction && live && hasFrame && (
@@ -734,8 +839,31 @@ export function BrowserPanel({
         )}
       </div>
 
-      <footer className="flex h-[30px] shrink-0 items-center gap-2 border-t border-line-soft px-4 text-[11px] text-ink-4">
-        {footerText(phase, interactive, agentBusy, waitingForUser, hasFrame, size.current, zoom)}
+      {/* 接手时 agent 这一轮还在跑：提醒写在底栏，不盖在画面上（盖上去会挡住页面顶上那块，点不到）。
+          底栏高度不变：画面区域不缩，页面视口不会因为接手被改尺寸。 */}
+      <footer
+        className={`motion-colors flex h-[30px] shrink-0 items-center gap-2 border-t px-4 text-[11px] ${
+          sharing ? "border-[#ffe0a8] bg-[#fff8eb]" : "border-line-soft text-ink-4"
+        }`}
+      >
+        {sharing ? (
+          <>
+            <TriangleAlert size={12} className="enter-fade shrink-0 text-[#b25e00]" />
+            <span className="enter-fade min-w-0 flex-1 truncate text-[#7a4100]" title="你接手了，但 Agent 这一轮还在跑，可能和你同时操作这个页面">
+              接手中 · Agent 这一轮还在跑，可能和你同时操作这个页面
+            </span>
+            <button
+              type="button"
+              disabled={stopping}
+              onClick={() => sessionId && store.cancel(sessionId)}
+              className="enter-fade shrink-0 font-medium text-[#0a6fd6] hover:underline disabled:text-ink-4 disabled:no-underline"
+            >
+              {stopping ? "正在停止…" : "停止这一轮"}
+            </button>
+          </>
+        ) : (
+          footerText(phase, interactive, agentBusy, waitingForUser, hasFrame, size.current, zoom)
+        )}
       </footer>
     </aside>
   );
@@ -856,17 +984,17 @@ function AddressBar({
 }
 
 /**
- * 画面在面板里的缩放比：1 = 正好铺满面板（再乘用户选的缩放）。
- * 只看「要的视口」和面板大小：画面（帧）换了尺寸也不改这个比值，所以不会忽大忽小。
+ * 画面在面板里的缩放比：1 = 整页正好放进面板（再乘用户选的缩放）。
+ * 按页面的尺寸（帧的宽高；帧来之前是要的那个）和面板大小算：页面多大都整个看得见。
  */
 export function fitScale(
-  want: Viewport | null,
+  page: { width: number; height: number } | null,
   area: { width: number; height: number },
   zoom: number,
 ): number {
   const base =
-    want && area.width && area.height
-      ? Math.min(area.width / want.width, area.height / want.height)
+    page && page.width && page.height && area.width && area.height
+      ? Math.min(area.width / page.width, area.height / page.height)
       : 1;
   return base * zoom;
 }
@@ -908,10 +1036,10 @@ export function Screen({
 }: {
   img: React.RefObject<HTMLImageElement | null>;
   size: React.RefObject<FrameSize>;
-  /** 画面盒子（客户端像素）：页面视口按缩放比画出来的大小。定了它，帧换了也不缩放。 */
+  /** 画面盒子（客户端像素）：页面尺寸按缩放比画出来的大小（整页在面板里，比例不变）。 */
   box: { width: number; height: number } | null;
   control: boolean;
-  /** 页面视口就是这块区域：铺满、不画卡片边框，像内嵌的浏览器。 */
+  /** 网关能定页面尺寸：不加边距、不画卡片边框，像内嵌的浏览器。 */
   flush: boolean;
   dimmed: boolean;
   send: (event: Record<string, unknown>, done?: (result: InputResult | null) => void) => void;
@@ -1352,10 +1480,10 @@ function modifiers(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shi
 }
 
 /**
- * 画面区域的 CSS 尺寸 → 页面视口：跟着面板宽度排版，字是正常大小（像把真浏览器窗口拖窄）。
+ * 自适应时：画面区域的 CSS 尺寸 → 页面视口，跟着面板宽度排版，字是正常大小（像把真浏览器窗口拖窄）。
  * 宽度至少 MIN_VIEWPORT_WIDTH：再窄网站多半切成手机布局，那时宁可按这个宽度排版、
  * 整页缩小显示，不会右边被截掉；高度按面板比例跟着放大，画面正好铺满。
- * `deviceScaleFactor` 是补静止帧的倍数：缩小显示后按屏幕实际像素截（到 2 为止，再高帧太大）。
+ * `deviceScaleFactor` 只是个估计：发给网关的是按实际缩放算的 `stillScale`。
  * 太小（面板正收起）回 null。
  */
 function measure(el: HTMLElement): Viewport | null {

@@ -280,7 +280,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 | 方法 / 推送 | 作用 |
 |---|---|
 | `browser/view/open { threadId?, url?, viewport?, quality?, maxWidth?, maxHeight?, crisp? }` | 挂到这个会话的活动标签页，回 `viewId` / `targetId` / `url` / `title` / `tabs` / `headed` / `crisp`；见下 |
-| `browser/view/resize { viewId, width, height, deviceScaleFactor? }` | 面板大小变了：改页面视口（能力 `browserViewport`）；**每个标签页各记各的**，切回去还是那个大小 |
+| `browser/view/resize { viewId, width?, height?, deviceScaleFactor? }` | 用户在画面里改页面尺寸（带宽高，能力 `browserViewport`）；只带 `deviceScaleFactor` = 只换这个画面的静止帧倍数。见「页面尺寸」 |
 | `browser/view/input { viewId, event }` | 用户输入，回 `{ ok, select?, copied? }`；见下 |
 | `browser/view/focus { viewId }` | 有头浏览器：把它的窗口切到最前 |
 | `browser/view/navigate { viewId, url? \| action? }` | 地址栏；`action`：`back` / `forward` / `reload` / `hard_reload`（绕过缓存，能力 `browserHardReload`） |
@@ -302,14 +302,20 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
   - 走 `dock_spine::Mcp::call_as`：以那页的身份调 `browser_open`，不进对话流、不过权限门。
   - 开出来的页记在这个会话名下，agent 接着能用；已有标签页时 `url` 不起作用。
   - 浏览器 MCP 没连上 / 开页失败：`browser_unavailable`。
-- `viewport { width, height, deviceScaleFactor? }`：页面视口跟着面板走（CSS 像素）。
-  - 经浏览器 MCP 的 `browser_resize` 设在 MCP 那条 CDP 连接上：agent 看到的是同一尺寸。
-  - 页面的设备像素比不改（agent 的截图不变）；`deviceScaleFactor` 只决定静止帧按几倍截（1–3）。
-  - 带了 `viewport` 而没给 `maxWidth` / `maxHeight`：流里的帧不再缩小（上限 4096）。
-  - agent 整页截图会清掉覆盖、换标签页新页也没有：帧尺寸对不上就重设（至多 1.5s 一次）。
+- 页面尺寸：默认是浏览器 MCP 给每页套的笔记本大小 1440×900（见 docs/tools/browser.md），agent 和
+  所有画面看到的是同一页、同一尺寸。同一页常常同时有几个画面（GUI 面板、Spatial 卡、独立窗口、别的设备）：
+  - 只有 `resize` 带宽高才改页面（用户在某个画面里明确改尺寸），记进**全网关共用的一份**（按会话、按标签页），
+    最后改的算；别的画面按帧的 `width` / `height` 缩放显示，不去改回来。
+  - `open` 的 `viewport` **不改页面尺寸**：新开一个画面不会把别人定的尺寸挤掉。以前每个画面按自己的面板定尺寸、
+    `open` 就改，之后各自隔 1.5 秒按自己的改回去，两个画面同时开着时页面在两个尺寸之间来回跳。
+  - 经浏览器 MCP 的 `browser_resize` 设在 MCP 那条 CDP 连接上：agent 看到的是同一尺寸，画面关了也不回弹。
+  - 换标签页新页没有覆盖：帧尺寸和定下的对不上就重设（至多 1.5s 一次）。没人定过的页不管（就是默认尺寸）。
+  - 尺寸**按标签页记**：改过的那个页记住自己的尺寸，切回去时套回那个尺寸；没改过的页用最近一次定的尺寸。
   - `resize` 和 `input` 排同一条队，连发时最后那次最后生效；改完补一张静止帧。
-  - 视口**按标签页记**：改过的那个页记住自己的尺寸，切回去时套回那个尺寸；没改过的页用最近
-    一次要的尺寸（网关自己记，客户端不用重发）。
+- `viewport { width?, height?, deviceScaleFactor? }`（`open`）：宽高要么都给要么都不给，至少带一样。
+  - 只用 `deviceScaleFactor`：这个画面的静止帧按几倍截（1–3），页面的设备像素比不改（agent 的截图不变）。
+    画面显示的大小变了用只带 `deviceScaleFactor` 的 `resize` 换倍数。
+  - 带了 `viewport` 而没给 `maxWidth` / `maxHeight`：流里的帧不再缩小（上限 4096）。
 - 静止帧（帧里 `still: true`）：无头 screencast 只出 CSS 像素，页面不动时一帧不推（刚挂上也不推）。
   - 画面停下 150ms、刚挂上、换了标签页、改了视口：补一张 `captureScreenshot`（`clip.scale` 按 DPR）。
   - 截的时候先停流再接着推：放大栅格化的过渡帧不推；内容没变的重复帧也不推，不会来回补帧。

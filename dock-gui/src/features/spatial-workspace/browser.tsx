@@ -44,14 +44,15 @@ export function CanvasBrowser({ sessionId }: { sessionId: string }) {
       )}
       <div
         ref={v.area}
-        className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[8px] border bg-white"
-        style={{ borderColor: v.interactive && v.agentBusy ? PRIMARY : LINE_SOFT }}
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[8px] border"
+        // 页面按比例缩进卡片（默认笔记本大小），四周留纸色，看得出页面到哪为止。
+        style={{ borderColor: v.interactive && v.agentBusy ? PRIMARY : LINE_SOFT, background: PAPER }}
       >
         {(v.live || (v.phase.kind === "exited" && v.seenFrame)) && (
           <Screen
             img={v.img}
             size={v.size}
-            box={v.want && v.scale > 0 ? { width: v.want.width * v.scale, height: v.want.height * v.scale } : null}
+            box={v.box}
             control={v.interactive}
             flush={v.follow}
             dimmed={v.phase.kind === "exited"}
@@ -69,19 +70,12 @@ export function CanvasBrowser({ sessionId }: { sessionId: string }) {
           </Hint>
         )}
         {v.phase.kind === "idle" && <Hint label="等连接" text="等这台 Dock 连上…" />}
+        {v.phase.kind === "elsewhere" && <Hint label="在别处" text="这个会话的浏览器画面正开在本窗口的另一处，那边关掉就回到这里。" />}
         {v.phase.kind === "unsupported" && <Hint label="不支持" text="这台 Dock 没有浏览器画面（缺 browser/view），更新后重启。" />}
         {v.phase.kind === "error" && (
           <Hint label="出错了" text={v.phase.message}>
             <SmallButton onClick={() => v.setAttempt((n) => n + 1)}>重试</SmallButton>
           </Hint>
-        )}
-        {/* 接手时 Agent 这一轮还在跑：两边可能同时操作这个页面，说清楚，给个停下这一轮。 */}
-        {v.live && v.control && v.agentBusy && (
-          <div className="sw-island enter-fade absolute inset-x-2 top-2 z-10 flex items-center gap-2 rounded-[8px] px-2.5 py-1.5" style={{ background: TONES.waiting.bg }}>
-            <span className="size-1.5 shrink-0 rounded-full" style={{ background: TONES.waiting.stroke }} />
-            <span className={`min-w-0 flex-1 ${TYPE.body}`}>Agent 这一轮还在跑，可能和你同时操作这个页面。</span>
-            <SmallButton onClick={() => v.sessionId && v.store.cancel(v.sessionId)}>{v.stopping ? "正在停止…" : "停止这一轮"}</SmallButton>
-          </div>
         )}
         {v.agentAction && v.live && v.hasFrame && (
           <div className="sw-island enter-up pointer-events-none absolute bottom-2 left-1/2 flex max-w-[92%] -translate-x-1/2 items-center gap-1.5 rounded-[8px] bg-white px-2.5 py-1">
@@ -154,6 +148,12 @@ function Toolbar({ v }: { v: View }) {
         )}
       </label>
       <Status v={v} />
+      {/* 接手时 Agent 这一轮还在跑：提醒（状态胶囊）和「停止」都在这一行，不盖在画面上挡住页面。 */}
+      {v.sharing && (
+        <SmallButton title="停止这一轮" disabled={v.stopping} onClick={() => v.sessionId && v.store.cancel(v.sessionId)}>
+          {v.stopping ? "正在停止…" : "停止"}
+        </SmallButton>
+      )}
       {v.live && v.hasFrame && v.agentBusy && !v.control && (
         <SmallButton onClick={() => v.setControl(true)} icon={<MousePointer2 size={12} />}>
           接手
@@ -171,7 +171,9 @@ function Toolbar({ v }: { v: View }) {
 /** 状态胶囊：颜色和会话卡同一套（在跑蓝、等你橙、出错红、可操作绿、其余灰）。 */
 function Status({ v }: { v: View }) {
   const tone =
-    v.live && v.control
+    v.sharing
+      ? { ...TONES.waiting, label: "Agent 也在跑", title: "你接手了，但 Agent 这一轮还在跑，可能和你同时操作这个页面" }
+      : v.live && v.control
       ? { ...TONES.running, label: "你在操作" }
       : v.live && v.hasFrame && v.waitingForUser
         ? { ...TONES.waiting, label: "等你操作" }
@@ -188,7 +190,11 @@ function Status({ v }: { v: View }) {
                   : null;
   if (!tone) return null;
   return (
-    <span className="flex h-6 shrink-0 items-center gap-1 rounded-full px-2" style={{ background: tone.pill }}>
+    <span
+      title={"title" in tone ? tone.title : undefined}
+      className="motion-colors flex h-6 shrink-0 items-center gap-1 rounded-full px-2"
+      style={{ background: tone.pill }}
+    >
       <span className="size-1.5 rounded-full" style={{ background: tone.stroke }} />
       <span className={TYPE.action} style={{ color: tone.text }}>
         {tone.label}
@@ -212,12 +218,28 @@ function IconBtn({ label, disabled, onClick, children }: { label: string; disabl
   );
 }
 
-function SmallButton({ onClick, children, icon, primary = false }: { onClick: () => void; children: ReactNode; icon?: ReactNode; primary?: boolean }) {
+function SmallButton({
+  onClick,
+  children,
+  icon,
+  primary = false,
+  title,
+  disabled = false,
+}: {
+  onClick: () => void;
+  children: ReactNode;
+  icon?: ReactNode;
+  primary?: boolean;
+  title?: string;
+  disabled?: boolean;
+}) {
   return (
     <button
       type="button"
+      title={title}
+      disabled={disabled}
       onClick={onClick}
-      className={`motion-colors flex h-6 shrink-0 items-center gap-1 rounded-[6px] border px-2 ${TYPE.action}`}
+      className={`motion-colors flex h-6 shrink-0 items-center gap-1 rounded-[6px] border px-2 disabled:opacity-60 ${TYPE.action}`}
       style={primary ? { background: PRIMARY, borderColor: PRIMARY, color: CARD_BG } : { background: CARD_BG, borderColor: LINE_SOFT, color: PRIMARY_DARK }}
     >
       {icon}
