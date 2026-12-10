@@ -190,6 +190,23 @@ impl View {
             .map_err(|e| format!("开始推画面失败：{e}"))
     }
 
+    /// 页面现在的视口（CSS 像素，`getLayoutMetrics`）。等这一页正在截的静止帧截完再问
+    /// （[`still_lock`]）：截的时候 Chrome 临时按倍数放大了视口，那时问到的不是页面的。
+    ///
+    /// 同一页有好几个画面时，别的画面补静止帧（`clip.scale`）那一下，这个画面的流里会混进
+    /// 一帧按倍数放大的过渡帧（自己补帧时先停流，别人的停不了）。帧的尺寸变了就拿这个对一下。
+    pub async fn viewport_size(&self) -> Result<(f64, f64), String> {
+        let lock = still_lock(&self.target_id);
+        let _turn = lock.lock().await;
+        let view = self
+            .page
+            .layout_metrics()
+            .await
+            .map_err(|e| format!("读视口失败：{e}"))?
+            .css_visual_viewport;
+        Ok((view.client_width, view.client_height))
+    }
+
     /// 静止画面：截一张当前可见的视口（JPEG），按 `scale` 倍重新栅格化。
     ///
     /// 无头 Chrome 的 screencast 只按 CSS 像素出帧，页面不动时也一帧不推（刚开始推也不推）；

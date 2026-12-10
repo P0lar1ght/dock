@@ -219,7 +219,10 @@
 - 桌面面板实时画面走 desktop/view/*（网关经 cua-driver 只截图）；老网关只有 agent 截的图。
 - 实时画面看 agent 最近操作的窗口，没有就看最前面的窗口；点击圈按 agent 截图的 size= 换算。
 - 网关有 desktopControl 时：desktop/view/windows 列窗口，pin 钉住（空闲不追前台），input 把点击、滚动、打字送回那一帧的窗口。打字走画面下的输入条，按上次点击的位置送出。画面铺满面板。agent 在跑时先接手。
-- 浏览器面板视口跟着面板走（browser/view/resize，拖分隔线时等松手）；空闲直接可操作，agent 跑时要「接手」。
+- 浏览器页面默认 1440×900（和 Dock 浏览器 MCP 一样），画面按帧的宽高整页缩进面板；开画面、拖面板不改页面尺寸。
+- 只有菜单里明确改（自适应 / 固定尺寸）才发带宽高的 browser/view/resize，网关全局共用一份、最后改的算；面板大小变了只发 deviceScaleFactor。
+- 同一窗口同一会话只开一个画面（BrowserPanel 的 useViewLease）：经典面板和 Spatial 卡排队，别各自重开互相顶掉。
+- 空闲直接可操作，agent 跑时要「接手」；接手时的提醒放在画面外面（底栏 / 工具行），别盖住页面。
 - 浏览器面板没标签页时地址栏能开页（browser/view/open 带 url，经浏览器 MCP，和 agent 共用）。
 
 ## 记忆图谱

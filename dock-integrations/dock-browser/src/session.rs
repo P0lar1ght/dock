@@ -29,6 +29,7 @@ use chromiumoxide::cdp::browser_protocol::network::{
 use chromiumoxide::cdp::browser_protocol::page::{
     EventFrameNavigated, EventJavascriptDialogClosed, EventJavascriptDialogOpening,
     EventLifecycleEvent, FrameId, FrameTree, GetFrameTreeParams, HandleJavaScriptDialogParams,
+    Viewport,
 };
 use chromiumoxide::cdp::browser_protocol::system_info::GetProcessInfoParams;
 use chromiumoxide::cdp::browser_protocol::target::{
@@ -198,7 +199,14 @@ pub struct Chromium {
     handler: JoinHandle<()>,
     /// 自己拉起的才有：hub 没好好离开就被丢掉时用它收拾（[`Chromium::kill_launched`]）。
     launched: Option<Launched>,
+    /// 配置说的是有头（连上别人拉起的那个时也以配置为准，同网关）：有头不模拟视口。
+    headed: bool,
 }
+
+/// 无头时每个标签页的页面视口（CSS 像素）：一台常见笔记本的分辨率。agent 和看画面的人
+/// （GUI 面板、画布卡、独立窗口）默认都是这一个尺寸，站点按桌面版排、内容是完整的；
+/// 不设的话无头窗口默认 800×600，页面只有 756×469。用户在画面里改尺寸走 [`ConnectedSession::resize`]。
+pub const DEFAULT_VIEWPORT: (i64, i64) = (1440, 900);
 
 impl Chromium {
     /// `headed` comes from cockpit pref + `DOCK_BROWSER_HEADED` override
@@ -216,6 +224,7 @@ impl Chromium {
                     browser: Arc::new(browser),
                     handler: spawn_handler(handler),
                     launched: None,
+                    headed,
                 });
             }
         }
@@ -237,8 +246,9 @@ impl Chromium {
         let launched = spawn_detached(&exe, &args)
             .await
             .map_err(|e| format!("launch Chromium ({exe}): {e}"))?;
-        // 视口不模拟（chromiumoxide 的 `HandlerConfig` 默认就是 `None`，和连上别人拉起的
-        // 那个一样）：有头时窗口说了算，无头时就是窗口大小。连接用 LAUNCH_TIMEOUT，不用
+        // 连接上不模拟视口（chromiumoxide 的 `HandlerConfig` 默认就是 `None`，和连上别人拉起的
+        // 那个一样）：有头时窗口说了算；无头时每页进会话时套 [`DEFAULT_VIEWPORT`]
+        // （[`ConnectedSession::fit_viewport`]），窗口大小只是兜底。连接用 LAUNCH_TIMEOUT，不用
         // ATTACH_TIMEOUT：那个是「连别人的、连不上就是没在跑」，这里进程刚起来，机器忙时
         // 3 秒可能不够（以前 `Browser::launch` 把连接也算在 LAUNCH_TIMEOUT 里）。
         let connected = with_timeout(
@@ -256,6 +266,7 @@ impl Chromium {
                 browser: Arc::new(browser),
                 handler: spawn_handler(handler),
                 launched: Some(launched),
+                headed,
             }),
             Err(e) => {
                 // 拉起来了却连不上：别留一个谁也不认的进程。
@@ -491,7 +502,8 @@ pub fn devtools_listening_url(line: &str) -> Option<String> {
 ///
 /// 不带 `--enable-automation`（`navigator.webdriver = true`、顶上一条提示栏）：Google 搜索
 /// 这类站点见了就一直弹人机验证，人在面板里也过不去。有头时不模拟视口（窗口说了算），
-/// 不然默认 800×600 只画窗口一角。
+/// 不然默认 800×600 只画窗口一角。无头也给笔记本大小的窗口（[`DEFAULT_VIEWPORT`]）：进会话的页
+/// 另外精确套视口，窗口大小管的是还没收进会话的页（页面自己弹的新窗口），别按 800×600 排版。
 fn launch_args(user_data_dir: &Path, headed: bool, user_agent: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = LAUNCH_ARGS.iter().map(|a| format!("--{a}")).collect();
     args.extend(
@@ -509,6 +521,8 @@ fn launch_args(user_data_dir: &Path, headed: bool, user_agent: Option<&str>) -> 
         args.push("--window-size=1280,900".into());
     } else {
         args.extend(["--headless", "--hide-scrollbars", "--mute-audio"].map(String::from));
+        let (width, height) = DEFAULT_VIEWPORT;
+        args.push(format!("--window-size={width},{height}"));
     }
     if let Some(ua) = user_agent {
         args.push(format!("--user-agent={ua}"));
@@ -655,6 +669,14 @@ pub struct ConnectedSession {
     docs: Arc<std::sync::Mutex<HashMap<String, u64>>>,
     /// `refs` 是哪一页、第几份文档上拍的。那一页换了文档就作废（[`Self::drop_stale_refs`]）。
     refs_doc: Option<(String, u64)>,
+    /// 无头：进会话的页套 [`DEFAULT_VIEWPORT`]（[`Self::fit_viewport`]）。
+    emulate: bool,
+}
+
+/// 默认视口的覆盖（设备像素比 1，不当手机）。
+fn default_metrics() -> SetDeviceMetricsOverrideParams {
+    let (width, height) = DEFAULT_VIEWPORT;
+    SetDeviceMetricsOverrideParams::new(width, height, 1.0, false)
 }
 
 type BlockedSlot = Arc<std::sync::Mutex<Vec<BlockPattern>>>;
@@ -704,6 +726,11 @@ impl ConnectedSession {
             || "timed out opening a tab".into(),
         )
         .await?;
+        let emulate = !chromium.headed;
+        if emulate {
+            // 套不上不算错：页照样能用，只是按窗口大小排版。
+            let _ = page.execute(default_metrics()).await;
+        }
 
         let pending_dialog = Arc::new(std::sync::Mutex::new(None));
         let dialog_seq = Arc::new(tokio::sync::watch::channel(0u64).0);
@@ -741,7 +768,16 @@ impl ConnectedSession {
             refs: HashMap::new(),
             docs,
             refs_doc: None,
+            emulate,
         })
+    }
+
+    /// 新进会话的页（新标签页、页面自己开的新页、脚本开的页）套上默认视口，和第一页一样大：
+    /// agent 和看画面的人在哪一页都是同一个尺寸。有头不套（窗口说了算）；套不上不算错。
+    async fn fit_viewport(&self, page: &Page) {
+        if self.emulate {
+            let _ = page.execute(default_metrics()).await;
+        }
     }
 
     /// 本组标签页的 CDP target id（GUI 按它把画面对到会话上）。
@@ -803,6 +839,7 @@ impl ConnectedSession {
             let Some(at) = self.target_ids().iter().position(|t| *t == opener) else {
                 continue;
             };
+            self.fit_viewport(&page).await;
             self.dialog_tasks
                 .push(self.dialog_listener_for(&page).await?);
             self.capture_tasks.extend(
@@ -849,6 +886,7 @@ impl ConnectedSession {
         }
         let page =
             page.ok_or_else(|| format!("tab {target} opened by the script is not reachable"))?;
+        self.fit_viewport(&page).await;
         self.dialog_tasks
             .push(self.dialog_listener_for(&page).await?);
         self.capture_tasks.extend(
@@ -1267,8 +1305,25 @@ impl ConnectedSession {
                 .map(|d| d.as_millis())
                 .unwrap_or(0)
         ));
-        let params = ScreenshotParams::builder().full_page(full_page).build();
-        page.save_screenshot(params, &path)
+        // 整页不走 chromiumoxide 的 `full_page`：它先把视口改成整页大小、截完清掉覆盖，页面就
+        // 回到窗口大小，GUI 定的尺寸 / 默认视口都没了（看画面的人眼看着页面重排一次）。改成按
+        // 内容大小裁、`captureBeyondViewport` 截视口外面，视口不动。
+        let mut params = ScreenshotParams::builder();
+        if full_page {
+            let content = page
+                .layout_metrics()
+                .await
+                .map_err(|e| format!("screenshot: layout metrics: {e}"))?
+                .css_content_size;
+            params = params.capture_beyond_viewport(true).clip(Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: content.width,
+                height: content.height,
+                scale: 1.0,
+            });
+        }
+        page.save_screenshot(params.build(), &path)
             .await
             .map_err(|e| format!("screenshot: {e}"))?;
         Ok(path)
@@ -1315,6 +1370,7 @@ impl ConnectedSession {
                     .new_page(u)
                     .await
                     .map_err(|e| format!("new tab: {e}"))?;
+                self.fit_viewport(&page).await;
                 self.dialog_tasks
                     .push(self.dialog_listener_for(&page).await?);
                 self.capture_tasks.extend(
@@ -2522,7 +2578,7 @@ mod tests {
             .iter()
             .all(|a| a.starts_with("--") && !a.starts_with("---")));
         assert!(!headless.iter().any(|a| a.contains("enable-automation")));
-        assert!(!headless.iter().any(|a| a.starts_with("--window-size")));
+        assert!(headless.iter().any(|a| a == "--window-size=1440,900"));
 
         let headed = launch_args(dir, true, None);
         assert!(headed.iter().any(|a| a == "--window-size=1280,900"));

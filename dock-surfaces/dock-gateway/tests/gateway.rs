@@ -3835,6 +3835,13 @@ async fn browser_view_url_and_viewport_errors() {
         bad_viewport["error"]["details"]["code"], "invalid_params",
         "{bad_viewport}"
     );
+    let empty_viewport = rpc
+        .call("browser/view/open", json!({ "viewport": {} }))
+        .await;
+    assert_eq!(
+        empty_viewport["error"]["details"]["code"], "invalid_params",
+        "{empty_viewport}"
+    );
     let resize = rpc
         .call(
             "browser/view/resize",
@@ -3842,6 +3849,24 @@ async fn browser_view_url_and_viewport_errors() {
         )
         .await;
     assert_eq!(resize["error"]["details"]["code"], "not_found", "{resize}");
+    // 只换静止帧倍数（不改页面尺寸）也是合法的 resize。
+    let scale_only = rpc
+        .call(
+            "browser/view/resize",
+            json!({ "viewId": "nope", "deviceScaleFactor": 2 }),
+        )
+        .await;
+    assert_eq!(
+        scale_only["error"]["details"]["code"], "not_found",
+        "{scale_only}"
+    );
+    let nothing = rpc
+        .call("browser/view/resize", json!({ "viewId": "nope" }))
+        .await;
+    assert_eq!(
+        nothing["error"]["details"]["code"], "invalid_params",
+        "{nothing}"
+    );
 }
 
 /// cua-driver 的结果并进工具文本时截到 8KB：`"key": [...]` 里截断之前完整的那些对象。
@@ -4426,10 +4451,250 @@ async fn browser_view_tab_closes_the_last_tab() {
     assert_eq!(again["error"]["details"]["code"], "no_tab", "{again}");
 }
 
+/// 真 Chrome + 真浏览器 MCP（同上，先 `cargo build -p dock-cli`）：同一页同时开着两个画面
+/// （GUI 的面板和拖出去的独立窗口、两台设备……各是一条连接）。以前每个画面按自己的面板定页面
+/// 尺寸，`open` 就改、之后各自隔 1.5 秒按自己的改回去，页面在两个尺寸之间来回跳。现在：
+/// 默认是浏览器 MCP 给的笔记本大小；一个画面 `resize` 改了尺寸，另一个画面 `open`（带着它自己
+/// 想要的视口）不会改回去，过了好几个重设周期两边看到的仍是同一个尺寸。
+#[tokio::test]
+#[ignore = "needs a real Chrome and a built dock binary"]
+async fn browser_view_viewers_share_one_page_size() {
+    if dock_browser::session::discover_chrome().is_err() {
+        eprintln!("skip: chrome not installed");
+        return;
+    }
+    let dock = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .and_then(|deps| deps.parent())
+        .map(|dir| dir.join("dock"))
+        .filter(|p| p.is_file());
+    let Some(dock) = dock else {
+        eprintln!("skip: target/debug/dock not built (cargo build -p dock-cli)");
+        return;
+    };
+    dock_base::config::register_builtin_browser_mcp(dock);
+    let h = Harness::boot().await;
+    let mut a = Rpc::connect(h.addr, &h.pair_ticket().await).await;
+    let _ = a.call("initialize", json!({})).await;
+    let mut b = Rpc::connect(h.addr, &h.pair_ticket().await).await;
+    let _ = b.call("initialize", json!({})).await;
+    // 两边的面板大小不一样：以前 open 时各按各的改页面。
+    let wants = |width: i64, height: i64| json!({ "width": width, "height": height, "deviceScaleFactor": 1 });
+
+    let page = "data:text/html,<title>Shared</title><div style='height:3000px'>shared</div>";
+    let mut view = Value::Null;
+    for _ in 0..40 {
+        view = a
+            .call(
+                "browser/view/open",
+                json!({ "url": page, "viewport": wants(1000, 700) }),
+            )
+            .await;
+        if view.get("result").is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let a_view = view["result"]["viewId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{view}"))
+        .to_string();
+    let thread = view["result"]["threadId"].as_str().unwrap().to_string();
+    // 先等到 a 的画面：默认是浏览器 MCP 给的笔记本大小，不是 a 的面板大小。
+    let (w, hgt) = dock_browser::session::DEFAULT_VIEWPORT;
+    let first = a
+        .wait_notification("browser/view/frame", Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        first["params"]["width"], w as f64,
+        "{}",
+        first["params"]["width"]
+    );
+    assert_eq!(
+        first["params"]["height"], hgt as f64,
+        "{}",
+        first["params"]["height"]
+    );
+
+    // a 里用户改了尺寸。
+    let resized = a
+        .call(
+            "browser/view/resize",
+            json!({ "viewId": a_view, "width": 900, "height": 642, "deviceScaleFactor": 1 }),
+        )
+        .await;
+    assert_eq!(resized["result"]["ok"], true, "{resized}");
+
+    // b 开同一页，带着它自己的面板大小：不能把 a 定的尺寸改掉。
+    let opened = b
+        .call(
+            "browser/view/open",
+            json!({ "threadId": thread, "viewport": wants(1600, 1000) }),
+        )
+        .await;
+    assert!(opened["result"]["viewId"].is_string(), "{opened}");
+
+    // 过好几个重设周期（1.5s 一次）：两边收到的帧都是 900 宽。
+    let until = tokio::time::Instant::now() + Duration::from_millis(4500);
+    let (mut seen_a, mut seen_b) = (0, 0);
+    while tokio::time::Instant::now() < until {
+        for (rpc, seen, who) in [(&mut a, &mut seen_a, "a"), (&mut b, &mut seen_b, "b")] {
+            let left = until.saturating_duration_since(tokio::time::Instant::now());
+            let Ok(frame) = tokio::time::timeout(
+                left.min(Duration::from_millis(300)),
+                rpc.wait_notification("browser/view/frame", Duration::from_secs(10)),
+            )
+            .await
+            else {
+                continue;
+            };
+            let width = frame["params"]["width"].as_f64().unwrap();
+            // a 改尺寸之前推出来的那几帧还可能在路上。
+            if who == "a" && width == w as f64 && *seen == 0 {
+                continue;
+            }
+            assert_eq!(width, 900.0, "{who} 收到 {width} 宽的帧：页面被改回去了");
+            *seen += 1;
+        }
+    }
+    assert!(seen_b > 0, "b 一帧都没收到");
+    // 让页面动一下：两边都会再推帧，看是不是还是 900。
+    let _ = a
+        .call(
+            "browser/view/input",
+            json!({ "viewId": a_view, "event": { "type": "wheel", "x": 100, "y": 100, "deltaX": 0, "deltaY": 400 } }),
+        )
+        .await;
+    for (rpc, who) in [(&mut a, "a"), (&mut b, "b")] {
+        let frame = rpc
+            .wait_notification("browser/view/frame", Duration::from_secs(5))
+            .await;
+        assert_eq!(
+            frame["params"]["width"], 900.0,
+            "{who}: {}",
+            frame["params"]["width"]
+        );
+    }
+    // 收尾：关掉这个会话的标签页（浏览器 MCP 把它从名册里去掉）。不关的话 MCP 进程随用例
+    // 退出、名册文件留下，后面的用例（同一个会话身份）会挂到这张已经没人管的页上。
+    let target = view["result"]["targetId"].as_str().unwrap().to_string();
+    let closed = a
+        .call(
+            "browser/view/tab",
+            json!({ "viewId": a_view, "action": "close", "targetId": target }),
+        )
+        .await;
+    assert_eq!(closed["result"]["ok"], true, "{closed}");
+}
+
+/// 真 Chrome + 真浏览器 MCP（同上）：两个画面按不同倍数补静止帧（`clip.scale`）。补帧那一下
+/// Chrome 临时把视口放大，另一个画面的流里会混进一帧「倍数 × 页面」大小的过渡帧；以前照推，
+/// 客户端以为页面变了大小、重排画面、换倍数，又让对方补帧，几个画面来回闪。远程网关默认
+/// 不开清晰画面（流里的帧照推），这里同样 `crisp: false`。
+#[tokio::test]
+#[ignore = "needs a real Chrome and a built dock binary"]
+async fn browser_view_other_viewers_stills_do_not_leak_scaled_frames() {
+    if dock_browser::session::discover_chrome().is_err() {
+        eprintln!("skip: chrome not installed");
+        return;
+    }
+    let dock = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .and_then(|deps| deps.parent())
+        .map(|dir| dir.join("dock"))
+        .filter(|p| p.is_file());
+    let Some(dock) = dock else {
+        eprintln!("skip: target/debug/dock not built (cargo build -p dock-cli)");
+        return;
+    };
+    dock_base::config::register_builtin_browser_mcp(dock);
+    let h = Harness::boot().await;
+    let mut a = Rpc::connect(h.addr, &h.pair_ticket().await).await;
+    let _ = a.call("initialize", json!({})).await;
+    let mut b = Rpc::connect(h.addr, &h.pair_ticket().await).await;
+    let _ = b.call("initialize", json!({})).await;
+    let page = "data:text/html,<title>Leak</title><div style='height:6000px;background:linear-gradient(red,blue)'>tall</div>";
+    let mut view = Value::Null;
+    for _ in 0..40 {
+        view = a
+            .call(
+                "browser/view/open",
+                json!({ "url": page, "crisp": false, "viewport": { "deviceScaleFactor": 1.5 } }),
+            )
+            .await;
+        if view.get("result").is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let a_view = view["result"]["viewId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{view}"))
+        .to_string();
+    let thread = view["result"]["threadId"].as_str().unwrap().to_string();
+    let opened = b
+        .call(
+            "browser/view/open",
+            json!({ "threadId": thread, "crisp": false, "viewport": { "deviceScaleFactor": 2 } }),
+        )
+        .await;
+    let b_view = opened["result"]["viewId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{opened}"))
+        .to_string();
+    let (w, hgt) = dock_browser::session::DEFAULT_VIEWPORT;
+    let page_size = (w as f64, hgt as f64);
+
+    // 两边轮流滚：画面变了、停下来各自按自己的倍数补静止帧。
+    let mut sizes = std::collections::BTreeSet::new();
+    for round in 0..6 {
+        for (rpc, id) in [(&mut a, &a_view), (&mut b, &b_view)] {
+            let _ = rpc
+                .call(
+                    "browser/view/input",
+                    json!({ "viewId": id, "event": { "type": "wheel", "x": 200, "y": 200, "deltaX": 0, "deltaY": 300 } }),
+                )
+                .await;
+        }
+        let until = tokio::time::Instant::now() + Duration::from_millis(600);
+        while tokio::time::Instant::now() < until {
+            for rpc in [&mut a, &mut b] {
+                let left = until.saturating_duration_since(tokio::time::Instant::now());
+                if let Ok(frame) = tokio::time::timeout(
+                    left.min(Duration::from_millis(150)),
+                    rpc.wait_notification("browser/view/frame", Duration::from_secs(10)),
+                )
+                .await
+                {
+                    let size = (
+                        frame["params"]["width"].as_f64().unwrap(),
+                        frame["params"]["height"].as_f64().unwrap(),
+                    );
+                    sizes.insert(format!("{}x{} (round {round})", size.0, size.1));
+                    assert_eq!(size, page_size, "收到了放大的过渡帧：{sizes:?}");
+                }
+            }
+        }
+    }
+    assert!(!sizes.is_empty(), "一帧都没收到");
+    // 收尾：关掉这个会话的标签页（浏览器 MCP 把它从名册里去掉）。不关的话 MCP 进程随用例
+    // 退出、名册文件留下，后面的用例（同一个会话身份）会挂到这张已经没人管的页上。
+    let target = view["result"]["targetId"].as_str().unwrap().to_string();
+    let closed = a
+        .call(
+            "browser/view/tab",
+            json!({ "viewId": a_view, "action": "close", "targetId": target }),
+        )
+        .await;
+    assert_eq!(closed["result"]["ok"], true, "{closed}");
+}
+
 /// 真 Chrome：页面早就加载完、一动不动时打开视图。无头 screencast 只出 CSS 像素、页面
 /// 不动时可能一帧都不推（以前面板会一直停在骨架屏）；现在画面停下来一定补一张静止帧
-/// （`still: true`），并按 `viewport.deviceScaleFactor` 倍截（这里没接浏览器 MCP，视口
-/// 本身改不了，页面仍是 800×600，静止帧就是 1600 像素宽）。
+/// （`still: true`），并按 `viewport.deviceScaleFactor` 倍截（`open` 不改页面尺寸，页面是
+/// 浏览器 MCP 给的默认大小，静止帧就是它的 2 倍宽）。
 #[tokio::test]
 #[ignore = "needs a real Chrome"]
 async fn browser_view_static_page_still_gets_a_frame() {
@@ -4469,13 +4734,14 @@ async fn browser_view_static_page_still_gets_a_frame() {
             break frame;
         }
     };
-    assert_eq!(still["params"]["width"], 800.0, "{still}");
+    let width = dock_browser::session::DEFAULT_VIEWPORT.0;
+    assert_eq!(still["params"]["width"], width as f64, "{still}");
     let jpeg = base64::Engine::decode(
         &base64::engine::general_purpose::STANDARD,
         still["params"]["data"].as_str().unwrap(),
     )
     .unwrap();
-    assert_eq!(jpeg_width(&jpeg), Some(1600));
+    assert_eq!(jpeg_width(&jpeg), Some(width as u16 * 2));
     hub.shutdown().await;
 }
 
