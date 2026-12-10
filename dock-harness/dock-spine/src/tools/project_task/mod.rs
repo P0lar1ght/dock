@@ -22,7 +22,7 @@ use serde_json::Value;
 use crate::agent::presets::AgentPresets;
 use crate::host::tabs::{PageClosed, Tabs};
 use crate::names::{
-    AGENT_PRESETS, ROSTER, SESSIONS, SESSION_PORT, SESSION_TURN_END, STEP_START, SUBAGENTS, TABS,
+    AGENT_PRESETS, ROSTER, SESSIONS, SESSION_PORT, SESSION_TURN_END, SUBAGENTS, TABS,
     TABS_PAGE_CLOSED, TOOLS,
 };
 use crate::session::log::{PageTurnEnd, Sessions, TurnEndStatus};
@@ -31,9 +31,7 @@ use crate::tools::jobs::{route, JobRoute};
 use crate::tools::registry::{exec_ctx, own_registered, tool_result, ToolBody, Tools};
 use crate::tools::task::Subagents;
 use crate::SessionRef;
-use dock_base::types::{
-    is_main_identity, ContextItem, LogEvent, Refresh, StepStart, ToolCall, ToolResult, ToolSpec,
-};
+use dock_base::types::{is_main_identity, LogEvent, ToolCall, ToolResult, ToolSpec};
 
 pub const PROJECT_TASK: &str = "project_task";
 
@@ -42,9 +40,6 @@ const MAX_REPLY_CHARS: usize = 12_000;
 
 /// 列「认识的项目」时最多列几个。
 const MAX_LISTED_PROJECTS: usize = 20;
-
-/// 日常聊天的背景提醒排在 `agent/step-start` 的这个槽位：名册（13）之后、目标（20）之前。
-const ORDER_STEP_START_CHAT: i32 = 14;
 
 /// 日常聊天背景提醒的开头；历史里有它就不再发。
 const CHAT_MARKER: &str = "<system-reminder>\n这是日常聊天";
@@ -95,27 +90,9 @@ pub fn tool_project_task() -> Plugin {
                 }
             })?
         };
-        // 日常聊天：告诉模型这里没有项目、动手去项目里用 project_task，并列出认识的项目。
-        // 不说的话它不知道有这颗按需工具，会拿 bash 直接跨目录去改别的项目（实测）。
-        let reminded = {
-            let root = ctx.clone();
-            ctx.on_waterfall(STEP_START, move |start: StepStart, args| {
-                let mut next = args.next::<StepStart>().unwrap_or(start);
-                if !is_main_identity(&next.identity) {
-                    return next;
-                }
-                if let Some(exec) = exec_ctx() {
-                    if let Some(item) = chat_item(&root, &exec) {
-                        next.put(item);
-                    }
-                }
-                next
-            })?
-        };
         ctx.effect("project-task", |scope| {
             scope.own(ended);
             scope.own(closed);
-            scope.own(reminded);
             Ok(())
         })?;
         let tools = ctx.require::<Tools>(TOOLS)?;
@@ -142,12 +119,11 @@ pub fn tool_project_task() -> Plugin {
     })
 }
 
-/// 日常聊天背景条目的 id（docs/HARNESS-POLICY.md 第 7 节）。
-pub const ITEM_ID: &str = "chat.projects";
-
-/// 日常聊天这一页的背景条目（`once`：这段会话里发过就不再发，由循环判）。不是日常
-/// 聊天、叫不到 `project_task` 都是 `None`。
-fn chat_item(root: &Context, exec: &Context) -> Option<ContextItem> {
+/// 日常聊天这一页的背景说明：这里没有项目、动手去项目里用 project_task，并列出认识的
+/// 项目——不说的话模型不知道有这颗按需工具，会拿 bash 直接跨目录去改别的项目（实测）。
+/// 不是主会话、不是日常聊天、叫不到 `project_task` 都是 `None`。怎么进对话是自带插件
+/// `chat` 的策略（前导 14、`once`：这段会话里发过就不再发）。
+fn chat_body(exec: &Context) -> Option<String> {
     let sessions = exec.get::<Sessions>(SESSIONS)?;
     if !sessions.is_main() {
         return None;
@@ -156,26 +132,17 @@ fn chat_item(root: &Context, exec: &Context) -> Option<ContextItem> {
     if !is_chat_dir(&home) {
         return None;
     }
-    if !root
+    if !exec
         .get::<Tools>(TOOLS)
         .is_some_and(|t| t.reachable_on(exec, PROJECT_TASK))
     {
         return None;
     }
-    Some(
-        ContextItem::preamble(
-            ITEM_ID,
-            ORDER_STEP_START_CHAT,
-            render_chat_reminder(&home, &known_projects(root)),
-        )
-        .refresh(Refresh::Once)
-        .marker(CHAT_MARKER),
-    )
+    Some(render_chat_reminder(&home, &known_projects(exec)))
 }
 
-/// `host.view("chat")`：日常聊天背景这一项的现状。`chat` = 这一页是不是日常聊天；
-/// `body` 是内置会注入的那份（`null` = 不适用：不是日常聊天、不是主会话、叫不到
-/// `project_task`）；`projects` 是认识的项目。
+/// `host.view("chat")`：`chat` = 这一页是不是日常聊天；`body` = [`chat_body`]（`null` =
+/// 不适用）；`marker` = 认副本用的开头；`projects` = 认识的项目。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let home = crate::session::cwd::session_home(exec);
     let projects: Vec<String> = known_projects(exec)
@@ -183,12 +150,10 @@ pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
         .map(|p| p.display().to_string())
         .collect();
     Some(serde_json::json!({
-        "id": ITEM_ID,
-        "order": ORDER_STEP_START_CHAT,
         "marker": CHAT_MARKER,
         "chat": is_chat_dir(&home),
         "home": home.display().to_string(),
-        "body": chat_item(exec, exec).map(|i| i.body),
+        "body": chat_body(exec),
         "projects": projects,
     }))
 }

@@ -113,6 +113,15 @@ async fn boot_with_llm(sampler: Option<std::sync::Arc<dyn dock_spine::Sampler>>)
         .await
         .unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
+    // 系统提示、规约、日常聊天背景……是自带策略插件给的，和 `install_app` 一样装上。
+    dock_spine::install_policies(&root).await.unwrap();
+    // 但不要自带的工作区策略：测试进程的 cwd 在 Dock 仓库里，它会给能写的子代理在这个仓库
+    // 建隔离工作树和分支（真跑出来过）。这里的用例本来就不测隔离（隔离在 spine 里测）。
+    root.require::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .set_disk_enabled_at(&dock_spine::bundled_root().join("workspace"), false)
+        .await
+        .unwrap();
     root.plugin(session_actor(), ())
         .unwrap()
         .wait()
@@ -2175,11 +2184,7 @@ async fn a_rhai_plugin_drives_other_sessions() {
         dock_spine::PLUGIN_SETTINGS,
         dock_spine::PluginSettings::at(home.join("plugin-settings.json")),
     );
-    root.plugin(dock_spine::dynamic_runner(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+    // 插件运行器已经在（测试树装策略时挂的，`install_policies`）。
     let dir = home.join("plugins");
     std::fs::create_dir_all(dir.join("flow")).unwrap();
     std::fs::write(
@@ -2284,11 +2289,7 @@ async fn goal_flow(pass_at: i64, hold_feedback: bool) -> GoalFlow {
         dock_spine::PLUGIN_SETTINGS,
         dock_spine::PluginSettings::at(home.join("plugin-settings.json")),
     );
-    root.plugin(dock_spine::dynamic_runner(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+    // 插件运行器已经在（测试树装策略时挂的，`install_policies`）。
     let platform = std::sync::Arc::new(Platform {
         pass_at,
         hold_feedback,

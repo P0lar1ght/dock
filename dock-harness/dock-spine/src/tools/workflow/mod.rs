@@ -17,16 +17,11 @@ use cordis::{plugin, Context, Disposable, Inject, Plugin};
 
 use crate::host::settings::AppSettings;
 use crate::host::slash::{ExtraSlashKind, Slash, SlashEntry};
-use crate::names::{
-    SESSIONS, SETTINGS, SLASH, STEP_START, TOOLS, TOOLS_EXECUTE, WORKFLOWS, WORKFLOW_CHANGED,
-};
+use crate::names::{SESSIONS, SETTINGS, SLASH, TOOLS, TOOLS_EXECUTE, WORKFLOWS, WORKFLOW_CHANGED};
 use crate::prompt::listing::wants_listing;
 use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
-use dock_base::types::{
-    ContextItem, LogEvent, Refresh, StepStart, ToolCall, ToolResult, ToolSpec,
-    ORDER_STEP_START_WORKFLOWS,
-};
+use dock_base::types::{LogEvent, ToolCall, ToolResult, ToolSpec};
 
 pub use args::{workflow_command_arguments, workflow_slash_arguments};
 pub use command::workflow_command;
@@ -358,10 +353,6 @@ const LISTING_MARKER: &str = "<system-reminder>\n可用工作流";
 /// 切换预设后旧目录还在历史里，补一句让它失效，免得模型照着调一颗已经不存在的工具。
 const RETRACT_MARKER: &str = "<system-reminder>\n工作流目录不再适用";
 
-/// 工作流目录条目的 id（docs/HARNESS-POLICY.md 第 7 节）。同技能目录：目录与撤回
-/// 说明是同一项的两种形态。
-pub const ITEM_ID: &str = "workflows.listing";
-
 /// 本会话实际注入的那份目录（`/context` 用它报「已计入消息」）。最近一条是撤回说明
 /// 时算没有。
 pub(crate) fn injected_copy(exec: &Context) -> Option<String> {
@@ -372,32 +363,27 @@ pub(crate) fn injected_copy(exec: &Context) -> Option<String> {
     .filter(|t| t.starts_with(LISTING_MARKER))
 }
 
-/// 这一步的目录条目。目录 `changed`；预设调不动 `workflow` 时换成撤回说明
-/// （`replace`：发过目录才撤）。`None` = 目录为空。目录内容首帧冻结；压缩抹掉旧副本
-/// 后重新注入同一份。
-fn listing_item(exec: &Context) -> Option<ContextItem> {
-    let item = |body: String, refresh: Refresh| {
-        ContextItem::preamble(ITEM_ID, ORDER_STEP_START_WORKFLOWS, body)
-            .refresh(refresh)
-            .marker(LISTING_MARKER)
-            .marker(RETRACT_MARKER)
-    };
-    if !wants_listing(exec, WORKFLOW_TOOL_NAME) {
-        return Some(item(
-            format!(
-                "{RETRACT_MARKER}：当前预设调不动 `workflow`，上面那份清单照着调会被拒绝。\n</system-reminder>"
-            ),
-            Refresh::Replace,
-        ));
-    }
-    let listing = exec.get::<Workflows>(WORKFLOWS)?.listing_text();
-    if listing.trim().is_empty() {
-        return None;
-    }
-    Some(item(
-        format!("<system-reminder>\n{listing}</system-reminder>"),
-        Refresh::Changed,
-    ))
+/// `host.view("workflows")`（docs/HARNESS-POLICY.md 第 4 节）：`allowed` = 这一页叫得动
+/// `workflow`（主会话，或 `listings: true` 的子代理）；`body` = 目录（含包裹，首帧冻结；
+/// `null` = 目录为空或没挂目录服务）；`retract` = 叫不动时撤回旧目录的那句；`markers` =
+/// 认副本用的两个开头（目录 / 撤回）。放哪、怎么重发是自带插件 `listings` 的策略。
+pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
+    let allowed = wants_listing(exec, WORKFLOW_TOOL_NAME);
+    // 叫不动就不算：目录首帧冻结，不能在不发它的时候先冻上。
+    let body = allowed
+        .then(|| exec.get::<Workflows>(WORKFLOWS))
+        .flatten()
+        .map(|w| w.listing_text())
+        .filter(|listing| !listing.trim().is_empty())
+        .map(|listing| format!("<system-reminder>\n{listing}</system-reminder>"));
+    Some(serde_json::json!({
+        "allowed": allowed,
+        "body": body,
+        "retract": format!(
+            "{RETRACT_MARKER}：当前预设调不动 `workflow`，上面那份清单照着调会被拒绝。\n</system-reminder>"
+        ),
+        "markers": [LISTING_MARKER, RETRACT_MARKER],
+    }))
 }
 
 pub fn tool_workflow() -> Plugin {
@@ -432,15 +418,6 @@ pub fn tool_workflow() -> Plugin {
         };
         handle.sync_slash();
         let provided = ctx.provide(WORKFLOWS, handle)?;
-        let ctx_step = ctx.clone();
-        let step = ctx.on_waterfall(STEP_START, move |start: StepStart, args| {
-            let mut next = args.next::<StepStart>().unwrap_or(start);
-            let exec = crate::tools::registry::exec_ctx().unwrap_or_else(|| ctx_step.clone());
-            if let Some(item) = listing_item(&exec) {
-                next.put(item);
-            }
-            next
-        })?;
         let ctx_exec = ctx.clone();
         let _ = ctx.on_waterfall(TOOLS_EXECUTE, move |result: ToolResult, args| {
             let result = args.next::<ToolResult>().unwrap_or(result);
@@ -465,17 +442,14 @@ pub fn tool_workflow() -> Plugin {
             ctx,
             // 内置预设把它设成按需（`on_demand_tools`）。listing 认 `use_tool` 可达，
             // 见 `Tools::reachable_on`。
-            vec![
-                step,
-                tools.register(
-                    ToolSpec {
-                        name: WORKFLOW_TOOL_NAME.into(),
-                        description: DESC.into(),
-                        parameters_json: PARAMS.into(),
-                    },
-                    body,
-                )?,
-            ],
+            vec![tools.register(
+                ToolSpec {
+                    name: WORKFLOW_TOOL_NAME.into(),
+                    description: DESC.into(),
+                    parameters_json: PARAMS.into(),
+                },
+                body,
+            )?],
         )?;
         Ok(Some(provided))
     })
@@ -545,6 +519,8 @@ async fn run_workflow_tool(ctx: &cordis::Context, call: ToolCall) -> ToolResult 
 mod tests {
     use super::*;
     use crate::host::slash::slash;
+    use crate::names::STEP_START;
+    use dock_base::types::{StepStart, ORDER_STEP_START_WORKFLOWS};
 
     #[test]
     fn catalog_includes_builtin_scripts() {
@@ -620,6 +596,8 @@ mod tests {
             .wait()
             .await
             .unwrap();
+        // 目录怎么进对话是自带插件 `listings` 的策略。
+        crate::install_policies(ctx).await.unwrap();
     }
 
     /// 工作流目录排在技能之后、子代理名册之前。

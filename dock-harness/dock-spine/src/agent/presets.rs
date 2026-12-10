@@ -15,9 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::collab::{self, SharedState, TeamDef};
-use crate::names::{AGENT_PRESETS, CONTEXT};
-use crate::prompt::assemble::{ORDER_COLLAB, ORDER_PERSONA};
-use crate::prompt::context_book::{own_sections, ContextBook};
+use crate::names::AGENT_PRESETS;
 use dock_base::types::ToolSpec;
 
 pub const DEFAULT_PRESET_ID: &str = "code";
@@ -1159,8 +1157,37 @@ impl AgentPresets {
     }
 
     /// 行为插件 `id` 在当前预设下生效吗（[`AgentPreset::plugins`]）。
+    /// 预设的 `plugins` 名单只管第三方行为插件：Dock 自带的策略插件（系统提示、规约、
+    /// 记忆、循环守卫……，docs/HARNESS-POLICY.md）不受它约束——它们是 harness 本身，写了
+    /// 名单的预设不该因此丢掉系统提示。要关掉一颗自带的，在设置里停用它，或用别的插件
+    /// `suppress` 它的条目。同 id 盖住自带的那份也算自带策略。
     pub fn allows_plugin(&self, id: &str) -> bool {
+        if crate::tools::dynamic_runner::is_bundled_id(id) {
+            return true;
+        }
         self.scope(|p| p.plugins.as_ref().is_none_or(|l| l.iter().any(|s| s == id)))
+    }
+
+    /// `host.view("preset")`：当前预设对系统提示的贡献（docs/HARNESS-POLICY.md 第 4 节）。
+    /// `persona` 是要放进系统提示的那份：不替换时是 `<persona>…</persona>` 段，
+    /// `replace_prompt` 时是替换整份系统提示的正文；没有人设是 `null`。`collab` 是协作方式段。
+    pub fn view(&self) -> serde_json::Value {
+        let mut merged = String::new();
+        self.merge_persona(&mut merged);
+        let replace = self.replaces_prompt();
+        let persona = if replace {
+            merged
+        } else {
+            merged.strip_prefix("\n\n").unwrap_or(&merged).to_string()
+        };
+        let current = self.current();
+        serde_json::json!({
+            "id": self.current_id(),
+            "name": current.name,
+            "replace_prompt": replace,
+            "persona": (!persona.trim().is_empty()).then_some(persona),
+            "collab": self.collab_section(),
+        })
     }
 
     /// Claude Code / Codex 格式的 hooks 在当前预设下跑吗（[`AgentPreset::hooks`]）。
@@ -2098,47 +2125,15 @@ fn default_layers() -> (PathBuf, Option<PathBuf>) {
     (user, project)
 }
 
+/// 挂 `"agentPresets"`。人设、协作方式怎么进系统提示不在这里：那是自带的 `system-prompt`
+/// 插件的策略（读 `host.view("preset")`，docs/HARNESS-POLICY.md）。
 pub fn agent_presets() -> Plugin {
-    plugin("agent-presets", Inject::from([CONTEXT]), |ctx, _: &()| {
+    plugin("agent-presets", Inject::new(), |ctx, _: &()| {
         let (user, project) = default_layers();
-        let provided = ctx.provide(AGENT_PRESETS, AgentPresets::load_layers(user, project))?;
-        let book = ctx.require::<ContextBook>(CONTEXT)?;
-        own_sections(
-            ctx,
-            vec![
-                book.replace_base("persona-replace", |exec| {
-                    let presets = exec.get::<AgentPresets>(AGENT_PRESETS)?;
-                    if !presets.replaces_prompt() {
-                        return None;
-                    }
-                    let mut persona = String::new();
-                    presets.merge_persona(&mut persona);
-                    if persona.trim().is_empty() {
-                        None
-                    } else {
-                        Some(persona)
-                    }
-                })?,
-                book.section(ORDER_COLLAB, "collab", |exec| {
-                    exec.get::<AgentPresets>(AGENT_PRESETS)?.collab_section()
-                })?,
-                book.section(ORDER_PERSONA, "persona", |exec| {
-                    let presets = exec.get::<AgentPresets>(AGENT_PRESETS)?;
-                    let mut persona = String::new();
-                    presets.merge_persona(&mut persona);
-                    if presets.replaces_prompt() {
-                        return None;
-                    }
-                    let body = persona.strip_prefix("\n\n").unwrap_or(&persona);
-                    if body.trim().is_empty() {
-                        None
-                    } else {
-                        Some(body.to_string())
-                    }
-                })?,
-            ],
-        )?;
-        Ok(Some(provided))
+        Ok(Some(ctx.provide(
+            AGENT_PRESETS,
+            AgentPresets::load_layers(user, project),
+        )?))
     })
 }
 
@@ -3712,6 +3707,8 @@ mod tests {
     /// A child overlay therefore cannot inherit parent-only write hints.
     #[tokio::test]
     async fn roster_section_is_gone_from_the_assembly() {
+        use crate::names::CONTEXT;
+        use crate::prompt::context_book::ContextBook;
         let dir = tempfile::tempdir().unwrap();
         let _env = dock_base::test_env::scoped().home().cwd(dir.path());
         let ctx = cordis::Context::new();

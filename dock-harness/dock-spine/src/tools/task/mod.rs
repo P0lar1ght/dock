@@ -55,7 +55,7 @@ use crate::names::{
 };
 use crate::session::log::{Sessions, ROOT_IDENTITY};
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
-use dock_base::types::{ContextItem, Refresh, StepStart, ToolCall, ORDER_STEP_START_ROSTER};
+use dock_base::types::{ContextItem, StepStart, ToolCall, ORDER_STEP_START_ROSTER};
 
 use admission::SubagentLimits;
 use backend::{ChannelBackend, SubagentBackend};
@@ -627,16 +627,11 @@ impl Subagents {
 /// 名册副本」才谈得上判断该不该重注（名册变了、压缩抹掉旧副本、`/resume`）。
 const ROSTER_MARKER: &str = "<system-reminder>\n# 子代理名册";
 
-/// 名册条目的 id（docs/HARNESS-POLICY.md 第 7 节）。
-pub const ROSTER_ITEM: &str = "subagents.roster";
-/// 组员名册条目的 id。
-pub const TEAM_ITEM: &str = "subagents.team";
-/// 到点汇报提醒的 id。
+/// 到点汇报提醒的 id（还在 Rust：间隔是按子代理记的状态）。
 pub const CHECKIN_ITEM: &str = "subagents.checkin";
 
-/// 这一步的名册条目（`changed`）。`task` 这一页叫不动就没有意义；名册（含角色说明与
-/// 写路径）与历史里最近一份一致时不重注，由循环判。
-fn roster_item(exec: &Context) -> Option<ContextItem> {
+/// 这一页的子代理名册正文，`None` = `task` 这一页叫不动或预设没有角色。
+fn roster_body(exec: &Context) -> Option<String> {
     let presets = exec.get::<AgentPresets>(AGENT_PRESETS)?;
     let tools = exec.get::<Tools>(TOOLS)?;
     if !tools.reachable_on(exec, "task") {
@@ -647,23 +642,24 @@ fn roster_item(exec: &Context) -> Option<ContextItem> {
     if hint.is_empty() {
         return None;
     }
-    Some(
-        ContextItem::preamble(
-            ROSTER_ITEM,
-            ORDER_STEP_START_ROSTER,
-            format!("{ROSTER_MARKER}\n{hint}\n</system-reminder>"),
-        )
-        .refresh(Refresh::Changed)
-        .marker(ROSTER_MARKER),
-    )
+    Some(format!("{ROSTER_MARKER}\n{hint}\n</system-reminder>"))
+}
+
+/// `host.view("roster")`：`body`（名册，含角色说明与写路径；`null` = 不适用）、`marker`。
+/// 怎么进对话是自带插件 `roster` 的策略（前导 13、`changed`）。
+pub(crate) fn roster_view(exec: &Context) -> Option<serde_json::Value> {
+    Some(serde_json::json!({
+        "marker": ROSTER_MARKER,
+        "body": roster_body(exec),
+    }))
 }
 
 /// 组员名册的开头（同 [`ROSTER_MARKER`]，认得出历史里哪一条是它）。
 const TEAM_ROSTER_MARKER: &str = "<system-reminder>\n# 同组子代理";
 
-/// 这一步给组员的组员名册条目：调用方是某一组的孩子时才有。组里还有别人时 `changed`；
-/// 组里没别人了只在发过名册时补一句（`replace`）。只列身份不列状态，免得状态一变就重注。
-fn team_roster_item(exec: &Context, sub: &Subagents) -> Option<ContextItem> {
+/// 这一页（某一组的孩子）的组员名册：`(正文, 组里是不是只剩自己)`。不在组里是 `None`。
+/// 只列身份不列状态，免得状态一变就重注。
+fn team_roster(exec: &Context, sub: &Subagents) -> Option<(String, bool)> {
     let sessions = exec.get::<Sessions>(SESSIONS)?;
     let me = sessions.identity().to_string();
     let team = sub.store.team_of(&me)?;
@@ -672,12 +668,12 @@ fn team_roster_item(exec: &Context, sub: &Subagents) -> Option<ContextItem> {
         .iter()
         .map(|m| format!("- {} ({}: {})", m.id, m.subagent_type, m.description))
         .collect();
-    let (body, refresh) = if rows.is_empty() {
+    Some(if rows.is_empty() {
         (
             format!(
                 "{TEAM_ROSTER_MARKER}\n你在组「{team}」里，组里眼下没有别的成员。\n</system-reminder>"
             ),
-            Refresh::Replace,
+            true,
         )
     } else {
         (
@@ -685,14 +681,22 @@ fn team_roster_item(exec: &Context, sub: &Subagents) -> Option<ContextItem> {
                 "{TEAM_ROSTER_MARKER}\n你在组「{team}」里。下面这些组员可以直接 send_message（agent_id 填它的 id）；对方闲着时默认只是收着，等它下一轮再读，要它马上开一轮就带 wake: true。结论仍要回报给启动你的代理。\n{}\n</system-reminder>",
                 rows.join("\n")
             ),
-            Refresh::Changed,
+            false,
         )
-    };
-    Some(
-        ContextItem::tail(TEAM_ITEM, ORDER_STEP_START_ROSTER, body)
-            .refresh(refresh)
-            .marker(TEAM_ROSTER_MARKER),
-    )
+    })
+}
+
+/// `host.view("team")`：`body`（组员名册；不在组里是 `null`）、`alone`（组里只剩自己）、
+/// `marker`。怎么进对话是自带插件 `roster` 的策略（尾部 13；有组员 `changed`，只剩自己
+/// `replace`：发过名册才补一句）。
+pub(crate) fn team_view(exec: &Context) -> Option<serde_json::Value> {
+    let sub = exec.get::<Subagents>(SUBAGENTS)?;
+    let team = team_roster(exec, &sub);
+    Some(serde_json::json!({
+        "marker": TEAM_ROSTER_MARKER,
+        "body": team.as_ref().map(|(body, _)| body.clone()),
+        "alone": team.as_ref().is_some_and(|(_, alone)| *alone),
+    }))
 }
 
 /// 页 `page` 换了会话之后，后台任务这一头：
@@ -806,15 +810,6 @@ pub fn tool_task() -> Plugin {
             let roster = ctx.on_waterfall(STEP_START, move |start: StepStart, args| {
                 let mut next = args.next::<StepStart>().unwrap_or(start);
                 let exec = crate::tools::registry::exec_ctx().unwrap_or_else(|| ctx_step.clone());
-                if let Some(item) = roster_item(&exec) {
-                    next.put(item);
-                }
-                if let Some(item) = ctx_step
-                    .get::<Subagents>(SUBAGENTS)
-                    .and_then(|sub| team_roster_item(&exec, &sub))
-                {
-                    next.put(item);
-                }
                 if let Some(body) = ctx_step
                     .get::<Subagents>(SUBAGENTS)
                     .and_then(|sub| checkin_reminder(&exec, &sub, next.step as u64))
@@ -1142,14 +1137,16 @@ mod coordinator_spawn_tests {
 mod reminder_tests {
     use super::*;
     use crate::tools::registry::ToolBody;
-    use dock_base::types::{LogEvent, ToolSpec};
+    use dock_base::types::{LogEvent, Refresh, ToolSpec};
     use std::sync::Arc;
 
-    /// 这一步真的会进历史的名册：条目经循环同一个解析。
+    /// 自带插件 `roster` 会排的名册（前导 13、`changed`），经循环同一个解析。
     fn roster_reminder(exec: &Context) -> Option<String> {
         let sessions = exec.get::<Sessions>(SESSIONS)?;
-        let items = roster_item(exec).into_iter().collect();
-        let (pre, tail) = crate::prompt::items::resolve(&sessions, items);
+        let item = ContextItem::preamble("subagents.roster", 13, roster_body(exec)?)
+            .refresh(Refresh::Changed)
+            .marker(ROSTER_MARKER);
+        let (pre, tail) = crate::prompt::items::resolve(&sessions, vec![item]);
         pre.into_iter().chain(tail).next()
     }
 
@@ -1208,13 +1205,22 @@ mod reminder_tests {
 #[cfg(test)]
 mod team_roster_tests {
     use super::*;
-    use dock_base::types::LogEvent;
+    use dock_base::types::{LogEvent, Refresh};
 
-    /// 这一步真的会进历史的组员名册：条目经循环同一个解析。
+    /// 自带插件 `roster` 会排的组员名册（尾部 13；只剩自己 `replace`，否则 `changed`），
+    /// 经循环同一个解析。
     fn team_roster_reminder(exec: &Context, sub: &Subagents) -> Option<String> {
         let sessions = exec.get::<Sessions>(SESSIONS)?;
-        let items = team_roster_item(exec, sub).into_iter().collect();
-        let (pre, tail) = crate::prompt::items::resolve(&sessions, items);
+        let (body, alone) = team_roster(exec, sub)?;
+        let refresh = if alone {
+            Refresh::Replace
+        } else {
+            Refresh::Changed
+        };
+        let item = ContextItem::tail("subagents.team", 13, body)
+            .refresh(refresh)
+            .marker(TEAM_ROSTER_MARKER);
+        let (pre, tail) = crate::prompt::items::resolve(&sessions, vec![item]);
         pre.into_iter().chain(tail).next()
     }
 

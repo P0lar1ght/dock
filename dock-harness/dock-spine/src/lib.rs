@@ -34,8 +34,8 @@ pub use auth::{
     GrokProvider, LoginState,
 };
 pub use bundle::{
-    install_app, install_core, install_fakes, install_foundation, install_offline, install_spine,
-    install_without_llm,
+    install_app, install_core, install_fakes, install_foundation, install_offline,
+    install_policies, install_spine, install_without_llm,
 };
 pub use dock_base::acp::PermissionOptionKind;
 pub use dock_base::config::{
@@ -145,7 +145,7 @@ pub use prompt::context_usage::{
 pub use prompt::items::{
     resolve as resolve_context_items, step_start as resolve_step_start, step_start_reminders,
 };
-pub use prompt::project_instructions::{project_instructions, INSTRUCTIONS_FILE, USER_FILE};
+pub use prompt::project_instructions::{INSTRUCTIONS_FILE, USER_FILE};
 pub use session::attachments::{
     blob_path, digest_of, hydrate as hydrate_user_image, image_len as user_image_len,
     store as store_user_image, UserImageRef, MAX_USER_IMAGE_BYTES,
@@ -193,11 +193,11 @@ pub use tools::cron::{
 };
 pub use tools::dynamic_runner::extend::{rhai_extensions, RhaiExtension, RhaiExtensions, RhaiHost};
 pub use tools::dynamic_runner::{
-    builtins_lines, bundled_root, delete_secret, dynamic_runner, find_disk, persist_root,
-    plugin_roots, project_root, secret_names, set_secret, DisableReceipt, DiskPluginView, DiskSpec,
-    DynEcho, DynNote, DynamicRunner, PersistScope, PluginOrigin, PluginReference, PluginSel,
-    ReloadReceipt, ReloadStatus, RhaiBag, RhaiBags, RunMode, SourceInput, Surface, DYN_ECHO,
-    DYN_ECHO_TOOL, DYN_NOTE, RHAI_FACTORY,
+    builtins_lines, bundled_root, delete_secret, dynamic_runner, find_disk, is_bundled_id,
+    persist_root, plugin_roots, project_root, secret_names, set_secret, DisableReceipt,
+    DiskPluginView, DiskSpec, DynEcho, DynNote, DynamicRunner, PersistScope, PluginOrigin,
+    PluginReference, PluginSel, ReloadReceipt, ReloadStatus, RhaiBag, RhaiBags, RunMode,
+    SourceInput, Surface, DYN_ECHO, DYN_ECHO_TOOL, DYN_NOTE, RHAI_FACTORY,
 };
 pub use tools::goal::{
     goal_command, goal_composer_fill, goal_continuation_directive, goal_instruction,

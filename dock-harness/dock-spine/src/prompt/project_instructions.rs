@@ -39,7 +39,7 @@
 //!
 //! # 放在哪
 //!
-//! 走 [`StepStart::remind_preamble`]：会话还没向模型发过请求时（新会话、新子代理的
+//! 自带插件 `instructions`（`dynamic_runner/builtin/instructions/source.rhai`）把它排成前导条目：会话还没向模型发过请求时（新会话、新子代理的
 //! 第一步）排在第一条用户消息**之前**，每个新会话的请求头因此逐字节相同，跨会话
 //! 命中上游前缀缓存——排在用户消息之后时，前缀从用户消息那里就分叉，整份规约每个
 //! 新会话都按未命中重付。之后的注入（中途改文件、压缩后重注）一律追加在尾部，
@@ -51,18 +51,15 @@
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use cordis::{plugin, Context, Inject, Plugin};
+use cordis::Context;
 use regex::Regex;
 
 use crate::host::settings::AppSettings;
-use crate::names::{SESSIONS, SETTINGS, STEP_START};
+use crate::names::{SESSIONS, SETTINGS};
 use crate::session::log::Sessions;
 use dock_base::config::dock_home;
-use dock_base::types::{ContextItem, Refresh, StepStart, ORDER_STEP_START_INSTRUCTIONS};
 
 pub const INSTRUCTIONS_FILE: &str = "AGENTS.md";
-/// 规约条目的 id（docs/HARNESS-POLICY.md 第 7 节）。
-pub const ITEM_ID: &str = "instructions";
 /// `~/.dock/USER.md`：关于用户（背景、长期偏好）。和用户级规约同一个注入块，排在它后面。
 pub const USER_FILE: &str = "USER.md";
 
@@ -175,21 +172,13 @@ pub(crate) fn render(exec: &Context) -> Option<String> {
     ))
 }
 
-/// 这一步的规约条目（`changed`）：和历史里最近一份一致就不注，由循环判
-/// （[`crate::prompt::items`]）。见模块文档：这一个比较同时覆盖会话开始 / 中途改文件 /
-/// 压缩之后 / `/resume`。`None` = 两层都没有可读内容。
-fn item(exec: &Context) -> Option<ContextItem> {
-    let body = render(exec)?;
-    Some(
-        ContextItem::preamble(ITEM_ID, ORDER_STEP_START_INSTRUCTIONS, body)
-            .refresh(Refresh::Changed)
-            .marker(MARKER),
-    )
-}
-
-/// `host.view("instructions")`：规约这一项的现状（docs/HARNESS-POLICY.md 第 4 节）。
-/// `body` 是内置会注入的那份（含标记与包裹，`null` = 两层都没有可读内容）；`layers` 是
-/// 各层原文（已中和标签、没截断），想自己拼的插件用它；`budget_chars` 是内置拼的预算。
+/// `host.view("instructions")`（docs/HARNESS-POLICY.md 第 4 节）：`body` 是拼好的一整块
+/// （以 [`MARKER`] 开头、包在 `<system-reminder>` 里、按窗口截断，`null` = 两层都没有可读
+/// 内容），`marker` 是认副本用的开头；`layers` 是各层原文（已中和标签、没截断），想自己
+/// 拼的插件用它；`budget_chars` 是 `body` 用的预算。
+///
+/// 放哪、怎么重发是自带插件 `instructions` 的策略：前导、`changed`——见模块文档，这一个
+/// 比较同时覆盖会话开始 / 中途改文件 / 压缩之后 / `/resume`。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let layers: Vec<serde_json::Value> = instruction_paths()
         .into_iter()
@@ -205,8 +194,6 @@ pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
         })
         .collect();
     Some(serde_json::json!({
-        "id": ITEM_ID,
-        "order": ORDER_STEP_START_INSTRUCTIONS,
         "marker": MARKER,
         "body": render(exec),
         "layers": layers,
@@ -238,25 +225,6 @@ fn clamp(body: &str, budget_chars: usize) -> String {
     format!("{}{TRUNCATED}", &body[..end])
 }
 
-pub fn project_instructions() -> Plugin {
-    plugin("project-instructions", Inject::new(), |ctx, _: &()| {
-        let handle = ctx.on_waterfall(STEP_START, move |start: StepStart, args| {
-            let mut next = args.next::<StepStart>().unwrap_or(start);
-            // 子代理跑在自己的隔离 ctx 上：规约要按**它自己的**历史判断，也要用
-            // 它自己的窗口算预算。waterfall 的 handler 拿不到调用方 ctx，所以走
-            // 循环挂上的 task-local。
-            let Some(exec) = crate::tools::registry::exec_ctx() else {
-                return next;
-            };
-            if let Some(item) = item(&exec) {
-                next.put(item);
-            }
-            next
-        })?;
-        Ok(Some(handle))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,10 +232,16 @@ mod tests {
     use dock_base::types::LogEvent;
 
     /// 这一步真的会进历史的那份：条目经循环同一个解析（[`crate::prompt::items::resolve`]）。
+    /// 自带插件 `instructions` 会排的那条（前导 5、`changed`，见
+    /// `dynamic_runner/builtin/instructions/source.rhai`），经循环同一个解析。脚本排的条目
+    /// 和这里一致由 `tests/dynamic.rs` 的自带插件用例保证。
     fn pending(exec: &Context) -> Option<String> {
+        use dock_base::types::{ContextItem, Refresh};
         let sessions = exec.get::<Sessions>(SESSIONS)?;
-        let (pre, tail) =
-            crate::prompt::items::resolve(&sessions, item(exec).into_iter().collect());
+        let item = ContextItem::preamble("instructions", 5, render(exec)?)
+            .refresh(Refresh::Changed)
+            .marker(MARKER);
+        let (pre, tail) = crate::prompt::items::resolve(&sessions, vec![item]);
         pre.into_iter().chain(tail).next()
     }
 

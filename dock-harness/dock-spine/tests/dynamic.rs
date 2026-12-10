@@ -4666,11 +4666,8 @@ async fn rhai_can_replace_the_builtin_instructions_with_its_own() {
         .workspace_cwd()
         .expect("boot pins a project");
     std::fs::write(project.join("AGENTS.md"), "先跑测试。\n").unwrap();
-    root.plugin(dock_spine::project_instructions(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+    // 自带策略装上（`instructions` 会排内置的规约），再装要压掉它的那颗。
+    dock_spine::install_policies(&root).await.unwrap();
     run_rhai(&root, "own-rules", RHAI_OWN_RULES).await;
     root.require::<LoopHandle>(AGENT_LOOP)
         .unwrap()

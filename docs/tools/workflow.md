@@ -5,7 +5,7 @@
 ## `tool-workflow`
 
 - **ctx**：`"workflows"` + `"tools"`
-- **模型工具**：`workflow`（按需；目录 reminder 只要 `use_tool` 可达就照常列出）
+- **模型工具**：`workflow`（按需；目录 reminder 只要 `use_tool` 可达就照常列出，由自带插件 `listings` 读视图 `workflows` 排进对话）
 
 Grok Rhai 引擎（`dock-orchestration/dock-workflow`）+ 同款 oneshot ack。内置 `deep-research` / `code-review` 脚本在 `dock-harness/dock-spine/src/tools/workflow/workflows/`；磁盘扫描 bundled → 内置 → `{cwd}/.dock/workflows/<name>.rhai` → `~/.dock/workflows/`（同名不覆盖已有）。目录走历史 `<system-reminder>`（`agent/step-start` 槽位 `ORDER_STEP_START_WORKFLOWS=12`，`preamble` 条目（`refresh: changed`）；窗口 token ×4 ×**3%**，与技能共用 `src/prompt/listing.rs`），不再登记系统提示段。同样两道门：**只有主会话拿这一段**（同 `listings: true` 开关），且 `workflow` 工具必须本会话叫得动才发：在工具表上，或按需且经 `use_tool` 可达（`Tools::reachable_on`）。每个目录项登记 slash extra（`kind: tool`，`text=workflow`；不可盖 `RESERVED_SLASH` / `/skills`）。`/name` 与 `/workflow <name>` 直接 `Tools::execute`，不经模型。`tools/execute` 路径靠近 workflows 目录时中途发现。`code` / `cordis` 允许名单含 `workflow`。普通 `register`；`code` / `cordis` 的 `on_demand_tools` 把它设成按需（不进 sampler），目录点了名，模型按精确名 `search_tool` 一次拿 schema 再经 `use_tool` 启动。
 

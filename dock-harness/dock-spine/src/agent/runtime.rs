@@ -39,6 +39,14 @@ const HARD_EMPTY_SAMPLES: u32 = 10;
 /// 连着几步一模一样就无论如何停下：同上，`loop.stationary`（最晚第 12 步停）全被压掉
 /// 时的兜底。
 const HARD_REPEAT_RUN: u32 = 32;
+/// 原地打转那张停下票的 id（自带插件 `loop-guard` 投的）：赢了报 [`Error::Stationary`]，
+/// 别的停下票报 [`Error::Stopped`]。
+const STATIONARY_VOTE: &str = "loop.stationary";
+
+/// 空采样兜底停下时给用户看的说明（和 `loop-guard` 第 3 次停下的说法一样）。
+fn empty_stop_reason(streak: u32) -> String {
+    format!("模型连续 {streak} 次只给了推理，没有正文也没有工具调用，已停下。发一条新消息可继续。")
+}
 /// Hard stop on `agent/turn-end` continuations. Handlers self-limit, but
 /// continuation is plugin-territory now (a dynamic Cordis plugin on disk can
 /// register one), so the loop keeps its own backstop. Esc — the per-step
@@ -156,7 +164,7 @@ async fn grok_sample_loop(
     let mut empty_streak = 0u32;
     // 没有步数上限（grok-build 的 `max_turns` 默认不限，Codex 也不设）。兜底是连续
     // 相同步检测：这里只数，提醒 / 停下是 `agent/step-end` 上的策略（内置
-    // `agent::guard`），见 `agent::stationarity`。
+    // 插件 `loop-guard`），见 `agent::stationarity`。
     let mut identical = super::stationarity::IdenticalSteps::default();
     loop {
         tokio::task::yield_now().await;
@@ -254,7 +262,7 @@ async fn grok_sample_loop(
                         .map(|(_, reason)| reason.to_string())
                         .or_else(|| {
                             (empty_streak >= HARD_EMPTY_SAMPLES)
-                                .then(|| crate::agent::guard::empty_stop_reason(empty_streak))
+                                .then(|| empty_stop_reason(empty_streak))
                         });
                     if let Some(reason) = stop {
                         // 原因放 `error`：三条 wire 都不回放它，`end_turn` 和子代理
@@ -322,16 +330,17 @@ async fn grok_sample_loop(
                 .map(|(id, reason)| (id.to_string(), reason.to_string()))
                 .or_else(|| {
                     (repeat.run >= HARD_REPEAT_RUN).then(|| {
-                        (
-                            crate::agent::guard::ITEM_STATIONARY.to_string(),
-                            crate::agent::guard::stationary_stop_reason(&repeat.tool, repeat.run),
-                        )
+                        let stop = Error::Stationary {
+                            tool: repeat.tool.clone(),
+                            run: repeat.run,
+                        };
+                        (STATIONARY_VOTE.to_string(), stop.to_string())
                     })
                 });
             if let Some((id, reason)) = stop {
                 // 内置的原地打转仍报 `Error::Stationary`（文案同一句）；插件投的停下
                 // 报 `Error::Stopped`。
-                let stop = if id == crate::agent::guard::ITEM_STATIONARY {
+                let stop = if id == STATIONARY_VOTE {
                     Error::Stationary {
                         tool: repeat.tool,
                         run: repeat.run,

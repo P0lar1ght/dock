@@ -1,6 +1,6 @@
 # Harness 策略交给 Rhai：设计稿
 
-> **状态**：设计稿，分支 `feat/rhai-harness-policy` 上分阶段实现（见第 8 节）。
+> **状态**：P1–P4 已在分支 `feat/rhai-harness-policy` 上实现（见第 8 节）；P5 等数据。
 > **范围**：agent 循环往模型上下文里注入什么、什么时候注入、一轮要不要继续——
 > 这些**策略**怎么从 Rust 搬到 Rhai，Rust 只留**机制**。
 
@@ -9,12 +9,11 @@
 ## 1. 一句话
 
 **内置策略和用户插件用同一套 API 写。**
-内置的注入（规约、记忆、目录、名册、待办催办、目标自查……）变成自带的 Rhai 插件；
-想换策略就放一份同名插件盖住它，或在预设里不挂它。
-Rust 负责的是不论谁写策略都必须对的那部分：放在哪、要不要重发、压缩后补、权限门。
-
-先例：`builtin/workspace`（分出 agent 时的工作区策略）已经是这样，
-`~/.dock/plugins/workspace/` 放同名插件就盖住它。
+系统提示、规约、记忆、目录、名册、日常聊天背景、循环守卫、工作区策略都是 Dock 自带的 Rhai 插件
+（`dock-harness/dock-spine/src/tools/dynamic_runner/builtin/<id>/source.rhai`，启动时物化到
+`$DOCK_HOME/bundled/plugins/<id>/`）。想换策略就放一份同名插件盖住它，或用 `suppress` 压掉一条。
+Rust 负责的是不论谁写策略都必须对的那部分：渲染内容（读文件、中和标签、算预算）、放在哪、
+要不要重发、压缩后补、兜底上限、权限门。
 
 ---
 
@@ -74,8 +73,17 @@ let t = host.view("todos");      // #{ items, open, revision, ... } 或 ()
 let s = host.view("session");    // #{ identity, main, cwd, root, preset, model, ... }
 ```
 
-- 视图由拥有状态的那颗插件登记（named service `"views"`）：`todos` 由待办插件、`goal` 由目标插件……
-  调用时 live-lookup，按**这段代码替哪一页跑**取那一页的状态。
+| 视图 | 给谁用 |
+|---|---|
+| `session`、`todos`、`goal` | 任何插件看状态 |
+| `preset` | `system-prompt`：人设、协作方式、`replace_prompt` |
+| `instructions`、`memory`、`chat` | 同名自带插件：渲染好的正文 + 认副本的标记（规约还给各层原文） |
+| `skills`、`workflows` | `listings`：目录、能不能用、撤回那句 |
+| `roster`、`team` | `roster`：子代理名册、同组成员 |
+
+- 视图登记在 named service `"views"`（`host/views.rs`），调用时 live-lookup，按**这段代码替哪一页跑**取那一页的
+  状态（循环里是正在跑的 agent；拼系统提示时是被拼的那一页——预设预览的临时页、子代理都对；不在任何一轮里是
+  插件所在的那一页）。
 - 只读。要改状态走工具（`host.call_tool`），照样过权限门。
 - 视图里的文件内容（规约、记忆）在 Rust 侧先中和 `<system-reminder>` 标签，脚本拿到的已经是安全的。
 
@@ -87,8 +95,10 @@ let s = host.view("session");    // #{ identity, main, cwd, root, preset, model,
 
 ```rhai
 #{
-    context:  [ #{ id, place, order, body, refresh, marker } ],  // agent/step-start
+    context:  [ #{ id, place, order, body, refresh, marker } ],  // agent/step-start、agent/step-end
     sections: [ #{ id, order, body } ],                           // system-prompt/assemble
+    base, replace,                                                // system-prompt/assemble：头部
+    stop: #{ reason, id, order },                                 // agent/step-end
     keep_working: #{ reason, only_tools },                        // agent/turn-end（不叫 continue：Rhai 关键字）
     suppress: [ "todo.watch", "goal.*" ],                         // 压掉别人的条目 / 段 / 续跑票
     deny, ask, rewrite,                                           // 现有的拦截效果不变
@@ -114,45 +124,46 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 ## 6. 覆盖与选择
 
 - **整颗换**：自带插件装在 `$DOCK_HOME/bundled/plugins/<id>/`；用户 / 项目目录里有同名插件就盖住它。
-- **按预设选**：预设 YAML 的 `plugins` 名单决定这个预设下哪些行为插件生效——
-  自带策略也是插件，所以一个预设挂哪几颗，就定了这个 agent 的 harness 行为。
 - **按条压**：`suppress` 压一条，不必整颗换。
+- **关掉**：`cordis_plugin disable <id>`（写进 bundled 目录的 `plugin.toml`，重启保留）。
+  GUI 设置页的插件列表目前不列自带插件（`plugin/list` 只扫用户级 / 项目级）——后续项。
+- **预设名单管不住自带策略**：预设 YAML 的 `plugins` 名单只管第三方行为插件；自带插件的 id
+  （以及盖住它的同名插件）总在（`AgentPresets::allows_plugin`）。否则写了名单的预设会悄悄丢掉
+  系统提示、AGENTS.md 和记忆。
+- **启动顺序**：`install_app` 同步装好自带插件（`DynamicRunner::boot_bundled`，每个自带 id 的赢家：
+  自带那份或盖住它的已信任插件）再往下走，第一轮之前一定就位；其余磁盘插件在后台装。
+  别的树要产品同款行为调 `install_policies`。
 
 ---
 
-## 7. 搬什么、留什么
+## 7. 哪些是自带插件、哪些还在 Rust
 
-| 搬到自带 Rhai（策略：文案、时机、条件） | 留在 Rust（机制、安全、性能） |
-|---|---|
-| 规约 / 关于你、记忆、日常聊天背景 | 会话日志与放置规则、压缩算法 |
-| 目标自查与续跑、待办催办与记账时机 | 待办 / 目标的状态数据 |
-| 空采样、原地打转的阈值与文案 | 检测与计数本身 |
-| 换预设叠加的文案、工作区策略（已是） | 权限门、沙箱、MCP 连接、`llm/stream` 逐段 |
-| 基座文案（可覆盖的资源文件） | 插话 / 停止的协议语义 |
+自带 Rhai 插件（`dynamic_runner/builtin/`）：
 
-内置条目 id：
-
-| id | 位置 / 槽 | refresh | 现在的主人 |
+| 插件 | 钩子 | 做什么 | 条目 / 段 / 票 |
 |---|---|---|---|
-| `instructions` | 前导 5 | changed | `project-instructions` |
-| `memory` | 前导 7 | changed | `tool-memory` |
-| `user-edits` | 尾部 8 | every | `user-edits` |
-| `mcp-apps.context` / `mcp-apps.views` | 尾部 9 | every | `mcp-app-context` / `mcp-app-views` |
-| `todo.carried` / `todo.watch` | 尾部 10 | every | `tool-todo` |
-| `skills.listing` | 前导 11 | changed / replace | `skills` |
-| `workflows.listing` | 前导 12 | changed / replace | `tool-workflow` |
-| `subagents.roster` | 前导 13 | changed | `tool-task` |
-| `subagents.team` | 尾部 13 | changed / replace | `tool-task` |
-| `subagents.checkin` | 尾部 13 | every | `tool-task` |
-| `chat.projects` | 前导 14 | once | `project-task` |
-| `goal.checkin` | 尾部 20 | every | `tool-goal` |
-| `plugin:<id>` | 尾部 50 | every | 磁盘 Rhai 插件（旧形状） |
-| `hooks.context` | 尾部 55 | every | `hooks-bridge` |
+| `system-prompt` | `system-prompt/assemble` | 基座正文（写在脚本里）+ 预设人设 + 协作方式；`replace_prompt` 整份替换 | `base`、`persona` 20、`collab` 22、`persona-replace` |
+| `instructions` | `agent/step-start` | `AGENTS.md` / `USER.md` 进对话 | `instructions` 前导 5 changed |
+| `memory` | `agent/step-start` | `MEMORY.md` 索引进对话 | `memory` 前导 7 changed |
+| `listings` | `agent/step-start` | 技能 / 工作流目录，叫不动时撤回 | `skills.listing` 11、`workflows.listing` 12（changed / replace） |
+| `roster` | `agent/step-start` | 子代理名册、同组成员 | `subagents.roster` 前导 13、`subagents.team` 尾部 13 |
+| `chat` | `agent/step-start` | 日常聊天页的背景 | `chat.projects` 前导 14 once |
+| `loop-guard` | `agent/step-end` | 空采样、原地打转的阈值与文案 | `loop.empty`、`loop.stationary`（提醒和停下票同 id） |
+| `workspace` | `session/spawn` | 分出 agent 时隔离工作树还是共用目录 | — |
 
-`agent/turn-end` 的票：`todo.bookkeeping`（记账）、`goal.continue`（目标续跑）、`hooks.stop`（Stop hook）、
-`plugin:<id>`。`agent/step-end`（P4）的票与提醒：`loop.empty`、`loop.stationary`（`loop-guard`）。
+还在 Rust 的条目 / 票（都带 id，插件能 `suppress`）：
 
----
+| id | 为什么还在 Rust |
+|---|---|
+| `todo.carried` / `todo.watch`、`todo.bookkeeping` | 由待办的状态机驱动（每轮额度、清单修订号、「记过账」），拆成「视图 + 脚本」要把状态机搬进脚本 |
+| `goal.checkin`、`goal.continue` | 请求计数和预算停止在目标服务里；续跑票的 `on_win` 要改它的状态 |
+| `subagents.checkin` | 按子代理记的到点间隔 |
+| `user-edits`、`mcp-apps.*`、`hooks.context` | 「取一次就消耗」的队列：网关 / MCP App / hooks 交来的东西，取了就清 |
+| `hooks.stop` | hooks-bridge 跑命令式 hook 的结果 |
+| `plugin:<id>` | 磁盘插件回字符串时的默认 id |
+
+循环自己写进去的（插话、停止、空采样之外的采样失败、换预设叠加、信箱、压缩摘要）不是条目：
+它们是会话协议的一部分，没有「换策略」的余地。
 
 ## 8. 阶段
 
@@ -160,14 +171,13 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 |---|---|---|
 | P1 | 内核条目原语：`ContextItem` + 循环里统一解析；7 处注入改用它，id 全部登记 | 行为不变：现有用例 + 第一次请求逐字节一致 |
 | P2 | `host.view` + 效果词表：step-start / turn-end / assemble 认 map，`suppress` 按 id | 新用例：脚本压掉内置条目、加前导条目、读视图 |
-| P3 | ~~第一批搬进自带 Rhai~~ **不做**（见下）；只补了内置各项的视图（`instructions` / `memory` / `chat`） | 插件压掉内置规约、用视图原文自拼的用例 |
-| P4 | 新 waterfall `agent/step-end`：循环只数事实（空采样、相同步），提醒 / 停下是 `loop-guard` 的票（`loop.empty` / `loop.stationary`），插件按 id 换；循环留压不掉的兜底（空采样 10 次、相同 32 步）。记账续跑 P2 已可换（`todo.bookkeeping`）；目标自查已是可压的条目（`goal.checkin`），视图给 `requests` | 现有循环用例不变；换策略、兜底各有用例 |
+| P3 | 系统提示、规约、记忆、目录、名册、聊天背景改成自带 Rhai 插件（`preset` 等视图供料）；预设名单管不住自带策略；`install_app` 同步装好自带插件；删掉 dock-cli 的 Rust 基座 | 产品组合（`install_app`）下 4 个内置预设 + 日常聊天页的第一次请求与 main 逐字节一致；`tests/policies.rs` |
+| P4 | 新 waterfall `agent/step-end`：循环只数事实（空采样、相同步），提醒 / 停下是自带插件 `loop-guard` 的票（`loop.empty` / `loop.stationary`），插件按 id 换；循环留压不掉的兜底（空采样 10 次、相同 32 步）。记账续跑 P2 已可换（`todo.bookkeeping`）；目标自查已是可压的条目（`goal.checkin`），视图给 `requests` | 现有循环用例不变；换策略、兜底各有用例 |
 | P5 | 看数据定：要不要 JS 绑定。2026-12-10 本机数据：`cordis_plugin reload` 15 次全部成功、只出现在 1 个会话里——样本太小，**先不加**，等模型写插件的失败数据攒起来再看。hooks-bridge 已经走带 id 的条目 / 票（`hooks.context` / `hooks.stop`），不另做 | — |
 
-**P3 为什么不做**：规约 / 记忆 / 聊天背景改成自带 Rhai 插件之后，预设 `plugins` 名单会管住它们
-（自带的 `workspace` 就是这样），用户自建预设里写了名单的，升级后会悄悄丢掉 AGENTS.md 和记忆；
-磁盘插件启动时在后台装，第一轮理论上可能赶不上（测试里没复现出来）。P2 之后插件已经能压掉
-并替换这几项（`suppress` + 视图里的原文），把默认实现本身搬过去收益不抵风险，留在 Rust。
+P3 起初没做，担心两件事：预设 `plugins` 名单会管住自带插件（写了名单的预设会丢掉 AGENTS.md），
+以及磁盘插件在后台装、第一轮可能赶不上。做的时候两件都在机制上解决了：名单豁免自带 id，
+`install_app` 同步装自带插件。
 
 「逐字节一致」用 `preview_first_request`：搬迁前后同一份输入，第一次请求的 `system` 与 `history` 必须相同。
 

@@ -12,12 +12,12 @@ use dock_gateway::{
     GATEWAY, GATEWAY_SERVE, PROTOCOL_VERSION,
 };
 use dock_spine::{
-    agent_loop, agent_presets, compact, dynamic_runner, install_fakes, install_without_llm,
-    mcp_client, permissions, settings, slash, tool_ask_user, tool_goal, tool_task, turn,
-    AgentPresets, AppSettings, BoxFuture, Compact, ExtraSlashKind, Goal, Llm, LlmOutput, LogEvent,
-    LoopHandle, Mcp, PermissionOptionKind, Permissions, PromptRequest, Sampler, Sessions, Slash,
-    SlashEntry, StreamDelta, TaskConfig, ToolCall, Tools, TurnControl, AGENT_LOOP, AGENT_PRESETS,
-    COMPACT, GOAL, LLM, MCP, PERMISSIONS, SESSIONS, SETTINGS, SLASH, TOOLS, TURN,
+    agent_loop, agent_presets, compact, install_fakes, install_without_llm, mcp_client,
+    permissions, settings, slash, tool_ask_user, tool_goal, tool_task, turn, AgentPresets,
+    AppSettings, BoxFuture, Compact, ExtraSlashKind, Goal, Llm, LlmOutput, LogEvent, LoopHandle,
+    Mcp, PermissionOptionKind, Permissions, PromptRequest, Sampler, Sessions, Slash, SlashEntry,
+    StreamDelta, TaskConfig, ToolCall, Tools, TurnControl, AGENT_LOOP, AGENT_PRESETS, COMPACT,
+    GOAL, LLM, MCP, PERMISSIONS, SESSIONS, SETTINGS, SLASH, TOOLS, TURN,
 };
 use dock_spine::{QueuedItem, SessionPort, SessionRef, SESSION_PORT};
 use futures_util::{SinkExt, StreamExt};
@@ -301,6 +301,15 @@ async fn harness_root_tools_hold(
     }
     root.plugin(mcp_client(), ()).unwrap().wait().await.unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
+    // 系统提示（人设、协作段）、规约、循环守卫……是自带策略插件给的，和 `install_app` 一样装上。
+    dock_spine::install_policies(&root).await.unwrap();
+    // 但不要自带的工作区策略：测试进程的 cwd 在 Dock 仓库里，它会给能写的子代理在这个仓库
+    // 建隔离工作树和分支（真跑出来过）。这里的用例本来就不测隔离（隔离在 spine 里测）。
+    root.require::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .set_disk_enabled_at(&dock_spine::bundled_root().join("workspace"), false)
+        .await
+        .unwrap();
     let port = TestSession {
         ctx: root.clone(),
         working: Arc::new(AtomicBool::new(false)),
@@ -7203,11 +7212,7 @@ async fn project_plugins_follow_session_projects_not_the_process_cwd() {
     .wait()
     .await
     .unwrap();
-    root.plugin(dynamic_runner(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+    // 插件运行器已经在（测试树装策略时挂的，`install_policies`）。
     let (addr, ticket, _serve) = serve_trusted(&root).await;
     let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
     let _ = gui.call("initialize", json!({})).await;
@@ -7324,11 +7329,7 @@ async fn plugin_paths_are_checked_after_canonicalization() {
     .wait()
     .await
     .unwrap();
-    root.plugin(dynamic_runner(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+    // 插件运行器已经在（测试树装策略时挂的，`install_policies`）。
     let (addr, ticket, _serve) = serve_trusted(&root).await;
     let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
     let _ = gui.call("initialize", json!({})).await;
@@ -9945,11 +9946,7 @@ async fn turn_cards_from_a_project_plugin_list_push_and_act() {
     .wait()
     .await
     .unwrap();
-    root.plugin(dynamic_runner(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+    // 插件运行器已经在（测试树装策略时挂的，`install_policies`）。
     root.plugin(dock_spine::turn_cards(), ())
         .unwrap()
         .wait()

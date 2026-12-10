@@ -23,13 +23,11 @@ use dock_memory::{
     ApiEmbeddingProvider, EmbeddingProvider, MemoryFileWatcher, MemorySearchConfig,
 };
 
-use crate::names::{MEMORY, SESSIONS, STEP_START, TOOLS};
+use crate::names::{MEMORY, SESSIONS, TOOLS};
 use crate::prompt::project_instructions::neutralize_reminder_tags;
 use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
-use dock_base::types::{
-    ContextItem, Refresh, StepStart, ToolCall, ToolResult, ToolSpec, ORDER_STEP_START_MEMORY,
-};
+use dock_base::types::{ToolCall, ToolResult, ToolSpec};
 
 pub use ops::{run_dream, run_flush, run_remember, run_remember_async};
 
@@ -45,40 +43,27 @@ pub fn render_reminder_body(root: &MemoryRoot) -> String {
     format!("{MEMORY_MARKER}\n\n{body}\n</system-reminder>")
 }
 
-/// 记忆条目的 id（docs/HARNESS-POLICY.md 第 7 节）。
-pub const ITEM_ID: &str = "memory";
-
-/// 这一步的记忆条目（`changed`），`None` = 未启用。
+/// 这一页的记忆块（含 `<system-reminder>` 包裹与 [`MEMORY_MARKER`] 开头），`None` = 没开。
 ///
-/// 与 `AGENTS.md` 同一条规则：只追加、不原地改写。内容与历史里最近一份一致就
-/// 不注入，前缀一个字节不动；记忆变了就在尾部追加新版本；压缩吃掉旧副本后
-/// 历史里找不到，下一步重新注入——都由循环按 `refresh` 判（[`crate::prompt::items`]）。
-pub(crate) fn memory_item(mem: &Memory) -> Option<ContextItem> {
+/// 怎么进对话是自带插件 `memory` 的策略（前导 7、`changed`）：和 `AGENTS.md` 同一条规则——
+/// 只追加、不原地改写；内容和历史里最近一份一致就不注，记忆变了在尾部追加新版本，压缩
+/// 吃掉旧副本后下一步重新注入。
+pub(crate) fn memory_body(mem: &Memory) -> Option<String> {
     if !mem.enabled() {
         return None;
     }
     let root = mem.root();
     let _ = root.ensure_layout();
-    Some(
-        ContextItem::preamble(
-            ITEM_ID,
-            ORDER_STEP_START_MEMORY,
-            render_reminder_body(&root),
-        )
-        .refresh(Refresh::Changed)
-        .marker(MEMORY_MARKER),
-    )
+    Some(render_reminder_body(&root))
 }
 
-/// `host.view("memory")`：记忆这一项的现状。`body` 是内置会注入的那份（`null` = 没开）。
+/// `host.view("memory")`：`enabled`、`body`（[`memory_body`]，没开是 `null`）、`marker`。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let mem = exec.get::<Memory>(MEMORY)?;
     Some(serde_json::json!({
-        "id": ITEM_ID,
-        "order": ORDER_STEP_START_MEMORY,
         "marker": MEMORY_MARKER,
         "enabled": mem.enabled(),
-        "body": memory_item(&mem).map(|i| i.body),
+        "body": memory_body(&mem),
     }))
 }
 
@@ -313,31 +298,14 @@ pub fn tool_memory() -> Plugin {
         let memory = Memory::new();
         ctx.provide(MEMORY, memory.clone())?;
 
-        let handle = ctx.on_waterfall(STEP_START, move |start: StepStart, args| {
-            let mut next = args.next::<StepStart>().unwrap_or(start);
-            let Some(exec) = crate::tools::registry::exec_ctx() else {
-                return next;
-            };
-            let Some(mem) = exec.get::<Memory>(MEMORY) else {
-                return next;
-            };
-            if let Some(item) = memory_item(&mem) {
-                next.put(item);
-            }
-            next
-        })?;
-
         let tools = ctx.require::<Tools>(TOOLS)?;
         memory.bind_tools((*tools).clone());
         let mem_dispose = memory.clone();
         own_registered(
             ctx,
-            vec![
-                handle,
-                Disposable::from_fn(move || {
-                    mem_dispose.clear_tool_registration();
-                }),
-            ],
+            vec![Disposable::from_fn(move || {
+                mem_dispose.clear_tool_registration();
+            })],
         )?;
         Ok(None)
     })
@@ -554,7 +522,15 @@ mod tests {
     /// 这一步真的会进历史的那份记忆：条目经循环同一个解析。
     fn pending_memory_reminder(exec: &Context, mem: &Memory) -> Option<String> {
         let sessions = exec.get::<Sessions>(crate::names::SESSIONS)?;
-        let items = memory_item(mem).into_iter().collect();
+        // 自带插件 `memory` 排的那条（前导 7、`changed`）。
+        let items = memory_body(mem)
+            .map(|body| {
+                dock_base::types::ContextItem::preamble("memory", 7, body)
+                    .refresh(dock_base::types::Refresh::Changed)
+                    .marker(MEMORY_MARKER)
+            })
+            .into_iter()
+            .collect();
         let (pre, tail) = crate::prompt::items::resolve(&sessions, items);
         pre.into_iter().chain(tail).next()
     }
@@ -611,6 +587,8 @@ mod tests {
             .wait()
             .await
             .unwrap();
+        // 记忆怎么进对话是自带插件 `memory` 的策略。
+        crate::install_policies(&root).await.unwrap();
         root.plugin(crate::agent_loop(), ())
             .unwrap()
             .wait()

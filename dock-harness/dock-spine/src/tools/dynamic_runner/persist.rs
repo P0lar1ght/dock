@@ -105,7 +105,61 @@ pub fn project_root(project: &Path) -> PathBuf {
 
 /// Dock 自带的插件（编译期嵌入，启动时物化到 `$DOCK_HOME/bundled/plugins/`），按用户级信任，
 /// 优先级最低：同 id 的用户级 / 项目级插件盖住它。
-const BUILTIN_FILES: &[(&str, &str)] = &[
+///
+/// harness 自己的策略都在这里（docs/HARNESS-POLICY.md）：系统提示怎么拼、规约 / 记忆 /
+/// 目录 / 名册怎么进对话、循环什么时候算卡住、分出 agent 时的工作区。Rust 只给机制和
+/// 视图（`host.view`）。
+pub(crate) const BUILTIN_FILES: &[(&str, &str)] = &[
+    (
+        "system-prompt/plugin.toml",
+        include_str!("builtin/system-prompt/plugin.toml"),
+    ),
+    (
+        "system-prompt/source.rhai",
+        include_str!("builtin/system-prompt/source.rhai"),
+    ),
+    (
+        "instructions/plugin.toml",
+        include_str!("builtin/instructions/plugin.toml"),
+    ),
+    (
+        "instructions/source.rhai",
+        include_str!("builtin/instructions/source.rhai"),
+    ),
+    (
+        "memory/plugin.toml",
+        include_str!("builtin/memory/plugin.toml"),
+    ),
+    (
+        "memory/source.rhai",
+        include_str!("builtin/memory/source.rhai"),
+    ),
+    ("chat/plugin.toml", include_str!("builtin/chat/plugin.toml")),
+    ("chat/source.rhai", include_str!("builtin/chat/source.rhai")),
+    (
+        "listings/plugin.toml",
+        include_str!("builtin/listings/plugin.toml"),
+    ),
+    (
+        "listings/source.rhai",
+        include_str!("builtin/listings/source.rhai"),
+    ),
+    (
+        "roster/plugin.toml",
+        include_str!("builtin/roster/plugin.toml"),
+    ),
+    (
+        "roster/source.rhai",
+        include_str!("builtin/roster/source.rhai"),
+    ),
+    (
+        "loop-guard/plugin.toml",
+        include_str!("builtin/loop-guard/plugin.toml"),
+    ),
+    (
+        "loop-guard/source.rhai",
+        include_str!("builtin/loop-guard/source.rhai"),
+    ),
     (
         "workspace/plugin.toml",
         include_str!("builtin/workspace/plugin.toml"),
@@ -115,6 +169,14 @@ const BUILTIN_FILES: &[(&str, &str)] = &[
         include_str!("builtin/workspace/source.rhai"),
     ),
 ];
+
+/// `id` 是不是一颗 Dock 自带插件的 id（不论现在跑的是自带那份，还是盖住它的同名插件）。
+/// 预设的 `plugins` 名单不管它们（[`crate::agent::presets::AgentPresets::allows_plugin`]）。
+pub fn is_bundled_id(id: &str) -> bool {
+    BUILTIN_FILES
+        .iter()
+        .any(|(rel, _)| rel.split('/').next() == Some(id))
+}
 
 /// 把自带插件写到 `$DOCK_HOME/bundled/plugins/`，回这个根。源码跟着二进制走（变了就重写）；
 /// `plugin.toml` 只在没有时写——设置里停用写的 `enabled = false` 要留得住。表里没有的旧插件删掉。
@@ -617,6 +679,21 @@ impl DynamicRunner {
         let store = self.trust_store();
         if let Err(e) = crate::host::hooks_bridge::trust::remember_at(&store, dir, digest) {
             eprintln!("[cordis] 记不下插件 {} 的信任：{e}", spec.id);
+        }
+    }
+
+    /// 先把自带策略那几个 id 装上：系统提示、规约、记忆、循环守卫……都是它们给的
+    /// （docs/HARNESS-POLICY.md），要在第一轮之前就位——[`Self::boot_disk`] 在后台跑。
+    /// 装的是每个 id 的**赢家**：自带那份，或盖住它的同名用户级插件 / 已确认过的项目级
+    /// 插件（先装了自带的，盖住它的那份就装不上了：同名已装的会跳过）。没确认过的项目级
+    /// 同名插件留给 [`Self::boot_disk`] 去问；问之前这个 id 没有策略在跑。
+    ///
+    /// 自带插件 `inject: []`、只挂钩子，装起来是毫秒级。
+    pub async fn boot_bundled(&self) {
+        for spec in scan(&plugin_roots()) {
+            if is_bundled_id(&spec.id) && self.disk_plugin_trusted(&spec) {
+                self.boot_one(&spec).await;
+            }
         }
     }
 

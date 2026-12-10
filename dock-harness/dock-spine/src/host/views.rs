@@ -5,8 +5,9 @@
 //! live-lookup 它要的服务，所以不关住任何 `Arc`；服务没挂（或这一页没有）就是 `None`，
 //! 脚本里拿到 `()`。只读：要改状态走工具，照样过权限门。
 //!
-//! 内置的几份在这里登记（`session`、`todos`、`goal`，以及内置注入各项的现状：
-//! `instructions`、`memory`、`chat`）；spine 之外的 crate 拿
+//! 内置的几份在这里登记：`session`、`todos`、`goal`，以及自带策略插件拼上下文要的原料——
+//! `preset`（人设、协作方式）、`instructions`、`memory`、`chat`、`skills`、`workflows`、
+//! `roster`、`team`（docs/HARNESS-POLICY.md）；spine 之外的 crate 拿
 //! `ctx.get::<Views>(VIEWS)` 再 [`Views::register`] 加自己的。
 
 use std::sync::{Arc, Mutex};
@@ -145,9 +146,16 @@ pub fn views() -> Plugin {
             views.register("session", session_view)?,
             views.register("todos", todos_view)?,
             views.register("goal", goal_view)?,
+            views.register("preset", |exec| {
+                Some(exec.get::<AgentPresets>(AGENT_PRESETS)?.view())
+            })?,
             views.register("instructions", crate::prompt::project_instructions::view)?,
             views.register("memory", crate::tools::memory::view)?,
             views.register("chat", crate::tools::project_task::view)?,
+            views.register("skills", crate::tools::skills::view)?,
+            views.register("workflows", crate::tools::workflow::view)?,
+            views.register("roster", crate::tools::task::roster_view)?,
+            views.register("team", crate::tools::task::team_view)?,
         ];
         let provided = ctx.provide(VIEWS, views)?;
         crate::prompt::context_book::own_sections(ctx, owned)?;

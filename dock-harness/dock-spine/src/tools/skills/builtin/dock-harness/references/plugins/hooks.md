@@ -103,6 +103,11 @@ host.on("agent/step-start", |s| {
 `subagents.roster`、`subagents.team`、`subagents.checkin`、`chat.projects`、`goal.checkin`、
 `hooks.context`；脚本回字符串时是 `plugin:<插件id>`。
 
+其中规约、记忆、两份目录、名册、日常聊天背景本身就是 **Dock 自带的 Rhai 插件**排的
+（`instructions`、`memory`、`listings`、`roster`、`chat`，源码在 `$DOCK_HOME/bundled/plugins/<id>/source.rhai`），
+和你写的插件用的是同一套 API：想改它们的写法，照着那份源码改一份放到 `~/.dock/plugins/<同一个 id>/`
+就整颗盖住了。预设的 `plugins` 名单管不住自带插件；要关掉一颗用 `cordis_plugin disable <id>`。
+
 ### `agent/turn-end` 回 `#{ keep_working, suppress }`
 
 ```rhai
@@ -146,7 +151,7 @@ host.on("agent/step-end", |e| {
   不跑 `agent/turn-end`，也不排目标续跑。
 - 压得掉内置票，压不掉循环的**兜底上限**（空采样 10 次、相同 32 步）：策略写错了也不会无限空转。
 
-### `system-prompt/assemble` 回 `#{ sections, suppress }`（插件目录里的插件）
+### `system-prompt/assemble` 回 `#{ base, replace, sections, suppress }`（插件目录里的插件）
 
 ```rhai
 host.on("system-prompt/assemble", |p| {
@@ -154,8 +159,15 @@ host.on("system-prompt/assemble", |p| {
 });
 ```
 
-内置的段：`base`（基座）、`persona`（预设人设）、`collab`（协作方式）、`hook:<插件id>`。
-压掉 `base` 后剩下的段照样空一行连起来。
+- `sections`：加段，`#{ id, order, body }`。
+- `base: "正文"`：设基座（头部）。预设的整份替换照样盖过它。
+- `replace: "正文"` 或 `#{ id, body }`：整份替换头部（`id` 是 `/context` 里这一段的名字，默认 `base`）。
+- `suppress`：压掉段（`base` 也算）。压掉 `base` 后剩下的段照样空一行连起来。
+
+产品里的系统提示整份是自带插件 `system-prompt` 拼的：基座正文写在它的脚本里，人设和协作方式读
+`host.view("preset")`。段：`base`、`persona`（20；`replace_prompt` 时整份替换，段名 `persona-replace`）、
+`collab`（22），再加磁盘插件的 `hook:<插件id>`。想改系统提示：照着
+`$DOCK_HOME/bundled/plugins/system-prompt/source.rhai` 改一份放到 `~/.dock/plugins/system-prompt/`。
 
 ## 读状态：`host.view(name)`
 
@@ -166,12 +178,16 @@ host.on("system-prompt/assemble", |p| {
 | `session` | `identity`、`main`、`session`、`cwd`、`root`、`home`、`preset`（`#{ id, name }`）、`model`、`window`、`turns` |
 | `todos` | `items`（`[#{ id, content, status, priority }]`）、`total`、`open`、`settled`、`revision` |
 | `goal` | `active`、`paused`、`present`、`completed`、`objective`、`status`、`requests`、`elapsed_ms`、`owner` |
-| `instructions` | 内置规约条目现在会注入的：`id`、`order`、`marker`、`body`（`()` = 没有可读的 AGENTS.md）、`layers`（`[#{ label, path, text }]`，各层原文）、`budget_chars` |
-| `memory` | `id`、`order`、`marker`、`enabled`、`body`（没开是 `()`） |
-| `chat` | `id`、`order`、`marker`、`chat`（是不是日常聊天页）、`home`、`body`（不适用是 `()`）、`projects` |
+| `preset` | `id`、`name`、`replace_prompt`、`persona`（要放进系统提示的那份：`<persona>…</persona>` 段，或 `replace_prompt` 时的整份正文；没有是 `()`）、`collab`（协作方式段或 `()`） |
+| `instructions` | `body`（拼好的规约块，`()` = 没有可读的 AGENTS.md）、`marker`、`layers`（`[#{ label, path, text }]`，各层原文）、`budget_chars` |
+| `memory` | `enabled`、`body`（没开是 `()`）、`marker` |
+| `chat` | `chat`（是不是日常聊天页）、`home`、`body`（不适用是 `()`）、`marker`、`projects` |
+| `skills` / `workflows` | `allowed`（这一页叫得动加载工具）、`body`（目录或 `()`）、`retract`（撤回那句）、`markers` |
+| `roster` | `body`（子代理名册或 `()`）、`marker` |
+| `team` | `body`（同组成员或 `()`，不在组里是 `()`）、`alone`（组里只剩自己）、`marker` |
 
-后三份是「内置那一项现在会注入什么」：想换写法就 `suppress` 掉内置 id，拿 `body` 或
-`layers` 自己拼一条，放到自己想要的位置。
+`preset` 往下几份是自带策略插件拼上下文用的原料（内容由 Rust 渲染好、标签已中和）：想换写法就
+`suppress` 掉内置 id，拿 `body` / `layers` 自己拼一条，放到想要的位置。
 
 写错名字会抛错并列出有哪些。只读：要改状态调工具。
 

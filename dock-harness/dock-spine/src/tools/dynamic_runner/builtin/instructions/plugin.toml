@@ -1,0 +1,2 @@
+name = "工作区规约"
+purpose = "把 ~/.dock/AGENTS.md、~/.dock/USER.md 和项目的 AGENTS.md 放进对话开头的 system-reminder（docs/HARNESS-POLICY.md）"

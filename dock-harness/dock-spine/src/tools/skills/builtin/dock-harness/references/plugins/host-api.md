@@ -11,7 +11,7 @@ HTTP 与编解码见 `http.md`。
 | `host.call_tool_result(name, args)` | `tools` | 同上，回 `#{ name, text, json, is_error, images }`，见下 |
 | `host.provide(name, map)` | — | 把一张 map 挂成命名服务（RhaiBag）。重名失败；停包时撤掉 |
 | `host.get(name)` | — | bag → map 的拷贝；活着的非 bag 服务 → `true`；没有 → `()` |
-| `host.view(name)` | — | harness 状态的只读视图（`session` / `todos` / `goal` / `instructions` / `memory` / `chat`，按这一页取），见 `hooks.md`「读状态」；没有这份视图抛错 |
+| `host.view(name)` | — | harness 状态的只读视图（`session` / `todos` / `goal` / `preset` / `instructions` / `memory` / `chat` / `skills` / `workflows` / `roster` / `team`，按这一页取），见 `hooks.md`「读状态」；没有这份视图抛错 |
 | `host.secret(name)` | — | 读密钥，见下 |
 | `host.log(msg)` / `print(msg)` | — | 写日志，前缀 `[cordis:{pluginId}]` |
 

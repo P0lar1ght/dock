@@ -11,8 +11,7 @@ use std::sync::Arc;
 
 use cordis::Context;
 use dock_spine::{
-    agent_loop, install_fakes, project_instructions, GrokStep, LogEvent, LoopHandle, Sessions,
-    SESSIONS,
+    agent_loop, install_fakes, install_policies, GrokStep, LogEvent, LoopHandle, Sessions, SESSIONS,
 };
 
 const RULE: &str = "本仓库的规约：改完必须跑 cargo test。";
@@ -48,12 +47,9 @@ async fn agents_md_lands_in_the_history_not_the_system_prompt() {
     let home = home_with_rules();
     let root = Context::new();
     install_fakes(&root).await.unwrap();
-    // 五件套里没有它（`install_app` 才挂），测接线就得自己挂上。
-    root.plugin(project_instructions(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+    // 五件套里没有策略（`install_app` 才装），测接线就得自己装上：规约是自带插件
+    // `instructions` 排的条目。
+    install_policies(&root).await.unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
 
     let sessions = root.require::<Sessions>(SESSIONS).unwrap();
@@ -106,11 +102,7 @@ async fn fresh_sessions_share_the_head_before_the_first_prompt() {
     for prompt in ["hello", "完全不同的另一句"] {
         let root = Context::new();
         install_fakes(&root).await.unwrap();
-        root.plugin(project_instructions(), ())
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
+        install_policies(&root).await.unwrap();
         root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
         let sessions = root.require::<Sessions>(SESSIONS).unwrap();
         LoopHandle::new(root.clone(), Arc::new(GrokStep))
@@ -144,12 +136,9 @@ async fn a_second_turn_does_not_duplicate_the_copy() {
     home_with_rules();
     let root = Context::new();
     install_fakes(&root).await.unwrap();
-    // 五件套里没有它（`install_app` 才挂），测接线就得自己挂上。
-    root.plugin(project_instructions(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+    // 五件套里没有策略（`install_app` 才装），测接线就得自己装上：规约是自带插件
+    // `instructions` 排的条目。
+    install_policies(&root).await.unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
     let sessions = root.require::<Sessions>(SESSIONS).unwrap();
     let loop_handle = LoopHandle::new(root.clone(), Arc::new(GrokStep));
@@ -172,12 +161,9 @@ async fn a_child_isolate_gets_its_own_copy() {
     home_with_rules();
     let root = Context::new();
     install_fakes(&root).await.unwrap();
-    // 五件套里没有它（`install_app` 才挂），测接线就得自己挂上。
-    root.plugin(project_instructions(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+    // 五件套里没有策略（`install_app` 才装），测接线就得自己装上：规约是自带插件
+    // `instructions` 排的条目。
+    install_policies(&root).await.unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
 
     let parent = root.require::<Sessions>(SESSIONS).unwrap();

@@ -2159,6 +2159,8 @@ async fn boot_recorded(script: impl Fn(usize) -> LlmOutput + Send + Sync + 'stat
     let root = Context::new();
     install_without_llm(&root).await.unwrap();
     root.plugin(tool_todo(), ()).unwrap().wait().await.unwrap();
+    // 空采样、原地打转的提醒和停下是自带插件 `loop-guard` 的策略。
+    dock_spine::install_policies(&root).await.unwrap();
     let samples = Arc::new(AtomicUsize::new(0));
     let offered = Arc::new(std::sync::Mutex::new(Vec::new()));
     let histories = Arc::new(std::sync::Mutex::new(Vec::new()));
