@@ -4,6 +4,7 @@
 
 import { useEffect, useState } from "react";
 import { Code2, Workflow } from "lucide-react";
+import { useDarkTheme } from "../../dock/prefs";
 import { CodeBlock, HeaderButton, type CodeSize } from "./CodeBlock";
 
 type MermaidApi = (typeof import("mermaid"))["default"];
@@ -11,26 +12,31 @@ type MermaidApi = (typeof import("mermaid"))["default"];
 let api: Promise<MermaidApi> | null = null;
 let queue: Promise<unknown> = Promise.resolve();
 let seq = 0;
+/** 上次 initialize 用的配色：换了主题再 initialize 一次（便宜，只是改配置）。 */
+let configured: boolean | null = null;
 
-function mermaid(): Promise<MermaidApi> {
-  api ??= import("mermaid").then(({ default: m }) => {
+function mermaid(dark: boolean): Promise<MermaidApi> {
+  api ??= import("mermaid").then(({ default: m }) => m);
+  return api.then((m) => {
+    if (configured === dark) return m;
+    configured = dark;
     m.initialize({
       startOnLoad: false,
       securityLevel: "strict",
-      theme: "neutral",
+      // 深色界面用 Mermaid 自带的 dark 配色。
+      theme: dark ? "dark" : "neutral",
       // 默认 16px 比正文大，图显得笨重。
       themeVariables: { fontSize: "13px" },
       fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-chat").trim() || undefined,
     });
     return m;
   });
-  return api;
 }
 
 /** 画成 SVG；语法不对返回 `null`（不抛，流式时这很常见）。 */
-function render(code: string): Promise<string | null> {
+function render(code: string, dark: boolean): Promise<string | null> {
   const run = queue.then(async () => {
-    const m = await mermaid();
+    const m = await mermaid(dark);
     if (!(await m.parse(code, { suppressErrors: true }))) return null;
     const { svg } = await m.render(`dock-mermaid-${++seq}`, code);
     return svg;
@@ -40,6 +46,7 @@ function render(code: string): Promise<string | null> {
 }
 
 export function Mermaid({ code, size }: { code: string; size: CodeSize }) {
+  const dark = useDarkTheme();
   const [svg, setSvg] = useState<string | null>(null);
   const [broken, setBroken] = useState(false);
   const [source, setSource] = useState(false);
@@ -48,7 +55,7 @@ export function Mermaid({ code, size }: { code: string; size: CodeSize }) {
     let alive = true;
     // 流式时攒一下再画；语法错先不报，停下来 1.5 秒还错才提示。
     const timer = window.setTimeout(() => {
-      render(code)
+      render(code, dark)
         .then((out) => {
           if (!alive) return;
           if (out) {
@@ -67,7 +74,7 @@ export function Mermaid({ code, size }: { code: string; size: CodeSize }) {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [code]);
+  }, [code, dark]);
 
   const showDiagram = svg !== null && !source;
   return (

@@ -7,6 +7,7 @@ import { useDraw } from "./pen";
 import rough from "roughjs";
 import data from "./stamps.json";
 import { seedOf } from "./rough";
+import { exAny } from "./theme";
 
 interface El {
   type: string;
@@ -48,7 +49,8 @@ function draw(id: string): Part[] {
   if (!stamp) return out;
   stamp.el.forEach((e, i) => {
     const opacity = (e.opacity ?? 100) / 100;
-    const stroke = e.strokeColor ?? "#1e1e1e";
+    // 素材里写死的颜色（多是黑墨）：深色主题按 Excalidraw 深色换（见 theme.ts 的 excalidrawDark）。
+    const stroke = exAny(e.strokeColor ?? "#1e1e1e");
     if (e.type === "text") {
       out.push({ kind: "text", x: e.x, y: e.y + (e.baseline ?? e.fontSize ?? 16), text: e.text ?? "", size: e.fontSize ?? 16, color: stroke, opacity });
       return;
@@ -61,7 +63,7 @@ function draw(id: string): Part[] {
       out.push({ kind: "path", d, stroke, strokeWidth: (e.strokeWidth ?? 1) * 1.6, fill: "none", opacity });
       return;
     }
-    const fill = visible(e.backgroundColor) ? e.backgroundColor : undefined;
+    const fill = e.backgroundColor && visible(e.backgroundColor) ? exAny(e.backgroundColor) : undefined;
     const opts = {
       seed: seedOf(`${id}#${i}`),
       stroke,

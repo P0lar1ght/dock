@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { RoughShape, seedOf } from "./rough";
+import { ex } from "./theme";
 
 function useComposers(root: HTMLElement | null): HTMLElement[] {
   const [els, setEls] = useState<HTMLElement[]>([]);
@@ -30,7 +31,7 @@ function Frame({ el, index }: { el: HTMLElement; index: number }) {
   }, [el]);
   if (!size.w || !size.h) return null;
   return createPortal(
-    <RoughShape width={size.w} height={size.h} seed={seedOf(`composer/${index}`)} stroke="#1e1e1e" strokeWidth={1.3} radius={12} roughness={0.9} />,
+    <RoughShape width={size.w} height={size.h} seed={seedOf(`composer/${index}`)} stroke={ex("#1e1e1e")} strokeWidth={1.3} radius={12} roughness={0.9} />,
     el,
   );
 }

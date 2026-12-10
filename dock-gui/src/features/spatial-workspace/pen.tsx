@@ -12,6 +12,7 @@
 // 兜底：笔 WAIT_MS 内没到就自己画；没挂 PenLayer、不在视野里 / 在 1D 视图里，不等笔。减少动效时都不画。
 
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { ex } from "./theme";
 
 /** 最多同时几支笔。 */
 const MAX_PENS = 10;
@@ -233,10 +234,10 @@ type Pen = { x: number; y: number; shown: boolean; group: string | null; freeAt:
 function PencilIcon() {
   return (
     <svg width={32} height={32} viewBox="0 0 32 32" aria-hidden>
-      <path d="M3 29 L6 21 L23 4 Q25 2 27 4 L28 5 Q30 7 28 9 L11 26 Z" fill="#ffe066" stroke="#1e1e1e" strokeWidth={1.6} strokeLinejoin="round" />
-      <path d="M6 21 L11 26" stroke="#1e1e1e" strokeWidth={1.4} strokeLinecap="round" />
-      <path d="M20.5 6.5 L25.5 11.5" stroke="#1e1e1e" strokeWidth={1.4} strokeLinecap="round" />
-      <path d="M3 29 L4.4 25.2 L6.8 27.6 Z" fill="#1e1e1e" />
+      <path d="M3 29 L6 21 L23 4 Q25 2 27 4 L28 5 Q30 7 28 9 L11 26 Z" fill={ex("#ffe066")} stroke={ex("#1e1e1e")} strokeWidth={1.6} strokeLinejoin="round" />
+      <path d="M6 21 L11 26" stroke={ex("#1e1e1e")} strokeWidth={1.4} strokeLinecap="round" />
+      <path d="M20.5 6.5 L25.5 11.5" stroke={ex("#1e1e1e")} strokeWidth={1.4} strokeLinecap="round" />
+      <path d="M3 29 L4.4 25.2 L6.8 27.6 Z" fill={ex("#1e1e1e")} />
     </svg>
   );
 }

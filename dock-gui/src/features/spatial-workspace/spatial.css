@@ -1,5 +1,8 @@
 /* Spatial Workspace：Excalidraw 的观感。React Flow 的默认样式之外只补这几条
-   （节点自己画手绘边，不要库自带的框和选中描边）。 */
+   （节点自己画手绘边，不要库自带的框和选中描边）。
+   深色主题（设置 › 外观 › 主题）：画布照 Excalidraw 深色（#121212 底，画上的颜色见 theme.ts 的
+   excalidrawDark），浮着的岛（输入框、菜单、滑杆）用 Excalidraw 深色界面的色值：岛 #232329、
+   主色 #a8a5ff、悬停 #363541、选中 #4f4d6f。色值都写成 light-dark(浅, 深)。 */
 
 @import "./fonts/xiaolai.css";
 
@@ -22,13 +25,13 @@
 /* 浮着的「岛」：白底、一圈很淡的描边 + 软影子（Excalidraw 的 --shadow-island）。 */
 .sw-island {
   box-shadow:
-    0 0 0 1px rgba(0, 0, 0, 0.06),
+    0 0 0 1px light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.07)),
     0 1px 3px rgba(0, 0, 0, 0.05),
     0 8px 20px rgba(0, 0, 0, 0.06);
 }
 
 .sw-flow {
-  background: #ffffff;
+  background: light-dark(#ffffff, #121212);
 }
 
 .sw-flow .react-flow__node {
@@ -52,9 +55,9 @@
 .sw-flow .react-flow__minimap {
   overflow: hidden;
   border-radius: 10px;
-  background: #ffffff;
+  background: light-dark(#ffffff, #232329);
   box-shadow:
-    0 0 0 1px rgba(0, 0, 0, 0.06),
+    0 0 0 1px light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.07)),
     0 8px 20px rgba(0, 0, 0, 0.06);
 }
 
@@ -105,7 +108,7 @@
   content: "";
   position: absolute;
   inset: 0 max(0px, calc(50% - 470px));
-  background: rgba(255, 255, 255, 0.72);
+  background: light-dark(rgba(255, 255, 255, 0.72), rgba(18, 18, 18, 0.72));
   -webkit-mask-image: linear-gradient(to right, transparent, #000 72px, #000 calc(100% - 72px), transparent);
   mask-image: linear-gradient(to right, transparent, #000 72px, #000 calc(100% - 72px), transparent);
   pointer-events: none;
@@ -125,7 +128,7 @@
 .sw-flow [data-composer] {
   border-color: transparent;
   border-radius: 12px;
-  background: #ffffff;
+  background: light-dark(#ffffff, #232329);
   box-shadow:
     0 1px 3px rgba(0, 0, 0, 0.04),
     0 10px 28px rgba(0, 0, 0, 0.07);
@@ -135,7 +138,7 @@
   /* 和 Excalidraw 一样：拉丁字母 Excalifont，中文 Xiaolai（fonts/xiaolai.css），生僻字落到楷体。 */
   font-family: "Excalifont", "Xiaolai", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
   font-size: 17px;
-  color: #b0b0bb;
+  color: light-dark(#b0b0bb, #5c5c66);
 }
 
 /* 胶囊 → 小方角；灰底 → 白底细边，悬停浅紫。 */
@@ -145,36 +148,43 @@
 }
 
 .sw-flow [data-composer] button[class*="bg-[#f5f5f7]"] {
-  background-color: #ffffff;
-  box-shadow: inset 0 0 0 1px #e3e3ea;
+  background-color: light-dark(#ffffff, #232329);
+  box-shadow: inset 0 0 0 1px light-dark(#e3e3ea, #3a3a44);
 }
 
 .sw-flow [data-composer] button.rounded-full:hover:not(:disabled),
 .sw-flow [data-composer-strip] button.rounded-full:hover {
-  background-color: #f1f0ff;
-  color: #4a47b1;
-  box-shadow: inset 0 0 0 1px #d0bfff;
+  background-color: light-dark(#f1f0ff, #363541);
+  color: light-dark(#4a47b1, #b2aeff);
+  box-shadow: inset 0 0 0 1px light-dark(#d0bfff, #4f4d6f);
 }
 
 /* 发送 / 停止：Excalidraw 主色的小方块。 */
 .sw-flow [data-composer] button.bg-ink {
   border-radius: 10px;
-  background-color: #6965db;
+  background-color: light-dark(#6965db, #a8a5ff);
+  /* 深色里是浅紫底：图标换深色（同 Excalidraw 深色的主按钮）。 */
+  color: light-dark(#ffffff, #121212);
+}
+
+/* 停止钮里的白方块：深色里底是浅紫，方块跟图标一样换深色。 */
+.sw-flow [data-composer] button.bg-ink .bg-white {
+  background-color: light-dark(#ffffff, #121212);
 }
 
 .sw-flow [data-composer] button.bg-ink:hover:not(:disabled) {
-  background-color: #5753d0;
+  background-color: light-dark(#5753d0, #b2aeff);
 }
 
 .sw-flow [data-composer] button.bg-ink:disabled {
-  background-color: #d0cff5;
+  background-color: light-dark(#d0cff5, #3d3c4e);
 }
 
 /* 新对话那条「在哪跑 / 项目 / 预设」：灰色标签页 → 白底细边的小岛页签。 */
 .sw-flow [data-composer-strip] {
   border-radius: 10px 10px 0 0;
-  background: #ffffff;
-  box-shadow: inset 0 0 0 1px #e9ecef;
+  background: light-dark(#ffffff, #232329);
+  box-shadow: inset 0 0 0 1px light-dark(#e9ecef, #34343e);
 }
 
 /* ---- 输入框、命令 / 提及菜单、回执：Spatial 里统一成 Excalidraw 的浮岛样式 ----
@@ -183,10 +193,10 @@
 .sw-flow [data-composer-menu],
 .sw-flow [data-composer-notice] {
   border-radius: 12px;
-  border-color: rgba(30, 30, 30, 0.08);
-  background: #ffffff;
+  border-color: light-dark(rgba(30, 30, 30, 0.08), rgba(255, 255, 255, 0.08));
+  background: light-dark(#ffffff, #232329);
   box-shadow:
-    0 0 0 1px rgba(0, 0, 0, 0.04),
+    0 0 0 1px light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.06)),
     0 1px 3px rgba(0, 0, 0, 0.05),
     0 10px 24px rgba(0, 0, 0, 0.08);
 }
@@ -196,7 +206,7 @@
   font-family: "Excalifont", "Xiaolai", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
   font-size: 14px;
   font-weight: 400;
-  color: #868e96;
+  color: light-dark(#868e96, #9a9aa5);
 }
 
 .sw-flow [data-composer-option] {
@@ -205,7 +215,7 @@
 }
 
 .sw-flow [data-composer-option][aria-selected="true"] {
-  background: #e0dfff;
+  background: light-dark(#e0dfff, #4f4d6f);
 }
 
 /* 命令名用手写体（提及的名字自己带了手写体和主机色）。 */
@@ -214,11 +224,11 @@
   font-family: "Excalifont", "Xiaolai", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
   font-size: 16px;
   line-height: 1.2;
-  color: #1e1e1e;
+  color: light-dark(#1e1e1e, #e3e3e8);
 }
 
 .sw-flow [data-composer-option][aria-selected="true"] [data-composer-label].font-mono {
-  color: #030064;
+  color: light-dark(#030064, #e8e6ff);
 }
 
 /* 画布卡片里挂的 App 界面（经典面板同一个组件）：面板自己的头栏藏掉，头由卡片画；不铺面板底色。 */
@@ -245,8 +255,8 @@
   width: 9px;
   height: 9px;
   border-radius: 2px;
-  border: 1px solid #6965db;
-  background: #ffffff;
+  border: 1px solid light-dark(#6965db, #a8a5ff);
+  background: light-dark(#ffffff, #121212);
 }
 
 .sw-flow .react-flow__resize-control.line.sw-resize-line {
@@ -267,13 +277,13 @@
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  border: 1.5px solid #6965db;
-  background: #ffffff;
+  border: 1.5px solid light-dark(#6965db, #a8a5ff);
+  background: light-dark(#ffffff, #232329);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
 }
 
 .sw-zoom-slider:active::-webkit-slider-thumb {
-  background: #e0dfff;
+  background: light-dark(#e0dfff, #4f4d6f);
 }
 
 /* 全局的笔（handwrite.tsx 的 PenLayer）：写字时笔尖上下点、笔杆来回晃；闲着就停住。 */
@@ -325,4 +335,9 @@
 .sw-fold-btn:hover,
 .sw-fold-btn.sw-fold-btn-on {
   opacity: 1;
+}
+
+/* React Flow 深色时自己铺 #141414：让给上面画布的底色（深色是 Excalidraw 的 #121212）。 */
+.sw-flow .react-flow {
+  --xy-background-color: transparent;
 }

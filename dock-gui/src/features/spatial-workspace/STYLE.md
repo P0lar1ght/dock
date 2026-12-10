@@ -35,6 +35,9 @@ title 14.5 / body 12 / meta 11.5 / mono 11。
 - 状态色全用 `TONES`（会话）、`AGENT_TONES`（子代理）、`TODO_TONES`（TODO）。
 - 同一个状态在哪都同一个色：在跑蓝、等你橙、出错红、完成绿、空闲灰。
 - 主机色用 `hostColor`：短名按主机着色。
+- 色值都用 `ex("#…")` 写（theme.ts）：深色主题按 Excalidraw 深色的公式换（invert 93% + hue-rotate 180°）。
+- 深色画布底 #121212；浮着的岛（输入框、菜单、滑杆）用 Excalidraw 深色界面的色：岛 #232329、主色 #a8a5ff。
+- spatial.css 里的色值写成 `light-dark(浅, 深)`；素材（stamps.json）的颜色画的时候用 `exAny` 换。
 
 ## 线
 

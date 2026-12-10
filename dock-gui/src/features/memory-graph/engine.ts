@@ -81,15 +81,31 @@ type Drag =
 
 const MIN_K = 0.1;
 const MAX_K = 4;
-const INK = "#1c1c1e";
-const INK_2 = "#3a3a3c";
-const INK_4 = "#8e8e93";
-const LINE = "#d1d1d6";
-const LINE_STRONG = "#636366";
-const SUGGEST = "#8e8e93";
-/** 按条件着色时没命中的点。 */
-const MUTED = "#a1a1a6";
-const SURFACE = "rgba(255,255,255,0.94)";
+/**
+ * 画图用的颜色。canvas 不认 CSS 变量和 light-dark()：每帧开头按 <html data-theme> 取一套
+ * （换主题时页面调 `redraw`）。MUTED：按条件着色时没命中的点。
+ */
+const LIGHT = {
+  INK: "#1c1c1e",
+  INK_2: "#3a3a3c",
+  INK_4: "#8e8e93",
+  LINE: "#d1d1d6",
+  LINE_STRONG: "#636366",
+  SUGGEST: "#8e8e93",
+  MUTED: "#a1a1a6",
+  SURFACE: "rgba(255,255,255,0.94)",
+};
+const DARK: typeof LIGHT = {
+  INK: "#f2f2f5",
+  INK_2: "#d6d6db",
+  INK_4: "#85858c",
+  LINE: "#46464b",
+  LINE_STRONG: "#a6a6ad",
+  SUGGEST: "#85858c",
+  MUTED: "#6e6e75",
+  SURFACE: "rgba(32,32,34,0.94)",
+};
+let C = LIGHT;
 const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif';
 
 /** 上次布局停下时各点的位置：重新打开这一页、数据重拉后，图不会重新洗牌。 */
@@ -498,7 +514,7 @@ export class GraphEngine {
 
   private colorOf(n: SimNode): string {
     if (n.view.ghost) return GROUP_COLOR.ghost;
-    if (this.colors) return this.colors.get(n.id) ?? MUTED;
+    if (this.colors) return this.colors.get(n.id) ?? C.MUTED;
     return GROUP_COLOR[n.view.group];
   }
 
@@ -769,7 +785,13 @@ export class GraphEngine {
     return { ids, strong: !!this.hover };
   }
 
+  /** 外观变了（换主题）：按新颜色重画一帧。 */
+  redraw() {
+    this.invalidate();
+  }
+
   private draw() {
+    C = document.documentElement.dataset.theme === "dark" ? DARK : LIGHT;
     const { ctx, view, settings: s } = this;
     const { k } = view;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -795,8 +817,8 @@ export class GraphEngine {
     const px = 1 / k;
     const lw = s.lineWidth / 100;
     // 主角的链接用主角的颜色（灰点、悬空的点用深灰）。
-    const focusColor = focusNode ? this.colorOf(focusNode) : LINE_STRONG;
-    const hotColor = focusColor === MUTED || focusColor === GROUP_COLOR.ghost ? LINE_STRONG : focusColor;
+    const focusColor = focusNode ? this.colorOf(focusNode) : C.LINE_STRONG;
+    const hotColor = focusColor === C.MUTED || focusColor === GROUP_COLOR.ghost ? C.LINE_STRONG : focusColor;
 
     // 连线：先画不相干的，再画和主角相连的（压在上面）。
     for (const pass of [0, 1] as const) {
@@ -807,7 +829,7 @@ export class GraphEngine {
         if ((pass === 1) !== hot) continue;
         const kind = l.view.kind;
         ctx.globalAlpha = hot ? 1 : focus?.strong || this.highlight ? 0.25 : focus ? 0.6 : 1;
-        ctx.strokeStyle = !hot ? (kind === "similar" ? SUGGEST : LINE) : kind === "link" && touches ? hotColor : LINE_STRONG;
+        ctx.strokeStyle = !hot ? (kind === "similar" ? C.SUGGEST : C.LINE) : kind === "link" && touches ? hotColor : C.LINE_STRONG;
         ctx.lineWidth = (hot ? 1.6 : 1) * lw * px;
         ctx.setLineDash(kind !== "link" ? [4 * px, 4 * px] : []);
         ctx.beginPath();
@@ -829,7 +851,7 @@ export class GraphEngine {
     if (this.drag?.type === "link") {
       const to = this.hover ?? this.toWorld(this.drag.x, this.drag.y);
       ctx.globalAlpha = 1;
-      ctx.strokeStyle = INK;
+      ctx.strokeStyle = C.INK;
       ctx.lineWidth = 1.5 * px;
       ctx.setLineDash([5 * px, 4 * px]);
       ctx.beginPath();
@@ -847,7 +869,7 @@ export class GraphEngine {
       const lifted = n === this.hover || n.id === this.selected;
       // 底下垫一圈底色：点叠在线上、点和点挨着时分得开。
       ctx.globalAlpha = 1;
-      ctx.fillStyle = SURFACE;
+      ctx.fillStyle = C.SURFACE;
       ctx.beginPath();
       ctx.arc(n.x, n.y, r + 1.5 * px, 0, Math.PI * 2);
       ctx.fill();
@@ -875,7 +897,7 @@ export class GraphEngine {
       if (lifted) {
         // 悬停 / 选中：外面再套一圈深色，不改它本来的颜色。
         ctx.globalAlpha = n.id === this.selected ? 1 : 0.55;
-        ctx.strokeStyle = INK;
+        ctx.strokeStyle = C.INK;
         ctx.lineWidth = 2 * px;
         ctx.beginPath();
         ctx.arc(n.x, n.y, r + 4 * px, 0, Math.PI * 2);
@@ -944,10 +966,10 @@ export class GraphEngine {
         const w = ctx.measureText(text).width;
         placed.push({ x1: sx - w / 2 - 4, y1: sy - 2, x2: sx + w / 2 + 4, y2: sy + 15 });
         ctx.globalAlpha = 0.9;
-        ctx.strokeStyle = SURFACE;
+        ctx.strokeStyle = C.SURFACE;
         ctx.lineWidth = 3;
         ctx.strokeText(text, sx, sy);
-        ctx.fillStyle = INK_4;
+        ctx.fillStyle = C.INK_4;
         ctx.fillText(text, sx, sy);
       }
     }
@@ -979,11 +1001,11 @@ export class GraphEngine {
       placed.push(box);
       this.labelHits.push({ node: n, ...box });
       ctx.globalAlpha = alpha;
-      ctx.strokeStyle = SURFACE;
+      ctx.strokeStyle = C.SURFACE;
       ctx.lineWidth = 3;
       ctx.strokeText(text, sx, sy);
       // 文字用墨色，不跟点的颜色走：浅色的点配同色的字读不清。
-      ctx.fillStyle = forced ? INK : n.view.ghost ? INK_4 : INK_2;
+      ctx.fillStyle = forced ? C.INK : n.view.ghost ? C.INK_4 : C.INK_2;
       ctx.fillText(text, sx, sy);
     }
     ctx.globalAlpha = 1;

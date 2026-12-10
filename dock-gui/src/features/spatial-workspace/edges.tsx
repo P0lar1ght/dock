@@ -9,7 +9,7 @@ import { Minus, Plus } from "lucide-react";
 import { useActions } from "./nodes";
 import { PenText } from "./handwrite";
 import { roughLine, seedOf } from "./rough";
-import { ROUGHNESS, STROKE } from "./theme";
+import { ROUGHNESS, STROKE, ex } from "./theme";
 
 export type RoughEdgeData = {
   color: string;
@@ -83,7 +83,7 @@ export const RoughEdge = memo(function RoughEdge({ id, sourceX, sourceY, sourceP
   const g = useRef<SVGGElement>(null);
   // 新连上的线由笔画出来（pen.tsx）。
   useDraw(g, `edge:${id}`);
-  const color = data?.color ?? "#868e96";
+  const color = data?.color ?? ex("#868e96");
   const width = data?.width ?? STROKE.edge;
   const seed = seedOf(id);
   // 取整再算：拖动时坐标抖小数，不取整 roughjs 的缓存全是一次性的。

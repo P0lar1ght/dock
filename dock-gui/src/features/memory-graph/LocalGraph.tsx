@@ -7,6 +7,7 @@ import type { MemoryGraph } from "./api";
 import { GraphEngine } from "./engine";
 import { setGraphSettings, type GraphSettings } from "./settings";
 import { buildView, DEFAULT_FILTERS, neighbourhood, type ViewNode } from "./view";
+import { useDarkTheme } from "../../dock/prefs";
 
 const HEIGHT = 210;
 
@@ -129,6 +130,11 @@ function LocalCanvas({
   useEffect(() => {
     engine.current?.setSettings(settings);
   }, [settings]);
+  // 换主题：canvas 按新颜色重画。
+  const dark = useDarkTheme();
+  useEffect(() => {
+    engine.current?.redraw();
+  }, [dark]);
   useEffect(() => {
     engine.current?.setColors(colors);
   }, [colors]);

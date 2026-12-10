@@ -6,11 +6,11 @@ import { useContext, useEffect, useState, type CSSProperties, type ReactNode } f
 import { Check, ChevronDown, Copy, Folder, Image as ImageIcon } from "lucide-react";
 
 import { ImageViewer } from "../ImageViewer";
-import { usePrefs } from "../../dock/prefs";
 import { FOLDER_COLOR, fileType } from "../fileType";
 import { isDark, Tokens } from "../markdown/CodeBlock";
-import { useHighlight } from "../markdown/highlight";
+import { useCodeTheme, useHighlight } from "../markdown/highlight";
 import { PathLinkContext } from "../markdown/pathLink";
+import { ld } from "../../dock/colors";
 
 /** 收起时最多露这么多行。 */
 export const PEEK_LINES = 12;
@@ -95,7 +95,7 @@ export function usePeek<T>(rows: T[], peek = PEEK_LINES) {
  * 太长的先露 PEEK_LINES 行。
  */
 export function CodeView({ code, lang, numbers }: { code: string; lang: string; numbers?: number[] }) {
-  const { codeTheme } = usePrefs();
+  const codeTheme = useCodeTheme();
   const hl = useHighlight(lang === "text" ? "" : code, lang, codeTheme);
   const lines = code.split("\n");
   const tokens = hl && hl.code === code ? hl.lines : null;
@@ -106,7 +106,7 @@ export function CodeView({ code, lang, numbers }: { code: string; lang: string; 
       {/* 底色走 --code-bg（同 CodeBlock）：玻璃材质下 styles.css 调半透，行号栏也跟着透、不再钉住。 */}
       <div
         className="md-code thin-scroll overflow-x-auto py-1.5 font-mono text-[11.5px] leading-[1.6]"
-        style={{ "--code-bg": hl?.bg || "#fff" } as CSSProperties}
+        style={{ "--code-bg": hl?.bg || ld("#ffffff", "#1c1c1f") } as CSSProperties}
         data-dark={isDark(hl?.bg || "") || undefined}
       >
         {shown.map((r, i) => (

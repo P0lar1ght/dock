@@ -353,7 +353,7 @@ function PdfPage({
         box.current = el;
         elRef(el);
       }}
-      className="glass-keep relative mx-auto bg-white shadow-[0px_6px_20px_rgba(0,0,0,0.10)]"
+      className="glass-keep theme-keep relative mx-auto bg-white shadow-[0px_6px_20px_rgba(0,0,0,0.10)]"
       style={{ width: w, height: h, marginBottom: PAGE_GAP, ["--scale-factor" as string]: scale, ["--total-scale-factor" as string]: scale }}
     >
       <div ref={holder} className="absolute inset-0" />

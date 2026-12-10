@@ -54,8 +54,7 @@ import { Markdown } from "./Markdown";
 import { imeComposing } from "../dock/ime";
 import type { PathTarget } from "./markdown/pathLink";
 import { Tokens } from "./markdown/CodeBlock";
-import { useHighlight } from "./markdown/highlight";
-import { usePrefs } from "../dock/prefs";
+import { useCodeTheme, useHighlight } from "./markdown/highlight";
 import { FOLDER_COLOR, fileType } from "./fileType";
 import { fileEditorEntry, filePreviewFor, useFeatureHost } from "../features/registry";
 import { ContextMenu, type MenuEntry } from "./SessionMenu";
@@ -76,6 +75,7 @@ import {
   trashPath,
   type SavedFile,
 } from "../dock/fsEdit";
+import { ld } from "../dock/colors";
 
 interface Entry {
   name: string;
@@ -827,7 +827,7 @@ function Preview({
 }) {
   const [mode, setMode] = useState<"source" | "preview">("source");
   const codeRef = useRef<HTMLDivElement>(null);
-  const { codeTheme } = usePrefs();
+  const codeTheme = useCodeTheme();
   const text = file?.kind === "text" ? file.text : "";
   const lines = file?.kind === "text" ? text.replace(/\n$/, "").split("\n") : [];
   const jumpLine = jump && jump.path === selected && file?.kind === "text" ? Math.min(jump.line, lines.length) : null;
@@ -1011,7 +1011,7 @@ function Preview({
     previewer && (file.kind === "text" || file.kind === "binary") && (previewer.binary || file.kind === "binary" || mode === "preview")
       ? previewer
       : null;
-  const bg = tokens?.bg || "#ffffff";
+  const bg = tokens?.bg || ld("#ffffff", "#28282b");
   const conflictBar = edit?.conflict ? (
     <div className="enter-fade flex shrink-0 items-center gap-2 border-b border-[#ffd60a66] bg-[#fff8e1] px-4 py-2 text-xs text-[#7a5c00]">
       <span className="min-w-0 flex-1">

@@ -22,6 +22,13 @@
 - 带 backdrop-filter 的元素里不要放 position: fixed 的后代（会被它当包含块，位置跑偏）。
 - glass-pane / glass-sidebar 里手写的浅色底按色系统一换玻璃（styles.css「玻璃面…手写的浅色底」）。
 - 新用的浅色底色值，加进那里对应的色系；不用组件里一个个写。
+- 主题（设置 › 外观：浅色 / 深色 / 跟随系统）挂在 `<html data-theme>` + color-scheme（prefs.ts 的 applyAppearance）。
+- 深色值：主题变量在 styles.css「深色主题」；组件里手写的色值由 scripts/dark-colors.mjs 扫 src/ 自动生成换色表。
+- 新写的颜色用主题变量（text-ink、bg-fill…）最省事；手写色值也行，换色表会带上（按用途：底 / 填充 / 线 / 字）。
+- 内联样式、SVG 属性里的颜色用 `ld(浅, 深)`（dock/colors.ts，CSS light-dark()）；拼透明度用 `withAlpha`，别拼字符串。
+- canvas 2D、xterm 这类不认 CSS 的：按 `effectiveTheme` / `useDarkTheme` 取两套色，换主题时重画（memory-graph、终端）。
+- 内容本身是浅色的（网页画面、PDF 页、HTML 画布、主题示意图、开关圆钮）挂 `theme-keep`：换色表不碰它和它里面的。
+- 玻璃的白和细线写成 `oklch(var(--gw) / …)`、`oklch(var(--gs) / …)`：两套主题共用一份玻璃规则。
 - 浮着的要带 absolute / fixed；要保持不透的（开关圆钮、PDF 页、表格、画布）加 glass-keep。
 - 新面板 / 整页的根节点带 glass-pane；盖在会话区上的整页再加 glass-page（藏起后面的兄弟）。
 - 折起的长内容别用白渐变盖：加 glass-fold（正文淡出）+ glass-fade（去掉渐变）。
