@@ -259,8 +259,9 @@ export function HistoryIsland({ canUndo, canRedo, onUndo, onRedo }: { canUndo: b
 // ---- 右下：帮助 ----
 
 const KEYS: [string, string][] = [
-  ["点卡片", "打开 1D 聊天"],
-  ["⇧ 点卡片", "设为输入框的目标"],
+  ["点会话", "打开 1D 聊天"],
+  ["⇧ 点会话", "设为输入框的目标"],
+  ["连线上的 − / +", "折叠 / 展开浏览器、桌面、MCP 卡"],
   ["Esc", "退回 2D / 取消目标"],
   ["V / H", "选择 / 抓手"],
   ["两指滑动", "平移画布（触摸板 / 滚轮）"],

@@ -3,7 +3,7 @@
 // 卡片自己标 `@主机:s1`。
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { SubagentActivity, SubagentStatus } from "dock-core";
+import type { SubagentActivity, SubagentStatus, ThreadState } from "dock-core";
 import type { SessionSummary } from "../../model";
 import { gatewayStore, useGateways, type AppState, type DockStore, type GatewayAttention } from "../../dock/store";
 import { remoteList, remoteWhere } from "../../dock/remote";
@@ -114,6 +114,23 @@ export interface AgentChip {
   status: SubagentStatus;
   /** 在跑时在干嘛（工具名 / 回复中 / 思考中）。 */
   doing: string | null;
+  /** 最近一条发给它的话（派发时的 prompt，或之后父级发来的）；对话还没到就是 null。 */
+  message: string | null;
+  /** 派出来的时刻（unix 毫秒）。 */
+  startedAt: number;
+}
+
+/** 子代理对话里最近一条用户消息（派发的 prompt / 父级后来发的）。 */
+function lastMessage(thread: ThreadState | undefined): string | null {
+  if (!thread) return null;
+  for (let t = thread.turns.length - 1; t >= 0; t--) {
+    const items = thread.turns[t].items;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.kind === "user" && it.text.trim()) return it.text.trim();
+    }
+  }
+  return null;
 }
 
 function doingOf(a: SubagentActivity | null): string | null {
@@ -159,19 +176,21 @@ export function useAgents(groups: { host: Host; sessions: SessionSummary[] }[]):
       const state = gatewayStore(host)?.getSubagents(id);
       if (!state || state.order.length === 0) continue;
       const chips = state.order
-        .map((aid) => state.byId[aid]?.info)
-        .filter((i): i is NonNullable<typeof i> => !!i)
-        .map((i) => ({
+        .map((aid) => state.byId[aid])
+        .filter((s): s is NonNullable<typeof s> => !!s?.info)
+        .map(({ info: i, thread }) => ({
           agentId: i.agentId,
           role: i.role || i.subagentType || "子代理",
           description: i.description,
           status: i.status,
           doing: i.status === "running" ? doingOf(i.activity) : null,
+          message: lastMessage(thread),
+          startedAt: i.startedAt,
         }))
         .sort((a, b) => ORDER[a.status] - ORDER[b.status]);
       map.set(cardKey(host, id), chips);
     }
-    const key = [...map].map(([k, cs]) => `${k}:${cs.map((c) => `${c.agentId}/${c.status}/${c.doing ?? ""}/${c.role}`).join("|")}`).join("\n");
+    const key = [...map].map(([k, cs]) => `${k}:${cs.map((c) => `${c.agentId}/${c.status}/${c.doing ?? ""}/${c.role}/${c.message?.length ?? 0}:${c.message?.slice(0, 40) ?? ""}`).join("|")}`).join("\n");
     if (last.current?.key === key) return last.current.map;
     last.current = { key, map };
     return map;

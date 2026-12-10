@@ -2,7 +2,8 @@
 // 实底交给 CSS（清楚、跟主题走）。seed 按 id 定死：重画时线条不抖。生成的路径按参数缓存。
 
 import rough from "roughjs";
-import { memo } from "react";
+import { memo, useRef } from "react";
+import { useDraw } from "./pen";
 
 const gen = rough.generator();
 type Paths = { d: string; stroke: string; strokeWidth: number; fill: string }[];
@@ -97,11 +98,16 @@ export const RoughShape = memo(function RoughShape({
   height,
   dashed = false,
   className = "",
+  drawKey,
   ...style
-}: ShapeStyle & { width: number; height: number; dashed?: boolean; className?: string }) {
+}: ShapeStyle & { width: number; height: number; dashed?: boolean; className?: string; drawKey?: string }) {
+  const ref = useRef<SVGSVGElement>(null);
+  // 第一次出现（画布铺开之后）由笔画出来（pen.tsx）。
+  useDraw(ref, drawKey);
   if (width <= 0 || height <= 0) return null;
   return (
     <svg
+      ref={ref}
       aria-hidden
       className={`pointer-events-none absolute inset-0 overflow-visible ${className}`}
       width={width}

@@ -19,10 +19,11 @@ export const ZOOM_MAX = 2;
 /** 会话卡固定宽高：内容变了也不跳。 */
 export const CARD_W = 320;
 export const CARD_H = 192;
-/** 卡片下面挂子代理的那一排：椭圆的大小、离卡片的距离、一排最多几个。 */
-export const AGENT_W = 96;
-export const AGENT_H = 40;
-export const AGENT_GAP = 30;
+/** 会话下面挂子代理的那一排：每个（小孩 + 气泡 + 手写名字）的大小、离会话的距离、一排最多几个。 */
+export const AGENT_W = 250;
+export const AGENT_H = 142;
+/** 会话和子代理之间留的空：线上要写派发的那句话。 */
+export const AGENT_GAP = 90;
 export const AGENT_MAX = 3;
 /** 卡片右边分叉出去的 TODO：每项一个小手绘框，从卡片顶上往下排，最多几项（多的收成「+N」）。 */
 export const TODO_X = CARD_W + 64;
@@ -43,6 +44,9 @@ export const BROWSER_H = 400;
 export const EMBED_W = 600;
 export const EMBED_H = 440;
 export const LANE_GAP = 44;
+/** 折叠起来的应用（浏览器 / 桌面 / MCP）：缩成一个小标签，接在 TODO 那一列里。 */
+export const FOLD_W = 150;
+export const FOLD_H = 34;
 /** 两张会话之间、一行之间留的空。 */
 const GAP_X = 96;
 const GAP_Y = 80;
@@ -121,8 +125,9 @@ export function placeCards(keys: string[], layout: Layout, size: (key: string) =
 /**
  * 键 `cardKey + "\n" + 分叉键`（`todo:<文字>` / `agent:<id>` / `app:<种类>:<服务>`）。
  * `x / y` 是拖过的位置（相对会话卡），`w / h` 是拉过的大小；`closed` 是关掉时的「签名」——签名变了（有新动静）就再出来。
+ * `folded`：应用卡折叠成小标签（连线中点那颗钮切换）；有新动静也不自己展开。
  */
-export type Branches = Record<string, { x?: number; y?: number; w?: number; h?: number; closed?: string }>;
+export type Branches = Record<string, { x?: number; y?: number; w?: number; h?: number; closed?: string; folded?: boolean }>;
 export const loadBranches = (): Branches => read<Branches>("branches", {});
 export const saveBranches = (b: Branches) => write("branches", b);
 export const branchKey = (card: string, branch: string) => `${card}\n${branch}`;

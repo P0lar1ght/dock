@@ -1,8 +1,9 @@
 // 手绘素材：白板 MCP App 内置的开源 Excalidraw 素材库（dock-mcp-apps/assets/stamps.json，#349 引入）
-// 挑了 22 个（火柴人、工具图标）放进 stamps.json，这里用 roughjs 按 Excalidraw 的元素画成 SVG。
+// 挑了 24 个（火柴人、工具图标）放进 stamps.json，这里用 roughjs 按 Excalidraw 的元素画成 SVG。
 // 只认素材里出现的几种元素：矩形、椭圆、菱形、线、自由笔、文字。seed 按素材 id + 序号定死，重画不抖。
 
-import { memo } from "react";
+import { memo, useRef } from "react";
+import { useDraw } from "./pen";
 import rough from "roughjs";
 import data from "./stamps.json";
 import { seedOf } from "./rough";
@@ -111,15 +112,18 @@ function draw(id: string): Part[] {
 }
 
 /** 一个手绘素材，按高度缩放（宽度跟着素材比例）。 */
-export const StampIcon = memo(function StampIcon({ id, height, className = "" }: { id: StampId; height: number; className?: string }) {
+export const StampIcon = memo(function StampIcon({ id, height, className = "", drawKey }: { id: StampId; height: number; className?: string; drawKey?: string }) {
   const stamp = STAMPS[id];
+  const ref = useRef<SVGSVGElement>(null);
+  // 给了 drawKey 的（会话 / 子代理的小人）第一次出现时由笔画出来（pen.tsx）。
+  useDraw(ref, drawKey);
   if (!stamp) return null;
   // 四周留一点：手绘线会抖出外框。
   const pad = 4;
   const vw = stamp.w + pad * 2;
   const vh = stamp.h + pad * 2;
   return (
-    <svg aria-hidden className={`shrink-0 overflow-visible ${className}`} height={height} width={(height * vw) / vh} viewBox={`${-pad} ${-pad} ${vw} ${vh}`}>
+    <svg ref={ref} aria-hidden className={`shrink-0 overflow-visible ${className}`} height={height} width={(height * vw) / vh} viewBox={`${-pad} ${-pad} ${vw} ${vh}`}>
       {draw(id).map((p, i) =>
         p.kind === "text" ? (
           <text key={i} x={p.x} y={p.y} fontSize={p.size} fill={p.color} opacity={p.opacity} className="sw-hand">

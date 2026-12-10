@@ -50,6 +50,16 @@ export const TYPE = {
   monoBare: "font-mono text-[11px]",
   /** 卡片里的小按钮、状态胶囊的字。 */
   action: "text-[11.5px] font-medium",
+  /** 气泡里手写出来的动词（回复、思考、请求批准；见 handwrite.tsx）。 */
+  handVerb: "text-[16px] leading-none",
+  /** 会话节点的字全用手写（Excalidraw 那样：拉丁 Excalifont、中文 Xiaolai）：名字、说明、气泡内容、注脚、按钮。 */
+  handName: "sw-hand text-[17px] leading-[1.2] text-ink",
+  handBody: "sw-hand text-[14px] leading-[1.35] text-ink-2",
+  handStrong: "sw-hand text-[14px] leading-[1.35] text-ink",
+  handMeta: "sw-hand text-[13px] leading-[1.3] text-ink-4",
+  handButton: "sw-hand text-[14px] leading-none",
+  /** 头顶的状态记号（等你 ?、出错 ×）。 */
+  handMark: "sw-hand text-[30px] leading-none",
 } as const;
 
 // ---- 线（roughjs） ----
@@ -80,6 +90,9 @@ export const TONES: Record<CardStatus, { label: string; stroke: string; pill: st
   done: { label: "刚完成", stroke: "#2f9e44", pill: "#d3f9d8", text: "#2b8a3e", hachure: undefined, bg: "#f2fcf4" },
   idle: { label: "空闲", stroke: "#868e96", pill: "#f1f3f5", text: "#495057", hachure: undefined, bg: "#ffffff" },
 };
+
+/** 会话节点的「思考」云朵气泡（紫，和在跑的蓝分开）。 */
+export const THOUGHT = { stroke: "#7048e8", bg: "#f8f6ff" } as const;
 
 /** 子代理状态。 */
 export const AGENT_TONES: Record<SubagentStatus, { stroke: string; label: string; hachure?: string }> = {

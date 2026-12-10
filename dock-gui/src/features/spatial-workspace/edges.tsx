@@ -1,9 +1,13 @@
 // 手绘箭头（Excalidraw 的箭头）：不用 React Flow 的标准曲线——每条线按自己的 id 定一个
 // 弯度、往一边鼓一点、起点在挂点附近错开一点，看着像随手画的；箭头顺着线末端的真实走向。
-// 有说明文字的写在线中间（手写体，白底托着）。
+// 有说明文字的写在线中间（手写体，白底托着）；应用卡的线中间是一颗折叠钮。
 
-import { memo } from "react";
+import { memo, useRef } from "react";
+import { useDraw } from "./pen";
 import { EdgeLabelRenderer, Position, type Edge, type EdgeProps } from "@xyflow/react";
+import { Minus, Plus } from "lucide-react";
+import { useActions } from "./nodes";
+import { PenText } from "./handwrite";
 import { roughLine, seedOf } from "./rough";
 import { ROUGHNESS, STROKE } from "./theme";
 
@@ -12,6 +16,10 @@ export type RoughEdgeData = {
   dashed?: boolean;
   width?: number;
   label?: string;
+  /** 线上一句话（发给子代理的消息），由笔写出来。 */
+  say?: { text: string };
+  /** 应用卡的线：中点放折叠钮，折叠 / 展开那张卡。 */
+  fold?: { host: string; sessionId: string; branch: string; folded: boolean };
 };
 export type RoughEdgeType = Edge<RoughEdgeData, "rough">;
 
@@ -71,6 +79,10 @@ function arrowHead(end: P, from: P, len = 11): string {
 const r = (n: number) => Math.round(n);
 
 export const RoughEdge = memo(function RoughEdge({ id, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, data }: EdgeProps<RoughEdgeType>) {
+  const act = useActions();
+  const g = useRef<SVGGElement>(null);
+  // 新连上的线由笔画出来（pen.tsx）。
+  useDraw(g, `edge:${id}`);
   const color = data?.color ?? "#868e96";
   const width = data?.width ?? STROKE.edge;
   const seed = seedOf(id);
@@ -79,17 +91,24 @@ export const RoughEdge = memo(function RoughEdge({ id, sourceX, sourceY, sourceP
   const d = `M ${r(start[0])} ${r(start[1])} C ${r(c1[0])} ${r(c1[1])}, ${r(c2[0])} ${r(c2[1])}, ${end[0]} ${end[1]}`;
   const line = roughLine(d, seed, color, width, ROUGHNESS.edge + 0.2);
   const head = roughLine(arrowHead(end, c2), seed + 1, color, width, 0.6);
-  // 线中间（贝塞尔 t = 0.5）放说明。
-  const mx = 0.125 * start[0] + 0.375 * c1[0] + 0.375 * c2[0] + 0.125 * end[0];
-  const my = 0.125 * start[1] + 0.375 * c1[1] + 0.375 * c2[1] + 0.125 * end[1];
+  // 线中间（贝塞尔 t = 0.5）放说明和折叠钮；发给子代理的话放在靠子代理那头（t = 0.72），几条线的话不挤在出发点。
+  const at = (t: number) => {
+    const u = 1 - t;
+    const k = [u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t];
+    return [k[0] * start[0] + k[1] * c1[0] + k[2] * c2[0] + k[3] * end[0], k[0] * start[1] + k[1] * c1[1] + k[2] * c2[1] + k[3] * end[1]];
+  };
+  const [mx, my] = at(0.5);
+  const [sx, sy] = at(0.72);
   return (
     <>
-      {line.map((l, i) => (
-        <path key={`l${i}`} d={l.d} fill="none" stroke={l.stroke} strokeWidth={l.strokeWidth} strokeLinecap="round" strokeDasharray={data?.dashed ? "8 7" : undefined} />
-      ))}
-      {head.map((l, i) => (
-        <path key={`h${i}`} d={l.d} fill="none" stroke={l.stroke} strokeWidth={l.strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
-      ))}
+      <g ref={g}>
+        {line.map((l, i) => (
+          <path key={`l${i}`} d={l.d} fill="none" stroke={l.stroke} strokeWidth={l.strokeWidth} strokeLinecap="round" strokeDasharray={data?.dashed ? "8 7" : undefined} />
+        ))}
+        {head.map((l, i) => (
+          <path key={`h${i}`} d={l.d} fill="none" stroke={l.stroke} strokeWidth={l.strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+        ))}
+      </g>
       {data?.label && (
         <EdgeLabelRenderer>
           <div
@@ -98,6 +117,37 @@ export const RoughEdge = memo(function RoughEdge({ id, sourceX, sourceY, sourceP
           >
             {data.label}
           </div>
+        </EdgeLabelRenderer>
+      )}
+      {data?.say && (
+        <EdgeLabelRenderer>
+          <div
+            data-pen-group={`e:${id}`}
+            title={data.say.text}
+            className="pointer-events-auto absolute max-w-[210px] rounded-[6px] bg-white/90 px-1.5 py-0.5"
+            style={{ transform: `translate(-50%, -50%) translate(${sx}px, ${sy}px)` }}
+          >
+            <span className="sw-hand line-clamp-2 break-all text-[14px] leading-[1.3]" style={{ color }}>
+              <PenText text={data.say.text} drawKey={`say:${id}`} />
+            </span>
+          </div>
+        </EdgeLabelRenderer>
+      )}
+      {data?.fold && (
+        <EdgeLabelRenderer>
+          <button
+            type="button"
+            title={data.fold.folded ? "展开" : "折叠"}
+            onClick={(e) => {
+              e.stopPropagation();
+              const f = data.fold!;
+              act.foldBranch(f.host, f.sessionId, f.branch, !f.folded);
+            }}
+            className={`sw-fold-btn ${data.fold.folded ? "sw-fold-btn-on" : ""} nodrag nopan motion-colors pointer-events-auto absolute flex size-5 items-center justify-center rounded-full border-[1.5px] bg-white shadow-sm hover:bg-[#f1f0ff]`}
+            style={{ transform: `translate(-50%, -50%) translate(${mx}px, ${my}px)`, borderColor: color, color }}
+          >
+            {data.fold.folded ? <Plus size={12} strokeWidth={2.8} /> : <Minus size={12} strokeWidth={2.8} />}
+          </button>
         </EdgeLabelRenderer>
       )}
     </>
