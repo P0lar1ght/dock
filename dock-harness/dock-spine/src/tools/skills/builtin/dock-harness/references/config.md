@@ -150,6 +150,7 @@ enabled = false
 | `GROK_MAX_CONCURRENT_SUBAGENTS` | 子代理并发上限 |
 | `GROK_SUBAGENT_LIMIT_BEHAVIOR` | 并发满时 `queue`（排队，缺省）或 `fail`（拒绝 spawn） |
 | `DOCK_BROWSER_HEADED` | 非空即强制有头浏览器 |
+| `DOCK_BUNDLED_DIR` | 只给改 Dock 源码的人。绝对路径，指到自己克隆里的 `dock-harness/dock-spine/src/tools/dynamic_runner/builtin`。同名 `source.rhai` 盖住二进制里的那份，`cordis_plugin reload <id>` 即生效。不改 Dock 源码就不要设 |
 
 ## `$DOCK_HOME` 布局
 
@@ -160,6 +161,8 @@ $DOCK_HOME/
     subagents/<agent-id>/   子代理的对话（subagent.json + chat_history.jsonl）
   skills/                   用户技能
   bundled/skills/           内置技能缓存（应用自带，可改；同名被更高层覆盖）
+  bundled/plugins/          自带策略插件（编译进去的，启动时写过来；`plugin.toml` 的停用留在这里）
+  plugins/                  用户级插件（同名盖住自带的）
   workflows/                用户 workflow 脚本
   bundled/workflows/        内置 workflow 缓存
   presets/                  用户 Agent 预设

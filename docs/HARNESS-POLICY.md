@@ -86,6 +86,7 @@ let s = host.view("session");    // #{ identity, main, cwd, root, preset, model,
   插件所在的那一页）。
 - 只读。要改状态走工具（`host.call_tool`），照样过权限门。
 - 视图里的文件内容（规约、记忆）在 Rust 侧先中和 `<system-reminder>` 标签，脚本拿到的已经是安全的。
+- 模型看得到的历史不进任何一张视图。`host.history(#{ kind, prefix, last })` 读这一页下一次采样会看到的那份（压缩、撤回、`/resume` 之后是新的）。自带 `memory` 用它还原索引，只发变了的条目。信任级与能订 `session/entry` 的插件相同。
 
 ---
 
@@ -124,6 +125,7 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 ## 6. 覆盖与选择
 
 - **整颗换**：自带插件装在 `$DOCK_HOME/bundled/plugins/<id>/`；用户 / 项目目录里有同名插件就盖住它。
+- **改自带脚本不用重编**：设 `DOCK_BUNDLED_DIR` 为**自己这份克隆**里 `dynamic_runner/builtin/` 的绝对路径（`docs/DEVELOPMENT.md`）。每次扫插件根从那个目录重读 `source.rhai`，`cordis_plugin reload <id>` 即生效。没设就还是编译进二进制、启动时物化。
 - **按条压**：`suppress` 压一条，不必整颗换。
 - **看和关**：GUI 侧栏「插件」有一组「Dock 自带」：源码只读、能启停（写进 bundled 目录的
   `plugin.toml`，重启保留）、不能删；「复制一份来改」把它复制到 `~/.dock/plugins/<id>/` 并立刻换上
@@ -188,5 +190,5 @@ P3 起初没做，担心两件事：预设 `plugins` 名单会管住自带插件
 ## 9. 安全
 
 - 视图只读；写操作只走工具和权限门。
-- 项目插件首次加载要点头（已有）；能读历史视图的插件和现在能订 `session/entry` 的同级。
+- 项目插件首次加载要点头（已有）；`host.history` 和现在能订 `session/entry` 的插件同级。
 - `suppress` 能压掉内置提醒——这正是要给的能力；自带的安全规则（如果将来有）不做成可压的条目。

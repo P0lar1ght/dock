@@ -133,7 +133,7 @@ Esc / Stop 在每个采样边界检查。
 | 50 | `plugin:<id>` | 磁盘插件回字符串时 |
 
 标「自带插件」的是 `$DOCK_HOME/bundled/plugins/<id>/source.rhai`：内容由 Rust 渲染、经 `host.view` 交给脚本，
-放哪、怎么重发写在脚本里。任何插件都能按 id `suppress` 掉一条换自己的，或放同名插件整颗盖住。
+放哪、怎么重发写在脚本里。模型已经看到的历史用 `host.history`，不在视图里。任何插件都能按 id `suppress` 掉一条换自己的，或放同名插件整颗盖住。
 
 用户敲 `/<技能>` 时技能正文也作为一条 `<system-reminder>` 进来（`<skill name=…>` 包裹）。
 

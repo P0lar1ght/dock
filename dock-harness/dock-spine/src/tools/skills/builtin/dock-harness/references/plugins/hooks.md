@@ -106,7 +106,7 @@ host.on("agent/step-start", |s| {
 其中规约、记忆、两份目录、名册、日常聊天背景本身就是 **Dock 自带的 Rhai 插件**排的
 （`instructions`、`memory`、`listings`、`roster`、`chat`，源码在 `$DOCK_HOME/bundled/plugins/<id>/source.rhai`），
 和你写的插件用的是同一套 API：想改它们的写法，照着那份源码改一份放到 `~/.dock/plugins/<同一个 id>/`
-就整颗盖住了（GUI 侧栏「插件」→「Dock 自带」→「复制一份来改」做的就是这一步）。预设的 `plugins` 名单
+就整颗盖住了（GUI 侧栏「插件」→「Dock 自带」→「复制一份来改」做的就是这一步）。改仓库里的自带源码、不想重编时，设 `DOCK_BUNDLED_DIR` 指向 `dynamic_runner/builtin/`，再 `cordis_plugin reload <id>`。预设的 `plugins` 名单
 管不住自带插件；要关掉一颗用 `cordis_plugin disable <id>`，或在 GUI 的插件页停用。
 
 ### `agent/turn-end` 回 `#{ keep_working, suppress }`
@@ -181,7 +181,7 @@ host.on("system-prompt/assemble", |p| {
 | `goal` | `active`、`paused`、`present`、`completed`、`objective`、`status`、`requests`、`elapsed_ms`、`owner` |
 | `preset` | `id`、`name`、`replace_prompt`、`persona`（要放进系统提示的那份：`<persona>…</persona>` 段，或 `replace_prompt` 时的整份正文；没有是 `()`）、`collab`（协作方式段或 `()`） |
 | `instructions` | `body`（拼好的规约块，`()` = 没有可读的 AGENTS.md）、`marker`、`layers`（`[#{ label, path, text }]`，各层原文）、`budget_chars` |
-| `memory` | `enabled`、`body`（没开是 `()`）、`marker`（认完整一份的开头）、`history`（模型看得到的历史里以 `# 长期记忆` 开头的提醒原文，按先后：完整的一份和之后的增量）——自带 `memory` 拿它还原模型眼里的索引，只发变了的条目 |
+| `memory` | `enabled`、`body`（没开是 `()`）、`marker`（认完整一份的开头）。模型看得到的记忆提醒不在这份视图里：自带 `memory` 用 `host.history(#{ kind: "reminder", prefix: "<system-reminder>\n# 长期记忆" })` 还原索引，只发变了的条目 |
 | `chat` | `chat`（是不是日常聊天页）、`home`、`body`（不适用是 `()`）、`marker`、`projects` |
 | `skills` / `workflows` | `allowed`（这一页叫得动加载工具）、`body`（目录或 `()`）、`retract`（撤回那句）、`markers` |
 | `roster` | `body`（子代理名册或 `()`）、`marker` |

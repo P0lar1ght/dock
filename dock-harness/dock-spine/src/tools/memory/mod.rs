@@ -63,22 +63,16 @@ pub(crate) fn memory_body(mem: &Memory) -> Option<String> {
 }
 
 /// `host.view("memory")`：`enabled`、`body`（[`memory_body`]，没开是 `null`）、`marker`
-/// （认完整一份的开头，[`MEMORY_COPY_MARKER`]）、`history`（模型看得到的历史里以
-/// [`MEMORY_MARKER`] 开头的提醒原文，按先后：完整的一份和之后的增量都在）。
+/// （认完整一份的开头，[`MEMORY_COPY_MARKER`]）。
 ///
-/// 自带插件 `memory` 拿 `history` 还原「模型眼里现在的索引」，只发变了的条目；压缩、
-/// `/resume`、撤回之后历史变了，还原出来的也跟着变，插件自己不记状态。
+/// 自带插件 `memory` 再用通用的 `host.history` 读历史里的记忆提醒，还原「模型眼里现在的
+/// 索引」，只发变了的条目——那是脚本里的策略，这里只给渲染好的内容。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let mem = exec.get::<Memory>(MEMORY)?;
-    let history = exec
-        .get::<Sessions>(SESSIONS)
-        .map(|s| s.model_reminders(|t| t.starts_with(MEMORY_MARKER)))
-        .unwrap_or_default();
     Some(serde_json::json!({
         "marker": MEMORY_COPY_MARKER,
         "enabled": mem.enabled(),
         "body": memory_body(&mem),
-        "history": history,
     }))
 }
 

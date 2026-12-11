@@ -7,7 +7,7 @@
 //   历史里还没有完整的一份（新会话、压缩之后）→ 发完整的一份（前导，新会话排在第一条用户消息之前）
 //   有了 → 拿「最近一份完整的 + 之后的增量」还原模型眼里的索引，和现在的比，只发新增 / 删掉的条目
 //   说明、路径这些外框变了（换了工作区…）→ 再发完整的一份
-// 还原只看模型看得到的历史（view 的 history）：压缩、/resume、撤回之后跟着变，插件自己不记状态。
+// 还原只看模型看得到的历史（host.history）：压缩、/resume、撤回之后跟着变，插件自己不记状态。
 // 一条索引条目是以「- 」开头的一行；改过的条目算先删后加。条目顺序不算变化。
 
 // 一份完整的记忆块：外框（除空行和索引条目以外的各行）+ 每个范围的索引条目。
@@ -111,15 +111,18 @@ fn delta_lines(before, now) {
                 marker: v.marker,
                 body: v.body,
             };
-            // 模型看得到的最近一份完整的记忆块。
+            // 模型看得到的历史里的记忆提醒（完整的一份和之后的增量），按先后。
+            let history = host.history(#{ kind: "reminder", prefix: "<system-reminder>\n# 长期记忆" })
+                .map(|e| e.text);
+            // 最近一份完整的。
             let last = -1;
-            for (text, i) in v.history {
+            for (text, i) in history {
                 if text.starts_with(v.marker) { last = i; }
             }
             if last < 0 { return #{ context: [full] }; }
-            let seen = parse_full(v.history[last]);
-            for i in (last + 1)..v.history.len() {
-                seen = apply_delta(seen, v.history[i]);
+            let seen = parse_full(history[last]);
+            for i in (last + 1)..history.len() {
+                seen = apply_delta(seen, history[i]);
             }
             let now = parse_full(v.body);
             if now.frame != seen.frame { return #{ context: [full] }; }

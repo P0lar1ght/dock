@@ -124,8 +124,16 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "host.view",
-        "Read-only view of the harness state on the page that triggered this script, as a map; () when that page has none. Views: session (#{ identity, main, session, cwd, root, home, preset: #{ id, name }, model, window, turns }), todos (#{ items: [#{ id, content, status, priority }], total, open, settled, revision }), goal (#{ active, paused, present, completed, objective, status, requests, elapsed_ms, owner }); and the material Dock's bundled policy plugins (system-prompt, instructions, memory, listings, roster, chat — sources under $DOCK_HOME/bundled/plugins/<id>/) build the context from — preset (#{ id, name, replace_prompt, persona, collab }), instructions (#{ marker, body, layers: [#{ label, path, text }], budget_chars }), memory (#{ marker, enabled, body, history: model-visible memory reminders in order — the full copy and later deltas }), chat (#{ marker, chat, home, body, projects }), skills / workflows (#{ allowed, body, retract, markers }), roster (#{ marker, body }), team (#{ marker, body, alone }); body is () when that item does not apply. An unknown name throws and lists the views. To change state, call a tool.",
+        "Read-only view of the harness state on the page that triggered this script, as a map; () when that page has none. Views: session (#{ identity, main, session, cwd, root, home, preset: #{ id, name }, model, window, turns }), todos (#{ items: [#{ id, content, status, priority }], total, open, settled, revision }), goal (#{ active, paused, present, completed, objective, status, requests, elapsed_ms, owner }); and the material Dock's bundled policy plugins (system-prompt, instructions, memory, listings, roster, chat — sources under $DOCK_HOME/bundled/plugins/<id>/) build the context from — preset (#{ id, name, replace_prompt, persona, collab }), instructions (#{ marker, body, layers: [#{ label, path, text }], budget_chars }), memory (#{ marker, enabled, body }), chat (#{ marker, chat, home, body, projects }), skills / workflows (#{ allowed, body, retract, markers }), roster (#{ marker, body }), team (#{ marker, body, alone }); body is () when that item does not apply. An unknown name throws and lists the views. To change state, call a tool.",
         &["host.view(name: String) -> Map | ()"],
+    ),
+    (
+        "host.history",
+        "The model-visible history of the page that triggered this script (what the next sample will see — after compaction or a rewind, the new one), oldest first. Each entry is shaped like a session/entry: #{ kind: \"user\", text } | #{ kind: \"assistant\", text, tool_calls: [#{ name, arguments, args }] } | #{ kind: \"tool\", name, call_id, arguments, args, content, is_error } | #{ kind: \"reminder\", text }. filter: kind (string or string array), prefix (text starts with it), last (only the last n after filtering). Invalid filter types or kind values throw. Use it to send only what changed, or to check whether something was already said, without keeping your own state.",
+        &[
+            "host.history() -> Array",
+            "host.history(#{ kind?, prefix?, last? }) -> Array",
+        ],
     ),
     (
         "host.call_tool",
@@ -461,6 +469,8 @@ fn register_host(engine: &mut Engine) {
     engine.register_fn("secret", Host::secret);
     engine.register_fn("read_bytes", Host::read_bytes);
     engine.register_fn("view", Host::view);
+    engine.register_fn("history", Host::history_all);
+    engine.register_fn("history", Host::history);
 }
 
 #[derive(Clone)]
@@ -899,6 +909,102 @@ impl Host {
             .read(&name, &page)
             .map(|v| json_to_dynamic(&v))
             .unwrap_or(Dynamic::UNIT))
+    }
+
+    /// `host.history(filter)`：这一页**模型看得到的**历史（压缩、撤回之后就是新的那份），
+    /// 每条一个 map，形状同 `session/entry`：`user` / `assistant`（`text`、`tool_calls`）/
+    /// `tool` / `reminder`。`filter`：`kind`（字符串或数组）、`prefix`（`text` 以它开头）、
+    /// `last`（只要过滤后的最后几条）。页的认法同 `host.view`。
+    ///
+    /// 有了它，「只发变了的部分」「这一段对话里发过没有」这类策略在脚本里就能写，不用为
+    /// 每颗插件在 Rust 里加一份专门的视图。
+    fn history(&mut self, filter: Map) -> Result<Array, Box<rhai::EvalAltResult>> {
+        let kinds = match filter.get("kind") {
+            None => Vec::new(),
+            Some(value) => {
+                let values = if let Ok(one) = value.clone().into_string() {
+                    vec![one.to_string()]
+                } else if let Some(values) = value.clone().try_cast::<Array>() {
+                    let mut kinds = Vec::with_capacity(values.len());
+                    for value in values {
+                        let Ok(kind) = value.into_string() else {
+                            return err("history 的 kind 数组只能包含字符串".to_string());
+                        };
+                        kinds.push(kind.to_string());
+                    }
+                    kinds
+                } else {
+                    return err("history 的 kind 必须是字符串或字符串数组".to_string());
+                };
+                if values.is_empty() {
+                    return err("history 的 kind 不能为空".to_string());
+                }
+                values
+            }
+        };
+        for kind in &kinds {
+            if !matches!(kind.as_str(), "user" | "assistant" | "tool" | "reminder") {
+                return err(format!(
+                    "history 的 kind 只能是 user / assistant / tool / reminder，收到 {kind:?}"
+                ));
+            }
+        }
+        let prefix = match filter.get("prefix") {
+            None => None,
+            Some(value) => match value.clone().into_string() {
+                Ok(prefix) => Some(prefix.to_string()),
+                Err(_) => return err("history 的 prefix 必须是字符串".to_string()),
+            },
+        };
+        let last = match filter.get("last") {
+            None => None,
+            Some(value) => {
+                let Ok(n) = value.as_int() else {
+                    return err("history 的 last 必须是非负整数".to_string());
+                };
+                let Ok(n) = usize::try_from(n) else {
+                    return err("history 的 last 必须是非负整数".to_string());
+                };
+                Some(n)
+            }
+        };
+        let page = crate::tools::registry::exec_ctx().unwrap_or_else(|| self.inner.ctx.clone());
+        let Some(sessions) = page.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+        else {
+            return Ok(Array::new());
+        };
+        // 只要提醒：不拷整份历史，只拷命中的那几条。
+        let entries: Vec<Value> = if kinds.len() == 1 && kinds[0] == "reminder" {
+            sessions
+                .model_reminders(|t| prefix.as_deref().is_none_or(|p| t.starts_with(p)))
+                .into_iter()
+                .map(|text| serde_json::json!({ "kind": "reminder", "text": text }))
+                .collect()
+        } else {
+            sessions
+                .model_history()
+                .iter()
+                .filter_map(history_json)
+                .filter(|e| {
+                    kinds.is_empty()
+                        || e["kind"]
+                            .as_str()
+                            .is_some_and(|k| kinds.iter().any(|w| w == k))
+                })
+                .filter(|e| {
+                    prefix
+                        .as_deref()
+                        .is_none_or(|p| e["text"].as_str().is_some_and(|t| t.starts_with(p)))
+                })
+                .collect()
+        };
+        let skip = last.map_or(0, |n| entries.len().saturating_sub(n));
+        Ok(entries.iter().skip(skip).map(json_to_dynamic).collect())
+    }
+
+    /// `host.history()`：不过滤。
+    fn history_all(&mut self) -> Result<Array, Box<rhai::EvalAltResult>> {
+        self.history(Map::new())
     }
 
     fn call_tool(
@@ -2235,6 +2341,41 @@ impl SlotHandler for RhaiSlot {
     }
 }
 
+/// `host.history` 的一条：模型历史里的事件，形状同 `session/entry`（不带页身份）。采样那条
+/// 只给正文和工具调用（用量在 `session/entry` 的 `assistant` 里）。
+fn history_json(ev: &LogEvent) -> Option<Value> {
+    match ev {
+        LogEvent::LlmStream(out) => {
+            let calls: Vec<Value> = out
+                .tool_calls
+                .iter()
+                .map(|c| {
+                    serde_json::json!({
+                        "name": c.name,
+                        "arguments": c.arguments,
+                        "args": serde_json::from_str::<Value>(&c.arguments).unwrap_or(Value::Null),
+                    })
+                })
+                .collect();
+            Some(serde_json::json!({
+                "kind": "assistant",
+                "text": out.text,
+                "tool_calls": calls,
+            }))
+        }
+        LogEvent::User(_) | LogEvent::ToolExecute { .. } | LogEvent::SystemReminder(_) => {
+            let mut entry = entry_json(ev, "", true, false)?;
+            if let Some(obj) = entry.as_object_mut() {
+                obj.remove("identity");
+                obj.remove("main");
+                obj.remove("replay");
+            }
+            Some(entry)
+        }
+        _ => None,
+    }
+}
+
 /// `session/entry` 的一条（采样那条走 [`assistant_entry_json`]）。流式 delta、
 /// pre-step、组装好的提示不发。
 fn entry_json(ev: &LogEvent, identity: &str, main: bool, replay: bool) -> Option<Value> {
@@ -3101,6 +3242,34 @@ mod tests {
             .await
             .expect_err("会话包不该挂上流程钩子");
         assert!(err.to_string().contains("plugins directory"), "{err}");
+    }
+
+    #[test]
+    fn history_rejects_malformed_filters_instead_of_widening() {
+        let mut host = timer_host();
+        let page = host.inner.ctx.clone();
+        let sessions = crate::session::log::Sessions::new(page.clone());
+        sessions.append(LogEvent::User("sentinel".into()));
+        let _sessions = page.provide(crate::names::SESSIONS, sessions).unwrap();
+
+        let mut bad_kind = Map::new();
+        bad_kind.insert("kind".into(), Dynamic::from_int(42));
+        assert!(host.history(bad_kind).is_err());
+
+        let mut bad_kind_array = Map::new();
+        bad_kind_array.insert(
+            "kind".into(),
+            Dynamic::from(vec![Dynamic::from("user"), Dynamic::from_int(42)]),
+        );
+        assert!(host.history(bad_kind_array).is_err());
+
+        let mut bad_prefix = Map::new();
+        bad_prefix.insert("prefix".into(), Dynamic::from_int(42));
+        assert!(host.history(bad_prefix).is_err());
+
+        let mut bad_last = Map::new();
+        bad_last.insert("last".into(), Dynamic::from("5"));
+        assert!(host.history(bad_last).is_err());
     }
 
     /// 从插件目录装载的包挂得上，而且账本上记着这个钩子。
