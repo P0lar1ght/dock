@@ -59,6 +59,8 @@ pub const TUI_SLOTS: &str = "tui.slots";
 pub const RHAI_BAGS: &str = "rhaiBags";
 /// Prompt-section inventory + occupancy snapshot (`ContextBook`).
 pub const CONTEXT: &str = "context";
+/// harness 状态的只读投影（[`crate::host::views::Views`]，Rhai 的 `host.view`）。
+pub const VIEWS: &str = "views";
 pub const SYSTEM_PROMPT: &str = "systemPrompt";
 pub const AGENTS: &str = "agents";
 pub const AGENT_LOOP: &str = "agentLoop";
@@ -80,6 +82,10 @@ pub const STEP_START: &str = "agent/step-start";
 /// Model stopped calling tools (or ran out of steps) — last chance to say the
 /// turn is not done. Payload [`crate::TurnEnd`].
 pub const TURN_END: &str = "agent/turn-end";
+/// 一步收尾之后（工具结果落完、或一次空采样之后）、下一次采样之前：看事实（空采样、
+/// 原地打转）决定提醒或停下。载荷 [`dock_base::types::StepEnd`]，内置策略在
+/// [`crate::agent::guard`]。
+pub const STEP_END: &str = "agent/step-end";
 pub const PROMPT_ASSEMBLE: &str = "system-prompt/assemble";
 pub const LLM_STREAM: &str = "llm/stream";
 /// Before the plan gate, the permission gate and the tool body. Payload

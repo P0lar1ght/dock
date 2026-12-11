@@ -11,6 +11,8 @@ HTTP 与编解码见 `http.md`。
 | `host.call_tool_result(name, args)` | `tools` | 同上，回 `#{ name, text, json, is_error, images }`，见下 |
 | `host.provide(name, map)` | — | 把一张 map 挂成命名服务（RhaiBag）。重名失败；停包时撤掉 |
 | `host.get(name)` | — | bag → map 的拷贝；活着的非 bag 服务 → `true`；没有 → `()` |
+| `host.view(name)` | — | harness 状态的只读视图（`session` / `todos` / `goal` / `preset` / `instructions` / `memory` / `chat` / `skills` / `workflows` / `roster` / `team`，按这一页取），见 `hooks.md`「读状态」；没有这份视图抛错 |
+| `host.history(filter?)` | — | 这一页模型看得到的历史（压缩、撤回之后是新的那份），见下 |
 | `host.secret(name)` | — | 读密钥，见下 |
 | `host.log(msg)` / `print(msg)` | — | 写日志，前缀 `[cordis:{pluginId}]` |
 
@@ -76,6 +78,32 @@ issue.title
   `parse_json(resp.body)`（`http.md`）。
 - `name`：实际跑的那颗（被 `tools/pre-execute` 改道后是新名字）；`images`：回了几张图（像素拿不到）。
 - 只要文本就用 `host.call_tool`，它没变。
+
+## 读模型看得到的历史：`host.history`
+
+下一次采样会看到的那份历史（压缩、`/resume`、撤回之后就是新的那份），从旧到新。
+页的认法同 `host.view`。没有会话时回空数组。
+
+```rhai
+let all = host.history();
+let notes = host.history(#{
+    kind: "reminder",                                          // 字符串或数组：user / assistant / tool / reminder
+    prefix: "<system-reminder>\n# 长期记忆",
+    last: 5                                                    // 过滤之后只要最后几条
+});
+```
+
+每条的形状同 `session/entry`，不带页身份：
+
+| `kind` | 字段 |
+| --- | --- |
+| `user` | `text` |
+| `assistant` | `text`、`tool_calls`（`[#{ name, arguments, args }]`） |
+| `tool` | `name`、`call_id`、`arguments`、`args`、`content`、`is_error` |
+| `reminder` | `text` |
+
+过滤字段类型不对、`kind` 为空或写了别的值都会抛错。用来「只发变了的部分」或「这段对话里说过没有」——自己不记状态。
+自带插件 `memory` 就是这样还原模型眼里的索引的。
 
 ## `host.secret(name)`
 

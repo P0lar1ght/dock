@@ -12,12 +12,12 @@ use dock_gateway::{
     GATEWAY, GATEWAY_SERVE, PROTOCOL_VERSION,
 };
 use dock_spine::{
-    agent_loop, agent_presets, compact, dynamic_runner, install_fakes, install_without_llm,
-    mcp_client, permissions, settings, slash, tool_ask_user, tool_goal, tool_task, turn,
-    AgentPresets, AppSettings, BoxFuture, Compact, ExtraSlashKind, Goal, Llm, LlmOutput, LogEvent,
-    LoopHandle, Mcp, PermissionOptionKind, Permissions, PromptRequest, Sampler, Sessions, Slash,
-    SlashEntry, StreamDelta, TaskConfig, ToolCall, Tools, TurnControl, AGENT_LOOP, AGENT_PRESETS,
-    COMPACT, GOAL, LLM, MCP, PERMISSIONS, SESSIONS, SETTINGS, SLASH, TOOLS, TURN,
+    agent_loop, agent_presets, compact, install_fakes, install_without_llm, mcp_client,
+    permissions, settings, slash, tool_ask_user, tool_goal, tool_task, turn, AgentPresets,
+    AppSettings, BoxFuture, Compact, ExtraSlashKind, Goal, Llm, LlmOutput, LogEvent, LoopHandle,
+    Mcp, PermissionOptionKind, Permissions, PromptRequest, Sampler, Sessions, Slash, SlashEntry,
+    StreamDelta, TaskConfig, ToolCall, Tools, TurnControl, AGENT_LOOP, AGENT_PRESETS, COMPACT,
+    GOAL, LLM, MCP, PERMISSIONS, SESSIONS, SETTINGS, SLASH, TOOLS, TURN,
 };
 use dock_spine::{QueuedItem, SessionPort, SessionRef, SESSION_PORT};
 use futures_util::{SinkExt, StreamExt};
@@ -146,7 +146,11 @@ fn http_client() -> reqwest::Client {
 fn isolated_home() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        // 按 pid 起名、开头先清空：进程号会复用，不清的话会接着用上一轮某个同号进程留下的
+        // `$DOCK_HOME`（插件设置、密钥…），用例读到别人的旧值偶发失败。活着的进程不会同号，
+        // 清它是安全的；名字照旧按 pid，留在临时目录里的总数有上限。
         let dir = std::env::temp_dir().join(format!("dock-gateway-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::env::set_var("DOCK_HOME", &dir);
         std::env::set_var("DOCK_CUA_DRIVER", "off");
@@ -301,6 +305,15 @@ async fn harness_root_tools_hold(
     }
     root.plugin(mcp_client(), ()).unwrap().wait().await.unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
+    // 系统提示（人设、协作段）、规约、循环守卫……是自带策略插件给的，和 `install_app` 一样装上。
+    dock_spine::install_policies(&root).await.unwrap();
+    // 但不要自带的工作区策略：测试进程的 cwd 在 Dock 仓库里，它会给能写的子代理在这个仓库
+    // 建隔离工作树和分支（真跑出来过）。这里的用例本来就不测隔离（隔离在 spine 里测）。
+    root.require::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .set_disk_enabled_at(&dock_spine::bundled_root().join("workspace"), false)
+        .await
+        .unwrap();
     let port = TestSession {
         ctx: root.clone(),
         working: Arc::new(AtomicBool::new(false)),
@@ -7203,11 +7216,7 @@ async fn project_plugins_follow_session_projects_not_the_process_cwd() {
     .wait()
     .await
     .unwrap();
-    root.plugin(dynamic_runner(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+    // 插件运行器已经在（测试树装策略时挂的，`install_policies`）。
     let (addr, ticket, _serve) = serve_trusted(&root).await;
     let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
     let _ = gui.call("initialize", json!({})).await;
@@ -7324,11 +7333,7 @@ async fn plugin_paths_are_checked_after_canonicalization() {
     .wait()
     .await
     .unwrap();
-    root.plugin(dynamic_runner(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+    // 插件运行器已经在（测试树装策略时挂的，`install_policies`）。
     let (addr, ticket, _serve) = serve_trusted(&root).await;
     let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
     let _ = gui.call("initialize", json!({})).await;
@@ -9945,11 +9950,7 @@ async fn turn_cards_from_a_project_plugin_list_push_and_act() {
     .wait()
     .await
     .unwrap();
-    root.plugin(dynamic_runner(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+    // 插件运行器已经在（测试树装策略时挂的，`install_policies`）。
     root.plugin(dock_spine::turn_cards(), ())
         .unwrap()
         .wait()
@@ -10969,5 +10970,99 @@ async fn preset_preview_builds_the_first_request_without_leaving_a_session() {
     assert_eq!(
         unknown["error"]["details"]["code"], "invalid_params",
         "{unknown}"
+    );
+}
+
+/// 设置页列出 Dock 自带的策略插件（docs/HARNESS-POLICY.md）：能看、能启停、能复制到用户级
+/// 去改——复制的那份立刻盖住自带的，删掉它自带的又装回来；自带的本身不能删。
+/// 拿 `chat` 演示：它只在日常聊天页起作用，同一进程里别的用例碰不到。
+#[tokio::test]
+async fn bundled_policy_plugins_are_listed_customizable_and_not_deletable() {
+    let root = harness_root().await;
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let _ = gui.call("initialize", json!({})).await;
+    let row = |listing: &Value, scope: &str, id: &str| -> Value {
+        listing["disk"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["scope"] == scope && p["id"] == id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+
+    let listed = gui.call("plugin/list", json!({})).await;
+    let listing = &listed["result"];
+    assert!(listing["bundledRoot"].is_string(), "{listing}");
+    let bundled = row(listing, "bundled", "chat");
+    assert_eq!(bundled["policy"], true, "{bundled}");
+    assert_eq!(bundled["running"], true, "{bundled}");
+    let system = row(listing, "bundled", "system-prompt");
+    assert_eq!(system["running"], true, "{system}");
+    let bundled_path = bundled["path"].as_str().unwrap().to_string();
+
+    let refused = gui
+        .call("plugin/delete", json!({ "path": bundled_path }))
+        .await;
+    let why = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("自带"), "{refused}");
+    assert!(std::path::Path::new(&bundled_path).is_dir(), "没删");
+
+    let made = gui
+        .call("plugin/customize", json!({ "path": bundled_path }))
+        .await;
+    let copied = made["result"]["path"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{made}"))
+        .to_string();
+    let mine = row(&made["result"], "user", "chat");
+    assert_eq!(mine["path"], json!(copied), "{made}");
+    assert_eq!(mine["running"], true, "复制的那份换上了：{mine}");
+    assert_eq!(mine["policy"], true, "盖住自带策略的那份也算策略");
+    let shadowed = row(&made["result"], "bundled", "chat");
+    assert_eq!(shadowed["running"], false, "{shadowed}");
+    assert!(
+        shadowed["shadowedBy"].is_string(),
+        "自带的那份被盖住：{shadowed}"
+    );
+    let again = gui
+        .call("plugin/customize", json!({ "path": bundled_path }))
+        .await;
+    assert!(
+        again["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("已经有")),
+        "{again}"
+    );
+
+    let removed = gui.call("plugin/delete", json!({ "path": copied })).await;
+    let back = row(&removed["result"], "bundled", "chat");
+    assert_eq!(
+        back["running"], true,
+        "删掉复制的那份，自带的装回来：{back}"
+    );
+    assert_eq!(back["shadowedBy"], Value::Null, "{back}");
+}
+
+/// 进程号会复用：`isolated_home` 不能接着用上一轮同号进程留下的 `$DOCK_HOME`（以前留着的
+/// 插件设置让 `plugin_settings_cards_reach_the_settings_page` 偶发读到旧值）。
+/// nextest 每个用例一个进程，这条总能测到；`cargo test` 同进程里别的用例先建好了就跳过。
+#[test]
+fn a_reused_pid_does_not_inherit_a_stale_home() {
+    let dir = std::env::temp_dir().join(format!("dock-gateway-test-{}", std::process::id()));
+    if std::env::var_os("DOCK_HOME").is_some_and(|home| home == dir) {
+        return;
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("plugin-settings.json"),
+        r#"{"deploy":{"region":"us"}}"#,
+    )
+    .unwrap();
+    isolated_home();
+    assert!(
+        !dir.join("plugin-settings.json").exists(),
+        "上一轮同号进程留下的设置还在"
     );
 }

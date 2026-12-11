@@ -352,7 +352,10 @@ export interface DiskPlugin {
   id: string;
   name: string;
   purpose: string;
-  scope: "user" | "project";
+  /** `bundled` = Dock 自带的策略插件（系统提示、规约、记忆、循环守卫…）：只读，能启停、能复制到用户级去改，不能删。 */
+  scope: "bundled" | "user" | "project";
+  /** 这个 id 是 Dock 自带的策略（自带那份，或盖住它的同名插件）：预设的插件名单管不住它。 */
+  policy?: boolean;
   /** 项目级的那个项目目录；用户级是 null。 */
   project: string | null;
   root: string;
@@ -372,12 +375,16 @@ export interface DiskPlugin {
 export interface PluginListing {
   disk: DiskPlugin[];
   userRoot: string;
+  /** 自带插件的目录（`$DOCK_HOME/bundled/plugins`）。 */
+  bundledRoot?: string;
   projects: string[];
 }
 
 export const pluginList = () => dock.call<PluginListing>("plugin/list");
 export const pluginEnable = (path: string, enabled: boolean) => dock.call<PluginListing>("plugin/enable", { path, enabled });
 export const pluginDelete = (path: string) => dock.call<PluginListing>("plugin/delete", { path });
+/** 把自带插件复制一份到用户级并换上它；`path` 是复制出来的目录。 */
+export const pluginCustomize = (path: string) => dock.call<PluginListing & { path: string }>("plugin/customize", { path });
 
 export interface SkillRow {
   name: string;

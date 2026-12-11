@@ -18,15 +18,16 @@ use crate::host::tool_views::{ToolViewFn, ToolViewInput, ToolViews};
 use crate::host::tui_slots::{SlotAction, SlotHandler, SlotKeyResult, TuiSlots};
 use crate::names::{
     LLM_STREAM, PLUGIN_SETTINGS, PRE_STEP, PROMPT_ASSEMBLE, RHAI_BAGS, SESSION_EVENT,
-    SESSION_SPAWN, SLASH, STATUS_ITEMS, STEP_START, TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE,
-    TOOL_VIEWS, TUI_SLOTS, TURN_END,
+    SESSION_SPAWN, SLASH, STATUS_ITEMS, STEP_END, STEP_START, TOOLS, TOOLS_EXECUTE,
+    TOOLS_PRE_EXECUTE, TOOL_VIEWS, TUI_SLOTS, TURN_END,
 };
 use crate::prompt::assemble::{PromptAssembly, ORDER_HOOKS};
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use dock_base::plugin_settings::SettingsSchema;
 use dock_base::types::{
-    LlmOutput, LogEvent, PreExecute, PreStep, StepStart, ToolCall, ToolResult, ToolSpec, TurnEnd,
-    ORDER_STEP_START_DYNAMIC, ORDER_TURN_END_DYNAMIC,
+    ContextItem, LlmOutput, LogEvent, PreExecute, PreStep, StepEnd, StepKind, StepStart, ToolCall,
+    ToolResult, ToolSpec, TurnEnd, ORDER_STEP_END_DYNAMIC, ORDER_STEP_START_DYNAMIC,
+    ORDER_TURN_END_DYNAMIC,
 };
 use dock_base::view::ViewNode;
 
@@ -122,6 +123,19 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
         &["host.clear_status(id: String)"],
     ),
     (
+        "host.view",
+        "Read-only view of the harness state on the page that triggered this script, as a map; () when that page has none. Views: session (#{ identity, main, session, cwd, root, home, preset: #{ id, name }, model, window, turns }), todos (#{ items: [#{ id, content, status, priority }], total, open, settled, revision }), goal (#{ active, paused, present, completed, objective, status, requests, elapsed_ms, owner }); and the material Dock's bundled policy plugins (system-prompt, instructions, memory, listings, roster, chat — sources under $DOCK_HOME/bundled/plugins/<id>/) build the context from — preset (#{ id, name, replace_prompt, persona, collab }), instructions (#{ marker, body, layers: [#{ label, path, text }], budget_chars }), memory (#{ marker, enabled, body }), chat (#{ marker, chat, home, body, projects }), skills / workflows (#{ allowed, body, retract, markers }), roster (#{ marker, body }), team (#{ marker, body, alone }); body is () when that item does not apply. An unknown name throws and lists the views. To change state, call a tool.",
+        &["host.view(name: String) -> Map | ()"],
+    ),
+    (
+        "host.history",
+        "The model-visible history of the page that triggered this script (what the next sample will see — after compaction or a rewind, the new one), oldest first. Each entry is shaped like a session/entry: #{ kind: \"user\", text } | #{ kind: \"assistant\", text, tool_calls: [#{ name, arguments, args }] } | #{ kind: \"tool\", name, call_id, arguments, args, content, is_error } | #{ kind: \"reminder\", text }. filter: kind (string or string array), prefix (text starts with it), last (only the last n after filtering). Invalid filter types or kind values throw. Use it to send only what changed, or to check whether something was already said, without keeping your own state.",
+        &[
+            "host.history() -> Array",
+            "host.history(#{ kind?, prefix?, last? }) -> Array",
+        ],
+    ),
+    (
         "host.call_tool",
         "Execute a live model tool (permissions still apply), on the page that triggered this script. Any tool in the table works, MCP ones included (mcp_<server>__<tool>) — reach for a tool before asking for a new host function. call_tool returns the text; call_tool_result also says whether it failed (is_error: refused, blocked, errored, non-zero exit) and parses the text when it is JSON (json, else ()). name is the tool that actually ran; images is how many images it returned.",
         &[
@@ -164,7 +178,7 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "host.on",
-        "Observe \"session/event\" (a short line: user\\t… / assistant\\t… / tool\\tname / reminder\\t…) or \"session/entry\" (structured: #{ kind: user|assistant|tool|reminder|notice|turn-end, identity, main, replay, … }; assistant entries carry the final text, tool_calls, model, usage #{ prompt_tokens, completion_tokens, cached_prompt_tokens, … }, cache_hit, elapsed_ms, cost_usd; tool entries carry name, arguments, args, content, is_error), both handled after emit returns, one at a time in emit order; or intercept the scriptable waterfalls. \"agent/step-start\" (#{ step, identity, main }) runs before every sample and \"agent/turn-end\" (#{ text, rounds, ended_with_text, queued_followups, identity, main }) runs when the turn wants to end; return a <system-reminder> string to inject / keep working, or () for no opinion. Six more hooks are for plugins loaded from a plugins directory (.dock/plugins/<id>/ via cordis_plugin reload or autoload; a package defined programmatically cannot register them): \"agent/pre-step\" (#{ user, identity, main }) — return #{ deny: \"reason\" } to refuse the turn; \"system-prompt/assemble\" (#{ tools }) — return a string to add one section to the system prompt; \"tools/pre-execute\" (#{ called, name, arguments, args, identity, main }) — return #{ deny: \"reason\" } to refuse the call, #{ ask: \"reason\" } to require the user's go-ahead even under auto-approve, or #{ rewrite: #{ name, arguments } } to redirect it; \"tools/execute\" (#{ name, call_id, arguments, args, content, is_error, identity, main }) — return a string to replace the content; \"llm/stream\" (#{ text, tool_calls }) — return a string to replace the assistant text; \"session/spawn\" (#{ kind, parent, identity, agent, context, read_only, cwd, git, isolate, reminder }) — before a subagent / independent session starts, return #{ isolate: bool, reminder: \"…\" } to give it its own git worktree and / or a reminder. Hooks run inline and block the turn, bounded by max_operations; a throw is treated as no opinion. Built-in slots outrank a script. Stop unregisters the listener.",
+        "Observe \"session/event\" (a short line: user\\t… / assistant\\t… / tool\\tname / reminder\\t…) or \"session/entry\" (structured: #{ kind: user|assistant|tool|reminder|notice|turn-end, identity, main, replay, … }; assistant entries carry the final text, tool_calls, model, usage #{ prompt_tokens, completion_tokens, cached_prompt_tokens, … }, cache_hit, elapsed_ms, cost_usd; tool entries carry name, arguments, args, content, is_error), both handled after emit returns, one at a time in emit order; or intercept the scriptable waterfalls. \"agent/step-start\" (#{ step, identity, main }) runs before every sample and \"agent/turn-end\" (#{ text, rounds, ended_with_text, queued_followups, identity, main }) runs when the turn wants to end; return a <system-reminder> string to inject / keep working, or () for no opinion. Either can instead return an effect map, the same shapes Dock's own injections use: step-start #{ context: [#{ id, place: \"preamble\" (standing context, placed before the first user message of a fresh session) | \"tail\", order, body, refresh: \"every\" | \"changed\" (only when it differs from the latest copy in the model-visible history; re-sent after compaction) | \"replace\" (only if a copy was sent before) | \"once\", marker: prefix that identifies earlier copies (default: the body's heading line) }], suppress: [id or prefix*] } — suppress drops any item with that id this step, Dock's included (instructions, memory, skills.listing, workflows.listing, subagents.roster, subagents.team, subagents.checkin, chat.projects, todo.carried, todo.watch, goal.checkin, user-edits, mcp-apps.context, mcp-apps.views, hooks.context, plugin:<id>); \"agent/step-end\" (#{ step, identity, main, kind: \"tools\" | \"empty\", tools, empty_streak, repeat_run, repeat_tool, repeat_class: \"tight\" | \"normal\" | \"noop\" }) runs after a step's tool results land (or after a sample that carried only reasoning) and returns a reminder string or #{ context: [item], stop: reason | #{ reason, id, order }, suppress: [id] } — Dock's own policy votes loop.empty (remind, stop at 3 empty samples) and loop.stationary (remind, then stop on identical repeats); suppress them to set your own thresholds (a hard backstop the loop keeps cannot be suppressed); turn-end #{ keep_working: reason | #{ reason, only_tools: [tool] (one restricted bookkeeping step, then the turn ends), order, id }, suppress: [id] } (Dock's votes: todo.bookkeeping, goal.continue, hooks.stop). Six more hooks are for plugins loaded from a plugins directory (.dock/plugins/<id>/ via cordis_plugin reload or autoload; a package defined programmatically cannot register them): \"agent/pre-step\" (#{ user, identity, main }) — return #{ deny: \"reason\" } to refuse the turn; \"system-prompt/assemble\" (#{ tools }) — return a string to add one section to the system prompt, or #{ sections: [#{ id, order, body }], base: text, replace: text | #{ id, body }, suppress: [id] } (Dock's sections, from the bundled system-prompt plugin: base, persona, collab; plus hook:<id>); \"tools/pre-execute\" (#{ called, name, arguments, args, identity, main }) — return #{ deny: \"reason\" } to refuse the call, #{ ask: \"reason\" } to require the user's go-ahead even under auto-approve, or #{ rewrite: #{ name, arguments } } to redirect it; \"tools/execute\" (#{ name, call_id, arguments, args, content, is_error, identity, main }) — return a string to replace the content; \"llm/stream\" (#{ text, tool_calls }) — return a string to replace the assistant text; \"session/spawn\" (#{ kind, parent, identity, agent, context, read_only, cwd, git, isolate, reminder }) — before a subagent / independent session starts, return #{ isolate: bool, reminder: \"…\" } to give it its own git worktree and / or a reminder. Hooks run inline and block the turn, bounded by max_operations; a throw is treated as no opinion. Built-in slots outrank a script. Stop unregisters the listener.",
         &[
             "host.on(\"session/event\", |line| { ... })",
             "host.on(\"agent/step-start\", |step| { ... })",
@@ -454,6 +468,9 @@ fn register_host(engine: &mut Engine) {
     engine.register_fn("log", Host::log);
     engine.register_fn("secret", Host::secret);
     engine.register_fn("read_bytes", Host::read_bytes);
+    engine.register_fn("view", Host::view);
+    engine.register_fn("history", Host::history_all);
+    engine.register_fn("history", Host::history);
 }
 
 #[derive(Clone)]
@@ -869,6 +886,125 @@ impl Host {
             .get::<TuiSlots>(TUI_SLOTS)
             .ok_or_else(|| eval_err("tui.slots is not mounted".into()))?;
         slots.request_open(id.as_str()).map_err(eval_err)
+    }
+
+    /// `host.view(name)`：harness 状态的只读投影（docs/HARNESS-POLICY.md 第 4 节），按
+    /// 这段代码替哪一页跑取那一页的；这一页没有就是 `()`。没有这份视图直接报错，
+    /// 并列出有哪些——写错名字不该悄悄变成「没有」。
+    fn view(&mut self, name: ImmutableString) -> Result<Dynamic, Box<rhai::EvalAltResult>> {
+        let views = self
+            .inner
+            .ctx
+            .get::<crate::host::views::Views>(crate::names::VIEWS)
+            .ok_or_else(|| eval_err("views is not mounted".into()))?;
+        if !views.has(&name) {
+            return err(format!(
+                "没有视图 {name:?}；有：{}",
+                views.names().join("、")
+            ));
+        }
+        // 同 `host.call_tool`：替哪一页跑就看哪一页；不在任何一轮里就是插件所在的那一页。
+        let page = crate::tools::registry::exec_ctx().unwrap_or_else(|| self.inner.ctx.clone());
+        Ok(views
+            .read(&name, &page)
+            .map(|v| json_to_dynamic(&v))
+            .unwrap_or(Dynamic::UNIT))
+    }
+
+    /// `host.history(filter)`：这一页**模型看得到的**历史（压缩、撤回之后就是新的那份），
+    /// 每条一个 map，形状同 `session/entry`：`user` / `assistant`（`text`、`tool_calls`）/
+    /// `tool` / `reminder`。`filter`：`kind`（字符串或数组）、`prefix`（`text` 以它开头）、
+    /// `last`（只要过滤后的最后几条）。页的认法同 `host.view`。
+    ///
+    /// 有了它，「只发变了的部分」「这一段对话里发过没有」这类策略在脚本里就能写，不用为
+    /// 每颗插件在 Rust 里加一份专门的视图。
+    fn history(&mut self, filter: Map) -> Result<Array, Box<rhai::EvalAltResult>> {
+        let kinds = match filter.get("kind") {
+            None => Vec::new(),
+            Some(value) => {
+                let values = if let Ok(one) = value.clone().into_string() {
+                    vec![one.to_string()]
+                } else if let Some(values) = value.clone().try_cast::<Array>() {
+                    let mut kinds = Vec::with_capacity(values.len());
+                    for value in values {
+                        let Ok(kind) = value.into_string() else {
+                            return err("history 的 kind 数组只能包含字符串".to_string());
+                        };
+                        kinds.push(kind.to_string());
+                    }
+                    kinds
+                } else {
+                    return err("history 的 kind 必须是字符串或字符串数组".to_string());
+                };
+                if values.is_empty() {
+                    return err("history 的 kind 不能为空".to_string());
+                }
+                values
+            }
+        };
+        for kind in &kinds {
+            if !matches!(kind.as_str(), "user" | "assistant" | "tool" | "reminder") {
+                return err(format!(
+                    "history 的 kind 只能是 user / assistant / tool / reminder，收到 {kind:?}"
+                ));
+            }
+        }
+        let prefix = match filter.get("prefix") {
+            None => None,
+            Some(value) => match value.clone().into_string() {
+                Ok(prefix) => Some(prefix.to_string()),
+                Err(_) => return err("history 的 prefix 必须是字符串".to_string()),
+            },
+        };
+        let last = match filter.get("last") {
+            None => None,
+            Some(value) => {
+                let Ok(n) = value.as_int() else {
+                    return err("history 的 last 必须是非负整数".to_string());
+                };
+                let Ok(n) = usize::try_from(n) else {
+                    return err("history 的 last 必须是非负整数".to_string());
+                };
+                Some(n)
+            }
+        };
+        let page = crate::tools::registry::exec_ctx().unwrap_or_else(|| self.inner.ctx.clone());
+        let Some(sessions) = page.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+        else {
+            return Ok(Array::new());
+        };
+        // 只要提醒：不拷整份历史，只拷命中的那几条。
+        let entries: Vec<Value> = if kinds.len() == 1 && kinds[0] == "reminder" {
+            sessions
+                .model_reminders(|t| prefix.as_deref().is_none_or(|p| t.starts_with(p)))
+                .into_iter()
+                .map(|text| serde_json::json!({ "kind": "reminder", "text": text }))
+                .collect()
+        } else {
+            sessions
+                .model_history()
+                .iter()
+                .filter_map(history_json)
+                .filter(|e| {
+                    kinds.is_empty()
+                        || e["kind"]
+                            .as_str()
+                            .is_some_and(|k| kinds.iter().any(|w| w == k))
+                })
+                .filter(|e| {
+                    prefix
+                        .as_deref()
+                        .is_none_or(|p| e["text"].as_str().is_some_and(|t| t.starts_with(p)))
+                })
+                .collect()
+        };
+        let skip = last.map_or(0, |n| entries.len().saturating_sub(n));
+        Ok(entries.iter().skip(skip).map(json_to_dynamic).collect())
+    }
+
+    /// `host.history()`：不过滤。
+    fn history_all(&mut self) -> Result<Array, Box<rhai::EvalAltResult>> {
+        self.history(Map::new())
     }
 
     fn call_tool(
@@ -1421,6 +1557,7 @@ impl Host {
             SESSION_EVENT => self.on_session_event(handler),
             SESSION_ENTRY => self.on_session_entry(handler),
             STEP_START => self.on_step_start(handler),
+            STEP_END => self.on_step_end(handler),
             TURN_END => self.on_turn_end(handler),
             PRE_STEP | PROMPT_ASSEMBLE | TOOLS_PRE_EXECUTE | TOOLS_EXECUTE | LLM_STREAM
             | SESSION_SPAWN => {
@@ -1444,7 +1581,7 @@ impl Host {
                 }
             }
             _ => err(format!(
-                "host.on supports {SESSION_EVENT:?}, {SESSION_ENTRY:?}, {STEP_START:?}, {TURN_END:?}, {PRE_STEP:?}, \
+                "host.on supports {SESSION_EVENT:?}, {SESSION_ENTRY:?}, {STEP_START:?}, {STEP_END:?}, {TURN_END:?}, {PRE_STEP:?}, \
                  {PROMPT_ASSEMBLE:?}, {TOOLS_PRE_EXECUTE:?}, {TOOLS_EXECUTE:?}, {SESSION_SPAWN:?} and \
                  {LLM_STREAM:?} (got {name:?})"
             )),
@@ -1454,8 +1591,13 @@ impl Host {
     /// `agent/step-start`: return a `<system-reminder>` body to inject before
     /// this sample, or `()` for no opinion. The chain always runs on — a script
     /// gets to add, never to swallow — and the loop does the append.
+    ///
+    /// 也可以回效果 map（docs/HARNESS-POLICY.md 第 5 节）：`#{ context: [条目…],
+    /// suppress: [id…] }`。条目 `#{ id, place, order, body, refresh, marker }`，和内置用
+    /// 的是同一种 [`ContextItem`]；`suppress` 压掉这一步里 id 对得上的条目（内置的也算）。
     fn on_step_start(&mut self, handler: FnPtr) -> Result<(), Box<rhai::EvalAltResult>> {
-        let script = self.script_hook(handler);
+        let script = self.script_hook_raw(handler);
+        let plugin_id = self.inner.plugin_id.clone();
         let d = self
             .inner
             .ctx
@@ -1465,8 +1607,85 @@ impl Host {
                 payload.insert("step".into(), (next.step as i64).into());
                 payload.insert("identity".into(), next.identity.clone().into());
                 payload.insert("main".into(), next.is_main_session().into());
-                if let Some(body) = script(payload) {
-                    next.remind(ORDER_STEP_START_DYNAMIC, body);
+                let Some(value) = script(payload) else {
+                    return next;
+                };
+                let default_id = format!("plugin:{plugin_id}");
+                if let Some(body) = hook_text(&value) {
+                    next.put(ContextItem::tail(
+                        default_id,
+                        ORDER_STEP_START_DYNAMIC,
+                        body,
+                    ));
+                    return next;
+                }
+                let Some(map) = value.try_cast::<Map>() else {
+                    eprintln!("[cordis:{plugin_id}] agent/step-start: 要回字符串、效果 map 或 ()");
+                    return next;
+                };
+                for item in hook_items(&map, &default_id, &plugin_id) {
+                    next.put(item);
+                }
+                for pattern in hook_suppress(&map) {
+                    next.suppress(pattern);
+                }
+                next
+            })
+            .map_err(|e| eval_err(e.to_string()))?;
+        self.own(d)?;
+        Ok(())
+    }
+
+    /// `agent/step-end`：一步收尾之后（工具结果落完、或一次空采样之后）看事实，回字符串 =
+    /// 下一次采样前落一条提醒；回效果 map `#{ context: [条目], stop: "理由" | #{ reason,
+    /// id, order }, suppress: [id] }`。内置策略的 id 是 `loop.empty` / `loop.stationary`
+    /// （提醒和停下票同 id），压掉就换成自己的。
+    fn on_step_end(&mut self, handler: FnPtr) -> Result<(), Box<rhai::EvalAltResult>> {
+        let script = self.script_hook_raw(handler);
+        let plugin_id = self.inner.plugin_id.clone();
+        let d = self
+            .inner
+            .ctx
+            .on_waterfall(STEP_END, move |end: StepEnd, args| {
+                let mut next = args.next::<StepEnd>().unwrap_or(end);
+                let mut payload = Map::new();
+                payload.insert("step".into(), (next.step as i64).into());
+                payload.insert("identity".into(), next.identity.clone().into());
+                payload.insert("main".into(), next.is_main_session().into());
+                payload.insert(
+                    "kind".into(),
+                    match next.kind {
+                        StepKind::Tools => "tools",
+                        StepKind::Empty => "empty",
+                    }
+                    .into(),
+                );
+                let tools: Array = next.tools.iter().map(|t| t.clone().into()).collect();
+                payload.insert("tools".into(), tools.into());
+                payload.insert("empty_streak".into(), (next.empty_streak as i64).into());
+                payload.insert("repeat_run".into(), (next.repeat_run as i64).into());
+                payload.insert("repeat_tool".into(), next.repeat_tool.clone().into());
+                payload.insert("repeat_class".into(), next.repeat_class.as_str().into());
+                let Some(value) = script(payload) else {
+                    return next;
+                };
+                let default_id = format!("plugin:{plugin_id}");
+                if let Some(body) = hook_text(&value) {
+                    next.put(ContextItem::tail(default_id, ORDER_STEP_END_DYNAMIC, body));
+                    return next;
+                }
+                let Some(map) = value.try_cast::<Map>() else {
+                    eprintln!("[cordis:{plugin_id}] agent/step-end: 要回字符串、效果 map 或 ()");
+                    return next;
+                };
+                for item in hook_items(&map, &default_id, &plugin_id) {
+                    next.put(item);
+                }
+                if let Some((id, order, reason)) = hook_stop(&map, &default_id) {
+                    next.stop(id, order, reason);
+                }
+                for pattern in hook_suppress(&map) {
+                    next.suppress(pattern);
                 }
                 next
             })
@@ -1477,8 +1696,14 @@ impl Host {
 
     /// `agent/turn-end`: return a `<system-reminder>` body to keep the turn
     /// going, or `()` to let it end. Built-in slots win ties against a script.
+    ///
+    /// 也可以回效果 map：`#{ keep_working: "理由" | #{ reason, only_tools, order, id },
+    /// suppress: [id…] }`。带 `only_tools` 是记账票（只再采一步、只给这几颗工具，然后
+    /// 收尾，和内置待办记账同一种）；`suppress` 压掉别人的票（`"todo.bookkeeping"`、
+    /// `"goal.continue"`、`"hooks.stop"`…）。
     fn on_turn_end(&mut self, handler: FnPtr) -> Result<(), Box<rhai::EvalAltResult>> {
-        let script = self.script_hook(handler);
+        let script = self.script_hook_raw(handler);
+        let plugin_id = self.inner.plugin_id.clone();
         let d = self
             .inner
             .ctx
@@ -1504,8 +1729,33 @@ impl Host {
                 payload.insert("queued_followups".into(), next.queued_followups.into());
                 payload.insert("identity".into(), next.identity.clone().into());
                 payload.insert("main".into(), next.is_main_session().into());
-                if let Some(body) = script(payload) {
-                    next.keep_working(ORDER_TURN_END_DYNAMIC, body);
+                let Some(value) = script(payload) else {
+                    return next;
+                };
+                let default_id = format!("plugin:{plugin_id}");
+                if let Some(body) = hook_text(&value) {
+                    next.keep_working(default_id, ORDER_TURN_END_DYNAMIC, body);
+                    return next;
+                }
+                let Some(map) = value.try_cast::<Map>() else {
+                    eprintln!("[cordis:{plugin_id}] agent/turn-end: 要回字符串、效果 map 或 ()");
+                    return next;
+                };
+                match hook_continue(&map, &default_id) {
+                    Some(Vote::Keep { id, order, reason }) => next.keep_working(id, order, reason),
+                    Some(Vote::Bookkeep {
+                        id,
+                        order,
+                        reason,
+                        tools,
+                    }) => {
+                        let tools: Vec<&str> = tools.iter().map(String::as_str).collect();
+                        next.bookkeep_with(id, order, reason, &tools, || {});
+                    }
+                    None => {}
+                }
+                for pattern in hook_suppress(&map) {
+                    next.suppress(pattern);
                 }
                 next
             })
@@ -1556,12 +1806,47 @@ impl Host {
                 let mut next = args.next::<PromptAssembly>().unwrap_or(assembly);
                 let mut payload = Map::new();
                 payload.insert("tools".into(), hook_tool_names(&ctx));
-                if let Some(v) = script(payload) {
-                    if let Ok(text) = v.into_string() {
-                        if !text.trim().is_empty() {
-                            next.section(ORDER_HOOKS, &format!("hook:{plugin_id}"), text);
+                let Some(value) = script(payload) else {
+                    return next;
+                };
+                let default_id = format!("hook:{plugin_id}");
+                if let Some(text) = hook_text(&value) {
+                    next.section(ORDER_HOOKS, &default_id, text);
+                    return next;
+                }
+                let Some(map) = value.try_cast::<Map>() else {
+                    eprintln!(
+                        "[cordis:{plugin_id}] system-prompt/assemble: 要回字符串、效果 map 或 ()"
+                    );
+                    return next;
+                };
+                // `base`：基座（头部）的正文；预设的整份替换（`replace`）照样盖过它。
+                if let Some(base) = map_raw_str(&map, "base") {
+                    next.set_base(base);
+                }
+                // `replace`：整份替换头部，`"正文"` 或 `#{ id, body }`（id 是 inspect / `/context`
+                // 里这一段的名字，默认 `base`）。
+                match map.get("replace") {
+                    Some(v) if v.is_string() => {
+                        if let Some(body) = hook_text(v) {
+                            next.replace_base(body);
                         }
                     }
+                    Some(v) => {
+                        if let Some(m) = v.clone().try_cast::<Map>() {
+                            if let Some(body) = map_raw_str(&m, "body") {
+                                let id = map_str(&m, "id").unwrap_or_else(|| "base".into());
+                                next.replace_base_named(&id, body);
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                for (order, id, body) in hook_sections(&map, &default_id, &plugin_id) {
+                    next.section(order, &id, body);
+                }
+                for pattern in hook_suppress(&map) {
+                    next.suppress(pattern);
                 }
                 next
             })
@@ -1748,52 +2033,12 @@ impl Host {
         Ok(())
     }
 
-    /// Wrap a script callback as a synchronous `Map -> Option<String>`.
+    /// Wrap a script callback as a synchronous `Map -> Option<Dynamic>`: a
+    /// string, or an effect map (`#{ context }`, `#{ deny }`, `#{ rewrite }`…).
     ///
     /// Waterfalls run inline, so this blocks the turn while the script runs —
-    /// bounded by the engine's `max_operations`. A throw (or a blown budget) is
-    /// "no opinion": it is logged and the chain carries on (fail-open).
-    fn script_hook(
-        &self,
-        handler: FnPtr,
-    ) -> impl Fn(Map) -> Option<String> + Send + Sync + 'static {
-        let engine = self.inner.engine.clone();
-        let ast = self.inner.ast.clone();
-        let plugin_id = self.inner.plugin_id.clone();
-        let last_page = self.inner.last_page.clone();
-        let gated = self.inner.disk_backed;
-        move |payload: Map| {
-            if gated && !bound_on_exec_page(&plugin_id) {
-                return None;
-            }
-            remember_page(&last_page);
-            let called = call_fnptr_raw(&engine, &ast, &handler, Dynamic::from_map(payload));
-            match called {
-                Ok(v) if v.is_unit() => None,
-                // A string or nothing. Anything else would otherwise be stringified
-                // into the model's history by accident.
-                Ok(v) => match v.into_string() {
-                    Ok(text) if !text.trim().is_empty() => Some(text),
-                    Ok(_) => None,
-                    Err(kind) => {
-                        eprintln!(
-                        "[cordis:{plugin_id}] host.on: handler must return a string or (), got {kind}"
-                    );
-                        None
-                    }
-                },
-                Err(e) => {
-                    eprintln!("[cordis:{plugin_id}] host.on: {e}");
-                    None
-                }
-            }
-        }
-    }
-
-    /// Wrap a script callback as a synchronous `Map -> Option<Dynamic>` for the
-    /// hooks that answer with more than a string (`#{ deny }`,
-    /// `#{ rewrite }`). `()` means "no opinion"; a throw is logged and treated
-    /// as no opinion (fail-open), like [`Host::script_hook`].
+    /// bounded by the engine's `max_operations`. `()` means "no opinion"; a throw
+    /// (or a blown budget) is logged and treated as no opinion (fail-open).
     fn script_hook_raw(
         &self,
         handler: FnPtr,
@@ -2096,6 +2341,41 @@ impl SlotHandler for RhaiSlot {
     }
 }
 
+/// `host.history` 的一条：模型历史里的事件，形状同 `session/entry`（不带页身份）。采样那条
+/// 只给正文和工具调用（用量在 `session/entry` 的 `assistant` 里）。
+fn history_json(ev: &LogEvent) -> Option<Value> {
+    match ev {
+        LogEvent::LlmStream(out) => {
+            let calls: Vec<Value> = out
+                .tool_calls
+                .iter()
+                .map(|c| {
+                    serde_json::json!({
+                        "name": c.name,
+                        "arguments": c.arguments,
+                        "args": serde_json::from_str::<Value>(&c.arguments).unwrap_or(Value::Null),
+                    })
+                })
+                .collect();
+            Some(serde_json::json!({
+                "kind": "assistant",
+                "text": out.text,
+                "tool_calls": calls,
+            }))
+        }
+        LogEvent::User(_) | LogEvent::ToolExecute { .. } | LogEvent::SystemReminder(_) => {
+            let mut entry = entry_json(ev, "", true, false)?;
+            if let Some(obj) = entry.as_object_mut() {
+                obj.remove("identity");
+                obj.remove("main");
+                obj.remove("replay");
+            }
+            Some(entry)
+        }
+        _ => None,
+    }
+}
+
 /// `session/entry` 的一条（采样那条走 [`assistant_entry_json`]）。流式 delta、
 /// pre-step、组装好的提示不发。
 fn entry_json(ev: &LogEvent, identity: &str, main: bool, replay: bool) -> Option<Value> {
@@ -2206,6 +2486,186 @@ fn event_line(ev: &LogEvent) -> Option<String> {
         LogEvent::TurnEnd(status) => format!("turn-end\t{}", status.as_str()),
     };
     Some(line)
+}
+
+/// 钩子回的一段正文（旧形状）：非空字符串原样（不 trim，正文要逐字节进历史）。
+fn hook_text(value: &Dynamic) -> Option<String> {
+    let text = value.clone().into_string().ok()?;
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// 效果 map 里一个字符串字段，原样（不 trim）。
+fn map_raw_str(map: &Map, key: &str) -> Option<String> {
+    map.get(key).cloned().and_then(|d| d.into_string().ok())
+}
+
+fn map_int(map: &Map, key: &str) -> Option<i32> {
+    map.get(key)
+        .and_then(|d| d.as_int().ok())
+        .and_then(|n| i32::try_from(n).ok())
+}
+
+/// 字符串或字符串数组 → 列表（`suppress`、`marker`、`only_tools`）。
+fn str_list(value: Option<&Dynamic>) -> Vec<String> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    if let Ok(one) = value.clone().into_string() {
+        return vec![one];
+    }
+    value
+        .clone()
+        .try_cast::<Array>()
+        .map(|arr| {
+            arr.into_iter()
+                .filter_map(|d| d.into_string().ok())
+                .filter(|s| !s.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 效果 map 的 `suppress`：要压掉的 id（全名或 `前缀*`）。
+fn hook_suppress(map: &Map) -> Vec<String> {
+    str_list(map.get("suppress"))
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .collect()
+}
+
+/// 效果 map 的 `context`：上下文条目。写错的条目跳过并记日志（钩子里抛错就是没意见，
+/// 一条写错不该连累别的）。
+fn hook_items(map: &Map, default_id: &str, plugin_id: &str) -> Vec<ContextItem> {
+    let Some(arr) = map
+        .get("context")
+        .and_then(|d| d.clone().try_cast::<Array>())
+    else {
+        return Vec::new();
+    };
+    arr.into_iter()
+        .filter_map(|d| match d.try_cast::<Map>() {
+            Some(m) => match parse_item(&m, default_id) {
+                Ok(item) => Some(item),
+                Err(e) => {
+                    eprintln!("[cordis:{plugin_id}] context 条目：{e}");
+                    None
+                }
+            },
+            None => {
+                eprintln!("[cordis:{plugin_id}] context 条目要是 map");
+                None
+            }
+        })
+        .collect()
+}
+
+/// 一条 `#{ id, place, order, body, refresh, marker }`。
+fn parse_item(m: &Map, default_id: &str) -> Result<ContextItem, String> {
+    let body = map_raw_str(m, "body").ok_or("缺 body")?;
+    let id = map_str(m, "id").unwrap_or_else(|| default_id.to_string());
+    let place = match map_str(m, "place").as_deref() {
+        None | Some("tail") => dock_base::types::ContextPlace::Tail,
+        Some("preamble") => dock_base::types::ContextPlace::Preamble,
+        Some(other) => return Err(format!("place 只能是 preamble / tail，收到 {other:?}")),
+    };
+    let refresh = match map_str(m, "refresh").as_deref() {
+        None | Some("every") => dock_base::types::Refresh::Every,
+        Some("changed") => dock_base::types::Refresh::Changed,
+        Some("replace") => dock_base::types::Refresh::Replace,
+        Some("once") => dock_base::types::Refresh::Once,
+        Some(other) => {
+            return Err(format!(
+                "refresh 只能是 every / changed / replace / once，收到 {other:?}"
+            ))
+        }
+    };
+    let order = map_int(m, "order").unwrap_or(ORDER_STEP_START_DYNAMIC);
+    let mut item = ContextItem::new(id, place, order, body).refresh(refresh);
+    for marker in str_list(m.get("marker")) {
+        item = item.marker(marker);
+    }
+    Ok(item)
+}
+
+/// 效果 map 的 `sections`：系统提示段 `#{ id, order, body }`。
+fn hook_sections(map: &Map, default_id: &str, plugin_id: &str) -> Vec<(i32, String, String)> {
+    let Some(arr) = map
+        .get("sections")
+        .and_then(|d| d.clone().try_cast::<Array>())
+    else {
+        return Vec::new();
+    };
+    arr.into_iter()
+        .filter_map(|d| {
+            let Some(m) = d.try_cast::<Map>() else {
+                eprintln!("[cordis:{plugin_id}] sections 的每一段要是 map");
+                return None;
+            };
+            let Some(body) = map_raw_str(&m, "body").filter(|b| !b.trim().is_empty()) else {
+                eprintln!("[cordis:{plugin_id}] sections：缺 body");
+                return None;
+            };
+            let id = map_str(&m, "id").unwrap_or_else(|| default_id.to_string());
+            Some((map_int(&m, "order").unwrap_or(ORDER_HOOKS), id, body))
+        })
+        .collect()
+}
+
+/// `agent/step-end` 效果 map 的 `stop`：`"理由"` 或 `#{ reason, id, order }`。
+fn hook_stop(map: &Map, default_id: &str) -> Option<(String, i32, String)> {
+    let value = map.get("stop")?;
+    if let Some(reason) = hook_text(value) {
+        return Some((default_id.to_string(), ORDER_STEP_END_DYNAMIC, reason));
+    }
+    let m = value.clone().try_cast::<Map>()?;
+    let reason = map_raw_str(&m, "reason").filter(|r| !r.trim().is_empty())?;
+    Some((
+        map_str(&m, "id").unwrap_or_else(|| default_id.to_string()),
+        map_int(&m, "order").unwrap_or(ORDER_STEP_END_DYNAMIC),
+        reason,
+    ))
+}
+
+/// `agent/turn-end` 效果 map 的 `keep_working`（不叫 `continue`：那是 Rhai 关键字，
+/// map 字面量里当不了键）。
+enum Vote {
+    Keep {
+        id: String,
+        order: i32,
+        reason: String,
+    },
+    Bookkeep {
+        id: String,
+        order: i32,
+        reason: String,
+        tools: Vec<String>,
+    },
+}
+
+fn hook_continue(map: &Map, default_id: &str) -> Option<Vote> {
+    let value = map.get("keep_working")?;
+    if let Some(reason) = hook_text(value) {
+        return Some(Vote::Keep {
+            id: default_id.to_string(),
+            order: ORDER_TURN_END_DYNAMIC,
+            reason,
+        });
+    }
+    let m = value.clone().try_cast::<Map>()?;
+    let reason = map_raw_str(&m, "reason").filter(|r| !r.trim().is_empty())?;
+    let id = map_str(&m, "id").unwrap_or_else(|| default_id.to_string());
+    let order = map_int(&m, "order").unwrap_or(ORDER_TURN_END_DYNAMIC);
+    let tools = str_list(m.get("only_tools"));
+    Some(if tools.is_empty() {
+        Vote::Keep { id, order, reason }
+    } else {
+        Vote::Bookkeep {
+            id,
+            order,
+            reason,
+            tools,
+        }
+    })
 }
 
 /// A hook's refusal reason: a bare string, or `#{ deny: "reason" }`.
@@ -2782,6 +3242,34 @@ mod tests {
             .await
             .expect_err("会话包不该挂上流程钩子");
         assert!(err.to_string().contains("plugins directory"), "{err}");
+    }
+
+    #[test]
+    fn history_rejects_malformed_filters_instead_of_widening() {
+        let mut host = timer_host();
+        let page = host.inner.ctx.clone();
+        let sessions = crate::session::log::Sessions::new(page.clone());
+        sessions.append(LogEvent::User("sentinel".into()));
+        let _sessions = page.provide(crate::names::SESSIONS, sessions).unwrap();
+
+        let mut bad_kind = Map::new();
+        bad_kind.insert("kind".into(), Dynamic::from_int(42));
+        assert!(host.history(bad_kind).is_err());
+
+        let mut bad_kind_array = Map::new();
+        bad_kind_array.insert(
+            "kind".into(),
+            Dynamic::from(vec![Dynamic::from("user"), Dynamic::from_int(42)]),
+        );
+        assert!(host.history(bad_kind_array).is_err());
+
+        let mut bad_prefix = Map::new();
+        bad_prefix.insert("prefix".into(), Dynamic::from_int(42));
+        assert!(host.history(bad_prefix).is_err());
+
+        let mut bad_last = Map::new();
+        bad_last.insert("last".into(), Dynamic::from("5"));
+        assert!(host.history(bad_last).is_err());
     }
 
     /// 从插件目录装载的包挂得上，而且账本上记着这个钩子。

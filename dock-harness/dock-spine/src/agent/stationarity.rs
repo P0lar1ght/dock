@@ -1,4 +1,5 @@
-//! 连续相同步检测：模型原地打转时先提醒，还不改就停下这一轮。
+//! 连续相同步**检测**：数这一步和前面连着几步一模一样。要不要提醒、到几次停下是
+//! 策略，在 `agent/step-end` 上（内置的是自带插件 `loop-guard`，插件可以按 id 换掉）。
 //!
 //! 循环本身没有步数上限：grok-build 的 `max_turns` 默认不限，Codex 也不设。兜底的
 //! 是这里，照 grok-build 的 `IdenticalToolCallRun`
@@ -16,7 +17,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use dock_base::types::ToolCall;
+use dock_base::types::{RepeatClass, ToolCall};
 
 /// 原样重复几乎不会有进展的工具：读同一个文件、写同一份清单。
 ///
@@ -24,13 +25,6 @@ use dock_base::types::ToolCall;
 /// `todo_write` 原样重复了 12 次（那一轮一共调了 224 次）。搜索、列目录、查后台
 /// 任务都在宽档。
 const TIGHT_TOOLS: &[&str] = &["read_file", "todo_write"];
-const NUDGE_TIGHT: u32 = 4;
-const STOP_TIGHT: u32 = 8;
-const NUDGE: u32 = 8;
-const STOP: u32 = 12;
-const STOP_TRUE_NOOP: u32 = 4;
-const _: () = assert!(NUDGE_TIGHT < STOP_TIGHT);
-const _: () = assert!(NUDGE < STOP);
 
 /// 一步工具调用的身份。要在调用交给执行之前算：执行会把它们拿走。
 pub(crate) struct Step {
@@ -91,16 +85,12 @@ fn canonical(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Verdict {
-    Go,
-    /// 落这条 `<system-reminder>` 再接着跑。同一串重复只提醒一次。
-    Nudge(String),
-    /// 停下这一轮。
-    Stop {
-        tool: String,
-        run: u32,
-    },
+/// 这一步收尾时的重复情况：连着几步一模一样（这一步算在内）、报哪颗工具、哪一档。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Repeat {
+    pub run: u32,
+    pub tool: String,
+    pub class: RepeatClass,
 }
 
 /// 连着几步一模一样。一轮一份，放在循环的局部变量里。
@@ -108,7 +98,6 @@ pub(crate) enum Verdict {
 pub(crate) struct IdenticalSteps {
     last: Option<u64>,
     run: u32,
-    nudged: bool,
 }
 
 /// 只有一颗 `bash true` 的步不管参数里别的字段写了什么，都算同一种空转。
@@ -116,7 +105,7 @@ const TRUE_NOOP_KEY: u64 = 0;
 
 impl IdenticalSteps {
     /// 这一步的工具结果都落完之后调用。
-    pub(crate) fn observe(&mut self, step: Step) -> Verdict {
+    pub(crate) fn observe(&mut self, step: Step) -> Repeat {
         let key = if step.true_noop {
             TRUE_NOOP_KEY
         } else {
@@ -127,40 +116,24 @@ impl IdenticalSteps {
         } else {
             self.last = Some(key);
             self.run = 1;
-            self.nudged = false;
         }
-        let (nudge, stop) = if step.true_noop {
-            (None, STOP_TRUE_NOOP)
-        } else if step.tight {
-            (Some(NUDGE_TIGHT), STOP_TIGHT)
-        } else {
-            (Some(NUDGE), STOP)
-        };
-        if self.run >= stop {
-            return Verdict::Stop {
-                tool: step.tool,
-                run: self.run,
-            };
+        Repeat {
+            run: self.run,
+            tool: step.tool,
+            class: if step.true_noop {
+                RepeatClass::Noop
+            } else if step.tight {
+                RepeatClass::Tight
+            } else {
+                RepeatClass::Normal
+            },
         }
-        if !self.nudged && nudge.is_some_and(|n| self.run >= n) {
-            self.nudged = true;
-            return Verdict::Nudge(nudge_reminder(&step.tool, self.run));
-        }
-        Verdict::Go
     }
 
     /// 模型回了正文：这一段到头了，turn-end 续跑之后重新数。
     pub(crate) fn reset(&mut self) {
         *self = Self::default();
     }
-}
-
-fn nudge_reminder(tool: &str, run: u32) -> String {
-    format!(
-        "<system-reminder>\n你已经连着 {run} 步用完全相同的参数调用 `{tool}`，看起来卡在了循环里。\
-         别再重复这一步。在等后台命令或任务的话，它跑完会自动通知你，不用反复查。没法推进就停下，\
-         告诉用户你在等什么。同样的调用再重复下去，这一轮会被自动停下。\n</system-reminder>"
-    )
 }
 
 #[cfg(test)]
@@ -175,7 +148,9 @@ mod tests {
         }
     }
 
-    fn run(steps: impl IntoIterator<Item = Vec<ToolCall>>) -> Vec<Verdict> {
+    /// 每一步收尾时数出来的事实。阈值（几次提醒、几次停）是 `loop-guard` 的策略，
+    /// 在 `tests/policies.rs` 里测。
+    fn run(steps: impl IntoIterator<Item = Vec<ToolCall>>) -> Vec<Repeat> {
         let mut identical = IdenticalSteps::default();
         steps
             .into_iter()
@@ -183,68 +158,50 @@ mod tests {
             .collect()
     }
 
-    fn first_nudge_and_stop(verdicts: &[Verdict]) -> (Option<usize>, Option<usize>) {
-        (
-            verdicts
-                .iter()
-                .position(|v| matches!(v, Verdict::Nudge(_)))
-                .map(|i| i + 1),
-            verdicts
-                .iter()
-                .position(|v| matches!(v, Verdict::Stop { .. }))
-                .map(|i| i + 1),
-        )
+    fn runs(repeats: &[Repeat]) -> Vec<u32> {
+        repeats.iter().map(|r| r.run).collect()
     }
 
     #[test]
-    fn reading_the_same_file_nudges_at_4_and_stops_at_8() {
-        let verdicts = run((0..8).map(|_| vec![call("read_file", r#"{"path":"a.rs"}"#)]));
-        assert_eq!(first_nudge_and_stop(&verdicts), (Some(4), Some(8)));
-        assert_eq!(
-            verdicts
-                .iter()
-                .filter(|v| matches!(v, Verdict::Nudge(_)))
-                .count(),
-            1,
-            "同一串重复只提醒一次"
-        );
-        assert_eq!(
-            verdicts[7],
-            Verdict::Stop {
-                tool: "read_file".into(),
-                run: 8
-            }
-        );
+    fn reading_the_same_file_counts_up_in_the_tight_tier() {
+        let repeats = run((0..8).map(|_| vec![call("read_file", r#"{"path":"a.rs"}"#)]));
+        assert_eq!(runs(&repeats), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(repeats
+            .iter()
+            .all(|r| r.class == RepeatClass::Tight && r.tool == "read_file"));
     }
 
     #[test]
-    fn other_tools_nudge_at_8_and_stop_at_12() {
-        let verdicts = run((0..12).map(|_| vec![call("grep", r#"{"pattern":"x"}"#)]));
-        assert_eq!(first_nudge_and_stop(&verdicts), (Some(8), Some(12)));
+    fn other_tools_are_in_the_normal_tier() {
+        let repeats = run((0..3).map(|_| vec![call("grep", r#"{"pattern":"x"}"#)]));
+        assert_eq!(runs(&repeats), [1, 2, 3]);
+        assert!(repeats.iter().all(|r| r.class == RepeatClass::Normal));
     }
 
     #[test]
-    fn a_mixed_step_is_in_the_loose_tier() {
+    fn a_mixed_step_is_in_the_normal_tier() {
         let step = || {
             vec![
                 call("read_file", r#"{"path":"a"}"#),
                 call("bash", r#"{"command":"ls"}"#),
             ]
         };
-        let verdicts = run((0..12).map(|_| step()));
-        assert_eq!(first_nudge_and_stop(&verdicts), (Some(8), Some(12)));
+        let repeats = run((0..2).map(|_| step()));
+        assert_eq!(repeats[1].class, RepeatClass::Normal);
+        assert_eq!(repeats[1].tool, "bash", "报字典序最小的那颗");
     }
 
     #[test]
-    fn bash_true_stops_at_4_without_a_nudge() {
-        let verdicts = run((0..4).map(|i| {
+    fn bash_true_is_a_noop_whatever_the_description() {
+        let repeats = run((0..4).map(|i| {
             // 描述不一样也算同一种空转。
             vec![call(
                 "bash",
                 &format!(r#"{{"command":" true ","description":"keepalive {i}"}}"#),
             )]
         }));
-        assert_eq!(first_nudge_and_stop(&verdicts), (None, Some(4)));
+        assert_eq!(runs(&repeats), [1, 2, 3, 4]);
+        assert!(repeats.iter().all(|r| r.class == RepeatClass::Noop));
     }
 
     #[test]
@@ -264,18 +221,10 @@ mod tests {
         let mut steps: Vec<Vec<ToolCall>> = (0..7).map(|_| same()).collect();
         steps.push(vec![call("read_file", r#"{"path":"b"}"#)]);
         steps.extend((0..7).map(|_| same()));
-        let verdicts = run(steps);
-        assert!(
-            !verdicts.iter().any(|v| matches!(v, Verdict::Stop { .. })),
-            "中间换过一步就重新数：{verdicts:?}"
-        );
         assert_eq!(
-            verdicts
-                .iter()
-                .filter(|v| matches!(v, Verdict::Nudge(_)))
-                .count(),
-            2,
-            "新的一串重复到门槛再提醒一次"
+            runs(&run(steps)),
+            [1, 2, 3, 4, 5, 6, 7, 1, 1, 2, 3, 4, 5, 6, 7],
+            "中间换过一步就重新数"
         );
     }
 
@@ -286,10 +235,7 @@ mod tests {
             identical.observe(Step::of(&[call("read_file", r#"{"path":"a"}"#)]));
         }
         identical.reset();
-        assert_eq!(
-            identical.observe(Step::of(&[call("read_file", r#"{"path":"a"}"#)])),
-            Verdict::Go
-        );
-        assert_eq!(identical.run, 1);
+        let again = identical.observe(Step::of(&[call("read_file", r#"{"path":"a"}"#)]));
+        assert_eq!(again.run, 1);
     }
 }

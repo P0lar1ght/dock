@@ -105,7 +105,64 @@ pub fn project_root(project: &Path) -> PathBuf {
 
 /// Dock 自带的插件（编译期嵌入，启动时物化到 `$DOCK_HOME/bundled/plugins/`），按用户级信任，
 /// 优先级最低：同 id 的用户级 / 项目级插件盖住它。
-const BUILTIN_FILES: &[(&str, &str)] = &[
+///
+/// harness 自己的策略都在这里（docs/HARNESS-POLICY.md）：系统提示怎么拼、规约 / 记忆 /
+/// 目录 / 名册怎么进对话、循环什么时候算卡住、分出 agent 时的工作区。Rust 只给机制和
+/// 视图（`host.view`）。
+///
+/// 开发时设 `DOCK_BUNDLED_DIR` 指向这份源码目录：同名文件盖住下面嵌入的副本，
+/// `cordis_plugin reload` 会重新物化再读，改 `.rhai` 不用重编。见 [`bundled_payload`]。
+pub(crate) const BUILTIN_FILES: &[(&str, &str)] = &[
+    (
+        "system-prompt/plugin.toml",
+        include_str!("builtin/system-prompt/plugin.toml"),
+    ),
+    (
+        "system-prompt/source.rhai",
+        include_str!("builtin/system-prompt/source.rhai"),
+    ),
+    (
+        "instructions/plugin.toml",
+        include_str!("builtin/instructions/plugin.toml"),
+    ),
+    (
+        "instructions/source.rhai",
+        include_str!("builtin/instructions/source.rhai"),
+    ),
+    (
+        "memory/plugin.toml",
+        include_str!("builtin/memory/plugin.toml"),
+    ),
+    (
+        "memory/source.rhai",
+        include_str!("builtin/memory/source.rhai"),
+    ),
+    ("chat/plugin.toml", include_str!("builtin/chat/plugin.toml")),
+    ("chat/source.rhai", include_str!("builtin/chat/source.rhai")),
+    (
+        "listings/plugin.toml",
+        include_str!("builtin/listings/plugin.toml"),
+    ),
+    (
+        "listings/source.rhai",
+        include_str!("builtin/listings/source.rhai"),
+    ),
+    (
+        "roster/plugin.toml",
+        include_str!("builtin/roster/plugin.toml"),
+    ),
+    (
+        "roster/source.rhai",
+        include_str!("builtin/roster/source.rhai"),
+    ),
+    (
+        "loop-guard/plugin.toml",
+        include_str!("builtin/loop-guard/plugin.toml"),
+    ),
+    (
+        "loop-guard/source.rhai",
+        include_str!("builtin/loop-guard/source.rhai"),
+    ),
     (
         "workspace/plugin.toml",
         include_str!("builtin/workspace/plugin.toml"),
@@ -116,16 +173,194 @@ const BUILTIN_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// `dir` 是不是自带插件根（`$DOCK_HOME/bundled/plugins/`）下的一个插件目录。
+pub fn is_bundled_dir(dir: &Path) -> bool {
+    dir.parent()
+        .is_some_and(|root| same_dir(root, &bundled_plugins_root()))
+}
+
+fn bundled_plugins_root() -> PathBuf {
+    dock_home().join("bundled").join("plugins")
+}
+
+/// 复制一个插件目录（连子目录，不跟符号链接）。
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let dest = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_dir(&entry.path(), &dest)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), dest)?;
+        }
+    }
+    Ok(())
+}
+
+/// `id` 是不是一颗 Dock 自带插件的 id（不论现在跑的是自带那份，还是盖住它的同名插件）。
+/// 预设的 `plugins` 名单不管它们（[`crate::agent::presets::AgentPresets::allows_plugin`]）。
+/// 设了 `DOCK_BUNDLED_DIR` 时，那个目录里多出来的合法插件也算。
+pub fn is_bundled_id(id: &str) -> bool {
+    bundled_ids().contains(id)
+}
+
+fn bundled_ids() -> std::collections::HashSet<String> {
+    bundled_payload()
+        .0
+        .into_iter()
+        .filter_map(|(rel, _)| rel.split('/').next().map(str::to_string))
+        .collect()
+}
+
+/// 这一次要物化的自带插件文件：编译进去的那份，再被 `DOCK_BUNDLED_DIR` 盖住。
+///
+/// 环境变量指向仓库里的 `dynamic_runner/builtin/`（或同样形状的目录，每个插件一个子目录，
+/// 里面是 `plugin.toml` 与 `source.rhai`）。同相对路径的文件用磁盘上的替换嵌入的；目录里
+/// 多出来的合法插件一并带上。目录没设、是空的、不是目录、或读失败时，只用嵌入的那份，
+/// 已经物化的不删。不跟符号链接。超过 [`MAX_FILE_SOURCE`] 的文件跳过（reload 也读不进去）。
+/// 第二个返回值表示开发目录提供了可用清单；只有这时才能据此清掉不再列出的额外插件。
+fn bundled_payload() -> (Vec<(String, Vec<u8>)>, bool) {
+    let mut files: IndexMap<String, Vec<u8>> = BUILTIN_FILES
+        .iter()
+        .map(|(rel, content)| ((*rel).to_string(), content.as_bytes().to_vec()))
+        .collect();
+    let Some(dir) = bundled_dev_dir() else {
+        return (files.into_iter().collect(), false);
+    };
+    match read_bundled_dev(&dir) {
+        Ok(over) => {
+            if over.is_empty() {
+                warn_bundled_once(&format!(
+                    "DOCK_BUNDLED_DIR（{}）里没有自带插件，仍用编译进二进制的那份",
+                    dir.display()
+                ));
+            } else {
+                warn_bundled_once(&format!(
+                    "DOCK_BUNDLED_DIR：自带插件从 {} 读，改完 cordis_plugin reload 即生效",
+                    dir.display()
+                ));
+                for (rel, bytes) in over {
+                    files.insert(rel, bytes);
+                }
+                return (files.into_iter().collect(), true);
+            }
+        }
+        Err(e) => warn_bundled_once(&format!(
+            "读不了 DOCK_BUNDLED_DIR（{}）：{e}。自带插件仍用编译进二进制的那份",
+            dir.display()
+        )),
+    }
+    (files.into_iter().collect(), false)
+}
+
+/// `DOCK_BUNDLED_DIR` 设了且是个目录才算开发模式。空串当没设。不是目录就说一声并当没设。
+fn bundled_dev_dir() -> Option<PathBuf> {
+    let Ok(raw) = std::env::var("DOCK_BUNDLED_DIR") else {
+        return None;
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(raw);
+    if path.is_dir() {
+        return Some(path);
+    }
+    warn_bundled_once(&format!(
+        "DOCK_BUNDLED_DIR 不是目录（{raw}），自带插件仍用编译进二进制的那份"
+    ));
+    None
+}
+
+/// 读开发目录一层：每个合法 id 子目录里的普通文件。不递归、不跟符号链接。
+/// 根目录列不出来才是错（调用方退回嵌入的那份）；单个文件读不了就跳过并说一声。
+fn read_bundled_dev(dir: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !valid_disk_id(name) {
+            continue;
+        }
+        let plugin = entry.path();
+        if !plugin.join("plugin.toml").is_file() && !plugin.join("source.rhai").is_file() {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(&plugin) else {
+            warn_bundled_once(&format!("读不了 DOCK_BUNDLED_DIR 的 {name}/，跳过"));
+            continue;
+        };
+        for file in files {
+            let Ok(file) = file else {
+                continue;
+            };
+            let Ok(kind) = file.file_type() else {
+                continue;
+            };
+            if !kind.is_file() {
+                continue;
+            }
+            let fname = file.file_name();
+            let Some(fname) = fname.to_str() else {
+                continue;
+            };
+            if fname.starts_with('.') {
+                continue;
+            }
+            let path = file.path();
+            let Ok(bytes) = std::fs::read(&path) else {
+                warn_bundled_once(&format!("读不了 DOCK_BUNDLED_DIR 的 {name}/{fname}，跳过"));
+                continue;
+            };
+            if bytes.len() > MAX_FILE_SOURCE {
+                warn_bundled_once(&format!(
+                    "DOCK_BUNDLED_DIR 的 {name}/{fname} 超过 1MiB，跳过"
+                ));
+                continue;
+            }
+            out.push((format!("{name}/{fname}"), bytes));
+        }
+    }
+    Ok(out)
+}
+
+fn warn_bundled_once(msg: &str) {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.iter().any(|s| s == msg) {
+        return;
+    }
+    seen.push(msg.to_string());
+    eprintln!("[cordis] {msg}");
+}
+
 /// 把自带插件写到 `$DOCK_HOME/bundled/plugins/`，回这个根。源码跟着二进制走（变了就重写）；
-/// `plugin.toml` 只在没有时写——设置里停用写的 `enabled = false` 要留得住。表里没有的旧插件删掉。
+/// 设了 `DOCK_BUNDLED_DIR` 时同名文件以那个目录为准，所以改源码再 reload 不用重编。
+/// `plugin.toml` 只在没有时写——设置里停用写的 `enabled = false` 要留得住。
+/// 开发目录提供有效清单时，清掉其中已移除的额外插件；回退到嵌入副本时保留物化目录。
 pub fn bundled_root() -> PathBuf {
-    let root = dock_home().join("bundled").join("plugins");
-    for (rel, content) in BUILTIN_FILES {
+    let root = bundled_plugins_root();
+    let (files, prune_stale) = bundled_payload();
+    for (rel, content) in &files {
         let path = root.join(rel);
         let keep = if rel.ends_with("plugin.toml") {
             path.is_file()
         } else {
-            std::fs::read(&path).is_ok_and(|old| old == content.as_bytes())
+            std::fs::read(&path).is_ok_and(|old| old == content.as_slice())
         };
         if keep {
             continue;
@@ -135,14 +370,16 @@ pub fn bundled_root() -> PathBuf {
         }
         let _ = std::fs::write(&path, content);
     }
-    if let Ok(entries) = std::fs::read_dir(&root) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let known = BUILTIN_FILES
-                .iter()
-                .any(|(rel, _)| rel.split('/').next() == Some(name.as_str()));
-            if !known && entry.path().is_dir() {
-                let _ = std::fs::remove_dir_all(entry.path());
+    if prune_stale {
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let known = files
+                    .iter()
+                    .any(|(rel, _)| rel.split('/').next() == Some(name.as_str()));
+                if !known && entry.path().is_dir() {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
             }
         }
     }
@@ -340,6 +577,7 @@ pub fn scan_report(roots: &[(PersistScope, PathBuf)]) -> (Vec<DiskSpec>, Vec<Bro
     let mut by_id: IndexMap<String, DiskSpec> = IndexMap::new();
     let mut broken = Vec::new();
     for (scope, root) in roots {
+        let active_bundled_ids = same_dir(root, &bundled_plugins_root()).then(bundled_ids);
         let Ok(entries) = std::fs::read_dir(root) else {
             continue;
         };
@@ -352,6 +590,13 @@ pub fn scan_report(roots: &[(PersistScope, PathBuf)]) -> (Vec<DiskSpec>, Vec<Bro
                 continue;
             };
             if !valid_disk_id(id) {
+                continue;
+            }
+            // 回退时保留开发目录缓存，但不把不在当前内嵌 / 开发清单里的旧插件继续加载。
+            if active_bundled_ids
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(id))
+            {
                 continue;
             }
             // 既没有 plugin.toml 也没有 source.rhai 的目录不是插件（可能是别的东西）。
@@ -399,6 +644,9 @@ pub fn find_disk(
     });
     let mut found: Vec<(PersistScope, PathBuf)> = Vec::new();
     for (s, root) in ordered {
+        if same_dir(root, &bundled_plugins_root()) && !is_bundled_id(id) {
+            continue;
+        }
         let dir = root.join(id);
         if dir.is_dir() && !found.iter().any(|(_, d)| same_dir(d, &dir)) {
             found.push((*s, dir));
@@ -617,6 +865,21 @@ impl DynamicRunner {
         let store = self.trust_store();
         if let Err(e) = crate::host::hooks_bridge::trust::remember_at(&store, dir, digest) {
             eprintln!("[cordis] 记不下插件 {} 的信任：{e}", spec.id);
+        }
+    }
+
+    /// 先把自带策略那几个 id 装上：系统提示、规约、记忆、循环守卫……都是它们给的
+    /// （docs/HARNESS-POLICY.md），要在第一轮之前就位——[`Self::boot_disk`] 在后台跑。
+    /// 装的是每个 id 的**赢家**：自带那份，或盖住它的同名用户级插件 / 已确认过的项目级
+    /// 插件（先装了自带的，盖住它的那份就装不上了：同名已装的会跳过）。没确认过的项目级
+    /// 同名插件留给 [`Self::boot_disk`] 去问；问之前这个 id 没有策略在跑。
+    ///
+    /// 自带插件 `inject: []`、只挂钩子，装起来是毫秒级。
+    pub async fn boot_bundled(&self) {
+        for spec in scan(&plugin_roots()) {
+            if is_bundled_id(&spec.id) && self.disk_plugin_trusted(&spec) {
+                self.boot_one(&spec).await;
+            }
         }
     }
 
@@ -1133,6 +1396,11 @@ impl DynamicRunner {
             .filter(|id| valid_disk_id(id))
             .ok_or("不是插件目录")?
             .to_string();
+        if is_bundled_dir(dir) {
+            return Err(format!(
+                "{id} 是 Dock 自带的插件，不能删（删了下次启动也会放回来）。不想要它就停用；想改就复制一份到用户级去改"
+            ));
+        }
         if !dir.join("plugin.toml").is_file() && !dir.is_dir() {
             return Err(format!("{} 不存在", dir.display()));
         }
@@ -1147,7 +1415,76 @@ impl DynamicRunner {
             self.stop_any(&id).await?;
             self.inner.lock().unwrap().registry.delete(&id);
         }
-        std::fs::remove_dir_all(dir).map_err(|e| format!("删除 {} 失败：{e}", dir.display()))
+        std::fs::remove_dir_all(dir).map_err(|e| format!("删除 {} 失败：{e}", dir.display()))?;
+        // 删的是盖住自带策略的那份：把自带的装回来，这项策略不能一直缺到下次重启。
+        if ours && is_bundled_id(&id) {
+            self.boot_bundled_id(&id).await;
+        }
+        Ok(())
+    }
+
+    /// 把自带插件 `dir` 复制一份到用户级（`~/.dock/plugins/<id>/`）并换上它：自带那份的源码
+    /// 随 Dock 更新、启动时重写，要改就改这份。卸下自带那份时不碰它的 `plugin.toml`（删掉
+    /// 用户那份，[`Self::delete_disk_at`] 会把自带的装回来）。用户那份跑不起来就回滚：删掉
+    /// 复制出来的目录、装回自带的。回用户那份的目录。
+    pub async fn customize_bundled(&self, dir: &Path) -> Result<PathBuf, String> {
+        if !is_bundled_dir(dir) {
+            return Err("只有 Dock 自带的插件能这样复制".into());
+        }
+        let spec = Self::disk_spec_at(dir)?;
+        let target = persist_root(PersistScope::User).join(&spec.id);
+        if target.exists() {
+            return Err(format!(
+                "用户级已经有 {}（{}），直接改那份",
+                spec.id,
+                target.display()
+            ));
+        }
+        copy_dir(dir, &target).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&target);
+            format!("复制到 {} 失败：{e}", target.display())
+        })?;
+        let ours = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .registry
+                .get(&spec.id)
+                .is_some_and(|r| disk_path_of(r).is_some_and(|p| same_dir(p, dir)))
+        };
+        if ours {
+            self.stop_any(&spec.id).await?;
+            self.inner.lock().unwrap().registry.delete(&spec.id);
+        }
+        let copied = Self::disk_spec_at(&target)?;
+        let failed = match self.reload_disk(&copied).await {
+            Ok(receipt) => receipt.error,
+            Err(e) => Some(e),
+        };
+        if let Some(e) = failed {
+            {
+                let mut inner = self.inner.lock().unwrap();
+                let landed = inner
+                    .registry
+                    .get(&spec.id)
+                    .is_some_and(|r| disk_path_of(r).is_some_and(|p| same_dir(p, &target)));
+                if landed {
+                    inner.registry.delete(&spec.id);
+                }
+            }
+            let _ = std::fs::remove_dir_all(&target);
+            self.boot_bundled_id(&spec.id).await;
+            return Err(format!("复制出来的那份没跑起来，已经换回自带的：{e}"));
+        }
+        Ok(target)
+    }
+
+    /// 装上自带 id `id` 现在的赢家（自带那份，或盖住它的已信任插件）。
+    async fn boot_bundled_id(&self, id: &str) {
+        for spec in scan(&plugin_roots()) {
+            if spec.id == id && self.disk_plugin_trusted(&spec) {
+                self.boot_one(&spec).await;
+            }
+        }
     }
 
     /// 打开某个项目的会话时装上它的永久插件（同名已装的跳过）。没确认过的在打开它的
@@ -1389,5 +1726,99 @@ mod tests {
         let err = read_source_file(&file, MAX_FILE_SOURCE, &dir).unwrap_err();
         assert!(err.contains("插件目录"), "{err}");
         assert!(!err.contains("TOP SECRET"), "{err}");
+    }
+
+    /// `DOCK_BUNDLED_DIR` 盖住同名源码、带上目录里多出来的插件；已有的 `plugin.toml`
+    /// （停用）不重写。拿掉之后那颗多出来的从物化目录删掉。目录无效时仍是嵌入的那份。
+    #[test]
+    fn dock_bundled_dir_overlays_sources_and_keeps_a_disabled_manifest() {
+        let home = tempfile::tempdir().unwrap();
+        let dev = tempfile::tempdir().unwrap();
+        let _env = dock_base::test_env::scoped()
+            .set("DOCK_HOME", home.path())
+            .set("DOCK_BUNDLED_DIR", dev.path());
+        write(dev.path(), "memory/plugin.toml", "enabled = true\n");
+        write(dev.path(), "memory/source.rhai", "DEV-COPY-1");
+        write(dev.path(), "devhook/plugin.toml", "name = \"devhook\"\n");
+        write(dev.path(), "devhook/source.rhai", "DEV-HOOK");
+        // 非法目录名、符号链接文件都不进物化结果。
+        write(dev.path(), "NotAPlugin/source.rhai", "NO");
+        let link = dev.path().join("memory/linked.rhai");
+        std::os::unix::fs::symlink(dev.path().join("memory/source.rhai"), &link).unwrap();
+
+        let root = bundled_root();
+        assert_eq!(
+            std::fs::read_to_string(root.join("memory/source.rhai")).unwrap(),
+            "DEV-COPY-1"
+        );
+        assert!(root.join("workspace/source.rhai").is_file());
+        assert_eq!(
+            std::fs::read_to_string(root.join("devhook/source.rhai")).unwrap(),
+            "DEV-HOOK"
+        );
+        assert!(!root.join("NotAPlugin").exists());
+        assert!(!root.join("memory/linked.rhai").exists());
+        assert!(is_bundled_id("devhook"));
+        assert!(is_bundled_id("memory"));
+
+        std::fs::write(root.join("memory/plugin.toml"), "enabled = false\n").unwrap();
+        write(dev.path(), "memory/source.rhai", "DEV-COPY-2");
+        write(dev.path(), "memory/plugin.toml", "enabled = true\n");
+        let root = bundled_root();
+        assert_eq!(
+            std::fs::read_to_string(root.join("memory/source.rhai")).unwrap(),
+            "DEV-COPY-2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("memory/plugin.toml")).unwrap(),
+            "enabled = false\n"
+        );
+
+        std::fs::remove_dir_all(dev.path().join("devhook")).unwrap();
+        let root = bundled_root();
+        assert!(!root.join("devhook").exists());
+        assert!(root.join("workspace/source.rhai").is_file());
+    }
+
+    #[test]
+    fn an_unavailable_bundled_dir_keeps_previously_materialized_extra_plugins() {
+        let home = tempfile::tempdir().unwrap();
+        let dev = tempfile::tempdir().unwrap();
+        let _env = dock_base::test_env::scoped()
+            .set("DOCK_HOME", home.path())
+            .set("DOCK_BUNDLED_DIR", dev.path());
+        write(dev.path(), "memory/plugin.toml", "enabled = true\n");
+        write(dev.path(), "memory/source.rhai", "DEV-COPY");
+        write(dev.path(), "devhook/plugin.toml", "name = \"devhook\"\n");
+        write(dev.path(), "devhook/source.rhai", "DEV-HOOK");
+
+        let root = bundled_root();
+        assert!(root.join("devhook/source.rhai").is_file());
+        std::env::set_var("DOCK_BUNDLED_DIR", home.path().join("missing"));
+
+        let root = bundled_root();
+        assert!(root.join("devhook/source.rhai").is_file());
+        assert!(root.join("memory/source.rhai").is_file());
+        let roots = [(PersistScope::User, root.clone())];
+        assert!(!scan(&roots).iter().any(|spec| spec.id == "devhook"));
+        assert!(find_disk("devhook", None, &roots).is_err());
+
+        std::env::set_var("DOCK_BUNDLED_DIR", dev.path());
+        let root = bundled_root();
+        let roots = [(PersistScope::User, root)];
+        assert!(scan(&roots).iter().any(|spec| spec.id == "devhook"));
+    }
+
+    #[test]
+    fn a_missing_bundled_dir_keeps_the_embedded_plugins() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = dock_base::test_env::scoped()
+            .set("DOCK_HOME", home.path())
+            .set("DOCK_BUNDLED_DIR", home.path().join("no-such-dir"));
+        let root = bundled_root();
+        assert!(root.join("memory/source.rhai").is_file());
+        assert!(root.join("workspace/source.rhai").is_file());
+        assert!(is_bundled_id("loop-guard"));
+        assert!(!is_bundled_id("devhook"));
     }
 }

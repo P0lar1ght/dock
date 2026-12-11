@@ -39,7 +39,7 @@
 //!
 //! # 放在哪
 //!
-//! 走 [`StepStart::remind_preamble`]：会话还没向模型发过请求时（新会话、新子代理的
+//! 自带插件 `instructions`（`dynamic_runner/builtin/instructions/source.rhai`）把它排成前导条目：会话还没向模型发过请求时（新会话、新子代理的
 //! 第一步）排在第一条用户消息**之前**，每个新会话的请求头因此逐字节相同，跨会话
 //! 命中上游前缀缓存——排在用户消息之后时，前缀从用户消息那里就分叉，整份规约每个
 //! 新会话都按未命中重付。之后的注入（中途改文件、压缩后重注）一律追加在尾部，
@@ -51,14 +51,13 @@
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use cordis::{plugin, Context, Inject, Plugin};
+use cordis::Context;
 use regex::Regex;
 
 use crate::host::settings::AppSettings;
-use crate::names::{SESSIONS, SETTINGS, STEP_START};
+use crate::names::{SESSIONS, SETTINGS};
 use crate::session::log::Sessions;
 use dock_base::config::dock_home;
-use dock_base::types::{LogEvent, StepStart, ORDER_STEP_START_INSTRUCTIONS};
 
 pub const INSTRUCTIONS_FILE: &str = "AGENTS.md";
 /// `~/.dock/USER.md`：关于用户（背景、长期偏好）。和用户级规约同一个注入块，排在它后面。
@@ -173,15 +172,33 @@ pub(crate) fn render(exec: &Context) -> Option<String> {
     ))
 }
 
-/// 这一步该注入的块，`None` = 历史里最近一份已经和当前文件一致。
+/// `host.view("instructions")`（docs/HARNESS-POLICY.md 第 4 节）：`body` 是拼好的一整块
+/// （以 [`MARKER`] 开头、包在 `<system-reminder>` 里、按窗口截断，`null` = 两层都没有可读
+/// 内容），`marker` 是认副本用的开头；`layers` 是各层原文（已中和标签、没截断），想自己
+/// 拼的插件用它；`budget_chars` 是 `body` 用的预算。
 ///
-/// 见模块文档：这一个比较同时覆盖会话开始 / 中途改文件 / 压缩之后 / `/resume`。
-fn pending(exec: &Context) -> Option<String> {
-    let body = render(exec)?;
-    let latest = exec
-        .get::<Sessions>(SESSIONS)
-        .and_then(|s| latest_copy(&s.model_history()));
-    (latest.as_deref() != Some(body.as_str())).then_some(body)
+/// 放哪、怎么重发是自带插件 `instructions` 的策略：前导、`changed`——见模块文档，这一个
+/// 比较同时覆盖会话开始 / 中途改文件 / 压缩之后 / `/resume`。
+pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
+    let layers: Vec<serde_json::Value> = instruction_paths()
+        .into_iter()
+        .filter_map(|(label, path)| {
+            let raw = std::fs::read_to_string(&path).ok()?;
+            (!raw.trim().is_empty()).then(|| {
+                serde_json::json!({
+                    "label": label,
+                    "path": path.display().to_string(),
+                    "text": neutralize_frame_tags(raw.trim_end()),
+                })
+            })
+        })
+        .collect();
+    Some(serde_json::json!({
+        "marker": MARKER,
+        "body": render(exec),
+        "layers": layers,
+        "budget_chars": budget_chars(window_tokens(exec)),
+    }))
 }
 
 /// 本会话历史里那份规约副本的原文，`None` = 还没注入过。
@@ -189,15 +206,10 @@ fn pending(exec: &Context) -> Option<String> {
 /// `/context` 用它把规约从「消息」里单列出来：占用的是**实际注入的那份**，不是
 /// 磁盘上的当前内容——文件刚改过、还没注入新版本时，两者并不相等。
 pub(crate) fn injected_copy(exec: &Context) -> Option<String> {
-    latest_copy(&exec.get::<Sessions>(SESSIONS)?.model_history())
-}
-
-/// 历史里最近一份规约副本。认的是 [`MARKER`] 开头。
-fn latest_copy(history: &[LogEvent]) -> Option<String> {
-    history.iter().rev().find_map(|e| match e {
-        LogEvent::SystemReminder(text) if text.starts_with(MARKER) => Some(text.clone()),
-        _ => None,
-    })
+    crate::prompt::items::latest_with_markers(
+        &exec.get::<Sessions>(SESSIONS)?.model_history(),
+        &[MARKER],
+    )
 }
 
 /// Truncate from the tail on a char boundary, leaving room for the notice.
@@ -213,29 +225,25 @@ fn clamp(body: &str, budget_chars: usize) -> String {
     format!("{}{TRUNCATED}", &body[..end])
 }
 
-pub fn project_instructions() -> Plugin {
-    plugin("project-instructions", Inject::new(), |ctx, _: &()| {
-        let handle = ctx.on_waterfall(STEP_START, move |start: StepStart, args| {
-            let mut next = args.next::<StepStart>().unwrap_or(start);
-            // 子代理跑在自己的隔离 ctx 上：规约要按**它自己的**历史判断，也要用
-            // 它自己的窗口算预算。waterfall 的 handler 拿不到调用方 ctx，所以走
-            // 循环挂上的 task-local。
-            let Some(exec) = crate::tools::registry::exec_ctx() else {
-                return next;
-            };
-            if let Some(body) = pending(&exec) {
-                next.remind_preamble(ORDER_STEP_START_INSTRUCTIONS, body);
-            }
-            next
-        })?;
-        Ok(Some(handle))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::names::SESSIONS;
+    use dock_base::types::LogEvent;
+
+    /// 这一步真的会进历史的那份：条目经循环同一个解析（[`crate::prompt::items::resolve`]）。
+    /// 自带插件 `instructions` 会排的那条（前导 5、`changed`，见
+    /// `dynamic_runner/builtin/instructions/source.rhai`），经循环同一个解析。脚本排的条目
+    /// 和这里一致由 `tests/dynamic.rs` 的自带插件用例保证。
+    fn pending(exec: &Context) -> Option<String> {
+        use dock_base::types::{ContextItem, Refresh};
+        let sessions = exec.get::<Sessions>(SESSIONS)?;
+        let item = ContextItem::preamble("instructions", 5, render(exec)?)
+            .refresh(Refresh::Changed)
+            .marker(MARKER);
+        let (pre, tail) = crate::prompt::items::resolve(&sessions, vec![item]);
+        pre.into_iter().chain(tail).next()
+    }
 
     fn ctx_with_session() -> (Context, Sessions) {
         let ctx = Context::new();

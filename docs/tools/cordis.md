@@ -41,7 +41,9 @@ define 和 run 校验的路径也不一样。历史会话里的这些调用照�
 
 **Dock 自带的插件**编译进二进制，启动时物化到 `$DOCK_HOME/bundled/plugins/<id>/`（源码跟着二进制重写，
 `plugin.toml` 只在没有时写，所以设置里停用留得住），按用户级信任、不问，优先级最低：同 id 的用户级 / 项目级
-插件盖住它。目前只有 `workspace`（分出 agent 时的工作区策略，挂 `session/spawn`，见 `docs/SUBAGENT-FORK.md` 7.4）。
+插件盖住它。策略插件的清单见 `docs/HARNESS-POLICY.md`（系统提示、规约、记忆、目录、名册、聊天背景、循环守卫、
+`workspace`）。开发时设 `DOCK_BUNDLED_DIR` 指向仓库里的 `dynamic_runner/builtin/`，同名源码盖住嵌入的那份，
+改完 `cordis_plugin reload <id>` 不用重编（见 `docs/DEVELOPMENT.md`）。
 
 `plugin.toml` 每个键都可选：`name`（默认目录名）、`purpose`、`enabled`（默认 true）、
 `factory`（默认 `rhai`；`slash` 时另写 `command` / `kind` / `text`）、

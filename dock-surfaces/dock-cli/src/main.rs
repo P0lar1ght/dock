@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use dock_cli::{cron_driver, session_actor, system_prompt, tab_mount, tab_mount_headless};
+use dock_cli::{cron_driver, session_actor, tab_mount, tab_mount_headless};
 use dock_gateway::{
     devices, gateway, gateway_remote, gateway_serve, ServeConfig, ServeControl, GATEWAY_SERVE,
 };
@@ -422,7 +422,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    root.plugin(system_prompt(), ())?.wait().await?;
     root.plugin(agent_loop(), ())?.wait().await?;
     root.plugin(session_actor(), ())?.wait().await?;
     match mode {

@@ -4,10 +4,10 @@ use std::sync::Arc;
 use cordis::{plugin, Context, FiberState, Inject};
 use dock_spine::{
     agent_loop, install_fakes, install_without_llm, tool_goal, tool_todo, turn, Agent, Agents,
-    BoxFuture, Driver, Error, Goal, Llm, LlmOutput, LoopHandle, PreStep, PromptRequest, Sampler,
-    Sessions, StepStart, StreamDelta, ToolCall, TurnControl, TurnEnd, TurnOutcome, AGENTS,
-    AGENT_LOOP, GOAL, LLM, ORDER_TURN_END_TODO, PRE_STEP, SESSIONS, STEP_START, SYSTEM_PROMPT,
-    TODOS, TOOLS, TURN, TURN_END,
+    BoxFuture, ContextItem, Driver, Error, Goal, Llm, LlmOutput, LoopHandle, PreStep,
+    PromptRequest, Sampler, Sessions, StepStart, StreamDelta, ToolCall, TurnControl, TurnEnd,
+    TurnOutcome, AGENTS, AGENT_LOOP, GOAL, LLM, ORDER_TURN_END_TODO, PRE_STEP, SESSIONS,
+    STEP_START, SYSTEM_PROMPT, TODOS, TOOLS, TURN, TURN_END,
 };
 
 /// 整个测试二进制共用一个隔离的 `DOCK_HOME`：第一次调用时建临时目录并设好，
@@ -1643,6 +1643,7 @@ async fn a_lower_slot_winner_does_not_spend_the_todo_quota() {
             let mut next = args.next::<TurnEnd>().unwrap_or(end);
             if next.rounds < 2 {
                 next.keep_working(
+                    "test.first",
                     ORDER_TURN_END_TODO - 1,
                     "<system-reminder>先做别的</system-reminder>",
                 );
@@ -1855,7 +1856,7 @@ async fn a_plugin_can_inject_a_reminder_before_every_step() {
         .on_waterfall(TURN_END, |end: TurnEnd, args| {
             let mut next = args.next::<TurnEnd>().unwrap_or(end);
             if next.rounds < 2 {
-                next.keep_working(90, "<system-reminder>再来</system-reminder>");
+                next.keep_working("test.again", 90, "<system-reminder>再来</system-reminder>");
             }
             next
         })
@@ -1868,14 +1869,22 @@ async fn a_plugin_can_inject_a_reminder_before_every_step() {
         .on_waterfall(STEP_START, move |start: StepStart, args| {
             let mut next = args.next::<StepStart>().unwrap_or(start);
             steps.lock().unwrap().push(next.step);
-            next.remind(-5, "<system-reminder>早</system-reminder>");
+            next.put(ContextItem::tail(
+                "test.early",
+                -5,
+                "<system-reminder>早</system-reminder>",
+            ));
             next
         })
         .unwrap();
     let _late = root
         .on_waterfall(STEP_START, move |start: StepStart, args| {
             let mut next = args.next::<StepStart>().unwrap_or(start);
-            next.remind(90, "<system-reminder>晚</system-reminder>");
+            next.put(ContextItem::tail(
+                "test.late",
+                90,
+                "<system-reminder>晚</system-reminder>",
+            ));
             next
         })
         .unwrap();
@@ -2150,6 +2159,8 @@ async fn boot_recorded(script: impl Fn(usize) -> LlmOutput + Send + Sync + 'stat
     let root = Context::new();
     install_without_llm(&root).await.unwrap();
     root.plugin(tool_todo(), ()).unwrap().wait().await.unwrap();
+    // 空采样、原地打转的提醒和停下是自带插件 `loop-guard` 的策略。
+    dock_spine::install_policies(&root).await.unwrap();
     let samples = Arc::new(AtomicUsize::new(0));
     let offered = Arc::new(std::sync::Mutex::new(Vec::new()));
     let histories = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3341,4 +3352,99 @@ async fn a_request_budget_pauses_a_busy_goal() {
     assert!(goal.paused(), "status={}", goal.status());
     assert!(goal.status().contains("预算"), "{}", goal.status());
     assert_eq!(goal.budget(), None, "到了就清掉，恢复后不再限");
+}
+
+// —— agent/step-end：循环只数事实，策略可换（docs/HARNESS-POLICY.md P4）——————————————
+
+fn failed_reason(root: &Context) -> String {
+    match last_turn_end(root) {
+        Some(dock_spine::TurnEndStatus::Failed(why)) => why,
+        other => panic!("这一轮该记成失败：{other:?}"),
+    }
+}
+
+/// 压掉内置的原地打转策略、换自己的：重复第 2 次就停，报 `Error::Stopped` 和它自己的
+/// 说明，内置那句提醒一次都不出。
+#[tokio::test]
+async fn a_step_end_handler_can_replace_the_stationary_policy() {
+    let b = boot_recorded(|i| call_tool(&format!("c{i}"), "todo_write", OPEN_LIST)).await;
+    let _strict = b
+        .root
+        .on_waterfall(dock_spine::STEP_END, |end: dock_spine::StepEnd, args| {
+            let mut next = args.next::<dock_spine::StepEnd>().unwrap_or(end);
+            next.suppress("loop.stationary");
+            if next.repeat_run >= 2 {
+                next.stop("strict", 1, "重复两次就停（插件）");
+            }
+            next
+        })
+        .unwrap();
+    let out = b
+        .root
+        .require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await;
+    match out {
+        Err(Error::Stopped { ref by, ref reason }) => {
+            assert_eq!(by, "strict");
+            assert_eq!(reason, "重复两次就停（插件）");
+        }
+        other => panic!("插件的停下票要生效：{other:?}"),
+    }
+    assert_eq!(b.samples(), 2);
+    assert!(failed_reason(&b.root).contains("重复两次就停"));
+    assert!(
+        !b.reminders().iter().any(|r| r.contains("完全相同的参数")),
+        "{:?}",
+        b.reminders()
+    );
+}
+
+/// 内置策略全被压掉，原地打转照样在兜底上限停下（插件压不掉兜底）。
+#[tokio::test]
+async fn the_repeat_backstop_holds_when_the_policy_is_suppressed() {
+    let b = boot_recorded(|i| call_tool(&format!("c{i}"), "todo_write", OPEN_LIST)).await;
+    let _quiet = b
+        .root
+        .on_waterfall(dock_spine::STEP_END, |end: dock_spine::StepEnd, args| {
+            let mut next = args.next::<dock_spine::StepEnd>().unwrap_or(end);
+            next.suppress("loop.*");
+            next
+        })
+        .unwrap();
+    let out = b
+        .root
+        .require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await;
+    match out {
+        Err(Error::Stationary { ref tool, run }) => {
+            assert_eq!((tool.as_str(), run), ("todo_write", 32));
+        }
+        other => panic!("兜底上限要停下：{other:?}"),
+    }
+    assert_eq!(b.samples(), 32);
+    assert!(
+        !b.reminders().iter().any(|r| r.contains("完全相同的参数")),
+        "提醒也被压掉了"
+    );
+}
+
+/// 同上，空采样：内置第 3 次停被压掉，兜底在第 10 次停。
+#[tokio::test]
+async fn the_empty_backstop_holds_when_the_policy_is_suppressed() {
+    let b = boot_recorded(|_| thinks("想一想")).await;
+    let _quiet = b
+        .root
+        .on_waterfall(dock_spine::STEP_END, |end: dock_spine::StepEnd, args| {
+            let mut next = args.next::<dock_spine::StepEnd>().unwrap_or(end);
+            next.suppress("loop.empty");
+            next
+        })
+        .unwrap();
+    assert_eq!(b.run("干活").await, TurnOutcome::Text(String::new()));
+    assert_eq!(b.samples(), 10);
+    assert!(failed_reason(&b.root).contains("连续 10 次只给了推理"));
 }

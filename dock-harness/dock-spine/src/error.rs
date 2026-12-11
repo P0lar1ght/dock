@@ -23,6 +23,11 @@ pub enum Error {
     )]
     Stationary { tool: String, run: u32 },
 
+    /// 插件在 `agent/step-end` 上投票停下了这一轮（`by` 是那张票的 id）。文案是给用户
+    /// 看的说明，`end_turn` 用它记失败原因。
+    #[error("{reason}")]
+    Stopped { by: String, reason: String },
+
     #[error("turn cancelled")]
     Cancelled,
 

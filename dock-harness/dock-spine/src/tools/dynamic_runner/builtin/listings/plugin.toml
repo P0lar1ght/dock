@@ -1,0 +1,2 @@
+name = "技能 / 工作流目录"
+purpose = "把技能目录和工作流目录放进对话开头的 system-reminder；预设调不动 skill / workflow 时撤回发过的目录（docs/HARNESS-POLICY.md）"

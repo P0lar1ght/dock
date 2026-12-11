@@ -14,9 +14,14 @@ use crate::names::{GOAL, PRE_STEP, SESSIONS, STEP_START, TOOLS, TOOLS_EXECUTE, T
 use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use dock_base::types::{
-    LogEvent, PreStep, StepStart, ToolCall, ToolResult, ToolSpec, TurnEnd, ORDER_STEP_START_GOAL,
-    ORDER_TURN_END_GOAL,
+    ContextItem, LogEvent, PreStep, StepStart, ToolCall, ToolResult, ToolSpec, TurnEnd,
+    ORDER_STEP_START_GOAL, ORDER_TURN_END_GOAL,
 };
+
+/// 目标模式的定期自查（docs/HARNESS-POLICY.md 第 7 节）。
+pub const ITEM_CHECKIN: &str = "goal.checkin";
+/// 目标没完成时的续跑票（`agent/turn-end`）。
+pub const VOTE_CONTINUE: &str = "goal.continue";
 
 /// Grok keeps `/goal` on an outer turn loop until `update_goal(completed)` (or
 /// cancel). The agent loop has no step cap of its own; a round that keeps
@@ -305,10 +310,11 @@ fn wire_goal_waterfalls(ctx: &cordis::Context) {
         }
         let requests = goal.state.count_request();
         if requests.is_multiple_of(CHECKIN_EVERY) {
-            next.remind(
+            next.put(ContextItem::tail(
+                ITEM_CHECKIN,
                 ORDER_STEP_START_GOAL,
                 pace::checkin_reminder(&objective(&goal), requests, goal.elapsed()),
-            );
+            ));
         }
         next
     });
@@ -333,7 +339,7 @@ fn wire_goal_waterfalls(ctx: &cordis::Context) {
         // is stopping short, and a blown step budget still leaves the goal open.
         let body = goal_continuation_directive(&objective(&goal));
         let ctx_win = ctx_end.clone();
-        next.keep_working_with(ORDER_TURN_END_GOAL, body, move || {
+        next.keep_working_with(VOTE_CONTINUE, ORDER_TURN_END_GOAL, body, move || {
             if let Some(goal) = ctx_win.get::<Goal>(GOAL) {
                 goal.state.nudged();
             }

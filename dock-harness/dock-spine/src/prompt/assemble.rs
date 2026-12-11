@@ -3,22 +3,13 @@ use cordis::{plugin, Context, Inject, Plugin};
 use crate::names::{CONTEXT, PROMPT_ASSEMBLE, SYSTEM_PROMPT};
 use crate::prompt::context_book::ContextBook;
 
-/// Section slots on the `system-prompt/assemble` waterfall. Each contributor is
-/// its own plugin handler that adds a section at a fixed order, so the assembled
-/// prompt is byte-stable no matter what order the plugins mount in.
+/// 系统提示的段落槽位。产品里的段都是自带插件 `system-prompt` 给的（基座、人设 20、
+/// 协作方式 22，见 `dynamic_runner/builtin/system-prompt/source.rhai`）；同 order 按 id
+/// 排，提示词字节稳定，与插件挂载先后无关。
 ///
-/// Stable identity first (prefix cache), then persona. Plan / goal, the
-/// workspace conventions (`AGENTS.md`), long-term memory (`MEMORY.md`), the
-/// skill / workflow catalogs and the subagent roster stay out of this table —
-/// they are `<system-reminder>` messages in the history (Grok / DSH).
-///
-/// 这张表里**没有任何一段跟着 cwd 变**：规约、记忆与两份目录都搬去消息流之后，
-/// 整份系统提示只由预设决定，`/cd` 不再让前缀作废，主会话与子代理共享的头也更长。
-/// Cordis 的写法在技能 `dock-harness`（references/plugins.md）和 `cordis_*` 的描述里，不占这里的槽。
-pub const ORDER_PERSONA: i32 = 20;
-/// 预设声明的协作方式（`teams` / `shared_state`，见 `agent::collab`）。紧跟人设：它是
-/// 人设的一部分，只由预设决定，同样不随 cwd 变。
-pub const ORDER_COLLAB: i32 = 22;
+/// 这张表里**没有任何一段跟着 cwd 变**：规约、记忆与两份目录都在消息流里（自带插件排的
+/// 上下文条目），整份系统提示只由预设决定，`/cd` 不再让前缀作废，主会话与子代理共享的头
+/// 也更长。
 /// 磁盘插件的 `host.on("system-prompt/assemble")` 段。排在人设之后：这一段是
 /// 插件自己加的上下文，晚一步。
 pub const ORDER_HOOKS: i32 = 45;
@@ -40,6 +31,8 @@ pub struct PromptAssembly {
     replace: Option<String>,
     replace_id: Option<String>,
     sections: Vec<PromptSection>,
+    /// [`PromptAssembly::suppress`] 记下的 id 写法，渲染时统一跳过。
+    suppressed: Vec<String>,
 }
 
 /// One rendered slice of an assembled system prompt (`base` or a named section).
@@ -64,7 +57,42 @@ impl PromptAssembly {
             replace: None,
             replace_id: None,
             sections: Vec::new(),
+            suppressed: Vec::new(),
         }
+    }
+
+    /// 压掉 id 对得上的段（全名或 `前缀*`），头部（`base` 或替换它的那一份）也按它的
+    /// id 压。和段登记的先后无关：渲染时统一跳过（docs/HARNESS-POLICY.md 第 5 节）。
+    pub fn suppress(&mut self, pattern: impl Into<String>) {
+        self.suppressed.push(pattern.into());
+    }
+
+    fn is_suppressed(&self, id: &str) -> bool {
+        self.suppressed
+            .iter()
+            .any(|p| dock_base::types::id_matches(p, id))
+    }
+
+    /// 头部的 id 和正文：替换过就是替换的那份。
+    fn head(&self) -> (String, &str) {
+        match self.replace.as_ref() {
+            Some(body) => (
+                self.replace_id.clone().unwrap_or_else(|| "base".into()),
+                body.as_str(),
+            ),
+            None => ("base".into(), self.base.as_str()),
+        }
+    }
+
+    /// 没被压的段，按渲染顺序（order，同 order 按 id）。
+    fn live_sections(&self) -> Vec<&PromptSection> {
+        let mut secs: Vec<&PromptSection> = self
+            .sections
+            .iter()
+            .filter(|s| !self.is_suppressed(&s.id))
+            .collect();
+        secs.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+        secs
     }
 
     /// Set the base text the assembly starts from (the `system-prompt.base`
@@ -95,20 +123,20 @@ impl PromptAssembly {
     /// Head (base or replacement) plus each section, in render order.
     pub fn inspect(&self) -> Vec<PromptPart> {
         let mut parts = Vec::new();
-        if let Some(body) = self.replace.as_ref() {
+        let (head_id, head) = self.head();
+        if (self.replace.is_some() || !head.is_empty()) && !self.is_suppressed(&head_id) {
             parts.push(PromptPart {
-                id: self.replace_id.clone().unwrap_or_else(|| "base".into()),
+                id: head_id,
                 order: i32::MIN,
-                body: body.clone(),
-            });
-        } else if !self.base.is_empty() {
-            parts.push(PromptPart {
-                id: "base".into(),
-                order: i32::MIN,
-                body: self.base.clone(),
+                body: head.to_string(),
             });
         }
-        let mut secs: Vec<&PromptSection> = self.sections.iter().collect();
+        // 同 order 按登记先后（和以前一样）；`render` 才按 id 定序。
+        let mut secs: Vec<&PromptSection> = self
+            .sections
+            .iter()
+            .filter(|s| !self.is_suppressed(&s.id))
+            .collect();
         secs.sort_by_key(|s| s.order);
         for s in secs {
             parts.push(PromptPart {
@@ -145,11 +173,19 @@ impl PromptAssembly {
     /// 同 `order` 的段按 `id` 排：多个插件各挂一段时，顺序由 id 决定，不由
     /// 插件挂载先后决定 —— 提示词要字节稳定（前缀缓存）。
     pub fn render(&self) -> String {
-        let mut out = self.replace.clone().unwrap_or_else(|| self.base.clone());
-        let mut secs: Vec<&PromptSection> = self.sections.iter().collect();
-        secs.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
-        for s in secs {
-            out.push_str("\n\n");
+        let (head_id, head) = self.head();
+        // 头部被压掉、或者没有（自带的 `system-prompt` 插件停用了）：剩下的段照样空一行
+        // 连起来，开头不留空行。
+        let head = if self.is_suppressed(&head_id) || (self.replace.is_none() && head.is_empty()) {
+            None
+        } else {
+            Some(head)
+        };
+        let mut out = head.unwrap_or_default().to_string();
+        for s in self.live_sections() {
+            if head.is_some() || !out.is_empty() {
+                out.push_str("\n\n");
+            }
             out.push_str(&s.body);
         }
         out
@@ -168,7 +204,7 @@ impl SystemPrompt {
     pub fn fake(ctx: Context) -> Self {
         Self {
             ctx,
-            text: "You are a test agent.".into(),
+            text: FAKE_BASE.into(),
         }
     }
 
@@ -177,26 +213,48 @@ impl SystemPrompt {
     }
 
     /// Run the `system-prompt/assemble` waterfall and render. Content comes from
-    /// `"context"` (`ContextBook`); this assembler owns no product copy. Missing
-    /// `"context"` falls back to the fake seed used in tests.
+    /// `"context"` (`ContextBook`) and the waterfall — in the product, the bundled
+    /// `system-prompt` plugin (docs/HARNESS-POLICY.md); this assembler owns no
+    /// product copy. Missing `"context"` falls back to the fake seed used in tests.
     pub fn assemble_on(&self, exec: &Context) -> String {
         self.assemble_parts_on(exec).render()
     }
 
+    /// 跑 waterfall 时把 `exec` 挂成执行页：插件读的视图（`host.view("preset")`…）要是
+    /// **这一页**的——预设预览的临时页、子代理、别的分页拼出来的系统提示各不相同。
     pub fn assemble_parts_on(&self, exec: &Context) -> PromptAssembly {
-        let mut seed = exec
+        let seed = exec
             .get::<ContextBook>(CONTEXT)
             .map(|b| b.assemble_on(exec))
             .unwrap_or_else(|| PromptAssembly::new(self.text.clone()));
-        if seed.head_empty() && !self.text.is_empty() {
-            seed.set_base(self.text.clone());
-        }
-        exec.waterfall(PROMPT_ASSEMBLE, seed.clone(), {
-            let seed = seed.clone();
-            move || seed
+        crate::tools::registry::with_exec_ctx(exec, || {
+            exec.waterfall(PROMPT_ASSEMBLE, seed.clone(), {
+                let seed = seed.clone();
+                move || seed
+            })
         })
     }
 }
+
+/// 测试树（[`crate::install_without_llm`] 及基于它的假树）的占位基座：`SystemPrompt::fake`
+/// 那句。产品树（[`crate::install_app`]）不挂它——基座是自带插件 `system-prompt` 给的，
+/// 那颗被停用时系统提示里就真的没有基座，不会漏出这句占位。
+pub fn fake_base() -> Plugin {
+    plugin(
+        "system-prompt.fake-base",
+        Inject::from([CONTEXT]),
+        |ctx, _: &()| {
+            let book = ctx.require::<ContextBook>(CONTEXT)?;
+            crate::prompt::context_book::own_sections(
+                ctx,
+                vec![book.set_base("base", |_| FAKE_BASE.to_string())?],
+            )?;
+            Ok(None)
+        },
+    )
+}
+
+const FAKE_BASE: &str = "You are a test agent.";
 
 pub fn system_prompt() -> Plugin {
     plugin("system-prompt", Inject::new(), |ctx, _: &()| {
@@ -213,6 +271,23 @@ mod tests {
     use crate::session::log::Sessions;
     use crate::Goal;
     use dock_base::types::{LogEvent, PreStep};
+
+    /// 压掉的段不渲染、不进 inspect；压掉头部时剩下的段照样连起来。
+    #[test]
+    fn suppress_hides_sections_and_the_head() {
+        let mut a = PromptAssembly::new("BASE");
+        a.section(20, "persona", "PERSONA");
+        a.section(22, "collab", "COLLAB");
+        a.section(ORDER_HOOKS, "hook:x", "HOOK");
+        a.suppress("collab");
+        assert_eq!(a.render(), "BASE\n\nPERSONA\n\nHOOK");
+        a.suppress("base");
+        assert_eq!(a.render(), "PERSONA\n\nHOOK");
+        let ids: Vec<String> = a.inspect().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["persona", "hook:x"]);
+        a.suppress("hook:*");
+        assert_eq!(a.render(), "PERSONA");
+    }
 
     #[tokio::test]
     async fn assemble_omits_goal_offer_when_idle() {
