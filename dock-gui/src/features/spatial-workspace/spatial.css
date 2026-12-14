@@ -88,7 +88,8 @@
 
 .sw-flow.sw-focus .react-flow__node,
 .sw-flow.sw-focus .react-flow__edge,
-.sw-flow.sw-focus [data-sw-chrome] {
+.sw-flow.sw-focus [data-sw-chrome],
+.sw-flow.sw-focus-split [data-sw-chrome] {
   opacity: 0;
   pointer-events: none;
 }
@@ -340,4 +341,120 @@
 /* React Flow 深色时自己铺 #141414：让给上面画布的底色（深色是 Excalidraw 的 #121212）。 */
 .sw-flow .react-flow {
   --xy-background-color: transparent;
+}
+
+/* ⇧ 拖拽框选与多选包围盒：按 Excalidraw 浅紫虚线框画。 */
+.sw-flow .react-flow__selection {
+  border: 1.5px dashed light-dark(#6965db, #a8a5ff);
+  border-radius: 8px;
+  background: light-dark(rgba(105, 101, 219, 0.08), rgba(168, 165, 255, 0.1));
+}
+
+.sw-flow .react-flow__nodesselection-rect {
+  border: 1px dashed light-dark(rgba(105, 101, 219, 0.45), rgba(168, 165, 255, 0.45));
+  border-radius: 10px;
+  background: transparent;
+}
+
+/* 绘制新分区框 / 便签工具态：画布空白处变成十字准星。 */
+.sw-flow.sw-drawing-tool .react-flow__pane {
+  cursor: crosshair;
+}
+
+/* 1D 伴随分栏模式（sw-focus-split）：左侧一半放对话（铺实体柔底不与底下卡片文字糊在一起），右侧保持画布和大卡片清晰可操作。 */
+.sw-1d-split {
+  background: light-dark(rgba(255, 255, 255, 0.94), rgba(18, 18, 18, 0.94));
+  backdrop-filter: blur(8px);
+}
+
+.sw-1d-split .sw-1d-body::before {
+  display: none;
+}
+
+/* 活跃连线脉冲流向（running 状态的分支）。 */
+.sw-edge-flow {
+  stroke-dasharray: 6 10;
+  animation: sw-edge-flow 900ms linear infinite;
+}
+
+@keyframes sw-edge-flow {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+
+/* 等你处理时的 ? 轻摇摆。 */
+.sw-mark-sway {
+  transform-origin: 50% 85%;
+  animation: sw-mark-sway 2.2s ease-in-out infinite;
+}
+
+@keyframes sw-mark-sway {
+  0%,
+  100% {
+    transform: rotate(-4deg);
+  }
+  50% {
+    transform: rotate(5deg);
+  }
+}
+
+/* 思考小气泡错峰呼吸。 */
+.sw-dot-breathe {
+  animation: sw-dot-breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes sw-dot-breathe {
+  0%,
+  100% {
+    transform: scale(0.92);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+}
+
+/* 从 1D 退出回到 2D、或群发提及命中时，目标会话卡外圈的紫色回焦波纹。 */
+.sw-return-ring {
+  animation: sw-return-ring 950ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+@keyframes sw-return-ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.12);
+  }
+}
+
+/* 完成状态小星芒轻闪。 */
+.sw-sparkle {
+  animation: sw-sparkle 1.8s ease-in-out 2;
+}
+
+@keyframes sw-sparkle {
+  0%,
+  100% {
+    opacity: 0.85;
+    transform: scale(0.95) rotate(-4deg);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12) rotate(4deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sw-edge-flow,
+  .sw-mark-sway,
+  .sw-dot-breathe,
+  .sw-return-ring,
+  .sw-sparkle {
+    animation: none;
+  }
 }
