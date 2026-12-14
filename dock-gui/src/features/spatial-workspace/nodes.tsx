@@ -784,29 +784,44 @@ function SpeechBubble({
   const dashed = quiet || failed;
   const verb = failed ? "出错" : status === "done" && bubble.kind === "reply" ? "完成" : bubble.verb;
   const running = live.startedAt !== null;
+  const thoughtPadX = Math.round(box.w * 0.17);
+  const thoughtPadTop = box.lines <= 1 ? 8 : box.h <= 92 ? 12 : Math.min(34, Math.round(box.h * 0.17));
+  const thoughtPadBottom = box.lines <= 1 ? 8 : box.h <= 92 ? 10 : Math.min(28, Math.round(box.h * 0.14));
+  const textLines = thinking
+    ? Math.max(box.lines <= 2 ? box.lines : 1, Math.floor((box.h - thoughtPadTop - thoughtPadBottom - (box.lines === 1 ? 18 : 20)) / LINE_PX))
+    : box.lines;
   // 换了形状（云朵 ↔ 方角）：另一种忘掉，换回来时笔再画一遍（effect 里：渲染可能被丢弃）。
   useEffect(() => forgetBubble(seed, thinking ? "rect" : "cloud"), [seed, thinking]);
   const canPeek = showHistory && live.history.length > 1;
   return (
     <>
       <div
-        // 云朵：字只放在椭圆的内接框里（宽约 0.7），左右留出 15% 的边。
-        // 拉大的方角气泡内容靠上排（居中会在上面空一大块）；两行以内和云朵照旧居中。
-        className={`absolute flex flex-col ${!thinking && box.lines > 2 ? "justify-start pt-3" : "justify-center"} ${box.lines === 1 ? "gap-0.5" : "gap-1"} ${thinking ? "items-center rounded-[50%] text-center" : "rounded-[12px] px-3"} ${quiet ? "opacity-70" : ""}`}
-        style={{ left: box.x, top: 0, width: box.w, height: box.h, background: bg, ...(thinking ? { paddingInline: Math.round(box.w * 0.15) } : {}) }}
+        // 所有气泡（思考云朵与回复/工具方角气泡）统一左上固定起笔、从左往右书写：
+        // 不居中（防止每写一字左半边被往前推），不随换行垂直居中上跳；云朵保留椭圆内接安全边距。
+        className={`absolute flex flex-col items-start justify-start text-left ${box.lines === 1 ? "gap-0.5" : "gap-1"} ${
+          thinking ? "rounded-[50%]" : `rounded-[12px] px-3 ${box.lines === 1 ? "pt-2 pb-1.5" : box.lines > 2 ? "pt-3 pb-2.5" : "pt-2.5 pb-2"}`
+        } ${quiet ? "opacity-70" : ""}`}
+        style={{
+          left: box.x,
+          top: 0,
+          width: box.w,
+          height: box.h,
+          background: bg,
+          ...(thinking ? { paddingInline: thoughtPadX, paddingTop: thoughtPadTop, paddingBottom: thoughtPadBottom } : {}),
+        }}
       >
         <RoughShape shape={thinking ? "ellipse" : "rect"} width={box.w} height={box.h} seed={seedOf(`${seed}/bubble`)} stroke={stroke} strokeWidth={width} roughness={ROUGHNESS.branch} radius={12} dashed={dashed} drawKey={`bubble:${seed}:${thinking ? "cloud" : "rect"}`} />
         {!thinking && <BubbleTail h={box.h} stroke={stroke} bg={bg} width={width} seed={`${seed}/tail`} dashed={dashed} />}
         {verb && (
-          <span className="relative flex items-center gap-1.5">
+          <span className="relative flex w-full items-center justify-start gap-1.5 text-left">
             {bubble.kind === "tool" && <StampIcon id={stampForTool(calledTool(bubble.item).name)} height={15} />}
             <HandWrite text={verb} color={stroke} className={TYPE.handVerb} drawKey={`verb:${seed}`} />
             {running && !quiet && <span className="size-1.5 animate-pulse rounded-full" style={{ background: stroke }} />}
           </span>
         )}
         <span
-          className={`relative overflow-hidden break-all ${TYPE.handBody}`}
-          style={{ display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: box.lines }}
+          className={`relative w-full overflow-hidden break-words text-left ${TYPE.handBody}`}
+          style={{ display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: textLines }}
           title={bubble.text}
         >
           <PenText text={bubble.text} drawKey={`body:${seed}`} />
