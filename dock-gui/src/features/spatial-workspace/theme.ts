@@ -157,3 +157,23 @@ const HOST_COLORS = [ex("#1971c2"), ex("#0c8599"), ex("#9c36b5"), ex("#e8590c"),
 export function hostColor(host: string, seed: (s: string) => number): string {
   return host === "local" ? HOST_COLORS[0] : HOST_COLORS[1 + (seed(host) % (HOST_COLORS.length - 1))];
 }
+
+// ---- 空间组织：分区框（Zone）与便签（Sticky Note），参考 Excalidraw 色板 ----
+
+export type ZoneColor = "violet" | "blue" | "green" | "amber" | "gray";
+export const ZONE_TONES: Record<ZoneColor, { label: string; stroke: string; bg: string; tag: string }> = {
+  violet: { label: "紫", stroke: ex("#6965db"), bg: ex("#f3f0ff4d"), tag: ex("#e0dfff") },
+  blue: { label: "蓝", stroke: ex("#1971c2"), bg: ex("#e7f5ff4d"), tag: ex("#d0ebff") },
+  green: { label: "绿", stroke: ex("#2f9e44"), bg: ex("#ebfbee4d"), tag: ex("#d3f9d8") },
+  amber: { label: "橙", stroke: ex("#e8590c"), bg: ex("#fff4e64d"), tag: ex("#ffe8cc") },
+  gray: { label: "灰", stroke: ex("#868e96"), bg: ex("#f8f9fa66"), tag: ex("#f1f3f5") },
+};
+
+export type NoteColor = "yellow" | "violet" | "blue" | "green" | "pink";
+export const NOTE_TONES: Record<NoteColor, { label: string; stroke: string; bg: string; fold: string }> = {
+  yellow: { label: "黄", stroke: ex("#e0a800"), bg: ex("#fff9db"), fold: ex("#ffec99") },
+  violet: { label: "紫", stroke: ex("#7048e8"), bg: ex("#f3f0ff"), fold: ex("#e5dbff") },
+  blue: { label: "蓝", stroke: ex("#1971c2"), bg: ex("#e7f5ff"), fold: ex("#d0ebff") },
+  green: { label: "绿", stroke: ex("#2f9e44"), bg: ex("#ebfbee"), fold: ex("#d3f9d8") },
+  pink: { label: "粉", stroke: ex("#d6336c"), bg: ex("#fff0f6"), fold: ex("#ffdeeb") },
+};

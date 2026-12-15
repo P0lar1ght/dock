@@ -4,6 +4,8 @@
 // - 移出：手动移出时记下 `updatedAt`，之后有新动静（变大）才自动回来。
 // - 短名：每台主机给会话编号（s1、s2…），卡片和提及都写 `@本机:s1`；编过就不变。
 
+import type { NoteColor, ZoneColor } from "./theme";
+
 export interface XY {
   x: number;
   y: number;
@@ -58,10 +60,20 @@ export const LANE_GAP = 44;
 export const FOLD_W = 150;
 export const FOLD_H = 34;
 /** 两张会话之间、一行之间留的空。 */
-const GAP_X = 96;
-const GAP_Y = 80;
+export const GAP_X = 96;
+export const GAP_Y = 80;
 /** 一行最宽多少（画布坐标）：超了换行。 */
 const ROW_W = 2200;
+
+/** 分区框与便签的默认尺寸与最小尺寸。 */
+export const ZONE_DEFAULT_W = 640;
+export const ZONE_DEFAULT_H = 420;
+export const ZONE_MIN_W = 240;
+export const ZONE_MIN_H = 160;
+export const NOTE_DEFAULT_W = 220;
+export const NOTE_DEFAULT_H = 160;
+export const NOTE_MIN_W = 140;
+export const NOTE_MIN_H = 100;
 
 /** 一张会话连同它分叉出去的东西占多大（默认摆放、避让都按它）。 */
 export interface Footprint {
@@ -130,6 +142,99 @@ export function placeCards(keys: string[], layout: Layout, size: (key: string) =
   return out;
 }
 
+/**
+ * 仅重排选中的一批会话：从它们当前包围盒的左上角出发紧凑排开，避开未选中的卡片，保留大小。
+ */
+export function tidySelection(selectedKeys: string[], allKeys: string[], layout: Layout, size: (key: string) => Footprint): Layout {
+  const selSet = new Set(selectedKeys);
+  const taken: Rect[] = [];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  const placed = placeCards(allKeys, layout, size);
+  for (const k of allKeys) {
+    const pos = placed.get(k);
+    if (!pos) continue;
+    const f = size(k);
+    if (selSet.has(k)) {
+      minX = Math.min(minX, pos.x);
+      minY = Math.min(minY, pos.y);
+      maxX = Math.max(maxX, pos.x + f.w);
+    } else {
+      taken.push({ x: pos.x, y: pos.y, w: f.w, h: f.h });
+    }
+  }
+  if (!Number.isFinite(minX)) return layout;
+  const limitX = Math.max(minX + ROW_W, maxX);
+  let x = minX;
+  let y = minY;
+  let rowH = 0;
+  const next: Layout = { ...layout };
+  for (const k of selectedKeys) {
+    const f = size(k);
+    for (let guard = 0; guard < 400; guard++) {
+      if (x > minX && x + f.w > limitX) {
+        x = minX;
+        y += rowH + GAP_Y;
+        rowH = 0;
+      }
+      const r = { x, y, w: f.w, h: f.h };
+      const hit = taken.find((t) => hits(r, t));
+      if (!hit) break;
+      x = hit.x + hit.w + GAP_X;
+    }
+    next[k] = { ...next[k], x: Math.round(x), y: Math.round(y) };
+    taken.push({ x, y, w: f.w, h: f.h });
+    x += f.w + GAP_X;
+    rowH = Math.max(rowH, f.h);
+  }
+  return next;
+}
+
+/**
+ * 碰撞轻推避让：当 anchorKey 变大（拉大或展开浏览器/App 大卡）压住邻居时，
+ * 把被压住的邻居顺势往右推开，不撞其他卡片。没有重叠时直接返回原 layout 引用。
+ */
+export function resolveCollisions(keys: string[], layout: Layout, size: (key: string) => Footprint, anchorKey: string): Layout {
+  const placed = placeCards(keys, layout, size);
+  const anchorPos = placed.get(anchorKey);
+  if (!anchorPos) return layout;
+  const rects = new Map<string, Rect>();
+  for (const k of keys) {
+    const p = placed.get(k);
+    if (!p) continue;
+    const f = size(k);
+    rects.set(k, { x: p.x, y: p.y, w: f.w, h: f.h });
+  }
+  const ordered = [...rects.entries()].filter(([k]) => k !== anchorKey).sort((a, b) => a[1].x - b[1].x || a[1].y - b[1].y);
+  let changed = false;
+  const next: Layout = { ...layout };
+  // 至多传两轮连锁推开
+  for (let pass = 0; pass < 2; pass++) {
+    let movedInPass = false;
+    const fixed: Rect[] = [rects.get(anchorKey)!];
+    for (const [k, r] of ordered) {
+      let cur = { ...r };
+      let pushed = false;
+      for (let guard = 0; guard < 120; guard++) {
+        const blocker = fixed.find((t) => hits(cur, t));
+        if (!blocker) break;
+        cur.x = Math.round(blocker.x + blocker.w + GAP_X);
+        pushed = true;
+      }
+      if (pushed) {
+        rects.set(k, cur);
+        next[k] = { ...next[k], x: cur.x, y: cur.y };
+        changed = true;
+        movedInPass = true;
+      }
+      fixed.push(cur);
+    }
+    if (!movedInPass) break;
+  }
+  return changed ? next : layout;
+}
+
 // ---- 分叉出去的卡片：拖过的位置、关掉的 ----
 
 /**
@@ -188,3 +293,51 @@ export const hostLabel = (host: string, name: string) => (host === "local" ? "�
 
 /** 卡片 / 提及上的完整短名：`@本机:s1`。 */
 export const mention = (host: string, name: string, sessionId: string) => `@${hostLabel(host, name)}:${handleOf(host, sessionId)}`;
+
+// ---- 分区框（Zone）与空间便签（Sticky Note） ----
+
+export interface ZoneItem {
+  id: string;
+  title: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color: ZoneColor;
+  createdAt: number;
+}
+
+export interface NoteItem {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color: NoteColor;
+  createdAt: number;
+}
+
+export const loadZones = (): ZoneItem[] => read<ZoneItem[]>("zones", []);
+export const saveZones = (zones: ZoneItem[]) => write("zones", zones);
+
+export const loadNotes = (): NoteItem[] => read<NoteItem[]>("notes", []);
+export const saveNotes = (notes: NoteItem[]) => write("notes", notes);
+
+/** 判断点或矩形中心是否落在一个分区框内部。 */
+export function insideZone(z: Pick<ZoneItem, "x" | "y" | "w" | "h">, rect: { x: number; y: number; w: number; h: number }): boolean {
+  const cx = rect.x + rect.w / 2;
+  const cy = rect.y + rect.h / 2;
+  return cx >= z.x && cx <= z.x + z.w && cy >= z.y && cy <= z.y + z.h;
+}
+
+// ---- 工作台视图状态持久化（开着的 MCP App 面板、小地图、HUD 收起） ----
+
+export const loadOpened = (): Record<string, string[]> => read<Record<string, string[]>>("opened", {});
+export const saveOpened = (opened: Record<string, string[]>) => write("opened", opened);
+
+export const loadMinimap = (): boolean => read<boolean>("minimap", false);
+export const saveMinimap = (on: boolean) => write("minimap", on);
+
+export const loadHudCollapsed = (): boolean => read<boolean>("hudCollapsed", false);
+export const saveHudCollapsed = (collapsed: boolean) => write("hudCollapsed", collapsed);

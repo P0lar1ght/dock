@@ -1372,16 +1372,17 @@ export class DockStore {
 
   /**
    * 分叉：开一份新会话，带着这个会话截到 `turnId` 那一轮结束的上下文（不给就是整份），
-   * 原会话不动。新会话出现在侧栏，并切过去。失败回中文原因（来源还在跑时 Dock 只让从
+   * 原会话不动。新会话出现在侧栏，并切过去（`open: false` 不切：Spatial 画布自己把新卡摆在
+   * 父卡旁边，不换当前会话、不换前台主机）。失败回中文原因（来源还在跑时 Dock 只让从
    * 已经结束的轮次分叉）。
    */
-  fork = async (id: string, turnId?: string): Promise<string | null> => {
+  fork = async (id: string, turnId?: string, { open = true }: { open?: boolean } = {}): Promise<string | null> => {
     try {
       const r = await this.client.call<{ thread: WireThread }>("thread/fork", turnId ? { threadId: id, turnId } : { threadId: id });
       await this.refreshThreads();
       await this.load(r.thread.id);
       void this.trimIdlePages();
-      this.threadOpeners.forEach((fn) => fn(r.thread.id));
+      if (open) this.threadOpeners.forEach((fn) => fn(r.thread.id));
       return null;
     } catch (e) {
       return e instanceof Error ? e.message : String(e);
