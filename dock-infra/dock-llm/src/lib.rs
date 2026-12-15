@@ -109,6 +109,9 @@ pub trait SampleHost: Send + Sync {
     fn record_telemetry(&self, _telemetry: SampleTelemetry) {}
     /// 汇报本次采样触发的重试或自愈等待状态（仅用于 UI 状态提示）。
     fn on_retry(&self, _notice: &SampleRetryNotice) {}
+    /// 这次请求走订阅通道用的账号。失败后轮换要冷却的是它，不是失败处理时的活动账号
+    /// （并发的另一页可能已经换过了）。
+    fn note_account(&self, _provider: &str, _account_id: &str) {}
 }
 
 /// 什么也不接的宿主。
@@ -362,6 +365,7 @@ pub async fn sample(
                     // 声明的 `auth_scheme` 走。
                     auth = AuthScheme::Bearer;
                     wire_policy = Some(resolved.policy);
+                    host.note_account(provider_id, &resolved.lease.account.client_id);
                     subscription = Some(resolved);
                 }
                 Err((message, failure_kind)) => {
@@ -396,9 +400,11 @@ pub async fn sample(
     let build_started = Instant::now();
     let url = format!("{}/{}", api_base.trim_end_matches('/'), backend.path());
     let resilience = config::lookup_resilience(&model);
+    // 按 端点 + 模型 分开熔断：同一家的某个模型过载（529 / 503）不该把这家所有模型都挡住，
+    // 不然切到同一家的备用模型也是 `CircuitOpen`，备用名单形同虚设。
     let breaker = resilience
         .circuit_breaker
-        .then(|| circuit_breaker::breaker_for_endpoint(&url))
+        .then(|| circuit_breaker::breaker_for_endpoint(&url, &wire))
         .flatten();
     if let Some(ref cb) = breaker {
         if let Err(open) = cb.check() {
@@ -469,14 +475,7 @@ pub async fn sample(
     let idle_timeout = resilience.stream_idle_timeout;
     let record_breaker = |out: &LlmOutput| {
         if let Some(ref cb) = breaker {
-            if out.error.is_none() {
-                cb.record(true);
-            } else if out
-                .failure_kind
-                .is_some_and(LlmFailureKind::counts_for_circuit_breaker)
-            {
-                cb.record(false);
-            }
+            record_breaker_outcome(cb, out);
         }
     };
 
@@ -725,10 +724,16 @@ pub async fn sample(
                         "收到上游限流响应头"
                     );
                 }
-                if kind.is_retryable_by_gateway() && transient_attempt < max_retries {
-                    let retry_after = kind
-                        .retry_after()
-                        .or_else(|| parse_retry_after(&headers, &text));
+                let retry_after = kind
+                    .retry_after()
+                    .or_else(|| parse_retry_after(&headers, &text));
+                // 上游要等太久（几分钟到几小时）就不在这里干等：报出去让轮换账号 / 备用模型
+                // 接手，或者让人知道要等多久。不提前重试，也不截短上游要求的时间。
+                let wait_too_long = retry_after.is_some_and(|d| d > retry::MAX_HONORED_RETRY_AFTER);
+                if kind.is_retryable_by_gateway()
+                    && transient_attempt < max_retries
+                    && !wait_too_long
+                {
                     let wait = retry::retry_delay(transient_attempt + 1, retry_after);
                     tracing::warn!(
                         model = wire.as_str(),
@@ -921,6 +926,19 @@ pub async fn sample(
             out
         }
         AttemptOutcome::Retry { .. } => unreachable!(),
+    }
+}
+
+/// 一次请求的结局记进熔断器。
+fn record_breaker_outcome(cb: &circuit_breaker::CircuitBreaker, out: &LlmOutput) {
+    match out.failure_kind {
+        _ if out.error.is_none() => cb.record(true),
+        Some(kind) if kind.counts_for_circuit_breaker() => cb.record(false),
+        // 上游回了话（4xx、429、配额、上下文超长……）：端点是通的。记成成功——
+        // 半开态的探测要靠这一下放回槽位、恢复 Closed，不然要白等一个冷却窗口。
+        Some(_) => cb.record(true),
+        // 没分类的（取消之类）：什么都不记。
+        None => {}
     }
 }
 
@@ -2511,6 +2529,120 @@ mod tests {
         server.abort();
         assert_eq!(fast_fail.failure_kind, Some(LlmFailureKind::CircuitOpen));
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 5);
+    }
+
+    /// 熔断按 端点 + 模型 分开：同一家的一个模型连着 5xx 跳闸了，同一个地址上的另一个
+    /// 模型（备用名单里常见的情形）照样打得到上游。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_breaker_trips_per_model_not_per_endpoint() {
+        let _env = dock_base::test_env::scoped().home();
+        let home = std::env::var("DOCK_HOME").unwrap();
+        let mut replies: Vec<MockReply> = (0..5)
+            .map(|_| (500, vec![("content-type", "text/plain")], "down".into(), 0))
+            .collect();
+        replies.push((
+            200,
+            vec![("content-type", "text/event-stream")],
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n".into(),
+            0,
+        ));
+        let (base, hits, server) = spawn_mock_http_server(replies).await;
+        std::fs::write(
+            std::path::Path::new(&home).join("config.toml"),
+            format!("[model.\"cb-a\"]\napi_base_url = \"{base}\"\napi_key = \"sk-test\"\nmax_retries = 0\n\n[model.\"cb-b\"]\napi_base_url = \"{base}\"\napi_key = \"sk-test\"\nmax_retries = 0\n"),
+        )
+        .unwrap();
+        let a = SampleConfig {
+            model: "cb-a".into(),
+            ..SampleConfig::default()
+        };
+        for _ in 0..5 {
+            let out = sample(&a, &NoHost, empty_request(), Box::new(|_| {})).await;
+            assert_eq!(out.failure_kind, Some(LlmFailureKind::ServerOverloaded));
+        }
+        let blocked = sample(&a, &NoHost, empty_request(), Box::new(|_| {})).await;
+        assert_eq!(blocked.failure_kind, Some(LlmFailureKind::CircuitOpen));
+
+        let b = SampleConfig {
+            model: "cb-b".into(),
+            ..SampleConfig::default()
+        };
+        let out = tokio::time::timeout(
+            Duration::from_secs(3),
+            sample(&b, &NoHost, empty_request(), Box::new(|_| {})),
+        )
+        .await
+        .expect("cb-b timed out");
+        server.abort();
+        assert_eq!(out.error, None, "{out:?}");
+        assert_eq!(out.text, "ok");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 6);
+    }
+
+    /// 半开态的探测请求拿到 4xx / 429：上游回了话，端点是通的——放回槽位、恢复 Closed，
+    /// 不能让探测槽一直占着，后面的请求白白再被挡一个冷却窗口。
+    #[test]
+    fn a_client_error_closes_a_half_open_breaker() {
+        let cb = circuit_breaker::CircuitBreaker::new(circuit_breaker::BreakerConfig::default());
+        let t0 = Instant::now();
+        for _ in 0..5 {
+            cb.record_at(false, t0);
+        }
+        assert!(cb.check_at(t0).is_err(), "跳闸了");
+        let later = t0 + Duration::from_secs(31);
+        assert!(cb.check_at(later).is_ok(), "冷却过后放一个探测");
+        assert_eq!(cb.state(), circuit_breaker::BreakerState::HalfOpen);
+        record_breaker_outcome(
+            &cb,
+            &LlmOutput {
+                error: Some("429".into()),
+                failure_kind: Some(LlmFailureKind::RateLimit {
+                    retry_after_ms: None,
+                }),
+                ..LlmOutput::default()
+            },
+        );
+        assert_eq!(cb.state(), circuit_breaker::BreakerState::Closed);
+        assert!(cb.check_at(later).is_ok());
+    }
+
+    /// 上游要等的时间太长（额度一小时后重置）：不在请求里干睡，报出去交给账号轮换 /
+    /// 备用模型，或者让人看见。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_retry_after_is_reported_not_slept() {
+        let _env = dock_base::test_env::scoped().home();
+        let home = std::env::var("DOCK_HOME").unwrap();
+        let (base, hits, server) = spawn_mock_http_server(vec![(
+            429,
+            vec![
+                ("content-type", "application/json"),
+                ("retry-after", "3600"),
+            ],
+            r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#.into(),
+            0,
+        )])
+        .await;
+        std::fs::write(
+            std::path::Path::new(&home).join("config.toml"),
+            format!("[model.\"ra-long\"]\napi_base_url = \"{base}\"\napi_key = \"sk-test\"\nmax_retries = 2\n"),
+        )
+        .unwrap();
+        let cfg = SampleConfig {
+            model: "ra-long".into(),
+            ..SampleConfig::default()
+        };
+        let out = tokio::time::timeout(
+            Duration::from_secs(3),
+            sample(&cfg, &NoHost, empty_request(), Box::new(|_| {})),
+        )
+        .await
+        .expect("不该睡一小时");
+        server.abort();
+        assert!(
+            matches!(out.failure_kind, Some(LlmFailureKind::RateLimit { .. })),
+            "{out:?}"
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

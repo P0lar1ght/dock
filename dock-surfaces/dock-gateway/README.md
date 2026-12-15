@@ -660,6 +660,13 @@ MCP 服务器给工具挂的 `ui://` 界面（见 `docs/tools/mcp.md`「MCP Apps
 - 模型怎么知道：这一页能用的界面工具变了，下一步一条 system-reminder（名字、说明、参数 schema）；
   界面交来的文字先转义 `</system-reminder>`。一个界面最多 32 颗，说明截到 2KB，schema 超 8KB 整份拒掉。
 
+### 重试 / 自愈进展（`turn/status`）
+
+采样在退避重试、轮换订阅账号、剥图、切备用模型时推 `turn/status { threadId, turnId, status }`：
+`status` 是一句给人看的中文（如「上游限流（429），退避重试」），`null` 表示恢复了 / 这一轮结束了。
+只推不记（`seq` 为 0），不进 `thread/history`；老客户端不认就忽略。来源是 `Sessions::set_retry_status`
+（`session/retry` 事件），首个有效增量或回合结束时清空。
+
 ### 压缩进展（能力 `compactionProgress`）
 
 压缩那几秒没有流式输出，客户端靠这几条知道它在干什么。

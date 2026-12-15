@@ -2233,7 +2233,9 @@ pub struct ModelResilienceConfig {
 impl Default for ModelResilienceConfig {
     fn default() -> Self {
         Self {
-            stream_idle_timeout: Some(std::time::Duration::from_secs(120)),
+            // 5 分钟：只防连接挂死。推理模型在 chat 协议上可能好几分钟一个字节都不发（推理不流出来），
+            // 两分钟就掐断重发等于再付一遍钱、还永远等不到结果。
+            stream_idle_timeout: Some(std::time::Duration::from_secs(300)),
             max_retries: 2,
             fallback_models: Vec::new(),
             circuit_breaker: true,

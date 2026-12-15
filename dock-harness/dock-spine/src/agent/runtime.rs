@@ -613,7 +613,10 @@ fn request_error_decision(
         has_images,
         recovery_attempt,
         tried_models.to_vec(),
-    );
+    )
+    // 本来的模型按这一页的 ctx 算（不带这一轮切的备用模型）。
+    .with_primary_model(crate::llm::http::request_model(ctx).unwrap_or_default())
+    .with_account(sessions.last_sample_account());
     let seed = req.clone();
     ctx.waterfall(REQUEST_ERROR, req, move || seed).action
 }

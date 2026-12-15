@@ -235,20 +235,14 @@ impl AuthManager {
                 reason: format!("{} 还没登录：/auth login", impl_.info().display_name),
             });
         };
+        // 冷却只是「有别的就先用别的」：没有可换的就照样用它，让上游说了算。
+        // 在本地直接报额度耗尽的话，只有一个账号时一次 429 就把人锁在外面，
+        // 上游早就恢复了这边还在拒。
         if let Some((remaining, reason)) = self.cooldown_remaining(provider, &acct.client_id) {
             if let Some(next_acct) =
                 self.rotate_account(provider, Some(&acct.client_id), remaining, &reason)
             {
                 acct = next_acct;
-            } else {
-                return Err(AuthError::QuotaExhausted {
-                    code: format!(
-                        "account_cooldown ({}, 约 {} 秒)",
-                        reason,
-                        remaining.as_secs().max(1)
-                    ),
-                    request_id: None,
-                });
             }
         }
         impl_.lease(&acct, min_valid).await
@@ -299,7 +293,8 @@ impl AuthManager {
 
     /// 冷却当前或失败的账号，并尝试切换到同 provider 下一个可用的健康账号。
     ///
-    /// 返回新激活的账号；如果同 provider 下已无可用备用账号则返回 `None`。
+    /// 返回新激活的账号；如果同 provider 下已无可用备用账号则返回 `None`，**也不冷却**
+    /// 失败的那个：冷却是为了让位给别的账号，没有可让的，标上只会让后面的请求白白绕开它。
     pub fn rotate_account(
         &self,
         provider: &str,
@@ -311,9 +306,6 @@ impl AuthManager {
         let current_id = failed_account_id
             .map(str::to_string)
             .or_else(|| impl_.active_account().map(|a| a.client_id));
-        if let Some(ref id) = current_id {
-            self.mark_cooldown(provider, id, cooldown, reason);
-        }
         let candidate = impl_.accounts().into_iter().find(|acct| {
             current_id.as_deref() != Some(acct.account.client_id.as_str())
                 && acct.signed_in
@@ -323,6 +315,9 @@ impl AuthManager {
                     .cooldown_remaining(provider, &acct.account.client_id)
                     .is_none()
         })?;
+        if let Some(ref id) = current_id {
+            self.mark_cooldown(provider, id, cooldown, reason);
+        }
         tracing::info!(
             provider,
             from = current_id.as_deref().unwrap_or("<none>"),
@@ -1280,22 +1275,42 @@ mod tests {
             .unwrap();
         assert_eq!(lease2.bearer, "tok-acct-b");
 
-        // acct-b 也冷却后，无备用可用，lease 快速返回 QuotaExhausted
+        // acct-b 也限流，但 acct-a 还在冷却、acct-bad 没额度：没有可换的。不冷却 acct-b，
+        // lease 照样给它（让上游说了算），不在本地报额度耗尽。
         assert!(manager
             .rotate_account("pool", Some("acct-b"), Duration::from_secs(60), "quota")
             .is_none());
-        let err = manager
-            .lease("pool", Duration::from_secs(60))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, AuthError::QuotaExhausted { .. }), "{err:?}");
-
-        // 清除 acct-a 冷却后，再次调用 lease 会从冷却中的 acct-b 自动切回 acct-a
-        manager.clear_cooldown("pool", "acct-a");
+        assert!(manager.cooldown_remaining("pool", "acct-b").is_none());
         let lease3 = manager
             .lease("pool", Duration::from_secs(60))
             .await
             .unwrap();
-        assert_eq!(lease3.account.client_id, "acct-a");
+        assert_eq!(lease3.account.client_id, "acct-b");
+
+        // 正在用的账号自己在冷却（比如刚手动切回来）而别的空着：lease 换到空着的那个。
+        manager.clear_cooldown("pool", "acct-a");
+        manager.mark_cooldown("pool", "acct-b", Duration::from_secs(60), "429");
+        let lease4 = manager
+            .lease("pool", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(lease4.account.client_id, "acct-a");
+    }
+
+    /// 只有一个账号：限流后没有可换的，不能把它冷却掉——否则后面的请求在本地就被拒，
+    /// 上游恢复了也用不上。
+    #[tokio::test]
+    async fn a_single_account_is_never_locked_out_by_cooldown() {
+        let manager = AuthManager::default();
+        let _hold = manager.register(PoolFake::new("pool", &["only"]));
+        assert!(manager
+            .rotate_account("pool", None, Duration::from_secs(60), "429")
+            .is_none());
+        assert!(manager.cooldown_remaining("pool", "only").is_none());
+        let lease = manager
+            .lease("pool", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(lease.account.client_id, "only");
     }
 }

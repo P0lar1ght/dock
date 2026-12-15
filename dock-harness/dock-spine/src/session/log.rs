@@ -304,6 +304,8 @@ pub struct Sessions {
     sample_telemetry: Arc<Mutex<Option<dock_base::llm_error::SampleTelemetry>>>,
     /// 当前正在进行的采样重试 / 恢复状态提示（仅内存状态，不落盘）。
     retry_status: Arc<Mutex<Option<String>>>,
+    /// 最近一次采样走订阅通道用的账号 `(provider, 账号 id)`（仅内存）。
+    sample_account: Arc<Mutex<Option<(String, String)>>>,
 }
 
 /// Official SSE usage held until [`Sessions::finish_llm`] so one sample is
@@ -525,6 +527,7 @@ impl Sessions {
             page_home: Arc::new(Mutex::new(None)),
             sample_telemetry: Arc::new(Mutex::new(None)),
             retry_status: Arc::new(Mutex::new(None)),
+            sample_account: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1070,6 +1073,16 @@ impl Sessions {
     /// 读取最近一次 LLM 采样的遥测快照。
     pub fn last_sample_telemetry(&self) -> Option<dock_base::llm_error::SampleTelemetry> {
         self.sample_telemetry.lock().unwrap().clone()
+    }
+
+    /// 记下这一页这次采样用的订阅账号（`None` = 这次不走订阅通道 / 还没发）。
+    pub fn set_sample_account(&self, account: Option<(String, String)>) {
+        *self.sample_account.lock().unwrap() = account;
+    }
+
+    /// 这一页最近一次采样用的订阅账号：失败恢复时冷却它（见 `RequestError::account`）。
+    pub fn last_sample_account(&self) -> Option<(String, String)> {
+        self.sample_account.lock().unwrap().clone()
     }
 
     /// 设置当前正在进行的采样重试或自愈恢复提示；通过 [`SESSION_RETRY`] 广播给界面，不落盘。
@@ -1837,6 +1850,13 @@ impl Sessions {
             return false;
         }
         events.pop();
+        // 时间戳和事件一一对应：只弹事件的话，之后每条事件都错拿前一条的时间（落盘也是错的）。
+        {
+            let mut times = self.times.lock().unwrap();
+            if times.len() > events.len() {
+                times.truncate(events.len());
+            }
+        }
         drop(events);
         self.bump_events_rev();
         self.persist_live();
@@ -2824,6 +2844,22 @@ pub fn sessions() -> Plugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 自愈重发前弹掉那条失败占位：时间戳跟着弹，之后追加的事件拿的是自己的时间，
+    /// 不是前一条的（落盘的 `times` 和事件一一对应）。
+    #[tokio::test]
+    async fn discarding_the_failed_placeholder_keeps_times_aligned() {
+        let sessions = Sessions::new(Context::new());
+        sessions.append(LogEvent::User("hi".into()));
+        sessions.append(LogEvent::LlmStream(dock_base::types::LlmOutput {
+            error: Some("429".into()),
+            ..dock_base::types::LlmOutput::default()
+        }));
+        assert!(sessions.discard_trailing_failed_llm());
+        assert_eq!(sessions.times().len(), sessions.events().len());
+        sessions.append(LogEvent::SystemReminder("重发前的提醒".into()));
+        assert_eq!(sessions.times().len(), sessions.events().len());
+    }
 
     /// fork 的种子：最近一次请求带的那几条历史（不含之后追加的）；前缀锁住后，前导提醒
     /// 不再插到首条用户消息之前，只追加在尾部——抄来的前缀一个字节都不动。

@@ -86,10 +86,31 @@ struct CachedWsSession {
     last_response_id: Option<String>,
     last_output_items: Vec<Value>,
     disabled: bool,
+    last_used: std::time::Instant,
 }
 
 static WS_SESSIONS: LazyLock<Mutex<HashMap<String, CachedWsSession>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// 缓存的会话连接闲置多久就丢掉（连同整份上一次请求体）。会话关掉不会来清它，长跑的
+/// `dock serve` 里不收就是一直攒着的长连接和请求体。
+const WS_IDLE_EVICT: Duration = Duration::from_secs(600);
+
+fn evict_idle(map: &mut HashMap<String, CachedWsSession>) {
+    map.retain(|_, entry| entry.last_used.elapsed() < WS_IDLE_EVICT);
+}
+
+/// 配了代理（`HTTPS_PROXY` / `ALL_PROXY`）就不走 WebSocket：这条路是直连的，会绕开代理
+/// （出口审计、公司网关）。HTTP 那条由 reqwest 照代理走。只认环境变量；测试进程
+/// （`DOCK_TEST_NO_PROXY=1`，见 `dock_base::http`）不走代理，也就不看。
+fn proxy_configured() -> bool {
+    if std::env::var_os(dock_base::http::TEST_NO_PROXY_ENV).is_some_and(|v| v == "1") {
+        return false;
+    }
+    ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+        .iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
+}
 
 pub(crate) enum WsOutcome {
     Done(LlmOutput, SampleTelemetry),
@@ -210,6 +231,7 @@ fn save_session(
     last_output_items: Vec<Value>,
 ) {
     let mut map = WS_SESSIONS.lock().unwrap();
+    evict_idle(&mut map);
     map.insert(
         session_key.to_string(),
         CachedWsSession {
@@ -219,12 +241,14 @@ fn save_session(
             last_response_id,
             last_output_items,
             disabled: false,
+            last_used: std::time::Instant::now(),
         },
     );
 }
 
 fn mark_session_disabled(session_key: &str, ws_url: &str) {
     let mut map = WS_SESSIONS.lock().unwrap();
+    evict_idle(&mut map);
     map.insert(
         session_key.to_string(),
         CachedWsSession {
@@ -234,6 +258,7 @@ fn mark_session_disabled(session_key: &str, ws_url: &str) {
             last_response_id: None,
             last_output_items: Vec::new(),
             disabled: true,
+            last_used: std::time::Instant::now(),
         },
     );
 }
@@ -263,6 +288,9 @@ pub(crate) async fn try_sample_websocket(
     request_build_ms: u64,
     on_delta: &mut (dyn FnMut(StreamDelta) + Send),
 ) -> WsOutcome {
+    if proxy_configured() {
+        return WsOutcome::FallbackToHttp;
+    }
     let Some(ws_url) = responses_ws_url(api_base) else {
         return WsOutcome::FallbackToHttp;
     };

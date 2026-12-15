@@ -315,9 +315,9 @@ impl CircuitBreaker {
     }
 }
 
-/// 按 endpoint origin（`scheme://host[:port]`）托管全局熔断器实例。
-pub(crate) fn breaker_for_endpoint(base_url: &str) -> Option<CircuitBreaker> {
-    let origin = endpoint_origin(base_url)?;
+/// 按 endpoint origin（`scheme://host[:port]`）+ 模型托管全局熔断器实例。
+pub(crate) fn breaker_for_endpoint(base_url: &str, model: &str) -> Option<CircuitBreaker> {
+    let origin = format!("{}#{model}", endpoint_origin(base_url)?);
     static REGISTRY: OnceLock<Mutex<HashMap<String, CircuitBreaker>>> = OnceLock::new();
     let mut map = REGISTRY
         .get_or_init(|| Mutex::new(HashMap::new()))

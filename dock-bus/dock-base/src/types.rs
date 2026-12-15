@@ -1008,7 +1008,14 @@ pub struct RequestError {
     pub identity: String,
     pub kind: crate::llm_error::LlmFailureKind,
     pub error: String,
+    /// 这一步实际请求的模型（切过备用模型之后是备用的那个）。
     pub model: String,
+    /// 这一页本来的模型（没切备用之前）：备用名单按它的 `fallback_models` 依次往下走。
+    /// 空串 = 和 `model` 一样。
+    pub primary_model: String,
+    /// 这次失败的请求用的订阅账号 `(provider, 账号 id)`；不走订阅通道是 `None`。
+    /// 轮换时冷却的是它——此刻的活动账号可能已经被别的页换过了。
+    pub account: Option<(String, String)>,
     pub has_images: bool,
     pub recovery_attempt: u32,
     pub tried_models: Vec<String>,
@@ -1030,11 +1037,25 @@ impl RequestError {
             kind,
             error: error.into(),
             model: model.into(),
+            primary_model: String::new(),
+            account: None,
             has_images,
             recovery_attempt,
             tried_models,
             action: RecoveryAction::Unhandled,
         }
+    }
+
+    /// 这一页本来的模型（见 [`Self::primary_model`]）。
+    pub fn with_primary_model(mut self, model: impl Into<String>) -> Self {
+        self.primary_model = model.into();
+        self
+    }
+
+    /// 失败的请求用的订阅账号（见 [`Self::account`]）。
+    pub fn with_account(mut self, account: Option<(String, String)>) -> Self {
+        self.account = account;
+        self
     }
 
     pub fn is_handled(&self) -> bool {

@@ -3,7 +3,7 @@
 //! 结合 Codex（`0.9..1.1` Jitter）与 Grok-build（指数退避上限 30s + `Retry-After` 优先 +
 //! 零新依赖的哈希抖动），防止多实例同时撞向同一上游引发重试风暴。
 
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -12,13 +12,20 @@ use tokio_util::sync::CancellationToken;
 pub const DEFAULT_BASE_DELAY_MS: u64 = 800;
 pub const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 pub const HTTP1_REBUILD_BACKOFF: Duration = Duration::from_millis(250);
+/// 网关层最多替上游的 `Retry-After` 干等多久。再长（额度几小时后才重置这种）就不在请求里
+/// 睡着，报出去交给账号轮换 / 备用模型，或者让人看见要等多久。
+pub const MAX_HONORED_RETRY_AFTER: Duration = Duration::from_secs(300);
 
 fn jitter_hash_offset(span_inclusive: u64) -> u64 {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     if span_inclusive == 0 {
         return 0;
     }
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // `RandomState` 每个进程随机取键（`DefaultHasher::new()` 是固定键）：几个 Dock 同时撞上
+    // 同一个限流时各自错开，而不是按同一串序号算出一模一样的等待。
+    static KEYS: std::sync::OnceLock<std::collections::hash_map::RandomState> =
+        std::sync::OnceLock::new();
+    let mut hasher = KEYS.get_or_init(Default::default).build_hasher();
     SEQ.fetch_add(1, Ordering::Relaxed).hash(&mut hasher);
     std::thread::current().id().hash(&mut hasher);
     hasher.finish() % (span_inclusive.saturating_add(1))

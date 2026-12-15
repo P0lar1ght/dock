@@ -247,7 +247,13 @@ fn parse_human_duration(raw: &str) -> Option<Duration> {
 /// 从错误消息里提取 `"try again in 11.054s"` / `"retry after 5s"` / `"in 500ms"`。
 pub fn parse_retry_after_from_text(body: &str) -> Option<Duration> {
     let lower = body.to_ascii_lowercase();
-    for marker in ["try again in ", "retry after ", "retry-after ", "wait "] {
+    for marker in [
+        "try again in ",
+        "retry after ",
+        "retry-after ",
+        "retry in ",
+        "wait ",
+    ] {
         if let Some(pos) = lower.find(marker) {
             let rest = lower[pos + marker.len()..].trim_start();
             let token = rest
@@ -258,8 +264,23 @@ pub fn parse_retry_after_from_text(body: &str) -> Option<Duration> {
             if let Some(dur) = parse_human_duration(token) {
                 return Some(dur);
             }
-            if let Ok(secs) = token.parse::<f64>() {
-                if let Some(dur) = safe_duration_from_secs(secs) {
+            if let Ok(value) = token.parse::<f64>() {
+                // 数字后面隔一个空格跟单位词（"20 minutes"、"2 hours"）：按单位换算，
+                // 不能当秒——当秒就提前好几十倍重试，白白烧掉重试次数。
+                let unit = rest[token.len()..]
+                    .trim_start()
+                    .split(|c: char| !c.is_ascii_alphabetic())
+                    .next()
+                    .unwrap_or("");
+                let scale = match unit {
+                    "ms" | "msec" | "millisecond" | "milliseconds" => 0.001,
+                    "" | "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
+                    "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
+                    "h" | "hr" | "hrs" | "hour" | "hours" => 3600.0,
+                    // 别的词（"wait for the …"）不是时长。
+                    _ => continue,
+                };
+                if let Some(dur) = safe_duration_from_secs(value * scale) {
                     return Some(dur);
                 }
             }
@@ -538,5 +559,28 @@ mod tests {
             None
         );
         assert_eq!(parse_retry_after_from_text("wait 1e30"), None);
+    }
+
+    /// 文案里数字和单位隔着空格（"20 minutes"）：按单位换算，不能当成 20 秒提前重试；
+    /// 后面跟的不是单位词就不算时长。
+    #[test]
+    fn text_retry_after_honors_spelled_out_units() {
+        assert_eq!(
+            parse_retry_after_from_text("Usage limit reached. Try again in 20 minutes."),
+            Some(Duration::from_secs(1200))
+        );
+        assert_eq!(
+            parse_retry_after_from_text("please retry after 2 hours"),
+            Some(Duration::from_secs(7200))
+        );
+        assert_eq!(
+            parse_retry_after_from_text("Please retry in 41.36s."),
+            Some(Duration::from_millis(41360))
+        );
+        assert_eq!(
+            parse_retry_after_from_text("try again in 30 seconds"),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(parse_retry_after_from_text("please wait 3 apples"), None);
     }
 }
