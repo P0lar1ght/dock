@@ -17,6 +17,8 @@ dock.1 协议核心：线程事件的类型化契约 + 线程状态 reducer。�
   - 完成推送把发起方、前后占用、用时补到最近那个标记上；回放历史时它们是 `null`。
   - 连压两次只有一个标记（Dock 不重复追加），它跟着最新那次覆盖。
   - 没压成 / 被停掉的进展在下一轮 `turn/started` 时清掉。
+- 重试 / 自愈进展：`turn/status` 是线程级的 `ThreadState.retryStatus`（一句中文，`null` = 没在重试；
+  只推不记，`seq` 为 0）。下一轮 `turn/started` 时清掉。
 - 侧边聊天笔记：`item/side_note` 是轮里的 `sideNote` 项（`text` 是笔记原文）。
   - 挂在它落下时的那一轮上；已经结束的轮不会因为它重新跑起来。
 - 子代理发给主会话的话：`item/agent_message` 是轮里的 `agentMessage` 项。

@@ -21,7 +21,7 @@ use crate::agent::turn::TurnControl;
 use crate::auth::AuthManager;
 use crate::host::settings::{AppSettings, ModelOverride};
 use crate::llm::sampler::Sampler;
-use crate::names::{AUTH, MODEL_OVERRIDE, SESSIONS, SETTINGS, TURN};
+use crate::names::{AUTH, MODEL_OVERRIDE, REQUEST_ERROR, SESSIONS, SETTINGS, TURN};
 use crate::session::log::Sessions;
 
 pub struct HttpSampler {
@@ -45,7 +45,12 @@ impl Sampler for HttpSampler {
             // 从哪个 ctx 查都解析到同一个对象。
             let exec = crate::llm::sampler::sampling_ctx().unwrap_or_else(|| self.ctx.clone());
             let cfg = self.config(&exec);
-            dock_llm::sample(&cfg, &CtxHost(exec), request, on_delta).await
+            let host = CtxHost(exec);
+            // 上一次请求的订阅账号不能留到这一次：这次不走订阅通道时失败处理会冷却错人。
+            if let Some(sessions) = host.sessions() {
+                sessions.set_sample_account(None);
+            }
+            dock_llm::sample(&cfg, &host, request, on_delta).await
         })
     }
 }
@@ -64,6 +69,7 @@ impl HttpSampler {
             over: over.map(|o| Override {
                 effort: o.effort.clone(),
                 max_output_tokens: o.max_output_tokens,
+                strip_images: o.strip_images,
             }),
             fallback_base: self.api_base.clone(),
             fallback_key: self.api_key.clone(),
@@ -123,6 +129,58 @@ impl SampleHost for CtxHost {
             turn.remember_routing_token(key, value);
         }
     }
+
+    fn record_telemetry(&self, telemetry: dock_base::llm_error::SampleTelemetry) {
+        if let Some(sessions) = self.sessions() {
+            sessions.record_sample_telemetry(telemetry);
+        }
+    }
+
+    fn on_retry(&self, notice: &dock_base::llm_error::SampleRetryNotice) {
+        if let Some(sessions) = self.sessions() {
+            sessions.set_retry_status(Some(notice.status_line()));
+        }
+    }
+
+    fn note_account(&self, provider: &str, account_id: &str) {
+        if let Some(sessions) = self.sessions() {
+            sessions.set_sample_account(Some((provider.to_string(), account_id.to_string())));
+        }
+    }
+}
+
+fn is_loopback_url(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return true;
+    };
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.eq_ignore_ascii_case("localhost")
+        || bare
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// 在后台异步预热指定模型所对应上游 origin 的传输连接（不阻塞调用方，受 90s 节流保护；
+/// 自动跳过回环地址，避免无谓探测本地服务或干扰按序应答的 mock 上游）。
+pub fn prewarm_model_bg(model: &str) {
+    let Some(choice) = config::lookup_model(model) else {
+        return;
+    };
+    let backend = choice.default_backend();
+    let Some(base) = choice.base_url_for(backend).map(str::to_string) else {
+        return;
+    };
+    if is_loopback_url(&base) {
+        return;
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            let _ = dock_llm::prewarm::prewarm_transport(&base).await;
+        });
+    }
 }
 
 /// 在 `exec` 上发下一次请求会用哪个模型：委派点名的优先（只有受限子会话挂得上
@@ -150,6 +208,81 @@ pub(crate) fn request_window(exec: &Context) -> Option<u64> {
         .filter(|window| *window > 0)
 }
 
+/// 下一个备用模型：按这一页**本来的**模型的 `fallback_models` 依次往下走（切到备用之后
+/// 再失败，接着试名单里的下一个，而不是去查备用模型自己的名单——那多半是空的）；
+/// 名单走完了再看当前模型自己配的。试过的、正在用的都跳过。
+fn select_fallback_model(req: &dock_base::types::RequestError) -> Option<String> {
+    let primary = if req.primary_model.is_empty() {
+        req.model.as_str()
+    } else {
+        req.primary_model.as_str()
+    };
+    let mut chain = config::lookup_resilience(primary).fallback_models;
+    if primary != req.model {
+        chain.extend(config::lookup_resilience(&req.model).fallback_models);
+    }
+    chain
+        .into_iter()
+        .find(|m| m != &req.model && m != primary && !req.tried_models.contains(m))
+}
+
+/// 在 `"llm"` 插件上挂默认请求错误恢复策略：
+/// - `413 PayloadTooLarge` 且请求含图 -> 剥离图片后重试一次；
+/// - `QuotaExceeded` / `RateLimit` -> 若走订阅池且同 provider 还有未冷却备用账号，先冷却当前
+///   账号并轮换重试；无备用账号且为 `QuotaExceeded` 时降级 `fallback_models`；
+/// - `CircuitOpen` / 重试耗尽的 `ServerOverloaded` -> 若配了 `fallback_models`，按顺序切换到
+///   首个尚未试过的备用模型重试。
+pub(crate) fn install_recovery_handlers(ctx: &Context) {
+    let hub = ctx.clone();
+    let _ = ctx.on_waterfall(
+        REQUEST_ERROR,
+        move |req: dock_base::types::RequestError, args| {
+            let mut next = args.next::<dock_base::types::RequestError>().unwrap_or(req);
+            if next.is_handled() {
+                return next;
+            }
+            use dock_base::llm_error::LlmFailureKind;
+            match next.kind {
+                LlmFailureKind::PayloadTooLarge if next.has_images && next.recovery_attempt < 1 => {
+                    next.strip_images_and_retry();
+                }
+                LlmFailureKind::QuotaExceeded | LlmFailureKind::RateLimit { .. } => {
+                    let rotated = config::lookup_model(&next.model)
+                        .and_then(|c| c.auth_provider().map(str::to_string))
+                        .and_then(|provider| {
+                            let auth = hub.get::<AuthManager>(AUTH)?;
+                            let cooldown = next
+                                .kind
+                                .retry_after()
+                                .unwrap_or_else(|| std::time::Duration::from_secs(60));
+                            // 冷却失败的那次请求用的账号；不知道（不走订阅通道的旧记录）才退回活动账号。
+                            let failed = next
+                                .account
+                                .as_ref()
+                                .filter(|(p, _)| *p == provider)
+                                .map(|(_, id)| id.as_str());
+                            auth.rotate_account(&provider, failed, cooldown, &next.error)
+                        });
+                    if rotated.is_some() {
+                        next.retry();
+                    } else if matches!(next.kind, LlmFailureKind::QuotaExceeded) {
+                        if let Some(candidate) = select_fallback_model(&next) {
+                            next.switch_model(candidate);
+                        }
+                    }
+                }
+                LlmFailureKind::CircuitOpen | LlmFailureKind::ServerOverloaded => {
+                    if let Some(candidate) = select_fallback_model(&next) {
+                        next.switch_model(candidate);
+                    }
+                }
+                _ => {}
+            }
+            next
+        },
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +295,54 @@ mod tests {
             history: vec![LogEvent::User("hi".into())],
             tools: vec![],
         }
+    }
+
+    /// 备用名单按这一页本来的模型往下走：切到第一个备用后它也失败了，接着试第二个，
+    /// 而不是去查第一个备用自己的名单（空的）就停下。
+    #[test]
+    fn the_fallback_chain_follows_the_primary_models_list() {
+        let _env = dock_base::test_env::scoped().home();
+        let home = dock_base::config::dock_home();
+        std::fs::write(
+            home.join("config.toml"),
+            "[model.\"main-m\"]\napi_key = \"k\"\nfallback_models = [\"backup-a\", \"backup-b\"]\n\n[model.\"backup-a\"]\napi_key = \"k\"\n\n[model.\"backup-b\"]\napi_key = \"k\"\n",
+        )
+        .unwrap();
+        let first = dock_base::types::RequestError::new(
+            "main",
+            dock_base::llm_error::LlmFailureKind::ServerOverloaded,
+            "529",
+            "main-m",
+            false,
+            0,
+            Vec::new(),
+        )
+        .with_primary_model("main-m");
+        assert_eq!(select_fallback_model(&first).as_deref(), Some("backup-a"));
+
+        let second = dock_base::types::RequestError::new(
+            "main",
+            dock_base::llm_error::LlmFailureKind::ServerOverloaded,
+            "529",
+            "backup-a",
+            false,
+            1,
+            vec!["main-m".into()],
+        )
+        .with_primary_model("main-m");
+        assert_eq!(select_fallback_model(&second).as_deref(), Some("backup-b"));
+
+        let done = dock_base::types::RequestError::new(
+            "main",
+            dock_base::llm_error::LlmFailureKind::ServerOverloaded,
+            "529",
+            "backup-b",
+            false,
+            2,
+            vec!["main-m".into(), "backup-a".into()],
+        )
+        .with_primary_model("main-m");
+        assert_eq!(select_fallback_model(&done), None);
     }
 
     /// Stop 落在「请求已发出、响应头还没回」这个窗口时（插队发送也走这条：

@@ -88,6 +88,7 @@ fn llm_override_from(
         max_output_tokens: opts
             .max_output_tokens
             .map(|n| n.min(u32::MAX as u64) as u32),
+        ..ModelOverride::default()
     }
 }
 

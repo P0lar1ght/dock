@@ -11,7 +11,7 @@ use crate::host::permissions::RunApproval;
 use crate::host::settings::AppSettings;
 use crate::names::{
     SESSIONS, SESSION_CHILD_EVENT, SESSION_COMPACTION, SESSION_EVENT, SESSION_PAGE_EVENT,
-    SESSION_RESET, SESSION_TOOL_INPUT, SESSION_TURN_END, SETTINGS,
+    SESSION_RESET, SESSION_RETRY, SESSION_TOOL_INPUT, SESSION_TURN_END, SETTINGS,
 };
 use crate::session::compaction::{
     CompactPhase, CompactProgress, CompactStatus, CompactTrigger, PageCompaction,
@@ -182,6 +182,14 @@ fn model_visible(event: &LogEvent) -> bool {
     !matches!(event, LogEvent::Notice { .. } | LogEvent::TurnEnd(_))
 }
 
+fn llm_output_is_empty(out: &dock_base::types::LlmOutput) -> bool {
+    out.text.is_empty()
+        && out.reasoning.is_empty()
+        && out.reasoning_items.is_empty()
+        && out.thinking_blocks.is_empty()
+        && out.tool_calls.is_empty()
+}
+
 /// Session log. DSH `ctx.sessions`; Grok conversation folders on disk after
 /// [`Sessions::attach_disk`].
 #[derive(Clone)]
@@ -292,6 +300,12 @@ pub struct Sessions {
     /// User-facing page that owns a child log (`main` / `main#N`).
     /// Main and tab sessions leave this empty and report their own identity.
     page_home: Arc<Mutex<Option<String>>>,
+    /// 最近一次 LLM 采样的传输与延迟遥测（仅内存快照，不落盘）。
+    sample_telemetry: Arc<Mutex<Option<dock_base::llm_error::SampleTelemetry>>>,
+    /// 当前正在进行的采样重试 / 恢复状态提示（仅内存状态，不落盘）。
+    retry_status: Arc<Mutex<Option<String>>>,
+    /// 最近一次采样走订阅通道用的账号 `(provider, 账号 id)`（仅内存）。
+    sample_account: Arc<Mutex<Option<(String, String)>>>,
 }
 
 /// Official SSE usage held until [`Sessions::finish_llm`] so one sample is
@@ -333,6 +347,13 @@ pub use dock_base::types::TurnEndStatus;
 pub struct PageTurnEnd {
     pub page: Arc<str>,
     pub status: TurnEndStatus,
+}
+
+/// [`SESSION_RETRY`] 的载荷：哪一页的 LLM 采样进入重试或故障切换阶段（`None` = 已恢复或结束）。
+#[derive(Clone, Debug)]
+pub struct PageRetry {
+    pub page: Arc<str>,
+    pub status: Option<String>,
 }
 
 /// [`SESSION_PAGE_EVENT`] 的载荷：哪一页（`main` / `main#N`）发了哪条事件。
@@ -504,6 +525,9 @@ impl Sessions {
             last_flush_compaction: Arc::new(AtomicU64::new(0)),
             last_flush_content: Arc::new(Mutex::new(None)),
             page_home: Arc::new(Mutex::new(None)),
+            sample_telemetry: Arc::new(Mutex::new(None)),
+            retry_status: Arc::new(Mutex::new(None)),
+            sample_account: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1041,6 +1065,59 @@ impl Sessions {
         PromptUsage::from(&*self.ledger.lock().unwrap())
     }
 
+    /// 记录最近一次 LLM 采样的传输、首字延迟（TTFT）与上游限流头遥测。
+    pub fn record_sample_telemetry(&self, telemetry: dock_base::llm_error::SampleTelemetry) {
+        *self.sample_telemetry.lock().unwrap() = Some(telemetry);
+    }
+
+    /// 读取最近一次 LLM 采样的遥测快照。
+    pub fn last_sample_telemetry(&self) -> Option<dock_base::llm_error::SampleTelemetry> {
+        self.sample_telemetry.lock().unwrap().clone()
+    }
+
+    /// 记下这一页这次采样用的订阅账号（`None` = 这次不走订阅通道 / 还没发）。
+    pub fn set_sample_account(&self, account: Option<(String, String)>) {
+        *self.sample_account.lock().unwrap() = account;
+    }
+
+    /// 这一页最近一次采样用的订阅账号：失败恢复时冷却它（见 `RequestError::account`）。
+    pub fn last_sample_account(&self) -> Option<(String, String)> {
+        self.sample_account.lock().unwrap().clone()
+    }
+
+    /// 设置当前正在进行的采样重试或自愈恢复提示；通过 [`SESSION_RETRY`] 广播给界面，不落盘。
+    pub fn set_retry_status(&self, status: Option<String>) {
+        let changed = {
+            let mut guard = self.retry_status.lock().unwrap();
+            if *guard == status {
+                false
+            } else {
+                *guard = status.clone();
+                true
+            }
+        };
+        if changed && self.emit {
+            self.ctx.emit(
+                SESSION_RETRY,
+                PageRetry {
+                    page: self.identity.clone(),
+                    status,
+                },
+            );
+        }
+    }
+
+    /// 读取当前正在进行的采样重试状态文案（供 TUI 状态行显示）。
+    pub fn retry_status(&self) -> Option<String> {
+        self.retry_status.lock().unwrap().clone()
+    }
+
+    fn clear_retry_status(&self) {
+        if self.retry_status.lock().unwrap().is_some() {
+            self.set_retry_status(None);
+        }
+    }
+
     /// Fold a child isolate's ledger into this session. Does not bump
     /// `main_loop_model_calls` (Grok `record_subagent`).
     pub fn fold_subagent_ledger(&self, child: &UsageLedger) {
@@ -1240,6 +1317,7 @@ impl Sessions {
         if !self.emit {
             return;
         }
+        self.clear_retry_status();
         let status = match status {
             TurnEndStatus::Completed => match self.last_sample_error() {
                 Some(error) => TurnEndStatus::Failed(error),
@@ -1544,6 +1622,7 @@ impl Sessions {
                 if text.is_empty() || self.llm_text_muted.load(Ordering::Relaxed) {
                     return;
                 }
+                self.clear_retry_status();
                 let mut events = self.events.lock().unwrap();
                 let Some(at) = inflight_llm_index(&events) else {
                     return;
@@ -1567,6 +1646,7 @@ impl Sessions {
                 if text.is_empty() {
                     return;
                 }
+                self.clear_retry_status();
                 let mut events = self.events.lock().unwrap();
                 let Some(at) = inflight_llm_index(&events) else {
                     return;
@@ -1628,6 +1708,7 @@ impl Sessions {
                 if !self.emit || delta.is_empty() {
                     return;
                 }
+                self.clear_retry_status();
                 let (chunk, delta) = {
                     let mut calls = self.tool_input.lock().unwrap();
                     let cursor = calls.entry(id.clone()).or_default();
@@ -1659,6 +1740,7 @@ impl Sessions {
     }
 
     pub fn finish_llm(&self, output: &dock_base::types::LlmOutput) {
+        self.clear_retry_status();
         if self.rewound.load(Ordering::Relaxed) {
             return;
         }
@@ -1742,6 +1824,43 @@ impl Sessions {
             );
         }
         self.persist_live();
+    }
+
+    /// 最近一条 `LlmStream` 是否已经产出过任何可见内容（正文 / 推理 / 推理原件 / 工具调用）。
+    pub fn trailing_llm_has_output(&self) -> bool {
+        let events = self.events.lock().unwrap();
+        matches!(
+            events.last(),
+            Some(LogEvent::LlmStream(out)) if !llm_output_is_empty(out)
+        )
+    }
+
+    /// 弹掉末尾一条纯报错、未产生任何正文 / 推理 / 工具调用的 `LlmStream` 占位记录。
+    ///
+    /// `agent/request-error` 触发自动压缩或备用模型重试前调用：避免历史里在
+    /// 恢复成功的回复前面夹着一条红色「请求失败」记录。
+    pub fn discard_trailing_failed_llm(&self) -> bool {
+        let mut events = self.events.lock().unwrap();
+        let should_pop = matches!(
+            events.last(),
+            Some(LogEvent::LlmStream(out))
+                if out.error.is_some() && llm_output_is_empty(out)
+        );
+        if !should_pop {
+            return false;
+        }
+        events.pop();
+        // 时间戳和事件一一对应：只弹事件的话，之后每条事件都错拿前一条的时间（落盘也是错的）。
+        {
+            let mut times = self.times.lock().unwrap();
+            if times.len() > events.len() {
+                times.truncate(events.len());
+            }
+        }
+        drop(events);
+        self.bump_events_rev();
+        self.persist_live();
+        true
     }
 
     /// 这次采样上游报了用量：把它连同此刻的历史估算记成锚点。没报就留着旧锚点——
@@ -2725,6 +2844,22 @@ pub fn sessions() -> Plugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 自愈重发前弹掉那条失败占位：时间戳跟着弹，之后追加的事件拿的是自己的时间，
+    /// 不是前一条的（落盘的 `times` 和事件一一对应）。
+    #[tokio::test]
+    async fn discarding_the_failed_placeholder_keeps_times_aligned() {
+        let sessions = Sessions::new(Context::new());
+        sessions.append(LogEvent::User("hi".into()));
+        sessions.append(LogEvent::LlmStream(dock_base::types::LlmOutput {
+            error: Some("429".into()),
+            ..dock_base::types::LlmOutput::default()
+        }));
+        assert!(sessions.discard_trailing_failed_llm());
+        assert_eq!(sessions.times().len(), sessions.events().len());
+        sessions.append(LogEvent::SystemReminder("重发前的提醒".into()));
+        assert_eq!(sessions.times().len(), sessions.events().len());
+    }
 
     /// fork 的种子：最近一次请求带的那几条历史（不含之后追加的）；前缀锁住后，前导提醒
     /// 不再插到首条用户消息之前，只追加在尾部——抄来的前缀一个字节都不动。

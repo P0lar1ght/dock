@@ -88,6 +88,8 @@ pub const TURN_END: &str = "agent/turn-end";
 pub const STEP_END: &str = "agent/step-end";
 pub const PROMPT_ASSEMBLE: &str = "system-prompt/assemble";
 pub const LLM_STREAM: &str = "llm/stream";
+/// 某一步采样失败且尚未输出正文时触发的恢复链。载荷 [`dock_base::types::RequestError`]。
+pub const REQUEST_ERROR: &str = "agent/request-error";
 /// Before the plan gate, the permission gate and the tool body. Payload
 /// [`dock_base::types::PreExecute`] — rewrite / redirect / deny.
 pub const TOOLS_PRE_EXECUTE: &str = "tools/pre-execute";
@@ -116,6 +118,8 @@ pub const SESSION_COMPACTION: &str = "session/compaction";
 /// 一页的模型正在写某次工具调用的参数，又流进来一段，载荷 [`crate::PageToolInput`]。
 /// 只推不记：收尾时日志里的 `tool_calls` 才算数。子代理的页不发。
 pub const SESSION_TOOL_INPUT: &str = "session/tool-input";
+/// 一页的采样进入退避重试 / 自愈切换状态，载荷 [`crate::PageRetry`]。只推不记。
+pub const SESSION_RETRY: &str = "session/retry";
 /// 子代理会话发了一条事件，载荷 [`crate::ChildLogEvent`]。子代理的会话不发
 /// `session/event` / `session/page-event`（TUI 只画主会话），要看子代理过程的监听者
 /// （网关的子代理投影）订这一条。

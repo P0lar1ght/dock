@@ -391,6 +391,10 @@ impl Acc {
         self.ingest_value(&v)
     }
 
+    pub(crate) fn ingest_parsed(&mut self, v: &Value) -> Vec<StreamDelta> {
+        self.ingest_value(v)
+    }
+
     fn ingest_value(&mut self, v: &Value) -> Vec<StreamDelta> {
         let kind = v["type"].as_str().unwrap_or("");
         match kind {
@@ -482,9 +486,18 @@ impl Acc {
     fn completed_event(&mut self, response: &Value) -> Vec<StreamDelta> {
         // `response.completed` 带完整的 output 数组，reasoning item 的原件（id /
         // summary / content）只在这里拿得到；纯增量流拼不出合法的 item。
+        // 某些兼容代理在 `response.completed` 里省略 `output` 或给空数组，
+        // 若不回填流式收到的正文 / 工具调用，会被上层误判为空回复。
         let mut out = output_from_response(response);
+        let fallback = stream_snapshot(&self.content, &self.reasoning, &self.tool_calls);
+        if out.text.is_empty() {
+            out.text = fallback.text;
+        }
         if out.reasoning.is_empty() {
-            out.reasoning = self.reasoning.clone();
+            out.reasoning = fallback.reasoning;
+        }
+        if out.tool_calls.is_empty() {
+            out.tool_calls = fallback.tool_calls;
         }
         self.completed = Some(out);
         usage_from_response(response, &self.model)

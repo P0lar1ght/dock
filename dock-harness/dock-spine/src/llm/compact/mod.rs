@@ -22,7 +22,7 @@ use cordis::{plugin, Context, Inject, Plugin};
 use crate::agent::turn::TurnControl;
 use crate::error::{Error, Result};
 use crate::llm::sampler::Llm;
-use crate::names::{COMPACT, LLM, SESSIONS, SKILLS, SYSTEM_PROMPT, TURN, WORKFLOWS};
+use crate::names::{COMPACT, LLM, REQUEST_ERROR, SESSIONS, SKILLS, SYSTEM_PROMPT, TURN, WORKFLOWS};
 use crate::prompt::assemble::SystemPrompt;
 use crate::prompt::context_usage::context_tokens_used;
 use crate::session::compaction::{CompactPhase, CompactStatus, CompactTrigger, OutputCounter};
@@ -113,6 +113,27 @@ impl Compact {
             }
         }
     }
+
+    /// 收到上游 `context_length_exceeded` 后的紧急压缩恢复：跳过事前 85% 阈值估算，
+    /// 强制执行一次压缩，只有上下文确实缩减才返回 `Ok(true)`。
+    pub async fn recover_overflow(&self, ctx: &Context) -> Result<bool> {
+        let Some(sessions) = ctx.get::<Sessions>(SESSIONS) else {
+            return Ok(false);
+        };
+        let system = request_system(ctx, &sessions);
+        let before_len = sessions.model_history().len();
+        let before_tokens = context_tokens_used(ctx, &system);
+        compact_session(
+            ctx,
+            None,
+            FullReplaceConfig::default(),
+            CompactTrigger::Auto,
+        )
+        .await?;
+        let after_len = sessions.model_history().len();
+        let after_tokens = context_tokens_used(ctx, &system);
+        Ok(after_len < before_len || after_tokens < before_tokens)
+    }
 }
 
 /// 这一页的上下文是否已到自动压缩的门槛（[`Compact::maybe_auto`] 用的同一把尺）。
@@ -151,6 +172,19 @@ fn request_system(ctx: &Context, sessions: &Sessions) -> String {
 
 pub fn compact() -> Plugin {
     plugin("compact", Inject::from([SESSIONS, LLM]), |ctx, _: &()| {
+        let _ = ctx.on_waterfall(
+            REQUEST_ERROR,
+            |req: dock_base::types::RequestError, args| {
+                let mut next = args.next::<dock_base::types::RequestError>().unwrap_or(req);
+                if next.kind == dock_base::llm_error::LlmFailureKind::ContextWindowExceeded
+                    && next.recovery_attempt < 2
+                    && !next.is_handled()
+                {
+                    next.compact_and_retry();
+                }
+                next
+            },
+        );
         Ok(Some(ctx.provide(COMPACT, Compact)?))
     })
 }

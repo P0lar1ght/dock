@@ -1037,6 +1037,7 @@ fn from_wire(event: WireEvent) -> LogEvent {
                     arguments: c.arguments,
                 })
                 .collect(),
+            ..LlmOutput::default()
         }),
         WireEvent::Tool {
             id,

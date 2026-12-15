@@ -410,6 +410,7 @@ export function Transcript({
                       last={last}
                       onRetry={last ? onRetry : undefined}
                       compacting={last && thread.compaction?.status === "running"}
+                      retryStatus={last ? thread.retryStatus : null}
                       forks={forks.get(turn.id)}
                     />
                   );
@@ -460,6 +461,7 @@ const TurnView = memo(function TurnView({
   last,
   onRetry,
   compacting = false,
+  retryStatus = null,
   forks,
 }: {
   turn: Turn;
@@ -471,6 +473,8 @@ const TurnView = memo(function TurnView({
   onRetry?: (text: string) => void;
   /** 这一轮在等压缩跑完：压缩卡在对话流末尾说进展，这里不再挂「正在思考」。 */
   compacting?: boolean;
+  /** 当前仅内存瞬态的重试/自愈恢复提示文案。 */
+  retryStatus?: string | null;
 }) {
   const [open, setOpen] = useState(false);
   // 功能认领产物（isArtifact）要等它的数据到：数据变了重算哪些不折进过程。
@@ -581,11 +585,14 @@ const TurnView = memo(function TurnView({
         {forks && forks.length > 0 && <ForkMarks forks={forks} />}
         <Items items={notes} />
         {/* 只有交互在等用户的那一轮不算「在跑」：模型停着等回答，不该显示成正在思考。 */}
-        {turn.status === "running" && turnHasActivity(turn) && !compacting && waitingForModel(turn) && (
-          <div className="enter-fade flex h-7 items-center text-[14px]">
-            <span className="shimmer-text">正在思考</span>
-          </div>
-        )}
+        {turn.status === "running" &&
+          turnHasActivity(turn) &&
+          !compacting &&
+          (Boolean(retryStatus) || waitingForModel(turn)) && (
+            <div className="enter-fade flex h-7 items-center text-[14px]">
+              <span className="shimmer-text">{retryStatus || "正在思考"}</span>
+            </div>
+          )}
         {turn.status === "failed" && (
           // 设计：doxa 的 Turn Error Box。「重试」只给最后一轮，重发这一轮的用户消息。
           <div className="enter-up flex flex-col gap-2 rounded-[10px] border border-[#fecaca] bg-[#fef2f2] p-3.5 shadow-sm">

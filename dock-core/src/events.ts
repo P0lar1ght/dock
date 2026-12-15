@@ -552,6 +552,8 @@ export type DockEvent = EventBase &
       }
     /** 压缩进展。只推不记（`seq` 为 0），不进 `thread/history`。 */
     | { method: 'context/compacted'; progress: CompactionProgress }
+    /** 采样重试或自愈恢复状态提示（`null` 表示已清除）。只推不记（`seq` 为 0）。 */
+    | { method: 'turn/status'; status: string | null }
     /** 子代理出现了或状态变了。只推不记（`seq` 为 0）。 */
     | { method: 'subagent/updated'; agent: SubagentInfo }
     /** 子代理对话里的一条事件（包在父线程上，`seq` 为 0；`event.seq` 是子代理自己的）。 */
@@ -768,6 +770,10 @@ export function parseEvent(method: string, params: Raw): DockEvent | null {
     case 'context/compacted': {
       const progress = parseCompaction(params);
       return progress ? { ...base, method, progress } : null;
+    }
+    case 'turn/status': {
+      const status = typeof params.status === 'string' && params.status.trim() ? params.status : null;
+      return { ...base, method, status };
     }
     case 'subagent/updated': {
       const agent = parseSubagent(obj(params.agent));

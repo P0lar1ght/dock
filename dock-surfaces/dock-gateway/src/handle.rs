@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 
 use cordis::Context;
 use dock_spine::{
-    Ask, ChildLogEvent, Mcp, PageCompaction, PageLogEvent, PageToolInput, Permissions, Sessions,
-    SubagentChanged, Subagents, ASK, ASK_EVENT, MCP, MCP_ELICIT_EVENT, PERMISSIONS,
+    Ask, ChildLogEvent, Mcp, PageCompaction, PageLogEvent, PageRetry, PageToolInput, Permissions,
+    Sessions, SubagentChanged, Subagents, ASK, ASK_EVENT, MCP, MCP_ELICIT_EVENT, PERMISSIONS,
     PERMISSION_EVENT, ROOT_IDENTITY, SESSIONS, SESSION_CHILD_EVENT, SESSION_COMPACTION,
-    SESSION_PAGE_EVENT, SESSION_TOOL_INPUT, SUBAGENTS, SUBAGENT_CHANGED, WORKFLOW_CHANGED,
+    SESSION_PAGE_EVENT, SESSION_RETRY, SESSION_TOOL_INPUT, SUBAGENTS, SUBAGENT_CHANGED,
+    WORKFLOW_CHANGED,
 };
 use dock_spine::{
     CompanionStatus, GatewayPort, GatewayRef, PairingBinding, PairingError, PairingPrompt,
@@ -704,6 +705,17 @@ fn listen_events(inner: &Arc<GatewayInner>) {
                 t.tool_input(input)
             });
         });
+    // 采样重试 / 自愈状态同样只推不记，按页实时更新 GUI 的等待提示。
+    let for_retry = inner.clone();
+    let _ = inner.ctx.on(SESSION_RETRY, move |retry: &PageRetry| {
+        let thread_id = pages(&for_retry)
+            .into_iter()
+            .find(|p| p.identity == *retry.page)
+            .map(|p| p.thread_id());
+        with_transcript(&for_retry, &retry.page, thread_id, |t| {
+            t.retry_status(retry.status.as_deref())
+        });
+    });
     // 队列事件载荷是 `()`，也不知道是哪一页的：挨页对账，序号没变的页不动。
     let for_perm = inner.clone();
     let _ = inner.ctx.on(PERMISSION_EVENT, move |_: &()| {

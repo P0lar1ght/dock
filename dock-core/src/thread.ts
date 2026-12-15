@@ -136,9 +136,11 @@ export interface ThreadState {
   turns: Turn[];
   /** 正在进行（或最近一次）的压缩；没见过压缩是 `null`。 */
   compaction: CompactionProgress | null;
+  /** 当前正在进行的采样重试 / 故障切换实时提示（只推不记，回合结束自动清零）。 */
+  retryStatus: string | null;
 }
 
-export const EMPTY_THREAD: ThreadState = { seq: 0, turns: [], compaction: null };
+export const EMPTY_THREAD: ThreadState = { seq: 0, turns: [], compaction: null, retryStatus: null };
 
 /** 从 `thread/history` 的 `events` 重建（开着、关着的会话同一条路）。 */
 export function replayHistory(events: readonly Record<string, unknown>[]): ThreadState {
@@ -163,7 +165,11 @@ export function reduceThread(state: ThreadState, event: DockEvent): ThreadState 
     const turn: Turn = { id: event.turnId, status: 'running', error: null, startedAt: event.at, endedAt: null, items: [] };
     // 没压成 / 被停掉的压缩只交代到下一轮开始：用户已经往下走了。
     const settled = state.compaction?.status === 'failed' || state.compaction?.status === 'cancelled';
-    return { ...state, seq, turns: [...state.turns, turn], compaction: settled ? null : state.compaction };
+    return { ...state, seq, turns: [...state.turns, turn], compaction: settled ? null : state.compaction, retryStatus: null };
+  }
+
+  if (event.method === 'turn/status') {
+    return { ...state, retryStatus: event.status };
   }
 
   if (event.method === 'context/compacted') {
@@ -173,7 +179,7 @@ export function reduceThread(state: ThreadState, event: DockEvent): ThreadState 
     return progress.status === 'completed' ? withLastCompaction(next, progress) : next;
   }
 
-  return withTurn({ ...state, seq }, event, (turn) => {
+  const nextState = withTurn({ ...state, seq }, event, (turn) => {
     switch (event.method) {
       case 'turn/completed':
         return {
@@ -335,6 +341,16 @@ export function reduceThread(state: ThreadState, event: DockEvent): ThreadState 
         });
     }
   });
+  if (
+    nextState.retryStatus !== null &&
+    (event.method === 'turn/completed' ||
+      event.method === 'item/message_delta' ||
+      event.method === 'item/reasoning_delta' ||
+      event.method === 'item/tool_started')
+  ) {
+    return { ...nextState, retryStatus: null };
+  }
+  return nextState;
 }
 
 /**

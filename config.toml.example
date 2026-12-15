@@ -70,6 +70,21 @@
 #                      错误）；挂在 [provider] 下面时也不继承供应商的密钥。地址
 #                      由鉴权 provider 给，api_base_url 可以不写。没写 auth =
 #                      现在的老路径，行为一点不变。
+#
+# 网关弹性（都可不写；[provider."<id>"] 上写了，旗下模型继承，模型自己写的盖过它）：
+#   max_retries        瞬态错误（429 限流、5xx、超时、断流）在一次请求里最多重试几次，默认 2。
+#                      上游的 Retry-After 照办不提前；超过 5 分钟的不在请求里干等，直接报出来。
+#   stream_idle_timeout_secs  流式响应多久一个字节都没有就算断了，默认 300；还没流出东西
+#                      时按上面的次数重发。写 0 = 不设。推理不流出来的模型（chat 协议上
+#                      的长思考）别设太短，掐断重发等于再付一遍钱。
+#   fallback_models    ["备用模型 id", …]：配额耗尽、上游过载、熔断时按顺序切过去重发这一步。
+#   circuit_breaker    false 关掉熔断（默认开：同一地址同一模型一分钟里错误率过高就停 30 秒）。
+#   request_compression "gzip"：64KB 以上的请求体压缩后发（上游要认 Content-Encoding）。
+#   use_websocket      true：responses 协议先走 WebSocket 长连接（连不上自动回 HTTP；
+#                      配了 HTTPS_PROXY / ALL_PROXY 时不走，免得绕开代理）。
+#   extra_headers      { "头名" = "值" }：每个请求都带的自定义请求头。
+# 环境变量 DOCK_STREAM_IDLE_TIMEOUT_SECS / DOCK_LLM_MAX_RETRIES / DOCK_CIRCUIT_BREAKER /
+# DOCK_REQUEST_COMPRESSION / DOCK_RESPONSES_WS 盖过以上配置。
 
 # 供应商 [provider."<id>"]——同一家的模型共用一份连接，模型写 provider = "<id>" 继承。
 # 只收连接键：api_base_url / api_backends（api_backend）/ auth_scheme / env_key / api_key，

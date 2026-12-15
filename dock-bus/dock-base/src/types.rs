@@ -876,6 +876,10 @@ pub struct LlmOutput {
     /// （连续只给推理、原样重复同一个工具调用）。只管怎么给人看（TUI 的标题是
     /// 「已停下」而不是「请求失败」）；记失败、不回放给模型都和请求失败一样。
     pub stopped_by_loop: bool,
+    /// 网关层对本次失败的跨厂商中立分类（限流 / 配额 / 溢出 / 载荷过大 / 超时…）。
+    /// 运行时给 `dock-llm` 重试器与 `dock-spine` 的 `agent/request-error` 恢复链用，
+    /// 不落盘进会话 jsonl。
+    pub failure_kind: Option<crate::llm_error::LlmFailureKind>,
 }
 
 impl LlmOutput {
@@ -979,6 +983,107 @@ impl PreStep {
     /// True for the user-facing session (root or any tab). Subagent turns are `child-*`.
     pub fn is_main_session(&self) -> bool {
         is_main_identity(&self.identity)
+    }
+}
+
+/// `agent/request-error` waterfall 的恢复动作。第一个非 `Unhandled` 决策生效。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum RecoveryAction {
+    #[default]
+    Unhandled,
+    /// 直接重新发起这一步采样（通常用于外部插件已经修正了请求上下文/凭证）。
+    Retry,
+    /// 先由 `"compact"` 服务执行上下文溢出压缩，压缩成功后重新采样。
+    CompactAndRetry,
+    /// 剥离请求中的历史/工具图片后重新采样（应对 413 / 图片拒收）。
+    StripImagesAndRetry,
+    /// 切换到备用模型 id 重新采样（应对熔断 / 配额耗尽 / 上游持续过载）。
+    SwitchModelAndRetry(String),
+}
+
+/// `agent/request-error` waterfall 的载荷：某一步采样失败且尚未输出正文时触发，
+/// 让 Cordis 插件决定是否执行异步自愈（自动压缩、剥图、切换备用模型等）并重试。
+#[derive(Clone, Debug)]
+pub struct RequestError {
+    pub identity: String,
+    pub kind: crate::llm_error::LlmFailureKind,
+    pub error: String,
+    /// 这一步实际请求的模型（切过备用模型之后是备用的那个）。
+    pub model: String,
+    /// 这一页本来的模型（没切备用之前）：备用名单按它的 `fallback_models` 依次往下走。
+    /// 空串 = 和 `model` 一样。
+    pub primary_model: String,
+    /// 这次失败的请求用的订阅账号 `(provider, 账号 id)`；不走订阅通道是 `None`。
+    /// 轮换时冷却的是它——此刻的活动账号可能已经被别的页换过了。
+    pub account: Option<(String, String)>,
+    pub has_images: bool,
+    pub recovery_attempt: u32,
+    pub tried_models: Vec<String>,
+    pub action: RecoveryAction,
+}
+
+impl RequestError {
+    pub fn new(
+        identity: impl Into<String>,
+        kind: crate::llm_error::LlmFailureKind,
+        error: impl Into<String>,
+        model: impl Into<String>,
+        has_images: bool,
+        recovery_attempt: u32,
+        tried_models: Vec<String>,
+    ) -> Self {
+        Self {
+            identity: identity.into(),
+            kind,
+            error: error.into(),
+            model: model.into(),
+            primary_model: String::new(),
+            account: None,
+            has_images,
+            recovery_attempt,
+            tried_models,
+            action: RecoveryAction::Unhandled,
+        }
+    }
+
+    /// 这一页本来的模型（见 [`Self::primary_model`]）。
+    pub fn with_primary_model(mut self, model: impl Into<String>) -> Self {
+        self.primary_model = model.into();
+        self
+    }
+
+    /// 失败的请求用的订阅账号（见 [`Self::account`]）。
+    pub fn with_account(mut self, account: Option<(String, String)>) -> Self {
+        self.account = account;
+        self
+    }
+
+    pub fn is_handled(&self) -> bool {
+        self.action != RecoveryAction::Unhandled
+    }
+
+    pub fn retry(&mut self) {
+        if !self.is_handled() {
+            self.action = RecoveryAction::Retry;
+        }
+    }
+
+    pub fn compact_and_retry(&mut self) {
+        if !self.is_handled() {
+            self.action = RecoveryAction::CompactAndRetry;
+        }
+    }
+
+    pub fn strip_images_and_retry(&mut self) {
+        if !self.is_handled() {
+            self.action = RecoveryAction::StripImagesAndRetry;
+        }
+    }
+
+    pub fn switch_model(&mut self, model: impl Into<String>) {
+        if !self.is_handled() {
+            self.action = RecoveryAction::SwitchModelAndRetry(model.into());
+        }
     }
 }
 

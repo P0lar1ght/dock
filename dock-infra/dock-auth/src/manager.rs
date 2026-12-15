@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dock_base::auth::{
     AccountKey, AccountSummary, AuthError, AuthProvider, Lease, LoginRequest, LoginUi,
@@ -62,6 +62,13 @@ struct LoginSlot {
     abort: Option<tokio::task::AbortHandle>,
 }
 
+/// 单个账号的冷却记录（限流/配额耗尽后暂时跳过）。
+#[derive(Clone, Debug)]
+struct AccountCooldown {
+    until: Instant,
+    reason: String,
+}
+
 /// `(provider, 发给上游的模型名)` → 那条通道明确说过不收的字段。
 type UnsupportedParams = BTreeMap<(String, String), BTreeSet<String>>;
 
@@ -77,6 +84,8 @@ pub struct AuthManager {
     /// `(provider, 发给上游的模型名)` → 上游明确说过不收的字段（`error.param`）。
     /// 记下来，下一次请求一开始就不发，免得每轮都先撞一次 400。
     unsupported: Arc<Mutex<UnsupportedParams>>,
+    /// `(provider, client_id)` → 冷却窗口，限流/配额耗尽时暂时跳过。
+    cooldowns: Arc<Mutex<BTreeMap<(String, String), AccountCooldown>>>,
     /// 登录状态变了就调它（插件挂载时接成 `AUTH_CHANGED` 事件）。测试里裸建的没有。
     on_change: Option<ChangeListener>,
     /// 自动发现的模型写到哪（`$DOCK_HOME/auth_models.json`）。挂载时定下，之后环境
@@ -221,12 +230,102 @@ impl AuthManager {
                 reason: format!("没有装 {provider} 的鉴权插件"),
             });
         };
-        let Some(acct) = impl_.active_account() else {
+        let Some(mut acct) = impl_.active_account() else {
             return Err(AuthError::NeedsLogin {
                 reason: format!("{} 还没登录：/auth login", impl_.info().display_name),
             });
         };
+        // 冷却只是「有别的就先用别的」：没有可换的就照样用它，让上游说了算。
+        // 在本地直接报额度耗尽的话，只有一个账号时一次 429 就把人锁在外面，
+        // 上游早就恢复了这边还在拒。
+        if let Some((remaining, reason)) = self.cooldown_remaining(provider, &acct.client_id) {
+            if let Some(next_acct) =
+                self.rotate_account(provider, Some(&acct.client_id), remaining, &reason)
+            {
+                acct = next_acct;
+            }
+        }
         impl_.lease(&acct, min_valid).await
+    }
+
+    /// 标记指定账号进入冷却期（限流、配额耗尽等），后续优先轮换其他账号。
+    pub fn mark_cooldown(
+        &self,
+        provider: &str,
+        account_id: &str,
+        duration: Duration,
+        reason: impl Into<String>,
+    ) {
+        let until = Instant::now() + duration.max(Duration::from_secs(1));
+        self.cooldowns().insert(
+            (provider.to_string(), account_id.to_string()),
+            AccountCooldown {
+                until,
+                reason: reason.into(),
+            },
+        );
+    }
+
+    /// 查指定账号当前是否还在冷却期；若已到期则自动清理并返回 `None`。
+    pub fn cooldown_remaining(
+        &self,
+        provider: &str,
+        account_id: &str,
+    ) -> Option<(Duration, String)> {
+        let now = Instant::now();
+        let mut map = self.cooldowns();
+        let key = (provider.to_string(), account_id.to_string());
+        match map.get(&key) {
+            Some(entry) if entry.until > now => Some((entry.until - now, entry.reason.clone())),
+            Some(_) => {
+                map.remove(&key);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// 清除指定账号的冷却标记。
+    pub fn clear_cooldown(&self, provider: &str, account_id: &str) {
+        self.cooldowns()
+            .remove(&(provider.to_string(), account_id.to_string()));
+    }
+
+    /// 冷却当前或失败的账号，并尝试切换到同 provider 下一个可用的健康账号。
+    ///
+    /// 返回新激活的账号；如果同 provider 下已无可用备用账号则返回 `None`，**也不冷却**
+    /// 失败的那个：冷却是为了让位给别的账号，没有可让的，标上只会让后面的请求白白绕开它。
+    pub fn rotate_account(
+        &self,
+        provider: &str,
+        failed_account_id: Option<&str>,
+        cooldown: Duration,
+        reason: &str,
+    ) -> Option<AccountKey> {
+        let impl_ = self.provider(provider)?;
+        let current_id = failed_account_id
+            .map(str::to_string)
+            .or_else(|| impl_.active_account().map(|a| a.client_id));
+        let candidate = impl_.accounts().into_iter().find(|acct| {
+            current_id.as_deref() != Some(acct.account.client_id.as_str())
+                && acct.signed_in
+                && acct.plan_usage
+                && acct.problem.is_none()
+                && self
+                    .cooldown_remaining(provider, &acct.account.client_id)
+                    .is_none()
+        })?;
+        if let Some(ref id) = current_id {
+            self.mark_cooldown(provider, id, cooldown, reason);
+        }
+        tracing::info!(
+            provider,
+            from = current_id.as_deref().unwrap_or("<none>"),
+            to = candidate.account.client_id.as_str(),
+            reason,
+            "鉴权账号触发冷却，已自动轮换备用账号"
+        );
+        self.set_active(provider, &candidate.account.client_id).ok()
     }
 
     /// 活动账号的订阅额度。`Ok(None)` = 这一家查不了。
@@ -515,6 +614,10 @@ impl AuthManager {
 
     fn logins(&self) -> MutexGuard<'_, BTreeMap<String, LoginSlot>> {
         self.logins.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn cooldowns(&self) -> MutexGuard<'_, BTreeMap<(String, String), AccountCooldown>> {
+        self.cooldowns.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn read(&self) -> RwLockReadGuard<'_, BTreeMap<String, Arc<dyn AuthProvider>>> {
@@ -1012,5 +1115,202 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert_eq!(fake.calls(), 0);
         assert!(manager.cached_models("fake").is_none());
+    }
+
+    struct PoolFake {
+        id: &'static str,
+        policy: WirePolicy,
+        accounts: Mutex<Vec<AccountSummary>>,
+        active: Mutex<Option<AccountKey>>,
+    }
+
+    impl PoolFake {
+        fn new(id: &'static str, ids: &[&str]) -> Arc<Self> {
+            let mut list = Vec::new();
+            for (idx, client_id) in ids.iter().enumerate() {
+                list.push(AccountSummary {
+                    account: AccountKey {
+                        provider: id.into(),
+                        subject: format!("sub-{client_id}"),
+                        client_id: (*client_id).to_string(),
+                    },
+                    email: None,
+                    signed_in: true,
+                    plan_usage: true,
+                    expires_at: 0,
+                    active: idx == 0,
+                    problem: None,
+                });
+            }
+            let first = list.first().map(|a| a.account.clone());
+            Arc::new(Self {
+                id,
+                policy: WirePolicy::default(),
+                accounts: Mutex::new(list),
+                active: Mutex::new(first),
+            })
+        }
+    }
+
+    impl AuthProvider for PoolFake {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+
+        fn info(&self) -> ProviderInfo {
+            ProviderInfo {
+                display_name: "PoolFake",
+                usage_url: None,
+            }
+        }
+
+        fn wire_policy(&self) -> &WirePolicy {
+            &self.policy
+        }
+
+        fn login<'a>(
+            &'a self,
+            _ui: &'a dyn LoginUi,
+            _req: LoginRequest,
+        ) -> AuthFuture<'a, Result<AccountKey, AuthError>> {
+            Box::pin(async {
+                Err(AuthError::NeedsLogin {
+                    reason: "unused".into(),
+                })
+            })
+        }
+
+        fn accounts(&self) -> Vec<AccountSummary> {
+            self.accounts.lock().unwrap().clone()
+        }
+
+        fn active_account(&self) -> Option<AccountKey> {
+            self.active.lock().unwrap().clone()
+        }
+
+        fn set_active(&self, account_id: &str) -> Result<AccountKey, AuthError> {
+            let mut guard = self.accounts.lock().unwrap();
+            let mut found = None;
+            for item in guard.iter_mut() {
+                let matched = item.account.client_id == account_id;
+                item.active = matched;
+                if matched {
+                    found = Some(item.account.clone());
+                }
+            }
+            let Some(key) = found else {
+                return Err(AuthError::Rejected {
+                    code: "unknown_account".into(),
+                    detail: String::new(),
+                });
+            };
+            *self.active.lock().unwrap() = Some(key.clone());
+            Ok(key)
+        }
+
+        fn lease(
+            &self,
+            acct: &AccountKey,
+            _min_valid: Duration,
+        ) -> AuthFuture<'_, Result<Lease, AuthError>> {
+            let account = acct.clone();
+            Box::pin(async move {
+                Ok(Lease {
+                    bearer: format!("tok-{}", account.client_id),
+                    expires_at: SystemTime::now() + Duration::from_secs(3600),
+                    generation: 1,
+                    account,
+                })
+            })
+        }
+
+        fn on_unauthorized(&self, _lease: &Lease) -> AuthFuture<'_, Result<Retry, AuthError>> {
+            Box::pin(async { Ok(Retry::GiveUp) })
+        }
+
+        fn logout(
+            &self,
+            _acct: &AccountKey,
+            _revoke: bool,
+        ) -> AuthFuture<'_, Result<LogoutOutcome, AuthError>> {
+            Box::pin(async { Ok(LogoutOutcome::Revoked) })
+        }
+
+        fn models(
+            &self,
+            _acct: &AccountKey,
+        ) -> AuthFuture<'_, Result<Vec<RemoteModel>, AuthError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn classify(&self, _status: u16, _body: &[u8]) -> Option<AuthError> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn rotates_across_multiple_accounts_and_honors_cooldown() {
+        let manager = AuthManager::default();
+        let pool = PoolFake::new("pool", &["acct-a", "acct-b", "acct-bad"]);
+        {
+            let mut accts = pool.accounts.lock().unwrap();
+            accts[2].plan_usage = false;
+        }
+        let _hold = manager.register(pool);
+
+        let lease1 = manager
+            .lease("pool", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(lease1.account.client_id, "acct-a");
+
+        // acct-a 限流后轮换到 acct-b，跳过没有 plan_usage 的 acct-bad
+        let next = manager
+            .rotate_account("pool", Some("acct-a"), Duration::from_secs(60), "429")
+            .expect("should rotate to acct-b");
+        assert_eq!(next.client_id, "acct-b");
+        let lease2 = manager
+            .lease("pool", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(lease2.bearer, "tok-acct-b");
+
+        // acct-b 也限流，但 acct-a 还在冷却、acct-bad 没额度：没有可换的。不冷却 acct-b，
+        // lease 照样给它（让上游说了算），不在本地报额度耗尽。
+        assert!(manager
+            .rotate_account("pool", Some("acct-b"), Duration::from_secs(60), "quota")
+            .is_none());
+        assert!(manager.cooldown_remaining("pool", "acct-b").is_none());
+        let lease3 = manager
+            .lease("pool", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(lease3.account.client_id, "acct-b");
+
+        // 正在用的账号自己在冷却（比如刚手动切回来）而别的空着：lease 换到空着的那个。
+        manager.clear_cooldown("pool", "acct-a");
+        manager.mark_cooldown("pool", "acct-b", Duration::from_secs(60), "429");
+        let lease4 = manager
+            .lease("pool", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(lease4.account.client_id, "acct-a");
+    }
+
+    /// 只有一个账号：限流后没有可换的，不能把它冷却掉——否则后面的请求在本地就被拒，
+    /// 上游恢复了也用不上。
+    #[tokio::test]
+    async fn a_single_account_is_never_locked_out_by_cooldown() {
+        let manager = AuthManager::default();
+        let _hold = manager.register(PoolFake::new("pool", &["only"]));
+        assert!(manager
+            .rotate_account("pool", None, Duration::from_secs(60), "429")
+            .is_none());
+        assert!(manager.cooldown_remaining("pool", "only").is_none());
+        let lease = manager
+            .lease("pool", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(lease.account.client_id, "only");
     }
 }

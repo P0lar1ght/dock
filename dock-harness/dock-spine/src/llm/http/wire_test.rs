@@ -140,8 +140,13 @@ impl FakeUpstream {
                         replies[(seen.len() - 1).min(replies.len() - 1)].clone()
                     };
                     let len = body.len();
+                    let ct = if extra.to_ascii_lowercase().contains("content-type:") {
+                        ""
+                    } else {
+                        "content-type: application/json\r\n"
+                    };
                     let resp = format!(
-                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {len}\r\n{extra}\r\n{body}"
+                        "HTTP/1.1 {status} X\r\n{ct}content-length: {len}\r\n{extra}\r\n{body}"
                     );
                     use tokio::io::AsyncWriteExt;
                     let _ = socket.write_all(resp.as_bytes()).await;
@@ -1019,4 +1024,487 @@ fn credential(client_id: &str, scopes: &[&str]) -> Credential {
         saved_at: now,
         ext_agent_host_id: "urn:uuid:test".into(),
     }
+}
+
+async fn e2e_spine_ctx(model: &str, api_base: &str) -> Context {
+    let ctx = Context::new();
+    crate::install_without_llm(&ctx).await.unwrap();
+    ctx.plugin(crate::host::settings::settings(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    ctx.plugin(crate::agent::turn::turn(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    ctx.plugin(
+        crate::llm::sampler::llm(),
+        crate::llm::sampler::LlmConfig {
+            mode: crate::llm::sampler::LlmMode::Http,
+            api_key: Some("sk-e2e".into()),
+            api_base: Some(api_base.to_string()),
+            model: Some(model.to_string()),
+        },
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    ctx.plugin(crate::llm::compact::compact(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    ctx.plugin(crate::agent::loop_plugin::agent_loop(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    if let Some(settings) = ctx.get::<AppSettings>(SETTINGS) {
+        settings.set_model(model);
+    }
+    ctx
+}
+
+fn sse_text_body(text: &str) -> String {
+    let delta = serde_json::json!({
+        "type": "response.output_text.delta",
+        "delta": text,
+    });
+    let done = serde_json::json!({
+        "type": "response.completed",
+        "response": {
+            "id": "resp_e2e",
+            "output": [],
+            "usage": {"input_tokens": 10, "output_tokens": 5}
+        }
+    });
+    format!("data: {delta}\n\ndata: {done}\n\n")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_context_overflow_triggers_auto_compaction_and_recovers() {
+    let (_env, _cwd) = isolated_env();
+    let long_summary = format!(
+        "<summary>\n1. Primary Request: Continue task\n2. Context: {}\n</summary>",
+        "summary detail ".repeat(40)
+    );
+    let upstream = FakeUpstream::start_full(vec![
+        (
+            400,
+            r#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#
+                .into(),
+            String::new(),
+        ),
+        (
+            200,
+            sse_text_body(&long_summary),
+            "content-type: text/event-stream\r\n".into(),
+        ),
+        (
+            200,
+            sse_text_body("recovered after compact"),
+            "content-type: text/event-stream\r\n".into(),
+        ),
+    ])
+    .await;
+    let home = dock_base::config::dock_home();
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[model.\"overflow-m\"]\napi_base_url = \"{}\"\napi_key = \"sk-e2e\"\ncontext_window = 128000\n",
+            upstream.base()
+        ),
+    )
+    .unwrap();
+
+    let ctx = e2e_spine_ctx("overflow-m", &upstream.base()).await;
+    let sessions = ctx.require::<Sessions>(SESSIONS).unwrap();
+    for i in 0..6 {
+        sessions.append(LogEvent::User(format!("question {i}").into()));
+        sessions.append(LogEvent::LlmStream(LlmOutput {
+            text: format!("answer {i} {}", "detailed analysis context ".repeat(60)),
+            ..LlmOutput::default()
+        }));
+    }
+
+    let loop_handle = ctx
+        .require::<crate::agent::runtime::LoopHandle>(crate::names::AGENT_LOOP)
+        .unwrap();
+    let outcome = loop_handle.run("continue").await.unwrap();
+    assert_eq!(
+        outcome,
+        dock_base::types::TurnOutcome::Text("recovered after compact".into())
+    );
+    let seen = upstream.captured();
+    assert_eq!(
+        seen.len(),
+        3,
+        "overflow -> compact summary -> retry: {seen:?}"
+    );
+    assert!(
+        sessions
+            .events()
+            .iter()
+            .all(|e| !matches!(e, LogEvent::LlmStream(o) if o.error.is_some())),
+        "恢复成功后历史不应残留纯失败卡片"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_payload_too_large_strips_images_and_recovers() {
+    let (_env, _cwd) = isolated_env();
+    let upstream = FakeUpstream::start_full(vec![
+        (
+            413,
+            r#"{"error":{"message":"Request Entity Too Large"}}"#.into(),
+            String::new(),
+        ),
+        (
+            200,
+            sse_text_body("ok without image"),
+            "content-type: text/event-stream\r\n".into(),
+        ),
+    ])
+    .await;
+    let home = dock_base::config::dock_home();
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[model.\"img-m\"]\napi_base_url = \"{}\"\napi_key = \"sk-e2e\"\nsupports_images = true\n",
+            upstream.base()
+        ),
+    )
+    .unwrap();
+
+    let ctx = e2e_spine_ctx("img-m", &upstream.base()).await;
+    let sessions = ctx.require::<Sessions>(SESSIONS).unwrap();
+    sessions.queue_user_images(vec![dock_base::types::UserImage {
+        mime: "image/png".into(),
+        data: Arc::from(vec![137u8, 80, 78, 71].into_boxed_slice()),
+        width: 1,
+        height: 1,
+        digest: None,
+    }]);
+
+    let loop_handle = ctx
+        .require::<crate::agent::runtime::LoopHandle>(crate::names::AGENT_LOOP)
+        .unwrap();
+    let outcome = loop_handle.run("describe this").await.unwrap();
+    assert_eq!(
+        outcome,
+        dock_base::types::TurnOutcome::Text("ok without image".into())
+    );
+    let seen = upstream.captured();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].body.contains("data:image/png;base64,"));
+    assert!(
+        !seen[1].body.contains("data:image/png;base64,"),
+        "413 剥图重试的第二次请求不应携带图片字节：{}",
+        seen[1].body
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_quota_exhausted_switches_to_fallback_model_and_recovers() {
+    let (_env, _cwd) = isolated_env();
+    let upstream = FakeUpstream::start_full(vec![
+        (
+            429,
+            r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#
+                .into(),
+            String::new(),
+        ),
+        (
+            200,
+            sse_text_body("from backup"),
+            "content-type: text/event-stream\r\n".into(),
+        ),
+    ])
+    .await;
+    let home = dock_base::config::dock_home();
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[model.\"primary-m\"]\napi_base_url = \"{}\"\napi_key = \"sk-1\"\nfallback_models = [\"backup-m\"]\n\n[model.\"backup-m\"]\napi_base_url = \"{}\"\napi_key = \"sk-2\"\n",
+            upstream.base(),
+            upstream.base()
+        ),
+    )
+    .unwrap();
+
+    let ctx = e2e_spine_ctx("primary-m", &upstream.base()).await;
+    let retry_events: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let retry_log = retry_events.clone();
+    let _retry_sub = ctx.on(crate::names::SESSION_RETRY, move |ev: &crate::PageRetry| {
+        retry_log.lock().unwrap().push(ev.status.clone());
+    });
+    let loop_handle = ctx
+        .require::<crate::agent::runtime::LoopHandle>(crate::names::AGENT_LOOP)
+        .unwrap();
+    let outcome = loop_handle.run("hello").await.unwrap();
+    assert_eq!(
+        outcome,
+        dock_base::types::TurnOutcome::Text("from backup".into())
+    );
+    let seen = upstream.captured();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].body.contains("\"model\":\"primary-m\""));
+    assert!(seen[1].body.contains("\"model\":\"backup-m\""));
+    let captured_retries = retry_events.lock().unwrap().clone();
+    assert!(
+        captured_retries
+            .iter()
+            .any(|s| s.as_deref().is_some_and(|m| m.contains("backup-m"))),
+        "应广播切换到备用模型的重试状态：{captured_retries:?}"
+    );
+    assert_eq!(
+        captured_retries.last().and_then(|s| s.as_deref()),
+        None,
+        "采样成功后应清空重试状态：{captured_retries:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_quota_exhausted_rotates_subscription_account_before_fallback() {
+    struct E2ePoolProvider {
+        base: String,
+        policy: WirePolicy,
+        accounts: Mutex<Vec<AccountSummary>>,
+        active: Mutex<Option<AccountKey>>,
+    }
+
+    impl E2ePoolProvider {
+        fn new(base: String) -> Arc<Self> {
+            let accts: Vec<AccountSummary> = ["acct-a", "acct-b"]
+                .iter()
+                .enumerate()
+                .map(|(idx, id)| AccountSummary {
+                    account: AccountKey {
+                        provider: "pool-auth".into(),
+                        subject: format!("sub-{id}"),
+                        client_id: (*id).to_string(),
+                    },
+                    email: None,
+                    signed_in: true,
+                    plan_usage: true,
+                    expires_at: 0,
+                    active: idx == 0,
+                    problem: None,
+                })
+                .collect();
+            let first = accts.first().map(|a| a.account.clone());
+            Arc::new(Self {
+                base,
+                policy: WirePolicy::default(),
+                accounts: Mutex::new(accts),
+                active: Mutex::new(first),
+            })
+        }
+    }
+
+    impl AuthProvider for E2ePoolProvider {
+        fn id(&self) -> &'static str {
+            "pool-auth"
+        }
+
+        fn info(&self) -> ProviderInfo {
+            ProviderInfo {
+                display_name: "PoolAuth",
+                usage_url: None,
+            }
+        }
+
+        fn wire_policy(&self) -> &WirePolicy {
+            &self.policy
+        }
+
+        fn api_base(&self) -> Option<&str> {
+            Some(&self.base)
+        }
+
+        fn login<'a>(
+            &'a self,
+            _ui: &'a dyn LoginUi,
+            _req: LoginRequest,
+        ) -> AuthFuture<'a, Result<AccountKey, AuthError>> {
+            Box::pin(async {
+                Err(AuthError::NeedsLogin {
+                    reason: "unused".into(),
+                })
+            })
+        }
+
+        fn accounts(&self) -> Vec<AccountSummary> {
+            self.accounts.lock().unwrap().clone()
+        }
+
+        fn active_account(&self) -> Option<AccountKey> {
+            self.active.lock().unwrap().clone()
+        }
+
+        fn set_active(&self, account_id: &str) -> Result<AccountKey, AuthError> {
+            let mut guard = self.accounts.lock().unwrap();
+            let mut found = None;
+            for item in guard.iter_mut() {
+                let matched = item.account.client_id == account_id;
+                item.active = matched;
+                if matched {
+                    found = Some(item.account.clone());
+                }
+            }
+            let Some(key) = found else {
+                return Err(AuthError::Rejected {
+                    code: "unknown_account".into(),
+                    detail: String::new(),
+                });
+            };
+            *self.active.lock().unwrap() = Some(key.clone());
+            Ok(key)
+        }
+
+        fn lease(
+            &self,
+            acct: &AccountKey,
+            _min_valid: Duration,
+        ) -> AuthFuture<'_, Result<Lease, AuthError>> {
+            let account = acct.clone();
+            Box::pin(async move {
+                Ok(Lease {
+                    bearer: format!("tok-{}", account.client_id),
+                    expires_at: SystemTime::now() + Duration::from_secs(3600),
+                    generation: 1,
+                    account,
+                })
+            })
+        }
+
+        fn on_unauthorized(&self, _lease: &Lease) -> AuthFuture<'_, Result<Retry, AuthError>> {
+            Box::pin(async { Ok(Retry::GiveUp) })
+        }
+
+        fn logout(
+            &self,
+            _acct: &AccountKey,
+            _revoke: bool,
+        ) -> AuthFuture<'_, Result<LogoutOutcome, AuthError>> {
+            Box::pin(async { Ok(LogoutOutcome::Revoked) })
+        }
+
+        fn models(
+            &self,
+            _acct: &AccountKey,
+        ) -> AuthFuture<'_, Result<Vec<RemoteModel>, AuthError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn classify(&self, _status: u16, _body: &[u8]) -> Option<AuthError> {
+            None
+        }
+    }
+
+    let (_env, _cwd) = isolated_env();
+    let upstream = FakeUpstream::start_full(vec![
+        (
+            429,
+            r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#
+                .into(),
+            String::new(),
+        ),
+        (
+            200,
+            sse_text_body("rotated account ok"),
+            "content-type: text/event-stream\r\nx-ratelimit-remaining-requests: 88\r\n".into(),
+        ),
+    ])
+    .await;
+    let home = dock_base::config::dock_home();
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[model.\"sub-m\"]\nauth = \"pool-auth\"\napi_model = \"sub-m\"\nfallback_models = [\"backup-m\"]\n\n[model.\"backup-m\"]\napi_base_url = \"{}\"\napi_key = \"sk-backup\"\n",
+            upstream.base()
+        ),
+    )
+    .unwrap();
+
+    let ctx = e2e_spine_ctx("sub-m", &upstream.base()).await;
+    let manager = AuthManager::default();
+    let _provider_hold = manager.register(E2ePoolProvider::new(upstream.base()));
+    let _auth_hold = ctx.provide(AUTH, manager.clone()).unwrap();
+
+    let loop_handle = ctx
+        .require::<crate::agent::runtime::LoopHandle>(crate::names::AGENT_LOOP)
+        .unwrap();
+    let outcome = loop_handle.run("hello").await.unwrap();
+    assert_eq!(
+        outcome,
+        dock_base::types::TurnOutcome::Text("rotated account ok".into())
+    );
+    let seen = upstream.captured();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].authorization.as_deref(), Some("Bearer tok-acct-a"));
+    assert_eq!(seen[1].authorization.as_deref(), Some("Bearer tok-acct-b"));
+    assert!(seen[1].body.contains("\"model\":\"sub-m\""));
+    assert!(manager.cooldown_remaining("pool-auth", "acct-a").is_some());
+
+    let sessions = ctx.require::<Sessions>(SESSIONS).unwrap();
+    let telemetry = sessions
+        .last_sample_telemetry()
+        .expect("sessions should record sample telemetry");
+    assert_eq!(
+        telemetry
+            .rate_limit
+            .as_ref()
+            .and_then(|r| r.remaining_requests),
+        Some(88)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_partial_reasoning_failure_does_not_retry_or_resend() {
+    let (_env, _cwd) = isolated_env();
+    let partial_reasoning_fail = concat!(
+        "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"partial thought\"}\n\n",
+        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"You exceeded your current quota\"}}}\n\n",
+    )
+    .to_string();
+    let upstream = FakeUpstream::start_full(vec![
+        (
+            200,
+            partial_reasoning_fail,
+            "content-type: text/event-stream\r\n".into(),
+        ),
+        (
+            200,
+            sse_text_body("should not retry"),
+            "content-type: text/event-stream\r\n".into(),
+        ),
+    ])
+    .await;
+    let home = dock_base::config::dock_home();
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[model.\"primary-m\"]\napi_base_url = \"{}\"\napi_key = \"sk-1\"\nfallback_models = [\"backup-m\"]\n\n[model.\"backup-m\"]\napi_base_url = \"{}\"\napi_key = \"sk-2\"\n",
+            upstream.base(),
+            upstream.base()
+        ),
+    )
+    .unwrap();
+
+    let ctx = e2e_spine_ctx("primary-m", &upstream.base()).await;
+    let loop_handle = ctx
+        .require::<crate::agent::runtime::LoopHandle>(crate::names::AGENT_LOOP)
+        .unwrap();
+    let _outcome = loop_handle.run("hello").await;
+    let seen = upstream.captured();
+    assert_eq!(
+        seen.len(),
+        1,
+        "流已产出部分 reasoning 时不应触发恢复重试或把不完整事件留进重发历史：{:?}",
+        seen.iter().map(|r| &r.body).collect::<Vec<_>>()
+    );
 }
