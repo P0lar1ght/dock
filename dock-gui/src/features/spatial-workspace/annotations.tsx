@@ -22,6 +22,7 @@ import { FAR_ZOOM, SelectionBox, useActions } from "./nodes";
 import { RoughShape, seedOf } from "./rough";
 import { NOTE_TONES, PRIMARY, ROUGHNESS, STROKE, TONES, TYPE, ZONE_TONES, ex, type NoteColor, type ZoneColor } from "./theme";
 import { withAlpha } from "../../dock/colors";
+import { imeComposing } from "../../dock/ime";
 
 export type ZoneNodeData = {
   zone: ZoneItem;
@@ -56,6 +57,9 @@ export const ZoneCard = memo(function ZoneCard({ data, width, height, selected }
   const [editing, setEditing] = useState(!!autoEdit);
   const [draft, setDraft] = useState(zone.title);
   const inputRef = useRef<HTMLInputElement>(null);
+  // 这一次改名已经定了（回车 / 失焦 / Esc 只认第一下）：Esc 之后输入框卸掉时的失焦不能
+  // 再把改动交上去，回车后的失焦也不重复提交。
+  const settled = useRef(false);
 
   useEffect(() => {
     setDraft(zone.title);
@@ -67,6 +71,7 @@ export const ZoneCard = memo(function ZoneCard({ data, width, height, selected }
 
   useEffect(() => {
     if (!editing) return;
+    settled.current = false;
     const t = window.setTimeout(() => {
       inputRef.current?.focus();
       inputRef.current?.select();
@@ -75,6 +80,8 @@ export const ZoneCard = memo(function ZoneCard({ data, width, height, selected }
   }, [editing]);
 
   const commitTitle = () => {
+    if (settled.current) return;
+    settled.current = true;
     setEditing(false);
     const next = draft.trim() || "未命名分区";
     setDraft(next);
@@ -159,8 +166,10 @@ export const ZoneCard = memo(function ZoneCard({ data, width, height, selected }
               onBlur={commitTitle}
               onKeyDown={(e) => {
                 e.stopPropagation();
+                if (imeComposing(e)) return;
                 if (e.key === "Enter") commitTitle();
                 else if (e.key === "Escape") {
+                  settled.current = true;
                   setDraft(zone.title);
                   setEditing(false);
                 }
@@ -259,6 +268,8 @@ export const NoteCard = memo(function NoteCard({ data, width, height, selected }
   const [editing, setEditing] = useState(!!autoEdit);
   const [draft, setDraft] = useState(note.text);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  // 同分区改名：一次编辑只定稿一次，Esc 之后的失焦不提交。
+  const settled = useRef(false);
 
   useEffect(() => {
     setDraft(note.text);
@@ -270,6 +281,7 @@ export const NoteCard = memo(function NoteCard({ data, width, height, selected }
 
   useEffect(() => {
     if (!editing) return;
+    settled.current = false;
     const t = window.setTimeout(() => {
       taRef.current?.focus();
       const len = taRef.current?.value.length ?? 0;
@@ -279,6 +291,8 @@ export const NoteCard = memo(function NoteCard({ data, width, height, selected }
   }, [editing]);
 
   const commitText = () => {
+    if (settled.current) return;
+    settled.current = true;
     setEditing(false);
     if (draft !== note.text) act.updateNote(note.id, { text: draft });
   };
@@ -387,7 +401,9 @@ export const NoteCard = memo(function NoteCard({ data, width, height, selected }
             onBlur={commitText}
             onKeyDown={(e) => {
               e.stopPropagation();
+              if (imeComposing(e)) return;
               if (e.key === "Escape") {
+                settled.current = true;
                 setDraft(note.text);
                 setEditing(false);
               } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {

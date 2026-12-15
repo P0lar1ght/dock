@@ -23,6 +23,7 @@ import { figureFor } from "./figure";
 import { HandWrite, PenText } from "./handwrite";
 import { forgetDraw, useDraw } from "./pen";
 import { withAlpha } from "../../dock/colors";
+import { imeComposing } from "../../dock/ime";
 
 export { INK, PRIMARY, TONES } from "./theme";
 
@@ -568,11 +569,14 @@ function SessionFigure({ data, w, h, selected }: { data: SessionNodeData; w: num
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState(data.title || "");
   const titleInputRef = useRef<HTMLInputElement>(null);
+  // 一次改名只定稿一次：Esc 之后输入框卸掉时的失焦不提交，回车后的失焦不重复改名。
+  const renameSettled = useRef(false);
   useEffect(() => {
     setTitleDraft(data.title || "");
   }, [data.title]);
   useEffect(() => {
     if (!renaming) return;
+    renameSettled.current = false;
     const t = window.setTimeout(() => {
       titleInputRef.current?.focus();
       titleInputRef.current?.select();
@@ -580,6 +584,8 @@ function SessionFigure({ data, w, h, selected }: { data: SessionNodeData; w: num
     return () => window.clearTimeout(t);
   }, [renaming]);
   const commitRename = () => {
+    if (renameSettled.current) return;
+    renameSettled.current = true;
     setRenaming(false);
     const next = titleDraft.trim();
     if (next && next !== data.title) act.renameSession(data.host, data.sessionId, next);
@@ -707,8 +713,10 @@ function SessionFigure({ data, w, h, selected }: { data: SessionNodeData; w: num
             onDoubleClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
+              if (imeComposing(e)) return;
               if (e.key === "Enter") commitRename();
               else if (e.key === "Escape") {
+                renameSettled.current = true;
                 setTitleDraft(data.title || "");
                 setRenaming(false);
               }

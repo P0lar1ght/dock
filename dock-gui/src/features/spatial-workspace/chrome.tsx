@@ -35,6 +35,7 @@ import { FAR_ZOOM, hostColor, statusColor, TONES } from "./nodes";
 import { RoughUnderline, seedOf } from "./rough";
 import { TYPE, ex } from "./theme";
 import type { CardStatus } from "./hosts";
+import { imeComposing } from "../../dock/ime";
 
 export const ISLAND = "sw-island pointer-events-auto flex items-center rounded-[10px] bg-white";
 
@@ -697,6 +698,8 @@ export function SpaceSearch({
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
+              // 输入法组字时的回车 / 方向键 / Esc 归输入法（确认候选词不是「跳过去」）。
+              if (imeComposing(e)) return;
               if (e.key === "Escape") {
                 e.preventDefault();
                 onClose();

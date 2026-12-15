@@ -13,7 +13,7 @@
 
 import "@xyflow/react/dist/base.css";
 import "./spatial.css";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -141,6 +141,7 @@ import { RoughEdge, type RoughEdgeType } from "./edges";
 import { roughLine, seedOf } from "./rough";
 import { NoteCard, ZoneCard, type NoteNode, type ZoneNode } from "./annotations";
 import { ex } from "./theme";
+import { withAlpha } from "../../dock/colors";
 import { ComposerFrames } from "./frames";
 import { lineageLabel, originOf } from "./origin";
 import { roleFigure } from "./figure";
@@ -193,6 +194,12 @@ const sessionNodeId = (host: string, id: string) => `session:${host}:${id}`;
 /** 正在敲字（输入框、可编辑区）时快捷键归它们自己。 */
 const editing = (t: EventTarget | null) =>
   t instanceof HTMLElement && (t.isContentEditable || t.closest("textarea, input, select, [contenteditable='true']") !== null);
+
+/**
+ * `#root` 挂着 CSS zoom（设置 › 字号）：`getBoundingClientRect` 与 `clientX` 是缩放后的像素，
+ * 写进画布里元素的 left / top 要除回去，不然预览框、拉线跟手偏一截。没缩放时是 1。
+ */
+const cssScale = (el: HTMLElement, rect: DOMRect) => (el.offsetWidth ? rect.width / el.offsetWidth : 1) || 1;
 
 /** 撤销 / 重做的一格：摆放、成员、移出、分叉、分区与便签一起记（全部可 ⌘Z 撤销）。 */
 interface Snapshot {
@@ -348,8 +355,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   const [autoEditZone, setAutoEditZone] = useState<string | null>(null);
   const [autoEditNote, setAutoEditNote] = useState<string | null>(null);
   // 缩远了卡片只剩字：TODO 和子代理两个分叉先收起来，画面只留会话和来源箭头。
-  const viewport = useViewportStore((v) => v.transform);
-  const far = viewport[2] < FAR_ZOOM;
+  const far = useViewportStore((v) => v.transform[2] < FAR_ZOOM);
   const built = useMemo(
     () =>
       buildNodes(
@@ -375,8 +381,13 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   const desired = built.nodes;
   const edges = useMemo(() => buildEdges(desired), [desired]);
   const [nodes, setNodes] = useState<AnyNode[]>(() => desired);
+  // ---- Zone 拖动协同：拖动分区框时连带框内的会话与便签一起走 ----
+  const zoneDragRef = useRef<{ zoneId: string; startX: number; startY: number; followers: { id: string; type: "session" | "note"; x: number; y: number }[] } | null>(null);
   useEffect(() => {
     // 换数据时保留 React Flow 量好的尺寸、选中状态与拖动中的状态。
+    // 拖分区框时框里跟着走的卡不是 React Flow 在拖（没有 dragging），也要用手上的位置，
+    // 不然拖的途中会话一刷新就弹回原位、下一帧再跳过来。
+    const following = new Set(zoneDragRef.current?.followers.map((f) => f.id) ?? []);
     setNodes((prev) => {
       const old = new Map(prev.map((n) => [n.id, n]));
       return desired.map((n) => {
@@ -385,22 +396,29 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         // 正在拖 / 正在拉大小的：位置、大小用它手上的，别被数据刷新弹回去。
         if (was.resizing)
           return { ...was, ...n, selected: was.selected, measured: was.measured, resizing: true, position: was.position, width: was.width, height: was.height } as AnyNode;
-        return { ...was, ...n, selected: was.selected, measured: was.measured, dragging: was.dragging, position: was.dragging ? was.position : n.position } as AnyNode;
+        const keep = was.dragging || following.has(n.id);
+        return { ...was, ...n, selected: was.selected, measured: was.measured, dragging: was.dragging, position: keep ? was.position : n.position } as AnyNode;
       });
     });
   }, [desired]);
   const onNodesChange = useCallback((changes: NodeChangeset<AnyNode>) => setNodes((ns) => changes.applyTo(ns)), []);
 
-  // ---- 分叉弹出大卡导致 footprint 变大时：自动轻推重叠的邻居避让 ----
+  // ---- 用户展开分叉弹出大卡导致 footprint 变大时：自动轻推重叠的邻居避让 ----
+  // 只认刚被用户展开的那几张（nudgeKeys）：缩远再拉近、启动后分叉数据陆续到，footprint 也会变大，
+  // 那时候替用户挪卡、还写进存盘的摆放（撤销不回来）就是乱动了。
   const prevFootprints = useRef<Map<string, Footprint>>(new Map());
+  const nudgeKeys = useRef<Set<string>>(new Set());
   useEffect(() => {
     const prev = prevFootprints.current;
-    const expanded: string[] = [];
-    for (const [k, fp] of built.footprints) {
-      const old = prev.get(k);
-      if (old && (fp.w > old.w + 40 || fp.h > old.h + 40)) expanded.push(k);
-    }
     prevFootprints.current = built.footprints;
+    if (!nudgeKeys.current.size) return;
+    const expanded: string[] = [];
+    for (const k of nudgeKeys.current) {
+      const fp = built.footprints.get(k);
+      const old = prev.get(k);
+      if (fp && old && (fp.w > old.w + 40 || fp.h > old.h + 40)) expanded.push(k);
+    }
+    nudgeKeys.current.clear();
     if (!expanded.length) return;
     const allKeys = built.allKeys;
     commit((cur) => {
@@ -410,8 +428,6 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     }, false);
   }, [built.footprints, built.allKeys, commit]);
 
-  // ---- Zone 拖动协同：拖动分区框时连带框内的会话与便签一起走 ----
-  const zoneDragRef = useRef<{ zoneId: string; startX: number; startY: number; followers: { id: string; type: "session" | "note"; x: number; y: number }[] } | null>(null);
   const onNodeDragStart: OnNodeDrag<AnyNode> = useCallback(
     (_e, node) => {
       if (node.type !== "zone") {
@@ -625,8 +641,16 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
 
   // 快捷提及条点了会话：往正挂着的输入框里插一个提及（提前声明供 Zone / 批量选择使用）。
   const inserters = useRef(new Set<(key: string) => void>());
+  // 输入框收起时没人订阅：先排着、把输入框展开，挂上后一次补进去（@全部、分区 @ 不能白点）。
+  const pendingMentions = useRef<string[]>([]);
   const insertMention = useCallback((host: string, id: string) => {
-    for (const fn of inserters.current) fn(`${host}\n${id}`);
+    const key = `${host}\n${id}`;
+    if (inserters.current.size === 0) {
+      if (!pendingMentions.current.includes(key)) pendingMentions.current.push(key);
+      setHudCollapsed(false);
+      return;
+    }
+    for (const fn of inserters.current) fn(key);
   }, []);
 
   // 保持 latest built / nodes 引用，避免 actions 因流式更新频繁换引用导致子节点重渲染。
@@ -788,15 +812,17 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
 
   const startWire = useCallback(
     (fromHost: string, fromId: string, client: { x: number; y: number }) => {
-      const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const sx = client.x - rect.left;
-      const sy = client.y - rect.top;
+      const el = containerRef.current;
+      const rect = el?.getBoundingClientRect();
+      if (!el || !rect) return;
+      const s = cssScale(el, rect);
+      const sx = (client.x - rect.left) / s;
+      const sy = (client.y - rect.top) / s;
       setWiring({ fromHost, fromId, sx, sy, cx: sx, cy: sy, hoverId: null });
 
       const onMove = (ev: PointerEvent) => {
         const hit = hitSessionAt(ev.clientX, ev.clientY, fromHost, fromId);
-        setWiring((cur) => (cur ? { ...cur, cx: ev.clientX - rect.left, cy: ev.clientY - rect.top, hoverId: hit?.id ?? null } : null));
+        setWiring((cur) => (cur ? { ...cur, cx: (ev.clientX - rect.left) / s, cy: (ev.clientY - rect.top) / s, hoverId: hit?.id ?? null } : null));
       };
       const onUp = (ev: PointerEvent) => {
         window.removeEventListener("pointermove", onMove);
@@ -815,8 +841,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           toId: hit.data.sessionId,
           toMention: hit.data.mention,
           toTitle: hit.data.title || "新对话",
-          x: Math.min(rect.width - 276, ev.clientX - rect.left + 8),
-          y: Math.min(rect.height - 180, ev.clientY - rect.top + 8),
+          x: Math.min(rect.width / s - 276, (ev.clientX - rect.left) / s + 8),
+          y: Math.min(rect.height / s - 180, (ev.clientY - rect.top) / s + 8),
           summary,
         });
       };
@@ -831,7 +857,10 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     setExpandedForks((cur) => {
       const nextSet = new Set(cur[kind]);
       if (nextSet.has(key)) nextSet.delete(key);
-      else nextSet.add(key);
+      else {
+        nextSet.add(key);
+        nudgeKeys.current.add(key);
+      }
       return { ...cur, [kind]: nextSet };
     });
   }, []);
@@ -929,7 +958,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         const gs = gatewayStore(host);
         if (!gs) return;
         pendingFork.current = { host, parentId: id, known: new Set(gs.getApp().sessions.map((s) => s.id)), at: Date.now() };
-        void gs.fork(id).then((err) => {
+        // 画布自己把新卡摆在父卡旁边：不切会话、不换前台主机（别的主机上的卡分叉也不把新对话的主机换掉）。
+        void gs.fork(id, undefined, { open: false }).then((err) => {
           if (err) {
             pendingFork.current = null;
             store.reportError(new Error(err));
@@ -1070,8 +1100,10 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     [panning, doTarget],
   );
   const onNodeDoubleClick: NodeMouseHandler<AnyNode> = useCallback(
-    (_e, node) => {
+    (e, node) => {
       if (panning || node.type !== "session") return;
+      // 连点卡片上的按钮（停止、分叉、展开…）是在点按钮，不是要进 1D。
+      if (e.target instanceof Element && e.target.closest("button, a, input, textarea, select, [role='button']")) return;
       doOpen(node.data.host, node.data.sessionId);
     },
     [panning, doOpen],
@@ -1267,38 +1299,6 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [mentionTargets.map((t) => `${t.host}/${t.sessionId}/${t.status}/${t.title}`).join("|"), hosts],
   );
-  // 快捷提及条：计算视野外还在「等你处理」的会话，并在屏幕边缘显示方向提示。
-  const offscreenWaitings = useMemo<OffscreenWaiting[]>(() => {
-    const cw = containerRef.current?.clientWidth || 1200;
-    const ch = containerRef.current?.clientHeight || 800;
-    const [vx, vy, vz] = viewport;
-    const out: OffscreenWaiting[] = [];
-    for (const n of nodes) {
-      if (n.type !== "session" || n.data.status !== "waiting") continue;
-      const w = n.width ?? CARD_W;
-      const h = n.height ?? CARD_H;
-      const left = n.position.x * vz + vx;
-      const right = (n.position.x + w) * vz + vx;
-      const top = n.position.y * vz + vy;
-      const bottom = (n.position.y + h) * vz + vy;
-      if (right >= 24 && left <= cw - 24 && bottom >= 56 && top <= ch - 90) continue;
-      const sx = (n.position.x + w / 2) * vz + vx;
-      const sy = (n.position.y + h / 2) * vz + vy;
-      const dx = sx - cw / 2;
-      const dy = sy - ch / 2;
-      let dir: OffscreenWaiting["dir"];
-      let pct: number;
-      if (Math.abs(dx / cw) > Math.abs(dy / ch)) {
-        dir = dx < 0 ? "left" : "right";
-        pct = Math.max(16, Math.min(82, (sy / ch) * 100));
-      } else {
-        dir = dy < 0 ? "top" : "bottom";
-        pct = Math.max(16, Math.min(84, (sx / cw) * 100));
-      }
-      out.push({ host: n.data.host, sessionId: n.data.sessionId, mention: n.data.mention, title: n.data.title, dir, pct });
-    }
-    return out;
-  }, [nodes, viewport]);
   const composerMentions = useMemo<ComposerMentions>(
     () => ({
       group: "画布上的会话",
@@ -1320,6 +1320,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
       },
       subscribe: (insert) => {
         inserters.current.add(insert);
+        for (const key of pendingMentions.current.splice(0)) insert(key);
         return () => void inserters.current.delete(insert);
       },
     }),
@@ -1419,6 +1420,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           selectionKeyCode="Shift"
           multiSelectionKeyCode="Shift"
           nodesConnectable={false}
+          // 删除归上面的快捷键（只删分区框 / 便签）：React Flow 自带的 Backspace 会把选中的会话卡从画面上拿掉。
+          deleteKeyCode={null}
           zoomOnDoubleClick={false}
           // 触摸板像手机：两指滑 = 平移（带系统惯性）、两指捏 = 缩放；鼠标滚轮也是平移，按住 ⌘ 滚 = 缩放。
           // 按住拖（空白处 / 抓手 / 空格）照样能拖画布。
@@ -1459,32 +1462,39 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         {/* Excalidraw 式画框 / 贴便签工具态（F / T）：按住拖出矩形，或单击按默认大小放下 */}
         {(tool === "zone" || tool === "note") && !zoomed && (
           <div
-            className="absolute inset-0 z-[14] cursor-crosshair"
+            // 在画布之上、工具栏和输入框（z-10）之下：画框时照样能点工具栏换工具、在输入框里打字。
+            className="absolute inset-0 z-[9] cursor-crosshair"
             onPointerDown={(e) => {
               if (e.button !== 0) return;
-              const rect = containerRef.current?.getBoundingClientRect();
-              if (!rect) return;
-              const sx = e.clientX - rect.left;
-              const sy = e.clientY - rect.top;
+              const el = containerRef.current;
+              const rect = el?.getBoundingClientRect();
+              if (!el || !rect) return;
+              const s = cssScale(el, rect);
+              const sx = (e.clientX - rect.left) / s;
+              const sy = (e.clientY - rect.top) / s;
               setDrawBox({ sx, sy, cx: sx, cy: sy });
               e.currentTarget.setPointerCapture(e.pointerId);
             }}
             onPointerMove={(e) => {
               if (!drawBoxRef.current) return;
-              const rect = containerRef.current?.getBoundingClientRect();
-              if (!rect) return;
-              const cx = e.clientX - rect.left;
-              const cy = e.clientY - rect.top;
+              const el = containerRef.current;
+              const rect = el?.getBoundingClientRect();
+              if (!el || !rect) return;
+              const s = cssScale(el, rect);
+              const cx = (e.clientX - rect.left) / s;
+              const cy = (e.clientY - rect.top) / s;
               setDrawBox((cur) => (cur ? { ...cur, cx, cy } : null));
             }}
             onPointerUp={() => {
               const box = drawBoxRef.current;
               setDrawBox(null);
               if (!box) return;
-              const rect = containerRef.current?.getBoundingClientRect();
-              if (!rect) return;
-              const p1 = flow.screenToFlowPosition({ x: rect.left + Math.min(box.sx, box.cx), y: rect.top + Math.min(box.sy, box.cy) });
-              const p2 = flow.screenToFlowPosition({ x: rect.left + Math.max(box.sx, box.cx), y: rect.top + Math.max(box.sy, box.cy) });
+              const el = containerRef.current;
+              const rect = el?.getBoundingClientRect();
+              if (!el || !rect) return;
+              const s = cssScale(el, rect);
+              const p1 = flow.screenToFlowPosition({ x: rect.left + Math.min(box.sx, box.cx) * s, y: rect.top + Math.min(box.sy, box.cy) * s });
+              const p2 = flow.screenToFlowPosition({ x: rect.left + Math.max(box.sx, box.cx) * s, y: rect.top + Math.max(box.sy, box.cy) * s });
               const dragPx = Math.hypot(box.cx - box.sx, box.cy - box.sy);
               if (tool === "zone") {
                 if (dragPx >= 36) createZone({ x: p1.x, y: p1.y, w: p2.x - p1.x, h: p2.y - p1.y });
@@ -1505,7 +1515,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
                   width: Math.max(4, Math.abs(drawBox.cx - drawBox.sx)),
                   height: Math.max(4, Math.abs(drawBox.cy - drawBox.sy)),
                   borderColor: tool === "zone" ? ex("#6965db") : ex("#e0a800"),
-                  background: tool === "zone" ? "rgba(105, 101, 219, 0.08)" : "rgba(255, 249, 219, 0.45)",
+                  background: tool === "zone" ? withAlpha(ex("#6965db"), "14") : withAlpha(ex("#fff9db"), "73"),
                 }}
               />
             )}
@@ -1587,7 +1597,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         />
 
         {/* 视野外有「等你处理」的会话：屏幕边缘指示胶囊，点一下直接飞过去 */}
-        <OffscreenWaitingBar items={offscreenWaitings} onJump={focusSession} />
+        <OffscreenWaitings nodes={nodes} containerRef={containerRef} onJump={focusSession} />
 
         {/* 左下：缩放 + 撤销 */}
         <div data-sw-chrome className="pointer-events-none absolute bottom-4 left-4 z-10 flex gap-2">
@@ -1774,6 +1784,55 @@ function sizeOf(n: TodoNode | AppNode | AgentNode): { w: number; h: number } {
   return n.data.agentId === null ? { w: 88, h: 40 } : { w: AGENT_W, h: AGENT_H };
 }
 
+
+/**
+ * 视野外还在「等你处理」的会话：在屏幕边缘标方向。单独一个组件自己订视口——平移 / 缩放每一帧
+ * 都会变，订在 Workspace 上整张画布（连输入框、提及表）每帧跟着重渲染。
+ */
+function OffscreenWaitings({
+  nodes,
+  containerRef,
+  onJump,
+}: {
+  nodes: AnyNode[];
+  containerRef: RefObject<HTMLDivElement | null>;
+  onJump: (host: string, id: string) => void;
+}) {
+  const viewport = useViewportStore((v) => v.transform);
+  const items = useMemo<OffscreenWaiting[]>(() => {
+    const cw = containerRef.current?.clientWidth || 1200;
+    const ch = containerRef.current?.clientHeight || 800;
+    const [vx, vy, vz] = viewport;
+    const out: OffscreenWaiting[] = [];
+    for (const n of nodes) {
+      if (n.type !== "session" || n.data.status !== "waiting") continue;
+      const w = n.width ?? CARD_W;
+      const h = n.height ?? CARD_H;
+      const left = n.position.x * vz + vx;
+      const right = (n.position.x + w) * vz + vx;
+      const top = n.position.y * vz + vy;
+      const bottom = (n.position.y + h) * vz + vy;
+      if (right >= 24 && left <= cw - 24 && bottom >= 56 && top <= ch - 90) continue;
+      const sx = (n.position.x + w / 2) * vz + vx;
+      const sy = (n.position.y + h / 2) * vz + vy;
+      const dx = sx - cw / 2;
+      const dy = sy - ch / 2;
+      let dir: OffscreenWaiting["dir"];
+      let pct: number;
+      if (Math.abs(dx / cw) > Math.abs(dy / ch)) {
+        dir = dx < 0 ? "left" : "right";
+        pct = Math.max(16, Math.min(82, (sy / ch) * 100));
+      } else {
+        dir = dy < 0 ? "top" : "bottom";
+        pct = Math.max(16, Math.min(84, (sx / cw) * 100));
+      }
+      out.push({ host: n.data.host, sessionId: n.data.sessionId, mention: n.data.mention, title: n.data.title, dir, pct });
+    }
+    return out;
+  }, [nodes, viewport, containerRef]);
+  return <OffscreenWaitingBar items={items} onJump={onJump} />;
+}
+
 function buildNodes(
   groups: Group[],
   layout: Layout,
@@ -1849,7 +1908,8 @@ function buildNodes(
   );
   const out: AnyNode[] = [];
   const savedKeys = Object.keys(saved);
-  // 先挂底层分区框（zIndex: 0，统计落在框内的会话数与状态）。
+  // 先挂底层分区框（统计落在框内的会话数与状态）。zIndex 压到 -1000：React Flow 选中节点会抬
+  // 1000（elevateNodesOnSelect），选中的框也还在卡片（1）下面，框里的卡照样点得到。
   for (const z of zones) {
     let count = 0;
     let running = 0;
@@ -1870,7 +1930,7 @@ function buildNodes(
       position: { x: z.x, y: z.y },
       width: z.w,
       height: z.h,
-      zIndex: 0,
+      zIndex: -1000,
       dragHandle: ".sw-zone-drag",
       data: { zone: z, count, running, waiting, autoEdit: z.id === autoEditZone },
     });
