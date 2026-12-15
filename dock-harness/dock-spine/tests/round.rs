@@ -3447,4 +3447,18 @@ async fn the_empty_backstop_holds_when_the_policy_is_suppressed() {
     assert_eq!(b.run("干活").await, TurnOutcome::Text(String::new()));
     assert_eq!(b.samples(), 10);
     assert!(failed_reason(&b.root).contains("连续 10 次只给了推理"));
+    // 策略压掉了也不能原样重采：每次重采的请求都以循环补的那条提醒结尾，而不是以一条
+    // 空正文的 assistant 消息结尾（chat / messages wire 会那样回放只有推理的一步）。
+    let histories = b.histories.lock().unwrap();
+    for (i, history) in histories.iter().enumerate().skip(1) {
+        assert!(
+            matches!(
+                history.last(),
+                Some(dock_spine::LogEvent::SystemReminder(t)) if t.contains("没有交出正文或工具调用")
+            ),
+            "第 {} 次采样的请求结尾：{:?}",
+            i + 1,
+            history.last()
+        );
+    }
 }

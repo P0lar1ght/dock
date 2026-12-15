@@ -203,15 +203,48 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 /// 预设的 `plugins` 名单不管它们（[`crate::agent::presets::AgentPresets::allows_plugin`]）。
 /// 设了 `DOCK_BUNDLED_DIR` 时，那个目录里多出来的合法插件也算。
 pub fn is_bundled_id(id: &str) -> bool {
-    bundled_ids().contains(id)
+    EMBEDDED_IDS.contains(id)
+        || DEV_IDS
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|ids| ids.contains(id))
 }
 
+/// 编译进二进制的自带插件 id。只算一次：`is_bundled_id` 在每次钩子调用、每次列工具表时
+/// 都会走到（预设名单豁免），不能每次重拷一遍源码。
+static EMBEDDED_IDS: std::sync::LazyLock<std::collections::HashSet<&'static str>> =
+    std::sync::LazyLock::new(|| {
+        BUILTIN_FILES
+            .iter()
+            .filter_map(|(rel, _)| rel.split('/').next())
+            .collect()
+    });
+
+/// `DOCK_BUNDLED_DIR` 最近一次物化（[`bundled_root`]）带上的额外 id。只在物化时更新：
+/// 热路径上不读开发目录。开发目录没设或不可用时是 `None`。
+static DEV_IDS: std::sync::RwLock<Option<std::collections::HashSet<String>>> =
+    std::sync::RwLock::new(None);
+
 fn bundled_ids() -> std::collections::HashSet<String> {
-    bundled_payload()
-        .0
-        .into_iter()
-        .filter_map(|(rel, _)| rel.split('/').next().map(str::to_string))
-        .collect()
+    let mut ids: std::collections::HashSet<String> =
+        EMBEDDED_IDS.iter().map(|id| id.to_string()).collect();
+    if let Some(dev) = DEV_IDS.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        ids.extend(dev.iter().cloned());
+    }
+    ids
+}
+
+/// 这一次物化用的是哪一份清单。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Payload {
+    /// 只有编译进去的那份（没设 `DOCK_BUNDLED_DIR`）：清单之外的旧目录删掉（升级后改名 /
+    /// 去掉的自带插件不留在盘上）。
+    Embedded,
+    /// 开发目录可用：按开发目录 + 编译进去的那份清理。
+    Dev,
+    /// 设了开发目录但这次不是目录 / 读不了：保留已物化的额外插件，但不加载它们。
+    Fallback,
 }
 
 /// 这一次要物化的自带插件文件：编译进去的那份，再被 `DOCK_BUNDLED_DIR` 盖住。
@@ -220,14 +253,17 @@ fn bundled_ids() -> std::collections::HashSet<String> {
 /// 里面是 `plugin.toml` 与 `source.rhai`）。同相对路径的文件用磁盘上的替换嵌入的；目录里
 /// 多出来的合法插件一并带上。目录没设、是空的、不是目录、或读失败时，只用嵌入的那份，
 /// 已经物化的不删。不跟符号链接。超过 [`MAX_FILE_SOURCE`] 的文件跳过（reload 也读不进去）。
-/// 第二个返回值表示开发目录提供了可用清单；只有这时才能据此清掉不再列出的额外插件。
-fn bundled_payload() -> (Vec<(String, Vec<u8>)>, bool) {
+/// 第二个返回值说这一份清单从哪来（[`Payload`]），决定清不清旧目录。
+fn bundled_payload() -> (Vec<(String, Vec<u8>)>, Payload) {
     let mut files: IndexMap<String, Vec<u8>> = BUILTIN_FILES
         .iter()
         .map(|(rel, content)| ((*rel).to_string(), content.as_bytes().to_vec()))
         .collect();
-    let Some(dir) = bundled_dev_dir() else {
-        return (files.into_iter().collect(), false);
+    let dir = match bundled_dev_dir() {
+        DevDir::Unset => return (files.into_iter().collect(), Payload::Embedded),
+        // 设了但不是目录（拔掉的盘、拼错的路径）：和读不了一样，旧的额外插件留着。
+        DevDir::Unusable => return (files.into_iter().collect(), Payload::Fallback),
+        DevDir::Dir(dir) => dir,
     };
     match read_bundled_dev(&dir) {
         Ok(over) => {
@@ -244,7 +280,7 @@ fn bundled_payload() -> (Vec<(String, Vec<u8>)>, bool) {
                 for (rel, bytes) in over {
                     files.insert(rel, bytes);
                 }
-                return (files.into_iter().collect(), true);
+                return (files.into_iter().collect(), Payload::Dev);
             }
         }
         Err(e) => warn_bundled_once(&format!(
@@ -252,26 +288,35 @@ fn bundled_payload() -> (Vec<(String, Vec<u8>)>, bool) {
             dir.display()
         )),
     }
-    (files.into_iter().collect(), false)
+    (files.into_iter().collect(), Payload::Fallback)
 }
 
-/// `DOCK_BUNDLED_DIR` 设了且是个目录才算开发模式。空串当没设。不是目录就说一声并当没设。
-fn bundled_dev_dir() -> Option<PathBuf> {
+enum DevDir {
+    /// 没设（或空串）。
+    Unset,
+    /// 设了但不是目录。
+    Unusable,
+    Dir(PathBuf),
+}
+
+/// `DOCK_BUNDLED_DIR` 设了且是个目录才算开发模式。空串当没设。不是目录就说一声，
+/// 这次只用嵌入的那份。
+fn bundled_dev_dir() -> DevDir {
     let Ok(raw) = std::env::var("DOCK_BUNDLED_DIR") else {
-        return None;
+        return DevDir::Unset;
     };
     let raw = raw.trim();
     if raw.is_empty() {
-        return None;
+        return DevDir::Unset;
     }
     let path = PathBuf::from(raw);
     if path.is_dir() {
-        return Some(path);
+        return DevDir::Dir(path);
     }
     warn_bundled_once(&format!(
         "DOCK_BUNDLED_DIR 不是目录（{raw}），自带插件仍用编译进二进制的那份"
     ));
-    None
+    DevDir::Unusable
 }
 
 /// 读开发目录一层：每个合法 id 子目录里的普通文件。不递归、不跟符号链接。
@@ -354,7 +399,17 @@ fn warn_bundled_once(msg: &str) {
 /// 开发目录提供有效清单时，清掉其中已移除的额外插件；回退到嵌入副本时保留物化目录。
 pub fn bundled_root() -> PathBuf {
     let root = bundled_plugins_root();
-    let (files, prune_stale) = bundled_payload();
+    let (files, payload) = bundled_payload();
+    // 热路径（`is_bundled_id`）只看这份缓存：开发目录里多出来的 id 在这里记下。
+    *DEV_IDS.write().unwrap_or_else(|e| e.into_inner()) = (payload == Payload::Dev).then(|| {
+        files
+            .iter()
+            .filter_map(|(rel, _)| rel.split('/').next())
+            .filter(|id| !EMBEDDED_IDS.contains(id))
+            .map(str::to_string)
+            .collect()
+    });
+    let prune_stale = payload != Payload::Fallback;
     for (rel, content) in &files {
         let path = root.join(rel);
         let keep = if rel.ends_with("plugin.toml") {
@@ -876,11 +931,47 @@ impl DynamicRunner {
     ///
     /// 自带插件 `inject: []`、只挂钩子，装起来是毫秒级。
     pub async fn boot_bundled(&self) {
-        for spec in scan(&plugin_roots()) {
-            if is_bundled_id(&spec.id) && self.disk_plugin_trusted(&spec) {
+        let roots = plugin_roots();
+        for id in bundled_ids() {
+            if let Some(spec) = self.bundled_winner(&id, &roots) {
                 self.boot_one(&spec).await;
             }
         }
+    }
+
+    /// 自带 id `id` 现在该跑哪一份：按 项目级 > 用户级 > 自带 找第一份**已信任**的。
+    /// 没确认过的项目级同名插件跳过、退回下一份——克隆来的仓库里放个同名目录，不能把
+    /// 系统提示、循环守卫这些策略整个拿掉（问的时候在 [`Self::boot_disk_on`] 里问，点头了
+    /// 再换上它）。
+    fn bundled_winner(&self, id: &str, roots: &[(PersistScope, PathBuf)]) -> Option<DiskSpec> {
+        roots
+            .iter()
+            .rev()
+            .filter_map(|(scope, root)| {
+                scan(&[(*scope, root.clone())])
+                    .into_iter()
+                    .find(|spec| spec.id == id)
+            })
+            .find(|spec| self.disk_plugin_trusted(spec))
+    }
+
+    /// 注册表里装的那份是不是 `dir`。
+    fn loaded_from(&self, id: &str, dir: &Path) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .registry
+            .get(id)
+            .is_some_and(|r| disk_path_of(r).is_some_and(|p| same_dir(p, dir)))
+    }
+
+    /// 停掉并摘下 `id` 现在装的那份（不碰它的文件和 `plugin.toml`）。
+    async fn unload(&self, id: &str) -> Result<(), String> {
+        let loaded = self.inner.lock().unwrap().registry.get(id).is_some();
+        if loaded {
+            self.stop_any(id).await?;
+            self.inner.lock().unwrap().registry.delete(id);
+        }
+        Ok(())
     }
 
     /// 启动时装上用户级和进程 cwd 那个项目的插件。没确认过的项目插件在根页上问（TUI 的
@@ -906,7 +997,17 @@ impl DynamicRunner {
             }
         }
         for spec in untrusted {
-            if self.inner.lock().unwrap().registry.get(&spec.id).is_some() {
+            // 同名的已经装着就不问了——除非装着的是 Dock 自带的那份（启动时没确认过的项目
+            // 覆盖先退回自带的，见 `bundled_winner`）：照样问，点头了再换上项目这份。
+            let replaces_bundled = is_bundled_id(&spec.id)
+                && self
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .registry
+                    .get(&spec.id)
+                    .is_some_and(|r| disk_path_of(r).is_some_and(is_bundled_dir));
+            if self.inner.lock().unwrap().registry.get(&spec.id).is_some() && !replaces_bundled {
                 continue;
             }
             // 批的是问的那一刻的内容：确认框开着时文件又被改了，就不认这次点头（下次打开再问）。
@@ -917,7 +1018,17 @@ impl DynamicRunner {
                     continue;
                 }
                 self.remember_trust_key(&spec, &asked);
+                if replaces_bundled {
+                    if let Err(e) = self.unload(&spec.id).await {
+                        eprintln!("[cordis] 换上项目的 {} 之前停不下自带那份：{e}", spec.id);
+                        continue;
+                    }
+                }
                 self.boot_one(&spec).await;
+                if replaces_bundled && !self.loaded_from(&spec.id, &spec.path) {
+                    // 项目那份没装上：别让这项策略空着。
+                    self.boot_bundled_id(&spec.id).await;
+                }
             }
         }
     }
@@ -1444,20 +1555,20 @@ impl DynamicRunner {
             let _ = std::fs::remove_dir_all(&target);
             format!("复制到 {} 失败：{e}", target.display())
         })?;
-        let ours = {
-            let inner = self.inner.lock().unwrap();
-            inner
-                .registry
-                .get(&spec.id)
-                .is_some_and(|r| disk_path_of(r).is_some_and(|p| same_dir(p, dir)))
-        };
+        let ours = self.loaded_from(&spec.id, dir);
         if ours {
-            self.stop_any(&spec.id).await?;
-            self.inner.lock().unwrap().registry.delete(&spec.id);
+            if let Err(e) = self.unload(&spec.id).await {
+                // 自带那份还在跑：只收掉复制出来的目录。
+                let _ = std::fs::remove_dir_all(&target);
+                return Err(format!("停不下自带的 {}：{e}", spec.id));
+            }
         }
-        let copied = Self::disk_spec_at(&target)?;
-        let failed = match self.reload_disk(&copied).await {
-            Ok(receipt) => receipt.error,
+        // 从这里起自带那份已经摘下：任何失败都要换回它，不能让这项策略空着。
+        let failed = match Self::disk_spec_at(&target) {
+            Ok(copied) => match self.reload_disk(&copied).await {
+                Ok(receipt) => receipt.error,
+                Err(e) => Some(e),
+            },
             Err(e) => Some(e),
         };
         if let Some(e) = failed {
@@ -1480,10 +1591,8 @@ impl DynamicRunner {
 
     /// 装上自带 id `id` 现在的赢家（自带那份，或盖住它的已信任插件）。
     async fn boot_bundled_id(&self, id: &str) {
-        for spec in scan(&plugin_roots()) {
-            if spec.id == id && self.disk_plugin_trusted(&spec) {
-                self.boot_one(&spec).await;
-            }
+        if let Some(spec) = self.bundled_winner(id, &plugin_roots()) {
+            self.boot_one(&spec).await;
         }
     }
 
@@ -1807,6 +1916,21 @@ mod tests {
         let root = bundled_root();
         let roots = [(PersistScope::User, root)];
         assert!(scan(&roots).iter().any(|spec| spec.id == "devhook"));
+    }
+
+    /// 没设开发目录：物化目录里不在清单上的旧目录（升级后改名 / 去掉的自带插件）删掉，
+    /// 不然它们会被当成自带插件继续扫到。
+    #[test]
+    fn the_embedded_bundle_prunes_plugins_it_no_longer_ships() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = dock_base::test_env::scoped()
+            .set("DOCK_HOME", home.path())
+            .remove("DOCK_BUNDLED_DIR");
+        let root = bundled_root();
+        write(&root, "retired/source.rhai", "OLD");
+        let root = bundled_root();
+        assert!(!root.join("retired").exists());
+        assert!(root.join("memory/source.rhai").is_file());
     }
 
     #[test]

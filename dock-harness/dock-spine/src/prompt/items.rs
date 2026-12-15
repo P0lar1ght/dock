@@ -35,11 +35,14 @@ pub fn resolve(sessions: &Sessions, items: Vec<ContextItem>) -> Resolved {
             }
             Refresh::Replace => latest_copy(history.as_deref().unwrap_or_default(), &item)
                 .is_some_and(|latest| latest != item.body),
-            Refresh::Once => !sessions.with_log(|events, _| {
-                events
-                    .iter()
-                    .any(|e| matches!(e, LogEvent::SystemReminder(t) if item.is_copy(t)))
-            }),
+            Refresh::Once => {
+                let markers = item.effective_markers();
+                !sessions.with_log(|events, _| {
+                    events.iter().any(
+                        |e| matches!(e, LogEvent::SystemReminder(t) if starts_with_any(t, &markers)),
+                    )
+                })
+            }
         };
         if !keep || item.body.trim().is_empty() {
             continue;
@@ -76,10 +79,19 @@ pub fn step_start_reminders(exec: &Context, step: usize) -> Vec<String> {
 
 /// 历史里 `item` 最近的一份副本（认 [`ContextItem::markers`]）。
 pub fn latest_copy<'a>(history: &'a [LogEvent], item: &ContextItem) -> Option<&'a str> {
+    // 标记只算一次：没写 `markers` 时默认标记要从正文里截，逐条历史重算就是逐条分配。
+    let markers = item.effective_markers();
     history.iter().rev().find_map(|e| match e {
-        LogEvent::SystemReminder(text) if item.is_copy(text) => Some(text.as_str()),
+        LogEvent::SystemReminder(text) if starts_with_any(text, &markers) => Some(text.as_str()),
         _ => None,
     })
+}
+
+/// 与 [`ContextItem::is_copy`] 同一判法，标记由调用方先算好。
+fn starts_with_any(text: &str, markers: &[String]) -> bool {
+    markers
+        .iter()
+        .any(|m| !m.is_empty() && text.starts_with(m.as_str()))
 }
 
 /// 历史里以 `markers` 之一开头的最近一条（`/context` 报「实际注入的那份」用）。

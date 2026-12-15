@@ -145,15 +145,22 @@ fn chat_body(exec: &Context) -> Option<String> {
 /// 不适用）；`marker` = 认副本用的开头；`projects` = 认识的项目。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let home = crate::session::cwd::session_home(exec);
-    let projects: Vec<String> = known_projects(exec)
-        .iter()
-        .map(|p| p.display().to_string())
-        .collect();
+    let chat = is_chat_dir(&home);
+    // 每一步、每一页都会走到：不是日常聊天页就不去翻项目名册、不拼正文。
+    let (body, projects) = if chat {
+        let projects: Vec<String> = known_projects(exec)
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        (chat_body(exec), projects)
+    } else {
+        (None, Vec::new())
+    };
     Some(serde_json::json!({
         "marker": CHAT_MARKER,
-        "chat": is_chat_dir(&home),
+        "chat": chat,
         "home": home.display().to_string(),
-        "body": chat_body(exec),
+        "body": body,
         "projects": projects,
     }))
 }

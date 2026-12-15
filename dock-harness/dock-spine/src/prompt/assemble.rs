@@ -25,11 +25,22 @@ pub const ORDER_HOOKS: i32 = 45;
 /// [`section`]: PromptAssembly::section
 /// [`replace_base`]: PromptAssembly::replace_base
 /// [`render`]: PromptAssembly::render
+/// 谁写的头部 / 段：`(是不是 Dock 自带的插件, 插件 id)`。比较时小的赢：别的插件（`false`）
+/// 盖得住自带的（`true`），同类按插件 id。和插件挂载 / 重载的先后无关。
+pub type PromptWriter = (bool, String);
+
+/// `new` 能不能盖掉 `old` 写的：没人写过、或 `new` 不比它差（同一个写者可以改自己写的）。
+fn writer_wins(new: &PromptWriter, old: Option<&PromptWriter>) -> bool {
+    old.is_none_or(|o| new <= o)
+}
+
 #[derive(Clone, Default)]
 pub struct PromptAssembly {
     base: String,
     replace: Option<String>,
     replace_id: Option<String>,
+    /// 头部（基座或替换它的那份）最后是谁写的；`None` = 只有种子（`ContextBook`）写过。
+    head_by: Option<PromptWriter>,
     sections: Vec<PromptSection>,
     /// [`PromptAssembly::suppress`] 记下的 id 写法，渲染时统一跳过。
     suppressed: Vec<String>,
@@ -48,6 +59,8 @@ struct PromptSection {
     order: i32,
     id: String,
     body: String,
+    /// 插件写的段带写者；Rust 直接 [`PromptAssembly::section`] 写的是 `None`。
+    by: Option<PromptWriter>,
 }
 
 impl PromptAssembly {
@@ -56,6 +69,7 @@ impl PromptAssembly {
             base: base.into(),
             replace: None,
             replace_id: None,
+            head_by: None,
             sections: Vec::new(),
             suppressed: Vec::new(),
         }
@@ -116,6 +130,46 @@ impl PromptAssembly {
         self.replace = Some(body.into());
     }
 
+    /// 插件设基座：`by` 赢了才写（[`PromptWriter`]），写了就是整个头部（替换也一并作废）。
+    pub fn set_base_by(&mut self, by: PromptWriter, base: impl Into<String>) {
+        if !writer_wins(&by, self.head_by.as_ref()) {
+            return;
+        }
+        self.base = base.into();
+        self.replace = None;
+        self.replace_id = None;
+        self.head_by = Some(by);
+    }
+
+    /// 插件整份替换头部：`by` 赢了才写。`id` 是 inspect / `/context` 里这一段的名字。
+    pub fn replace_base_by(&mut self, by: PromptWriter, id: &str, body: impl Into<String>) {
+        if !writer_wins(&by, self.head_by.as_ref()) {
+            return;
+        }
+        self.replace = Some(body.into());
+        self.replace_id = Some(id.to_string());
+        self.head_by = Some(by);
+    }
+
+    /// 插件加段：同 id 的段，`by` 赢了才换掉（种子 / Rust 写的同 id 段算谁都盖得住）。
+    pub fn section_by(&mut self, by: PromptWriter, order: i32, id: &str, body: impl Into<String>) {
+        match self.sections.iter_mut().find(|s| s.id == id) {
+            Some(existing) => {
+                if writer_wins(&by, existing.by.as_ref()) {
+                    existing.order = order;
+                    existing.body = body.into();
+                    existing.by = Some(by);
+                }
+            }
+            None => self.sections.push(PromptSection {
+                order,
+                id: id.to_string(),
+                body: body.into(),
+                by: Some(by),
+            }),
+        }
+    }
+
     pub fn head_empty(&self) -> bool {
         self.replace.is_none() && self.base.trim().is_empty()
     }
@@ -164,6 +218,7 @@ impl PromptAssembly {
             order,
             id: id.to_string(),
             body: body.into(),
+            by: None,
         });
     }
 
@@ -271,6 +326,34 @@ mod tests {
     use crate::session::log::Sessions;
     use crate::Goal;
     use dock_base::types::{LogEvent, PreStep};
+
+    /// 头部和同 id 的段谁说了算只看写者：别的插件盖得住自带的，同类按 id，和先后无关。
+    #[test]
+    fn writes_are_ranked_by_writer_not_by_order() {
+        let bundled = || (true, "system-prompt".to_string());
+        let mine = || (false, "my-base".to_string());
+        for bundled_first in [true, false] {
+            let mut a = PromptAssembly::new("");
+            if bundled_first {
+                a.set_base_by(bundled(), "BUNDLED");
+                a.set_base_by(mine(), "MINE");
+            } else {
+                a.set_base_by(mine(), "MINE");
+                a.set_base_by(bundled(), "BUNDLED");
+            }
+            assert_eq!(a.render(), "MINE", "bundled_first={bundled_first}");
+        }
+        // 同一个写者可以改自己写的：基座之后再整份替换（replace_prompt 预设）。
+        let mut a = PromptAssembly::new("");
+        a.set_base_by(bundled(), "BASE");
+        a.replace_base_by(bundled(), "persona-replace", "PERSONA");
+        assert_eq!(a.render(), "PERSONA");
+        // 同 id 的段同一条规则。
+        let mut a = PromptAssembly::new("B");
+        a.section_by(mine(), 20, "persona", "MINE");
+        a.section_by(bundled(), 20, "persona", "BUNDLED");
+        assert_eq!(a.render(), "B\n\nMINE");
+    }
 
     /// 压掉的段不渲染、不进 inspect；压掉头部时剩下的段照样连起来。
     #[test]

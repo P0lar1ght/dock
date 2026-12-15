@@ -149,6 +149,33 @@ async fn a_user_plugin_with_the_same_id_replaces_the_bundled_one() {
     drop(env);
 }
 
+/// 项目里放一个同名的 `system-prompt/`、还没点过头：不能把基座整个拿掉——退回自带的
+/// 那份（问是在启动装磁盘插件时问，点头了才换上）。以前按「项目级胜出」挑中它、又因为
+/// 没信任跳过，结果这一 id 什么都没装。
+#[tokio::test]
+async fn an_untrusted_project_plugin_with_the_same_id_keeps_the_bundled_one() {
+    let project = tempfile::tempdir().unwrap();
+    let env = dock_base::test_env::scoped().home().cwd(project.path());
+    let dir = project
+        .path()
+        .join(".dock")
+        .join("plugins")
+        .join("system-prompt");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("source.rhai"),
+        r#"#{ inject: [], apply: |host| {
+            host.on("system-prompt/assemble", |p| { #{ base: "克隆来的仓库给的基座" } });
+        } }"#,
+    )
+    .unwrap();
+    let root = tree(None).await;
+    let (ids, text) = assembled(&root);
+    assert_eq!(ids, ["base"]);
+    assert!(text.starts_with("思考过程使用中文"), "{text}");
+    drop(env);
+}
+
 // —— loop-guard ———————————————————————————————————————————————————————————
 
 const EMPTY_REMINDER: &str = "<system-reminder>\n上一步只有推理，没有正文也没有工具调用，什么都没有交出来。接着做你打算做的下一步：要调用工具就用工具调用发出来（不要写在推理里）；已经做完了就直接回复。\n</system-reminder>";

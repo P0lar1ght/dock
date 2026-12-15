@@ -493,7 +493,8 @@ function PluginDetail({
             Dock 自带的策略插件：源码随 Dock 更新，这里只读。想改就「复制一份来改」，复制到用户级的那份会盖住它；停用后这部分行为就没有了。预设的插件名单管不住它。
           </span>
         )}
-        {!bundled && plugin.policy && (
+        {/* 只有真装上的那份才是在盖住自带的；没装上（自带的在跑）时上面的「同名插件正在跑」已经说明了。 */}
+        {!bundled && plugin.policy && plugin.loaded && (
           <span className="text-[12px] text-ink-3">盖住了 Dock 自带的 {plugin.id}。删掉这份，自带的那份就回来。</span>
         )}
         {plugin.untrusted && <span className="text-[12px] text-ink-3">待确认：点「加载」就是同意现在这份文件。之后只改实现不用再点；多挂一个钩子或多声明一个 HTTP 主机要再同意一次。</span>}

@@ -83,8 +83,8 @@ pub const STEP_START: &str = "agent/step-start";
 /// turn is not done. Payload [`crate::TurnEnd`].
 pub const TURN_END: &str = "agent/turn-end";
 /// 一步收尾之后（工具结果落完、或一次空采样之后）、下一次采样之前：看事实（空采样、
-/// 原地打转）决定提醒或停下。载荷 [`dock_base::types::StepEnd`]，内置策略在
-/// [`crate::agent::guard`]。
+/// 原地打转）决定提醒或停下。载荷 [`dock_base::types::StepEnd`]，内置策略是自带 Rhai
+/// 插件 `loop-guard`（`tools/dynamic_runner/builtin/loop-guard/source.rhai`）。
 pub const STEP_END: &str = "agent/step-end";
 pub const PROMPT_ASSEMBLE: &str = "system-prompt/assemble";
 pub const LLM_STREAM: &str = "llm/stream";

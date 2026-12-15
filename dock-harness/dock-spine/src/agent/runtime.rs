@@ -36,6 +36,10 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// 非空时、messages wire 在 `thinking_blocks` 非空时，会把这一步回放成一条空正文的
 /// assistant 消息，请求就以它结尾。策略要是连提醒也压掉，这里照样会在上限停下。
 const HARD_EMPTY_SAMPLES: u32 = 10;
+/// 空采样之后策略一条提醒都没落时，循环自己补的那条（见空采样分支）。只说事实，
+/// 怎么提醒、到几次停下仍是策略（`loop-guard`）。
+const EMPTY_SAMPLE_FALLBACK: &str =
+    "<system-reminder>\n上一步没有交出正文或工具调用。\n</system-reminder>";
 /// 连着几步一模一样就无论如何停下：同上，`loop.stationary`（最晚第 12 步停）全被压掉
 /// 时的兜底。
 const HARD_REPEAT_RUN: u32 = 32;
@@ -274,7 +278,12 @@ async fn grok_sample_loop(
                         }));
                         return Ok(TurnOutcome::Text(String::new()));
                     }
-                    append_step_end_items(sessions, &end);
+                    // 协议层的硬要求，不是策略：chat / messages wire 会把只有推理的这一步回放成
+                    // 一条空正文的 assistant 消息，原样重采请求就以它结尾（可能直接 400）。策略
+                    // （`loop-guard`）被停用、被压掉、或者抛错时，循环自己补一条最简的提醒。
+                    if append_step_end_items(sessions, &end) == 0 {
+                        sessions.append(LogEvent::SystemReminder(EMPTY_SAMPLE_FALLBACK.into()));
+                    }
                     continue;
                 }
                 // 错误已经落在这次采样的事件里，`end_turn` / 子代理据此记失败。
@@ -586,11 +595,15 @@ fn step_end(ctx: &Context, end: StepEnd) -> StepEnd {
 
 /// `agent/step-end` 排的条目：同 step-start，按 `refresh` 对照历史解析之后落进尾部
 /// （这时这一步的请求已经发过，前导也只能追加）。
-fn append_step_end_items(sessions: &Sessions, end: &StepEnd) {
+/// 回落了几条。
+fn append_step_end_items(sessions: &Sessions, end: &StepEnd) -> usize {
     let (preamble, tail) = crate::prompt::items::resolve(sessions, end.items());
+    let mut landed = 0;
     for reminder in preamble.into_iter().chain(tail) {
         sessions.append(LogEvent::SystemReminder(reminder));
+        landed += 1;
     }
+    landed
 }
 
 /// Run `agent/turn-end` and return the winning vote, if any. No handlers

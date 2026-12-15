@@ -31,6 +31,8 @@ use dock_base::types::{
 };
 use dock_base::view::ViewNode;
 
+use super::is_bundled_id;
+
 /// 结构化的会话事件（Rhai 专用的钩子名，不是 ctx 事件）。
 const SESSION_ENTRY: &str = "session/entry";
 
@@ -1611,12 +1613,15 @@ impl Host {
                     return next;
                 };
                 let default_id = format!("plugin:{plugin_id}");
-                if let Some(body) = hook_text(&value) {
-                    next.put(ContextItem::tail(
-                        default_id,
-                        ORDER_STEP_START_DYNAMIC,
-                        body,
-                    ));
+                // 回字符串是旧形状：一段正文；空白的当没意见（以前就是这样，不报错）。
+                if value.is_string() {
+                    if let Some(body) = hook_text(&value) {
+                        next.put(ContextItem::tail(
+                            default_id,
+                            ORDER_STEP_START_DYNAMIC,
+                            body,
+                        ));
+                    }
                     return next;
                 }
                 let Some(map) = value.try_cast::<Map>() else {
@@ -1670,8 +1675,11 @@ impl Host {
                     return next;
                 };
                 let default_id = format!("plugin:{plugin_id}");
-                if let Some(body) = hook_text(&value) {
-                    next.put(ContextItem::tail(default_id, ORDER_STEP_END_DYNAMIC, body));
+                // 回字符串是旧形状：一段正文；空白的当没意见（以前就是这样，不报错）。
+                if value.is_string() {
+                    if let Some(body) = hook_text(&value) {
+                        next.put(ContextItem::tail(default_id, ORDER_STEP_END_DYNAMIC, body));
+                    }
                     return next;
                 }
                 let Some(map) = value.try_cast::<Map>() else {
@@ -1733,8 +1741,11 @@ impl Host {
                     return next;
                 };
                 let default_id = format!("plugin:{plugin_id}");
-                if let Some(body) = hook_text(&value) {
-                    next.keep_working(default_id, ORDER_TURN_END_DYNAMIC, body);
+                // 回字符串是旧形状：一段正文；空白的当没意见（以前就是这样，不报错）。
+                if value.is_string() {
+                    if let Some(body) = hook_text(&value) {
+                        next.keep_working(default_id, ORDER_TURN_END_DYNAMIC, body);
+                    }
                     return next;
                 }
                 let Some(map) = value.try_cast::<Map>() else {
@@ -1810,8 +1821,16 @@ impl Host {
                     return next;
                 };
                 let default_id = format!("hook:{plugin_id}");
-                if let Some(text) = hook_text(&value) {
-                    next.section(ORDER_HOOKS, &default_id, text);
+                // 回字符串是旧形状：一段正文；空白的当没意见（以前就是这样，不报错）。
+                if value.is_string() {
+                    if let Some(text) = hook_text(&value) {
+                        next.section_by(
+                            (is_bundled_id(&plugin_id), plugin_id.clone()),
+                            ORDER_HOOKS,
+                            &default_id,
+                            text,
+                        );
+                    }
                     return next;
                 }
                 let Some(map) = value.try_cast::<Map>() else {
@@ -1820,30 +1839,33 @@ impl Host {
                     );
                     return next;
                 };
-                // `base`：基座（头部）的正文；预设的整份替换（`replace`）照样盖过它。
+                // 谁说了算看写者，不看挂载 / 重载先后：别的插件盖得住 Dock 自带的（`system-prompt`），
+                // 同类按插件 id（`PromptWriter`）。
+                let writer = (is_bundled_id(&plugin_id), plugin_id.clone());
+                // `base`：基座（头部）的正文。
                 if let Some(base) = map_raw_str(&map, "base") {
-                    next.set_base(base);
+                    next.set_base_by(writer.clone(), base);
                 }
                 // `replace`：整份替换头部，`"正文"` 或 `#{ id, body }`（id 是 inspect / `/context`
-                // 里这一段的名字，默认 `base`）。
+                // 里这一段的名字，默认 `base`）。同一个插件先给 `base` 再给 `replace`，替换的那份算数。
                 match map.get("replace") {
                     Some(v) if v.is_string() => {
                         if let Some(body) = hook_text(v) {
-                            next.replace_base(body);
+                            next.replace_base_by(writer.clone(), "base", body);
                         }
                     }
                     Some(v) => {
                         if let Some(m) = v.clone().try_cast::<Map>() {
                             if let Some(body) = map_raw_str(&m, "body") {
                                 let id = map_str(&m, "id").unwrap_or_else(|| "base".into());
-                                next.replace_base_named(&id, body);
+                                next.replace_base_by(writer.clone(), &id, body);
                             }
                         }
                     }
                     None => {}
                 }
                 for (order, id, body) in hook_sections(&map, &default_id, &plugin_id) {
-                    next.section(order, &id, body);
+                    next.section_by(writer.clone(), order, &id, body);
                 }
                 for pattern in hook_suppress(&map) {
                     next.suppress(pattern);

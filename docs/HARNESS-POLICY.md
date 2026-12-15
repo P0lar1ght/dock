@@ -125,6 +125,9 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 ## 6. 覆盖与选择
 
 - **整颗换**：自带插件装在 `$DOCK_HOME/bundled/plugins/<id>/`；用户 / 项目目录里有同名插件就盖住它。
+  插件是进程级的，一个 id 同时只跑一份：项目级的同名插件只在 Dock 启动目录的那个项目里生效
+  （GUI 里各会话的项目不同，要换策略放用户级）。没确认过的项目级同名插件先退回自带的那份、
+  照样问，点头之后才换上——克隆来的仓库放个同名目录拿不掉系统提示、循环守卫这些策略。
 - **改自带脚本不用重编**：设 `DOCK_BUNDLED_DIR` 为**自己这份克隆**里 `dynamic_runner/builtin/` 的绝对路径（`docs/DEVELOPMENT.md`）。每次扫插件根从那个目录重读 `source.rhai`，`cordis_plugin reload <id>` 即生效。没设就还是编译进二进制、启动时物化。
 - **按条压**：`suppress` 压一条，不必整颗换。
 - **看和关**：GUI 侧栏「插件」有一组「Dock 自带」：源码只读、能启停（写进 bundled 目录的

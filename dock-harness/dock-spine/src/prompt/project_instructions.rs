@@ -145,22 +145,32 @@ fn window_tokens(exec: &Context) -> u64 {
 }
 
 /// 渲染出来的注入块（含 `<system-reminder>` 包裹与 [`MARKER`] 开头），
-/// `None` = 两层都没有可读内容。
+/// `None` = 两层都没有可读内容。产品路径走 [`view`]（读一次、`body` 和 `layers` 共用）。
+#[cfg(test)]
 pub(crate) fn render(exec: &Context) -> Option<String> {
-    let mut layers = Vec::new();
-    for (label, path) in instruction_paths() {
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        if raw.trim().is_empty() {
-            continue;
-        }
-        // 每一层单独中和：来源标注是 harness 写的，不能被文件内容顶掉。
-        layers.push(format!(
-            "## {label}\n\n{}",
-            neutralize_frame_tags(raw.trim_end())
-        ));
-    }
+    render_layers(exec, &read_layers())
+}
+
+/// 有内容的各层：`(标注, 路径, 中和过的正文)`。每层读一次、中和一次。
+fn read_layers() -> Vec<(&'static str, PathBuf, String)> {
+    instruction_paths()
+        .into_iter()
+        .filter_map(|(label, path)| {
+            let raw = std::fs::read_to_string(&path).ok()?;
+            // 每一层单独中和：来源标注是 harness 写的，不能被文件内容顶掉。
+            (!raw.trim().is_empty()).then(|| {
+                let text = neutralize_frame_tags(raw.trim_end());
+                (label, path, text)
+            })
+        })
+        .collect()
+}
+
+fn render_layers(exec: &Context, read: &[(&'static str, PathBuf, String)]) -> Option<String> {
+    let layers: Vec<String> = read
+        .iter()
+        .map(|(label, _, text)| format!("## {label}\n\n{text}"))
+        .collect();
     if layers.is_empty() {
         return None;
     }
@@ -180,22 +190,21 @@ pub(crate) fn render(exec: &Context) -> Option<String> {
 /// 放哪、怎么重发是自带插件 `instructions` 的策略：前导、`changed`——见模块文档，这一个
 /// 比较同时覆盖会话开始 / 中途改文件 / 压缩之后 / `/resume`。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
-    let layers: Vec<serde_json::Value> = instruction_paths()
-        .into_iter()
-        .filter_map(|(label, path)| {
-            let raw = std::fs::read_to_string(&path).ok()?;
-            (!raw.trim().is_empty()).then(|| {
-                serde_json::json!({
-                    "label": label,
-                    "path": path.display().to_string(),
-                    "text": neutralize_frame_tags(raw.trim_end()),
-                })
+    // 读一次：`body` 和 `layers` 用同一份（每一步都会走到，不重复读文件、不重复中和）。
+    let read = read_layers();
+    let layers: Vec<serde_json::Value> = read
+        .iter()
+        .map(|(label, path, text)| {
+            serde_json::json!({
+                "label": label,
+                "path": path.display().to_string(),
+                "text": text,
             })
         })
         .collect();
     Some(serde_json::json!({
         "marker": MARKER,
-        "body": render(exec),
+        "body": render_layers(exec, &read),
         "layers": layers,
         "budget_chars": budget_chars(window_tokens(exec)),
     }))

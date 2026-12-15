@@ -143,6 +143,12 @@ fn http_client() -> reqwest::Client {
 
 /// 这个测试二进制共用一个隔离的 `DOCK_HOME`：多线程用例的分页会落盘，
 /// 不能写进本机 `~/.dock`，也不能读到本机的模型配置。
+/// 把 `dir` 清成一个空目录（上一轮同号进程留下的东西不能接着用）。
+fn fresh_home(dir: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+}
+
 fn isolated_home() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -150,8 +156,7 @@ fn isolated_home() {
         // `$DOCK_HOME`（插件设置、密钥…），用例读到别人的旧值偶发失败。活着的进程不会同号，
         // 清它是安全的；名字照旧按 pid，留在临时目录里的总数有上限。
         let dir = std::env::temp_dir().join(format!("dock-gateway-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        fresh_home(&dir);
         std::env::set_var("DOCK_HOME", &dir);
         std::env::set_var("DOCK_CUA_DRIVER", "off");
     });
@@ -11046,21 +11051,20 @@ async fn bundled_policy_plugins_are_listed_customizable_and_not_deletable() {
 }
 
 /// 进程号会复用：`isolated_home` 不能接着用上一轮同号进程留下的 `$DOCK_HOME`（以前留着的
-/// 插件设置让 `plugin_settings_cards_reach_the_settings_page` 偶发读到旧值）。
-/// nextest 每个用例一个进程，这条总能测到；`cargo test` 同进程里别的用例先建好了就跳过。
+/// 插件设置让 `plugin_settings_cards_reach_the_settings_page` 偶发读到旧值）。测的是清目录
+/// 这一步本身，用自己的临时目录：不碰进程级的 `DOCK_HOME`，`cargo test` 多线程跑也没有竞争。
 #[test]
 fn a_reused_pid_does_not_inherit_a_stale_home() {
-    let dir = std::env::temp_dir().join(format!("dock-gateway-test-{}", std::process::id()));
-    if std::env::var_os("DOCK_HOME").is_some_and(|home| home == dir) {
-        return;
-    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("dock-gateway-test-reused");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("plugin-settings.json"),
         r#"{"deploy":{"region":"us"}}"#,
     )
     .unwrap();
-    isolated_home();
+    fresh_home(&dir);
+    assert!(dir.is_dir());
     assert!(
         !dir.join("plugin-settings.json").exists(),
         "上一轮同号进程留下的设置还在"
