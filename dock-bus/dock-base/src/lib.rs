@@ -32,6 +32,7 @@ pub mod cua;
 pub mod fs_perms;
 pub mod grep;
 pub mod http;
+pub mod llm_error;
 pub mod plugin_settings;
 pub mod read_only_shell;
 pub mod risky_shell;

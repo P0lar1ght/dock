@@ -10,19 +10,22 @@ use crate::agent::capability::parallel_safe;
 use crate::agent::presets::AgentPresets;
 use crate::agent::turn::TurnControl;
 use crate::error::{Error, Result};
+use crate::host::settings::ModelOverride;
 use crate::llm::compact::Compact;
 use crate::llm::sampler::Llm;
 use crate::names::{
-    AGENTS, AGENT_PRESETS, COMPACT, LLM, MCP, PRE_STEP, SESSIONS, STEP_START, SUBAGENTS,
-    SYSTEM_PROMPT, TOOLS, TURN, TURN_END,
+    AGENTS, AGENT_PRESETS, COMPACT, LLM, MCP, MODEL_OVERRIDE, PRE_STEP, REQUEST_ERROR, SESSIONS,
+    STEP_START, SUBAGENTS, SYSTEM_PROMPT, TOOLS, TURN, TURN_END,
 };
 use crate::prompt::assemble::SystemPrompt;
 use crate::session::log::{Sessions, TurnEndStatus};
 use crate::tools::goal::continuation_reminder as goal_continuation_reminder;
 use crate::tools::registry::{with_exec_ctx_async, Tools};
 use crate::tools::task::Subagents;
+use dock_base::llm_error::LlmFailureKind;
 use dock_base::types::{
-    LogEvent, PreStep, PromptRequest, StepStart, TurnEnd, TurnEndRound, TurnOutcome,
+    LogEvent, PreStep, PromptRequest, RecoveryAction, RequestError, StepStart, TurnEnd,
+    TurnEndRound, TurnOutcome,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -40,6 +43,9 @@ const MAX_EMPTY_SAMPLES: usize = 3;
 /// 它结尾（responses wire 直接丢掉这一步）。落一条 user 角色的提醒，消息照常一来
 /// 一回，也告诉模型上一步什么都没交出来（常见成因是把工具调用写进了推理）。
 const EMPTY_SAMPLE_REMINDER: &str = "<system-reminder>\n上一步只有推理，没有正文也没有工具调用，什么都没有交出来。接着做你打算做的下一步：要调用工具就用工具调用发出来（不要写在推理里）；已经做完了就直接回复。\n</system-reminder>";
+/// 同一轮里 `agent/request-error` 自动恢复（压缩重发 / 剥图 / 备用模型切换）的上限。
+const MAX_RECOVERY_ATTEMPTS: u32 = 4;
+
 /// Hard stop on `agent/turn-end` continuations. Handlers self-limit, but
 /// continuation is plugin-territory now (a dynamic Cordis plugin on disk can
 /// register one), so the loop keeps its own backstop. Esc — the per-step
@@ -158,6 +164,11 @@ async fn grok_sample_loop(
     // 没有步数上限（grok-build 的 `max_turns` 默认不限，Codex 也不设）。兜底是连续
     // 相同步检测：原地打转先提醒，还不改就停下，见 `agent::stationarity`。
     let mut identical = super::stationarity::IdenticalSteps::default();
+    let mut recovery_attempt = 0u32;
+    let mut strip_images = false;
+    let mut fallback_model: Option<String> = None;
+    let mut tried_models: Vec<String> = Vec::new();
+    let mut skip_step_hooks = false;
     loop {
         tokio::task::yield_now().await;
         // 内层一步一步采样，只在模型回了正文（[`Sampled::Reply`]）时带着它出来。
@@ -165,41 +176,46 @@ async fn grok_sample_loop(
             abort_if_cancelled(ctx, sessions)?;
             drain_parent_mailbox(ctx, sessions);
             drain_steers(ctx, sessions);
-            // 自动压缩先做：它会重写历史，而提醒（规约、记忆、目录、名册）要按
-            // **压缩后**的历史判断该不该重注。反过来的话，刚注入的背景可能被这次
-            // 压缩吃掉，这一步的采样就少一份目录 / 规约。
-            if let Some(compact) = ctx.get::<Compact>(COMPACT) {
-                match compact.maybe_auto(ctx).await {
-                    Ok(_) => {}
-                    Err(Error::Cancelled) => {
-                        sessions.seal_incomplete_tool_calls();
-                        return Err(Error::Cancelled);
-                    }
-                    Err(err) => {
-                        sessions.append(LogEvent::LlmStream(dock_base::types::LlmOutput {
-                            text: format!("{}{err}", dock_base::types::AUTO_COMPACT_FAILED_PREFIX),
-                            ..dock_base::types::LlmOutput::default()
-                        }));
+            if !std::mem::take(&mut skip_step_hooks) {
+                // 自动压缩先做：它会重写历史，而提醒（规约、记忆、目录、名册）要按
+                // **压缩后**的历史判断该不该重注。反过来的话，刚注入的背景可能被这次
+                // 压缩吃掉，这一步的采样就少一份目录 / 规约。
+                if let Some(compact) = ctx.get::<Compact>(COMPACT) {
+                    match compact.maybe_auto(ctx).await {
+                        Ok(_) => {}
+                        Err(Error::Cancelled) => {
+                            sessions.seal_incomplete_tool_calls();
+                            return Err(Error::Cancelled);
+                        }
+                        Err(err) => {
+                            sessions.append(LogEvent::LlmStream(dock_base::types::LlmOutput {
+                                text: format!(
+                                    "{}{err}",
+                                    dock_base::types::AUTO_COMPACT_FAILED_PREFIX
+                                ),
+                                ..dock_base::types::LlmOutput::default()
+                            }));
+                        }
                     }
                 }
+                // `agent/step-start`: whoever wants to watch the turn as it runs
+                // (todo staleness today) gets a look before each sample. The loop
+                // counts steps and appends — the policy lives in the handlers.
+                // handler 要能看见**当前这个** agent 的会话（子代理是它自己的隔离
+                // ctx），而 waterfall 不传 ctx —— 挂成 task-local。
+                // 前导那一份（规约、记忆、目录、名册）在还没发过请求时排到首条用户
+                // 消息之前，见 `Sessions::insert_preamble`；其余一律追加在尾部。
+                let (preamble, tail) = crate::tools::registry::with_exec_ctx(ctx, || {
+                    step_start_reminders(ctx, sessions, steps)
+                });
+                for reminder in preamble {
+                    sessions.insert_preamble(LogEvent::SystemReminder(reminder));
+                }
+                for reminder in tail {
+                    sessions.append(LogEvent::SystemReminder(reminder));
+                }
+                steps += 1;
             }
-            // `agent/step-start`: whoever wants to watch the turn as it runs
-            // (todo staleness today) gets a look before each sample. The loop
-            // counts steps and appends — the policy lives in the handlers.
-            // handler 要能看见**当前这个** agent 的会话（子代理是它自己的隔离
-            // ctx），而 waterfall 不传 ctx —— 挂成 task-local。
-            // 前导那一份（规约、记忆、目录、名册）在还没发过请求时排到首条用户
-            // 消息之前，见 `Sessions::insert_preamble`；其余一律追加在尾部。
-            let (preamble, tail) = crate::tools::registry::with_exec_ctx(ctx, || {
-                step_start_reminders(ctx, sessions, steps)
-            });
-            for reminder in preamble {
-                sessions.insert_preamble(LogEvent::SystemReminder(reminder));
-            }
-            for reminder in tail {
-                sessions.append(LogEvent::SystemReminder(reminder));
-            }
-            steps += 1;
             let key = system_cache_key(ctx);
             if key != cache_key {
                 cache_key = key;
@@ -211,11 +227,25 @@ async fn grok_sample_loop(
                 Some(head) => head,
                 None => (system.clone(), tools.specs_for_model_on(ctx)),
             };
-            let history = sessions.model_history();
+            let mut history = sessions.model_history();
+            let has_images = !sessions.model_user_images().iter().all(Vec::is_empty)
+                || history.iter().any(
+                    |e| matches!(e, LogEvent::ToolExecute { images, .. } if !images.is_empty()),
+                );
+            if strip_images {
+                for event in &mut history {
+                    if let LogEvent::ToolExecute { images, .. } = event {
+                        images.clear();
+                    }
+                }
+            }
             sessions.remember_head(&sys, &specs, history.len());
+            let (sample_ctx, _override_hold) =
+                sample_exec_ctx(ctx, fallback_model.as_deref(), strip_images);
+            let active_model = crate::llm::http::request_model(&sample_ctx).unwrap_or_default();
             let output = llm
                 .stream_on(
-                    ctx,
+                    &sample_ctx,
                     PromptRequest {
                         system: sys,
                         history,
@@ -223,6 +253,7 @@ async fn grok_sample_loop(
                     },
                 )
                 .await;
+            drop(_override_hold);
             abort_if_cancelled(ctx, sessions)?;
             // 只有 `Reply` 是模型要把控制权交回去，`agent/turn-end` 只在它上面
             // 投票。另外两种不交出东西的结局直接收尾：在它们上面跑 turn-end 的话，
@@ -251,9 +282,100 @@ async fn grok_sample_loop(
                     sessions.append(LogEvent::SystemReminder(EMPTY_SAMPLE_REMINDER.into()));
                     continue;
                 }
-                // 错误已经落在这次采样的事件里，`end_turn` / 子代理据此记失败。
-                // 这里再跑 turn-end 的话，记账那次采样成功就把这条错误盖掉了。
-                Sampled::Failed(text) => return Ok(TurnOutcome::Text(text)),
+                // 采样失败且尚未输出任何正文、推理或工具调用：走 `agent/request-error` 瀑布流尝试自愈
+                // （轮换账号 / 压缩上下文 / 剥离图片 / 切备用模型），恢复不了再保留报错收尾。
+                Sampled::Failed {
+                    text,
+                    has_partial_output,
+                    error,
+                    failure_kind,
+                } => {
+                    if !has_partial_output
+                        && !sessions.trailing_llm_has_output()
+                        && recovery_attempt < MAX_RECOVERY_ATTEMPTS
+                    {
+                        if let Some(kind) = failure_kind {
+                            let decision = request_error_decision(
+                                ctx,
+                                sessions,
+                                kind,
+                                &error,
+                                &active_model,
+                                has_images,
+                                recovery_attempt,
+                                &tried_models,
+                            );
+                            match decision {
+                                RecoveryAction::Unhandled => {}
+                                RecoveryAction::Retry => {
+                                    recovery_attempt += 1;
+                                    skip_step_hooks = true;
+                                    sessions.discard_trailing_failed_llm();
+                                    sessions.set_retry_status(Some(
+                                        "配额受限，已轮换备用账号重试".into(),
+                                    ));
+                                    continue;
+                                }
+                                RecoveryAction::StripImagesAndRetry => {
+                                    recovery_attempt += 1;
+                                    strip_images = true;
+                                    skip_step_hooks = true;
+                                    sessions.discard_trailing_failed_llm();
+                                    sessions.set_retry_status(Some(
+                                        "请求过大或拒图，已剥离图片重试".into(),
+                                    ));
+                                    tracing::info!("触发请求恢复：剥离历史图片后重试");
+                                    continue;
+                                }
+                                RecoveryAction::SwitchModelAndRetry(next_model) => {
+                                    recovery_attempt += 1;
+                                    if !active_model.is_empty()
+                                        && !tried_models.contains(&active_model)
+                                    {
+                                        tried_models.push(active_model);
+                                    }
+                                    fallback_model = Some(next_model.clone());
+                                    skip_step_hooks = true;
+                                    sessions.discard_trailing_failed_llm();
+                                    sessions.set_retry_status(Some(format!(
+                                        "已自动切换备用模型 {next_model} 重试"
+                                    )));
+                                    tracing::info!(
+                                        fallback = next_model.as_str(),
+                                        "触发请求恢复：切换备用模型重试"
+                                    );
+                                    continue;
+                                }
+                                RecoveryAction::CompactAndRetry => {
+                                    if let Some(compact) = ctx.get::<Compact>(COMPACT) {
+                                        sessions.discard_trailing_failed_llm();
+                                        match compact.recover_overflow(ctx).await {
+                                            Ok(true) => {
+                                                recovery_attempt += 1;
+                                                tracing::info!("触发请求恢复：上下文溢出自动压缩完成，重发请求");
+                                                continue;
+                                            }
+                                            Err(Error::Cancelled) => {
+                                                sessions.seal_incomplete_tool_calls();
+                                                return Err(Error::Cancelled);
+                                            }
+                                            Ok(false) | Err(_) => {
+                                                sessions.append(LogEvent::LlmStream(
+                                                    dock_base::types::LlmOutput {
+                                                        error: Some(error),
+                                                        failure_kind: Some(kind),
+                                                        ..dock_base::types::LlmOutput::default()
+                                                    },
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return Ok(TurnOutcome::Text(text));
+                }
             };
             empty_streak = 0;
             let step = super::stationarity::Step::of(&calls);
@@ -352,22 +474,83 @@ enum Sampled {
     /// 正文（去掉空白）和工具调用都空，也没报错：只有推理，或者什么都没有。
     /// 模型把工具调用写进了推理通道时就是这样。
     Empty,
-    /// 请求失败（`LlmOutput::error`），带着出错前流出来的正文。
-    Failed(String),
+    /// 请求失败（`LlmOutput::error`），记录出错前已吐出的正文、是否已有任意模型输出、错误信息与分类。
+    Failed {
+        text: String,
+        has_partial_output: bool,
+        error: String,
+        failure_kind: Option<LlmFailureKind>,
+    },
 }
 
 impl Sampled {
     fn of(output: dock_base::types::LlmOutput) -> Self {
         if !output.tool_calls.is_empty() {
             Self::Tools(output.tool_calls)
-        } else if output.error.is_some() {
-            Self::Failed(output.text)
+        } else if let Some(error) = output.error {
+            let has_partial_output = !output.text.is_empty()
+                || !output.reasoning.is_empty()
+                || !output.reasoning_items.is_empty()
+                || !output.thinking_blocks.is_empty();
+            Self::Failed {
+                text: output.text,
+                has_partial_output,
+                error,
+                failure_kind: output.failure_kind,
+            }
         } else if output.text.trim().is_empty() {
             Self::Empty
         } else {
             Self::Reply(output.text)
         }
     }
+}
+
+fn sample_exec_ctx(
+    ctx: &Context,
+    fallback_model: Option<&str>,
+    strip_images: bool,
+) -> (Context, Option<cordis::Disposable>) {
+    if fallback_model.is_none() && !strip_images {
+        return (ctx.clone(), None);
+    }
+    let mut over = ctx
+        .get::<ModelOverride>(MODEL_OVERRIDE)
+        .map(|o| (*o).clone())
+        .unwrap_or_default();
+    if let Some(model) = fallback_model {
+        over.model = Some(model.to_string());
+    }
+    if strip_images {
+        over.strip_images = true;
+    }
+    let iso = ctx.isolate(MODEL_OVERRIDE);
+    let hold = iso.provide(MODEL_OVERRIDE, over).ok();
+    (iso, hold)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn request_error_decision(
+    ctx: &Context,
+    sessions: &Sessions,
+    kind: LlmFailureKind,
+    error: &str,
+    model: &str,
+    has_images: bool,
+    recovery_attempt: u32,
+    tried_models: &[String],
+) -> RecoveryAction {
+    let req = RequestError::new(
+        sessions.identity(),
+        kind,
+        error,
+        model,
+        has_images,
+        recovery_attempt,
+        tried_models.to_vec(),
+    );
+    let seed = req.clone();
+    ctx.waterfall(REQUEST_ERROR, req, move || seed).action
 }
 
 /// The tools a bookkeeping step may offer: the ones on `only` that this

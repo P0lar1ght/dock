@@ -125,6 +125,7 @@ pub fn prepare_conversation_for_summarization(
                     // 更不该被摘进去。
                     error: None,
                     stopped_by_loop: false,
+                    failure_kind: None,
                 }))
             }
             other => Some(other.clone()),

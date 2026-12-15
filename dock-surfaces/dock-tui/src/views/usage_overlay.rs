@@ -360,11 +360,13 @@ fn rebuild_body(
 }
 
 fn session_lines(ctx: &Context, width: u16) -> Vec<Line<'static>> {
-    let usage = ctx
-        .get::<Sessions>(SESSIONS)
+    let sessions = ctx.get::<Sessions>(SESSIONS);
+    let usage = sessions
+        .as_ref()
         .map(|s| s.prompt_usage())
         .unwrap_or_default();
-    session_view(&usage, width)
+    let telemetry = sessions.and_then(|s| s.last_sample_telemetry());
+    session_view_with_telemetry(&usage, telemetry.as_ref(), width)
 }
 
 /// 缓存三段的画法。三段互不相交、加起来是全量输入，所以共用一条 bar。
@@ -396,9 +398,18 @@ impl CacheColors {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+fn session_view(usage: &dock_spine::PromptUsage, width: u16) -> Vec<Line<'static>> {
+    session_view_with_telemetry(usage, None, width)
+}
+
 /// Session 页。Context 页早就是"条 + 图例"的画法，这里沿用同一套，
 /// 免得同一个 overlay 里两页读起来像两个程序。
-fn session_view(usage: &dock_spine::PromptUsage, width: u16) -> Vec<Line<'static>> {
+fn session_view_with_telemetry(
+    usage: &dock_spine::PromptUsage,
+    telemetry: Option<&dock_base::llm_error::SampleTelemetry>,
+    width: u16,
+) -> Vec<Line<'static>> {
     let theme = Theme::current();
     let t = &usage.totals;
     let muted = theme.muted();
@@ -488,6 +499,15 @@ fn session_view(usage: &dock_spine::PromptUsage, width: u16) -> Vec<Line<'static
         ),
         muted,
     )));
+    if let Some(telemetry) = telemetry {
+        let summary = telemetry.summary_line();
+        if !summary.is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!("最近采样  {summary}"),
+                muted,
+            )));
+        }
+    }
 
     if usage.model_usage.len() > 1 {
         lines.push(Line::from(""));
@@ -1930,5 +1950,37 @@ mod tests {
         assert_eq!(back_label(OccupancyKind::Skills, true), "‹ 技能");
         assert_eq!(back_label(OccupancyKind::Workflows, false), "‹ 上下文");
         assert_eq!(back_label(OccupancyKind::System, false), "‹ 系统提示");
+    }
+
+    #[test]
+    fn session_view_shows_recent_sample_telemetry() {
+        let mut totals = usage_row(10_000, 8_000, 0);
+        totals.model_calls = 1;
+        let usage = dock_spine::PromptUsage {
+            totals,
+            last_call: Some(usage_row(10_000, 8_000, 0)),
+            recent_calls: vec![usage_row(10_000, 8_000, 0)],
+            ..Default::default()
+        };
+        let telemetry = dock_base::llm_error::SampleTelemetry {
+            model: "grok-4".into(),
+            transport: "http/2",
+            request_build_ms: 4,
+            response_headers_ms: 120,
+            ttft_ms: Some(142),
+            retries: 0,
+            compressed: true,
+            rate_limit: Some(dock_base::llm_error::RateLimitHint {
+                remaining_requests: Some(95),
+                remaining_tokens: Some(120_000),
+                ..Default::default()
+            }),
+        };
+        let all = all_text(&session_view_with_telemetry(&usage, Some(&telemetry), 80));
+        assert!(all.contains("最近采样"), "{all}");
+        assert!(all.contains("http/2+gzip"), "{all}");
+        assert!(all.contains("TTFT 142ms"), "{all}");
+        assert!(all.contains("req=95"), "{all}");
+        assert!(all.contains("tok=120000"), "{all}");
     }
 }

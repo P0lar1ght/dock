@@ -465,3 +465,44 @@ test('注入块：item/system_reminder 落成 systemReminder，没有 itemId 时
   assert.deepEqual(rules.kind === 'systemReminder' && [rules.id, rules.placement], ['system-reminder-1', 'preamble']);
   assert.deepEqual(long.kind === 'systemReminder' && [long.truncated, long.chars, long.placement], [true, 30000, 'tail']);
 });
+
+test('turn/status updates retryStatus transiently and clears on streaming output or turn/completed', () => {
+  seq = 0;
+  let s = run(
+    note('turn/started', {}, 't1', 1000),
+    note('item/user_message', { content: 'hi' }, 't1', 1001),
+  );
+  const retry = parseEvent('turn/status', {
+    seq: 0,
+    threadId: 'th',
+    turnId: 't1',
+    status: '限流，2s 后重试 (1/2) [grok-4]',
+  });
+  assert.ok(retry);
+  s = reduceThread(s, retry);
+  assert.equal(s.retryStatus, '限流，2s 后重试 (1/2) [grok-4]');
+
+  s = reduceThread(s, note('item/message_delta', { delta: 'ok' }, 't1', 1002));
+  assert.equal(s.retryStatus, null);
+
+  const fallback = parseEvent('turn/status', {
+    seq: 0,
+    threadId: 'th',
+    turnId: 't1',
+    status: '已切换备用模型 claude-sonnet-4-5，正在重试…',
+  });
+  assert.ok(fallback);
+  s = reduceThread(s, fallback);
+  assert.equal(s.retryStatus, '已切换备用模型 claude-sonnet-4-5，正在重试…');
+
+  const cleared = parseEvent('turn/status', { seq: 0, threadId: 'th', turnId: 't1', status: null });
+  assert.ok(cleared);
+  s = reduceThread(s, cleared);
+  assert.equal(s.retryStatus, null);
+
+  s = reduceThread(s, fallback);
+  assert.equal(s.retryStatus, '已切换备用模型 claude-sonnet-4-5，正在重试…');
+
+  s = reduceThread(s, note('turn/completed', { status: 'completed' }, 't1', 1003));
+  assert.equal(s.retryStatus, null);
+});

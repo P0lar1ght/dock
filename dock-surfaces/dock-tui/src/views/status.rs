@@ -536,7 +536,17 @@ pub fn render_turn_status(buf: &mut Buffer, area: Rect, ctx: &Context, waiting_p
             compaction_label(p),
             Style::default().fg(theme.text_secondary).bg(theme.bg_base),
         ),
-        _ => sessions.with_log(|events, _| turn_activity_label(events, waiting_permission, &theme)),
+        _ => {
+            let retry_status = sessions.retry_status();
+            sessions.with_log(|events, _| {
+                turn_activity_label_with_retry(
+                    events,
+                    waiting_permission,
+                    retry_status.as_deref(),
+                    &theme,
+                )
+            })
+        }
     };
     let queued = ctx
         .get::<SessionRef>(SESSION_PORT)
@@ -628,9 +638,19 @@ fn short_activity_label(waiting_permission: bool) -> String {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn turn_activity_label(
     events: &[LogEvent],
     waiting_permission: bool,
+    theme: &Theme,
+) -> (String, Style) {
+    turn_activity_label_with_retry(events, waiting_permission, None, theme)
+}
+
+fn turn_activity_label_with_retry(
+    events: &[LogEvent],
+    waiting_permission: bool,
+    retry_status: Option<&str>,
     theme: &Theme,
 ) -> (String, Style) {
     let secondary = Style::default().fg(theme.text_secondary).bg(theme.bg_base);
@@ -639,6 +659,10 @@ fn turn_activity_label(
 
     if waiting_permission {
         return ("等待授权".into(), warn);
+    }
+
+    if let Some(status) = retry_status.filter(|s| !s.trim().is_empty()) {
+        return (status.to_string(), warn);
     }
 
     match events.last() {
@@ -1073,5 +1097,18 @@ context_window = 128000
             &theme,
         );
         assert_eq!(label, "运行 bash…");
+    }
+
+    #[test]
+    fn activity_shows_retry_status_with_warning_style() {
+        let theme = Theme::current();
+        let (label, style) = turn_activity_label_with_retry(
+            &[LogEvent::User("hi".into())],
+            false,
+            Some("上游限流（429），退避重试（第 1/2 次 · 等待 1.2s）"),
+            &theme,
+        );
+        assert_eq!(label, "上游限流（429），退避重试（第 1/2 次 · 等待 1.2s）");
+        assert_eq!(style.fg, Some(theme.warning));
     }
 }

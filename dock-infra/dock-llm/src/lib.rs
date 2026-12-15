@@ -8,20 +8,31 @@
 
 mod cache_debug;
 pub mod catalog;
+mod circuit_breaker;
+mod compression;
 mod messages;
+pub mod prewarm;
 pub mod probe;
 mod responses;
+mod retry;
 pub mod systemone;
 mod tool_images;
+mod ws;
+
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use dock_auth::AuthManager;
-use dock_base::auth::WirePolicy;
+use dock_base::auth::{AuthError, WirePolicy};
 use dock_base::chat_chunk::ChatCompletionChunk;
 use dock_base::config::{self, ApiBackend, AuthScheme};
+use dock_base::llm_error::{
+    classify_error_text, classify_http_failure, parse_rate_limit_headers, parse_retry_after,
+    LlmFailureKind, RateLimitHint, SampleRetryNotice, SampleTelemetry,
+};
 use dock_base::stream_acc::{take_sse_data, ChatStreamAcc, StreamDelta};
 use dock_base::types::{
     LlmOutput, LogEvent, PromptRequest, ToolCall, UserImage, INTERRUPTED_TOOL_RESULT,
@@ -57,11 +68,14 @@ pub struct Runtime {
     pub backend: ApiBackend,
 }
 
-/// 这次委派点名的采样覆写（workflow 脚本的 `agent(effort:, max_output_tokens:)`）。
+/// 这次委派点名的采样覆写（workflow 脚本的 `agent(effort:, max_output_tokens:)`，
+/// 或错误恢复链的 `strip_images`）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Override {
     pub effort: Option<String>,
     pub max_output_tokens: Option<u32>,
+    /// 错误恢复时强制剥离图片（413 / 图片解析错误降级重试）。
+    pub strip_images: bool,
 }
 
 /// 采样向宿主要的东西：这是**谁的**会话（图片、会话 id、身份）、怎么取消、上游给的
@@ -91,6 +105,10 @@ pub trait SampleHost: Send + Sync {
     }
     /// 记下这一轮上游给的粘性路由令牌（一轮里只认第一次给的）。
     fn remember_routing_token(&self, _key: &str, _value: &str) {}
+    /// 记录本次采样的传输与延迟遥测指标。
+    fn record_telemetry(&self, _telemetry: SampleTelemetry) {}
+    /// 汇报本次采样触发的重试或自愈等待状态（仅用于 UI 状态提示）。
+    fn on_retry(&self, _notice: &SampleRetryNotice) {}
 }
 
 /// 什么也不接的宿主。
@@ -151,13 +169,18 @@ impl WireParams {
                 .unwrap_or_default(),
             _ => String::new(),
         };
+        let images = if over.is_some_and(|o| o.strip_images) {
+            false
+        } else {
+            choice.is_none_or(config::ModelChoice::accepts_images)
+        };
         Self {
             reasoning,
             effort,
             max_output_tokens: over
                 .and_then(|o| o.max_output_tokens)
                 .or_else(|| choice.and_then(|c| c.max_output_tokens)),
-            images: choice.is_none_or(config::ModelChoice::accepts_images),
+            images,
         }
     }
 }
@@ -175,6 +198,21 @@ fn llm_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         client_builder()
             .user_agent(LLM_USER_AGENT)
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .build()
+            .expect("dock user-agent is a valid header value")
+    })
+}
+
+/// HTTP/1.1 专用兜底连接池（借鉴 Grok-build `force_http1`）：
+/// 当主连接池遭遇 HTTP/2 GOAWAY / 连接重置等连接池中毒问题时切换使用。
+fn llm_http1_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        client_builder()
+            .user_agent(LLM_USER_AGENT)
+            .http1_only()
             .connect_timeout(std::time::Duration::from_secs(20))
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .build()
@@ -242,9 +280,14 @@ fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
 /// bytes_stream 传输失败并入 [`LlmOutput`]：只写 `error`，绝不填 `text`。
 ///
 /// 抽成纯函数是为了可测——造一条活的 HTTP `bytes_stream` Err 在单测里太重。
-fn merge_stream_transport_error(mut out: LlmOutput, detail: String) -> LlmOutput {
+fn merge_stream_transport_error(
+    mut out: LlmOutput,
+    detail: String,
+    kind: LlmFailureKind,
+) -> LlmOutput {
     if out.error.is_none() {
         out.error = Some(format!("llm stream failed: {detail}"));
+        out.failure_kind = Some(kind);
     }
     out
 }
@@ -321,9 +364,10 @@ pub async fn sample(
                     wire_policy = Some(resolved.policy);
                     subscription = Some(resolved);
                 }
-                Err(message) => {
+                Err((message, failure_kind)) => {
                     return LlmOutput {
                         error: Some(message),
+                        failure_kind,
                         ..LlmOutput::default()
                     }
                 }
@@ -349,7 +393,25 @@ pub async fn sample(
         model: wire.clone(),
         cost_usd_ticks: None,
     });
+    let build_started = Instant::now();
     let url = format!("{}/{}", api_base.trim_end_matches('/'), backend.path());
+    let resilience = config::lookup_resilience(&model);
+    let breaker = resilience
+        .circuit_breaker
+        .then(|| circuit_breaker::breaker_for_endpoint(&url))
+        .flatten();
+    if let Some(ref cb) = breaker {
+        if let Err(open) = cb.check() {
+            return LlmOutput {
+                error: Some(format!(
+                    "上游端点连续故障已触发熔断保护，请约 {} 秒后再试或切换模型。",
+                    open.retry_after.as_secs().max(1)
+                )),
+                failure_kind: Some(LlmFailureKind::CircuitOpen),
+                ..LlmOutput::default()
+            };
+        }
+    }
     let user_images = host.user_images();
     let mut body = match backend {
         ApiBackend::ChatCompletions => chat_body(&wire, &request, &user_images, &params),
@@ -377,6 +439,7 @@ pub async fn sample(
                     "订阅通道只支持 responses 协议，当前协议是 {}：用 /protocol 切回去。",
                     backend.name()
                 )),
+                failure_kind: Some(LlmFailureKind::InvalidRequest),
                 ..LlmOutput::default()
             };
         }
@@ -400,28 +463,82 @@ pub async fn sample(
     // 的逐条比一遍，写进日志。子代理与主会话交替发请求，所以按身份分开比。
     cache_debug::record_request(&host.identity(), backend.path(), &wire, &body);
     cache_debug::note_routing(&routing.describe(host));
-    let client = llm_client();
+    let request_build_ms = build_started.elapsed().as_millis() as u64;
     let cancel = host.cancel();
-    // 三种重试各有各的预算，互不挤占：
-    // - 传输失败 / 503：最多 3 次（`attempt`）；
-    // - 订阅通道 401（或 provider 认作 token 失效的 403）：换一份 token 重发
-    //   **一次**——换完还被拒就是账号本身的问题；
-    // - 订阅通道 400 `…_unsupported_capability`：按 `error.param` 去掉那一项再发
-    //   （官方：去掉再重试，但**绝不原样重发**），最多 [`MAX_STRIP_RETRIES`] 次。
-    let mut attempt = 0u32;
+    let max_retries = resilience.max_retries;
+    let idle_timeout = resilience.stream_idle_timeout;
+    let record_breaker = |out: &LlmOutput| {
+        if let Some(ref cb) = breaker {
+            if out.error.is_none() {
+                cb.record(true);
+            } else if out
+                .failure_kind
+                .is_some_and(LlmFailureKind::counts_for_circuit_breaker)
+            {
+                cb.record(false);
+            }
+        }
+    };
+
+    if backend == ApiBackend::Responses && resilience.use_websocket {
+        let ws_session_key = format!("{}:{}", host.identity(), url);
+        let routing_headers = routing.header_pairs(host);
+        match ws::try_sample_websocket(
+            &ws_session_key,
+            &api_base,
+            &wire,
+            auth,
+            &api_key,
+            &routing_headers,
+            &resilience.extra_headers,
+            &body,
+            idle_timeout,
+            cancel.as_ref(),
+            request_build_ms,
+            &mut *on_delta,
+        )
+        .await
+        {
+            ws::WsOutcome::Done(out, telemetry) => {
+                host.record_telemetry(telemetry);
+                record_breaker(&out);
+                return out;
+            }
+            ws::WsOutcome::Cancelled(out) => return out,
+            ws::WsOutcome::FallbackToHttp => {}
+        }
+    }
+
+    let mut prepared = compression::prepare_body(resilience.request_compression, &body).await;
+    let mut transient_attempt = 0u32;
+    let mut use_http1 = false;
     let mut auth_retried = false;
     let mut stripped = 0u32;
-    let response = loop {
+
+    let final_outcome = loop {
+        let client = if use_http1 {
+            llm_http1_client()
+        } else {
+            llm_client()
+        };
+        let send_started = Instant::now();
         let mut send = client
             .post(&url)
             .header(reqwest::header::ACCEPT, "text/event-stream")
-            .json(&body);
+            .header(reqwest::header::CONTENT_TYPE, "application/json");
+        if prepared.compressed {
+            send = send.header(reqwest::header::CONTENT_ENCODING, "gzip");
+        }
+        send = send.body(prepared.bytes.clone());
         send = apply_auth(send, auth, &api_key);
         send = routing.apply(send, host);
+        for (name, value) in &resilience.extra_headers {
+            send = send.header(name.as_str(), value.as_str());
+        }
         if backend == ApiBackend::Messages {
             send = send.header("anthropic-version", "2023-06-01");
         }
-        let send = send.send();
+        let send_fut = send.send();
         let got = if let Some(ref cancel) = cancel {
             tokio::select! {
                 biased;
@@ -429,200 +546,503 @@ pub async fn sample(
                 // 非空文本填进本轮那条助手记录，于是历史里留下一句模型从没说过
                 // 的话，`seal_incomplete_tool_calls` 也不再把空槽位弹掉，
                 // 连带 cancel-rewind（Stop 后把提示词还回输入框）一起失效。
-                _ = cancel.cancelled() => return LlmOutput::default(),
-                response = send => response,
+                _ = cancel.cancelled() => break AttemptOutcome::Cancelled(LlmOutput::default()),
+                response = send_fut => response,
             }
         } else {
-            send.await
+            send_fut.await
         };
-        match got {
-            // 传输层失败：请求根本没到服务器、或没被受理，重试是安全的。
-            // 旧实现在这里直接 return，而这恰好是最该重试的一类
-            // （连接重置 / DNS / TLS 握手 / 连接超时）。
-            Err(e) if is_retryable_transport(&e) && attempt < 2 => {
-                let wait = std::time::Duration::from_millis(800 * (attempt as u64 + 1));
-                attempt += 1;
-                if let Some(ref cancel) = cancel {
-                    tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => return LlmOutput::default(),
-                        _ = tokio::time::sleep(wait) => {}
+        let headers_ms = send_started.elapsed().as_millis() as u64;
+
+        let step = match got {
+            Err(e) => {
+                if is_retryable_transport(&e) && transient_attempt < max_retries {
+                    let wait = if transient_attempt == 0 && !use_http1 {
+                        retry::jitter_backoff(retry::HTTP1_REBUILD_BACKOFF)
+                    } else {
+                        retry::retry_delay(transient_attempt + 1, None)
+                    };
+                    tracing::warn!(
+                        model = wire.as_str(),
+                        attempt = transient_attempt + 1,
+                        wait_ms = wait.as_millis() as u64,
+                        detail = %transport_detail(&e),
+                        "LLM 请求传输失败，准备切换 HTTP/1.1 并退避重试"
+                    );
+                    AttemptOutcome::Retry {
+                        wait,
+                        switch_http1: true,
+                        counts_transient: true,
+                        reprepare_body: false,
+                        reason: "连接异常，切换 HTTP/1.1 重试".into(),
                     }
                 } else {
-                    tokio::time::sleep(wait).await;
+                    let attempts = transient_attempt + 1;
+                    let kind = if e.is_timeout() {
+                        LlmFailureKind::Timeout
+                    } else {
+                        LlmFailureKind::Transport
+                    };
+                    AttemptOutcome::Done(
+                        LlmOutput {
+                            error: Some(format!(
+                                "LLM 请求失败（已尝试 {attempts} 次）：{}",
+                                transport_detail(&e)
+                            )),
+                            failure_kind: Some(kind),
+                            ..LlmOutput::default()
+                        },
+                        None,
+                    )
                 }
             }
-            Err(e) => {
-                let attempts = attempt + 1;
-                return LlmOutput {
-                    error: Some(format!(
-                        "LLM 请求失败（已尝试 {attempts} 次）：{}",
-                        transport_detail(&e)
-                    )),
-                    ..LlmOutput::default()
-                };
-            }
-            // 401（有的通道是 403）：token 不好使了。问 provider「换一份还是放弃」
-            // ——换到了就用新的重发一次。
+            // 401 / 403（订阅通道）：先问 provider 是否换一份 token 重试一次。
             Ok(r)
                 if matches!(r.status().as_u16(), 401 | 403)
                     && !auth_retried
                     && subscription.is_some() =>
             {
                 auth_retried = true;
-                let Some(sub) = subscription.as_mut() else {
-                    break r;
-                };
-                let provider = cfg.auth.as_ref().and_then(|m| m.provider(&sub.provider_id));
-                let Some(provider) = provider else {
-                    break r;
-                };
-                // 是不是 token 失效要看 body（xAI 的 403 既可能是 token 校验不过，
-                // 也可能是套餐档位不够）。body 读出来就没了：不是就在这里把错报完。
                 let status = r.status();
-                let request_id = response_request_id(r.headers());
+                let headers = r.headers().clone();
+                let request_id = response_request_id(&headers);
                 let text = r.text().await.unwrap_or_default();
-                let give_up = || {
-                    let classified = provider.classify(status.as_u16(), text.as_bytes());
-                    http_error_output(status, request_id.clone(), &text, classified)
+                let provider = subscription
+                    .as_ref()
+                    .and_then(|sub| cfg.auth.as_ref().and_then(|m| m.provider(&sub.provider_id)));
+                let give_up = |provider_ref: Option<
+                    &std::sync::Arc<dyn dock_base::auth::AuthProvider>,
+                >| {
+                    let classified =
+                        provider_ref.and_then(|p| p.classify(status.as_u16(), text.as_bytes()));
+                    let kind =
+                        merge_failure_kind(status.as_u16(), &headers, &text, classified.as_ref());
+                    http_error_output(status, request_id.clone(), &text, classified, kind)
                 };
-                if !provider.token_rejected(status.as_u16(), text.as_bytes()) {
-                    return give_up();
-                }
-                match provider.on_unauthorized(&sub.lease).await {
-                    Ok(dock_base::auth::Retry::WithLease(fresh)) => {
-                        api_key = fresh.bearer.clone();
-                        sub.bearer = fresh.bearer.clone();
-                        sub.lease = fresh;
-                    }
-                    Ok(dock_base::auth::Retry::GiveUp) => return give_up(),
-                    // 刷新只是网络抖了：照实说，别叫用户重新登录。
-                    Err(e) => {
-                        return LlmOutput {
-                            error: Some(e.message()),
-                            ..LlmOutput::default()
+                if let (Some(sub), Some(provider)) = (subscription.as_mut(), provider.as_ref()) {
+                    if !provider.token_rejected(status.as_u16(), text.as_bytes()) {
+                        AttemptOutcome::Done(give_up(Some(provider)), None)
+                    } else {
+                        match provider.on_unauthorized(&sub.lease).await {
+                            Ok(dock_base::auth::Retry::WithLease(fresh)) => {
+                                api_key = fresh.bearer.clone();
+                                sub.bearer = fresh.bearer.clone();
+                                sub.lease = fresh;
+                                AttemptOutcome::Retry {
+                                    wait: Duration::ZERO,
+                                    switch_http1: false,
+                                    counts_transient: false,
+                                    reprepare_body: false,
+                                    reason: "凭据失效，刷新令牌后重试".into(),
+                                }
+                            }
+                            Ok(dock_base::auth::Retry::GiveUp) => {
+                                AttemptOutcome::Done(give_up(Some(provider)), None)
+                            }
+                            Err(e) => AttemptOutcome::Done(
+                                LlmOutput {
+                                    error: Some(e.message()),
+                                    failure_kind: Some(LlmFailureKind::Auth),
+                                    ..LlmOutput::default()
+                                },
+                                None,
+                            ),
                         }
                     }
-                }
-            }
-            Ok(r) if r.status().as_u16() == 503 && attempt < 2 => {
-                let wait = std::time::Duration::from_millis(800 * (attempt as u64 + 1));
-                attempt += 1;
-                if let Some(ref cancel) = cancel {
-                    tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => return LlmOutput::default(),
-                        _ = tokio::time::sleep(wait) => {}
-                    }
                 } else {
-                    tokio::time::sleep(wait).await;
+                    AttemptOutcome::Done(give_up(provider.as_ref()), None)
                 }
             }
+            // 订阅通道 400：尝试按 error.param 剥离上游不收字段后重发。
             Ok(r)
                 if r.status().as_u16() == 400
                     && stripped < MAX_STRIP_RETRIES
                     && subscription.is_some() =>
             {
-                // 响应体读出来就没了：能去掉字段就重发，去不掉就在这里把错报完。
                 let status = r.status();
-                let request_id = response_request_id(r.headers());
+                let headers = r.headers().clone();
+                let request_id = response_request_id(&headers);
                 let text = r.text().await.unwrap_or_default();
                 let sub = subscription.as_ref().expect("guarded above");
                 let manager = cfg.auth.as_ref();
                 let classified = manager
                     .as_ref()
                     .and_then(|m| m.classify(&sub.provider_id, 400, text.as_bytes()));
-                if let Some(dock_base::auth::AuthError::Unsupported { param: Some(param) }) =
-                    &classified
-                {
+                if let Some(AuthError::Unsupported { param: Some(param) }) = &classified {
                     if responses::remove_param(&mut body, param) {
                         stripped += 1;
                         tracing::info!(param = param.as_str(), "订阅通道不收这个字段，去掉后重发");
-                        // 只记不带下标的字段：`tools[3]` 这种下一轮就不是同一个东西了。
                         if !param.contains('[') {
                             if let Some(m) = manager {
                                 m.remember_unsupported(&sub.provider_id, &wire, param);
                             }
                         }
-                        continue;
+                        AttemptOutcome::Retry {
+                            wait: Duration::ZERO,
+                            switch_http1: false,
+                            counts_transient: false,
+                            reprepare_body: true,
+                            reason: format!("上游拒收字段 {param}，剥除后重试"),
+                        }
+                    } else {
+                        let kind = merge_failure_kind(400, &headers, &text, classified.as_ref());
+                        AttemptOutcome::Done(
+                            http_error_output(status, request_id, &text, classified, kind),
+                            None,
+                        )
                     }
+                } else {
+                    let kind = merge_failure_kind(400, &headers, &text, classified.as_ref());
+                    AttemptOutcome::Done(
+                        http_error_output(status, request_id, &text, classified, kind),
+                        None,
+                    )
                 }
-                return http_error_output(status, request_id, &text, classified);
             }
-            Ok(r) => break r,
+            // 其它非 2xx：精确分类；仅当属于瞬态限流 / 5xx / 408 且仍有预算时重试。
+            Ok(r) if !r.status().is_success() => {
+                let status = r.status();
+                let headers = r.headers().clone();
+                let request_id = response_request_id(&headers);
+                let text = r.text().await.unwrap_or_default();
+                let classified = subscription.as_ref().and_then(|sub| {
+                    cfg.auth.as_ref().and_then(|m| {
+                        m.classify(&sub.provider_id, status.as_u16(), text.as_bytes())
+                    })
+                });
+                let kind =
+                    merge_failure_kind(status.as_u16(), &headers, &text, classified.as_ref());
+                let hint = parse_rate_limit_headers(&headers, &text);
+                if hint.remaining_requests.is_some()
+                    || hint.remaining_tokens.is_some()
+                    || hint.retry_after.is_some()
+                {
+                    tracing::debug!(
+                        status = status.as_u16(),
+                        remaining_requests = ?hint.remaining_requests,
+                        remaining_tokens = ?hint.remaining_tokens,
+                        retry_after_ms = ?hint.retry_after.map(|d| d.as_millis() as u64),
+                        "收到上游限流响应头"
+                    );
+                }
+                if kind.is_retryable_by_gateway() && transient_attempt < max_retries {
+                    let retry_after = kind
+                        .retry_after()
+                        .or_else(|| parse_retry_after(&headers, &text));
+                    let wait = retry::retry_delay(transient_attempt + 1, retry_after);
+                    tracing::warn!(
+                        model = wire.as_str(),
+                        status = status.as_u16(),
+                        ?kind,
+                        attempt = transient_attempt + 1,
+                        wait_ms = wait.as_millis() as u64,
+                        "LLM 请求遇到可恢复状态码，退避重试"
+                    );
+                    let reason = match kind {
+                        LlmFailureKind::RateLimit { .. } => "上游限流（429），退避重试".into(),
+                        LlmFailureKind::Timeout => "请求超时，退避重试".into(),
+                        _ => format!("上游暂不可用（HTTP {}），退避重试", status.as_u16()),
+                    };
+                    AttemptOutcome::Retry {
+                        wait,
+                        switch_http1: false,
+                        counts_transient: true,
+                        reprepare_body: false,
+                        reason,
+                    }
+                } else {
+                    let telemetry = has_rate_limit(&hint).then(|| SampleTelemetry {
+                        model: wire.clone(),
+                        transport: if use_http1 { "http/1.1" } else { "http/2" },
+                        request_build_ms,
+                        response_headers_ms: headers_ms,
+                        ttft_ms: None,
+                        retries: transient_attempt,
+                        compressed: prepared.compressed,
+                        rate_limit: Some(hint),
+                    });
+                    AttemptOutcome::Done(
+                        http_error_output(status, request_id, &text, classified, kind),
+                        telemetry,
+                    )
+                }
+            }
+            // 2xx 响应：区分 JSON 一次性回包 vs SSE 长流。
+            Ok(response) => {
+                routing.remember(response.headers(), host);
+                let rate_hint = parse_rate_limit_headers(response.headers(), "");
+                if rate_hint.remaining_requests.is_some() || rate_hint.remaining_tokens.is_some() {
+                    tracing::debug!(
+                        model = wire.as_str(),
+                        remaining_requests = ?rate_hint.remaining_requests,
+                        remaining_tokens = ?rate_hint.remaining_tokens,
+                        "上游配额头快照"
+                    );
+                }
+                let content_type = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !content_type.contains("event-stream") && content_type.contains("json") {
+                    match response.text().await {
+                        Ok(text) => {
+                            let mut output = parse_json_body(backend, &text);
+                            if is_empty_output(&output) && transient_attempt < max_retries {
+                                let wait = retry::retry_delay(transient_attempt + 1, None);
+                                tracing::warn!(
+                                    model = wire.as_str(),
+                                    attempt = transient_attempt + 1,
+                                    "JSON 响应为空，退避重试"
+                                );
+                                AttemptOutcome::Retry {
+                                    wait,
+                                    switch_http1: false,
+                                    counts_transient: true,
+                                    reprepare_body: false,
+                                    reason: "响应内容为空，退避重试".into(),
+                                }
+                            } else {
+                                if !output.reasoning.is_empty() {
+                                    on_delta(StreamDelta::Reasoning(output.reasoning.clone()));
+                                }
+                                if !output.text.is_empty() {
+                                    on_delta(StreamDelta::Text(output.text.clone()));
+                                }
+                                if let Some(err) = output.error.as_deref() {
+                                    output.failure_kind = Some(classify_error_text(err));
+                                }
+                                let telemetry = SampleTelemetry {
+                                    model: wire.clone(),
+                                    transport: if use_http1 { "http/1.1" } else { "http/2" },
+                                    request_build_ms,
+                                    response_headers_ms: headers_ms,
+                                    ttft_ms: Some(send_started.elapsed().as_millis() as u64),
+                                    retries: transient_attempt,
+                                    compressed: prepared.compressed,
+                                    rate_limit: has_rate_limit(&rate_hint).then_some(rate_hint),
+                                };
+                                AttemptOutcome::Done(output, Some(telemetry))
+                            }
+                        }
+                        Err(e) => {
+                            if is_retryable_transport(&e) && transient_attempt < max_retries {
+                                let wait = retry::retry_delay(transient_attempt + 1, None);
+                                AttemptOutcome::Retry {
+                                    wait,
+                                    switch_http1: true,
+                                    counts_transient: true,
+                                    reprepare_body: false,
+                                    reason: "响应读取中断，退避重试".into(),
+                                }
+                            } else {
+                                AttemptOutcome::Done(
+                                    LlmOutput {
+                                        error: Some(format!(
+                                            "LLM 响应体读取失败：{}",
+                                            transport_detail(&e)
+                                        )),
+                                        failure_kind: Some(LlmFailureKind::Transport),
+                                        ..LlmOutput::default()
+                                    },
+                                    None,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    read_sse_attempt(
+                        response,
+                        backend,
+                        &wire,
+                        idle_timeout,
+                        cancel.as_ref(),
+                        send_started,
+                        request_build_ms,
+                        headers_ms,
+                        if use_http1 { "http/1.1" } else { "http/2" },
+                        prepared.compressed,
+                        has_rate_limit(&rate_hint).then_some(rate_hint),
+                        transient_attempt,
+                        max_retries,
+                        &mut *on_delta,
+                    )
+                    .await
+                }
+            }
+        };
+
+        match step {
+            AttemptOutcome::Done(out, telemetry) => break AttemptOutcome::Done(out, telemetry),
+            AttemptOutcome::Cancelled(out) => break AttemptOutcome::Cancelled(out),
+            AttemptOutcome::Retry {
+                wait,
+                switch_http1,
+                counts_transient,
+                reprepare_body,
+                reason,
+            } => {
+                if counts_transient {
+                    transient_attempt += 1;
+                }
+                if switch_http1 {
+                    use_http1 = true;
+                }
+                if reprepare_body {
+                    prepared =
+                        compression::prepare_body(resilience.request_compression, &body).await;
+                }
+                host.on_retry(&SampleRetryNotice {
+                    model: wire.clone(),
+                    attempt: if counts_transient {
+                        transient_attempt
+                    } else {
+                        0
+                    },
+                    max_attempts: max_retries,
+                    wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+                    reason,
+                });
+                if !retry::sleep_or_cancel(wait, cancel.as_ref()).await {
+                    break AttemptOutcome::Cancelled(LlmOutput::default());
+                }
+            }
         }
     };
-    let status = response.status();
-    if !status.is_success() {
-        // request-id 只有在服务端真的回了响应时才存在——传输层失败那条路径上
-        // 是没有的，别在那边找。
-        let request_id = response_request_id(response.headers());
-        let text = response.text().await.unwrap_or_default();
-        // 订阅通道：把上游的状态码/body 归一成一句中文（额度用尽、没资格、
-        // 账号失效……）。**不接的话用户只看到一坨 JSON**。
-        let classified = subscription.as_ref().and_then(|sub| {
-            cfg.auth
-                .as_ref()
-                .and_then(|m| m.classify(&sub.provider_id, status.as_u16(), text.as_bytes()))
-        });
-        return http_error_output(status, request_id, &text, classified);
-    }
-    routing.remember(response.headers(), host);
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !content_type.contains("event-stream") && content_type.contains("json") {
-        let text = match response.text().await {
-            Ok(t) => t,
-            Err(e) => {
-                return LlmOutput {
-                    error: Some(format!("LLM 响应体读取失败：{}", transport_detail(&e))),
-                    ..LlmOutput::default()
-                };
-            }
-        };
-        let output = parse_json_body(backend, &text);
-        if !output.reasoning.is_empty() {
-            on_delta(StreamDelta::Reasoning(output.reasoning.clone()));
-        }
-        if !output.text.is_empty() {
-            on_delta(StreamDelta::Text(output.text.clone()));
-        }
-        return output;
-    }
 
-    let cancel = host.cancel();
-    let mut acc = WireAcc::new(backend, &wire);
+    match final_outcome {
+        AttemptOutcome::Cancelled(out) => out,
+        AttemptOutcome::Done(out, telemetry) => {
+            if let Some(t) = telemetry {
+                host.record_telemetry(t);
+            }
+            record_breaker(&out);
+            out
+        }
+        AttemptOutcome::Retry { .. } => unreachable!(),
+    }
+}
+
+/// 读取一次 SSE 2xx 响应流；支持 `idle_timeout`、取消截断、TTFT 打点，以及在
+/// 尚未吐出任何有效输出前的安全重试。
+#[allow(clippy::too_many_arguments)]
+async fn read_sse_attempt(
+    response: reqwest::Response,
+    backend: ApiBackend,
+    wire: &str,
+    idle_timeout: Option<Duration>,
+    cancel: Option<&CancellationToken>,
+    send_started: Instant,
+    request_build_ms: u64,
+    headers_ms: u64,
+    transport: &'static str,
+    compressed: bool,
+    rate_limit: Option<RateLimitHint>,
+    transient_attempt: u32,
+    max_retries: u32,
+    on_delta: &mut (dyn FnMut(StreamDelta) + Send),
+) -> AttemptOutcome {
+    let mut acc = WireAcc::new(backend, wire);
     let mut buf = Vec::new();
     let mut first = true;
+    let mut emitted_output = false;
+    let mut ttft_ms: Option<u64> = None;
     let mut stream = response.bytes_stream();
     const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+
     loop {
-        let next = if let Some(ref cancel) = cancel {
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {
-                    return cut_short(acc.finish());
+        let next_chunk = next_stream_chunk(&mut stream, idle_timeout, cancel).await;
+        let chunk = match next_chunk {
+            StreamPoll::Cancelled => return AttemptOutcome::Cancelled(cut_short(acc.finish())),
+            StreamPoll::IdleTimedOut => {
+                let secs = idle_timeout.map(|d| d.as_secs()).unwrap_or(0);
+                if !emitted_output && transient_attempt < max_retries {
+                    let wait = retry::retry_delay(transient_attempt + 1, None);
+                    tracing::warn!(
+                        model = wire,
+                        idle_secs = secs,
+                        attempt = transient_attempt + 1,
+                        "SSE 首包空闲超时，准备退避重试"
+                    );
+                    return AttemptOutcome::Retry {
+                        wait,
+                        switch_http1: false,
+                        counts_transient: true,
+                        reprepare_body: false,
+                        reason: "SSE 首包空闲超时，退避重试".into(),
+                    };
                 }
-                chunk = stream.next() => chunk,
+                return AttemptOutcome::Done(
+                    merge_stream_transport_error(
+                        cut_short(acc.finish()),
+                        format!("流空闲超时（超过 {secs}s 未收到新数据）"),
+                        LlmFailureKind::Timeout,
+                    ),
+                    Some(SampleTelemetry {
+                        model: wire.to_string(),
+                        transport,
+                        request_build_ms,
+                        response_headers_ms: headers_ms,
+                        ttft_ms,
+                        retries: transient_attempt,
+                        compressed,
+                        rate_limit,
+                    }),
+                );
             }
-        } else {
-            stream.next().await
-        };
-        let Some(chunk) = next else {
-            break;
-        };
-        let mut bytes = match chunk {
-            Ok(b) => b,
-            Err(e) => {
+            StreamPoll::Item(None) => break,
+            StreamPoll::Item(Some(Ok(b))) => b,
+            StreamPoll::Item(Some(Err(e))) => {
+                if !emitted_output && is_retryable_transport(&e) && transient_attempt < max_retries
+                {
+                    let wait = if transient_attempt == 0 {
+                        retry::jitter_backoff(retry::HTTP1_REBUILD_BACKOFF)
+                    } else {
+                        retry::retry_delay(transient_attempt + 1, None)
+                    };
+                    tracing::warn!(
+                        model = wire,
+                        attempt = transient_attempt + 1,
+                        detail = %transport_detail(&e),
+                        "SSE 首包前传输中断，准备切换 HTTP/1.1 并退避重试"
+                    );
+                    return AttemptOutcome::Retry {
+                        wait,
+                        switch_http1: true,
+                        counts_transient: true,
+                        reprepare_body: false,
+                        reason: "SSE 首包前中断，切换 HTTP/1.1 重试".into(),
+                    };
+                }
                 // 传输层失败只进 error，永不填 text——与 HTTP 503 / SSE 错误信封同契约
                 //（types.rs LlmOutput::error 注释；假 text 会进 wire 并挡 Esc rewind）。
-                return merge_stream_transport_error(acc.finish(), transport_detail(&e));
+                let kind = if e.is_timeout() {
+                    LlmFailureKind::Timeout
+                } else {
+                    LlmFailureKind::Transport
+                };
+                return AttemptOutcome::Done(
+                    merge_stream_transport_error(
+                        cut_short(acc.finish()),
+                        transport_detail(&e),
+                        kind,
+                    ),
+                    Some(SampleTelemetry {
+                        model: wire.to_string(),
+                        transport,
+                        request_build_ms,
+                        response_headers_ms: headers_ms,
+                        ttft_ms,
+                        retries: transient_attempt,
+                        compressed,
+                        rate_limit,
+                    }),
+                );
             }
         };
+
+        let mut bytes = chunk;
         if first {
             first = false;
             if bytes.starts_with(UTF8_BOM) {
@@ -632,15 +1052,192 @@ pub async fn sample(
         buf.extend_from_slice(&bytes);
         for data in take_sse_data(&mut buf) {
             for delta in acc.ingest(&data) {
+                if is_content_delta(&delta) {
+                    emitted_output = true;
+                    if ttft_ms.is_none() {
+                        ttft_ms = Some(send_started.elapsed().as_millis() as u64);
+                    }
+                }
                 cache_debug::note_usage(&delta);
                 on_delta(delta);
             }
         }
-        if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-            return cut_short(acc.finish());
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return AttemptOutcome::Cancelled(cut_short(acc.finish()));
         }
     }
-    acc.finish()
+
+    let mut out = acc.finish();
+    if let Some(err_msg) = out.error.clone() {
+        let kind = classify_error_text(&err_msg);
+        if !emitted_output && kind.is_retryable_by_gateway() && transient_attempt < max_retries {
+            let wait = retry::retry_delay(transient_attempt + 1, kind.retry_after());
+            tracing::warn!(
+                model = wire,
+                ?kind,
+                attempt = transient_attempt + 1,
+                "SSE 流首包前收到可恢复错误事件，退避重试"
+            );
+            return AttemptOutcome::Retry {
+                wait,
+                switch_http1: false,
+                counts_transient: true,
+                reprepare_body: false,
+                reason: "流返回可恢复错误，退避重试".into(),
+            };
+        }
+        out.failure_kind = Some(kind);
+        return AttemptOutcome::Done(
+            out,
+            Some(SampleTelemetry {
+                model: wire.to_string(),
+                transport,
+                request_build_ms,
+                response_headers_ms: headers_ms,
+                ttft_ms,
+                retries: transient_attempt,
+                compressed,
+                rate_limit,
+            }),
+        );
+    }
+
+    if is_empty_output(&out) && transient_attempt < max_retries {
+        let wait = retry::retry_delay(transient_attempt + 1, None);
+        tracing::warn!(
+            model = wire,
+            attempt = transient_attempt + 1,
+            "SSE 流正常结束但未产出任何正文、推理或工具调用，退避重试"
+        );
+        return AttemptOutcome::Retry {
+            wait,
+            switch_http1: false,
+            counts_transient: true,
+            reprepare_body: false,
+            reason: "SSE 空流结束，退避重试".into(),
+        };
+    }
+
+    let telemetry = SampleTelemetry {
+        model: wire.to_string(),
+        transport,
+        request_build_ms,
+        response_headers_ms: headers_ms,
+        ttft_ms,
+        retries: transient_attempt,
+        compressed,
+        rate_limit,
+    };
+    tracing::debug!(
+        model = wire,
+        transport,
+        compressed,
+        request_build_ms,
+        response_headers_ms = headers_ms,
+        ttft_ms = ?ttft_ms,
+        retries = transient_attempt,
+        "LLM 采样完成"
+    );
+    AttemptOutcome::Done(out, Some(telemetry))
+}
+
+fn has_rate_limit(hint: &RateLimitHint) -> bool {
+    hint.remaining_requests.is_some()
+        || hint.remaining_tokens.is_some()
+        || hint.reset_requests.is_some()
+        || hint.reset_tokens.is_some()
+        || hint.retry_after.is_some()
+}
+
+enum AttemptOutcome {
+    Done(LlmOutput, Option<SampleTelemetry>),
+    Cancelled(LlmOutput),
+    Retry {
+        wait: Duration,
+        switch_http1: bool,
+        counts_transient: bool,
+        reprepare_body: bool,
+        reason: String,
+    },
+}
+
+enum StreamPoll<T> {
+    Item(Option<T>),
+    Cancelled,
+    IdleTimedOut,
+}
+
+async fn next_stream_chunk<S>(
+    stream: &mut S,
+    idle_timeout: Option<Duration>,
+    cancel: Option<&CancellationToken>,
+) -> StreamPoll<S::Item>
+where
+    S: futures_util::Stream + Unpin,
+{
+    match (cancel, idle_timeout) {
+        (Some(cancel), Some(idle)) => {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => StreamPoll::Cancelled,
+                res = tokio::time::timeout(idle, stream.next()) => match res {
+                    Ok(item) => StreamPoll::Item(item),
+                    Err(_) => StreamPoll::IdleTimedOut,
+                }
+            }
+        }
+        (Some(cancel), None) => {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => StreamPoll::Cancelled,
+                item = stream.next() => StreamPoll::Item(item),
+            }
+        }
+        (None, Some(idle)) => match tokio::time::timeout(idle, stream.next()).await {
+            Ok(item) => StreamPoll::Item(item),
+            Err(_) => StreamPoll::IdleTimedOut,
+        },
+        (None, None) => StreamPoll::Item(stream.next().await),
+    }
+}
+
+fn is_content_delta(delta: &StreamDelta) -> bool {
+    match delta {
+        StreamDelta::Text(s) | StreamDelta::Reasoning(s) => !s.is_empty(),
+        StreamDelta::ToolInput { .. } => true,
+        StreamDelta::Usage { .. } => false,
+    }
+}
+
+fn is_empty_output(out: &LlmOutput) -> bool {
+    out.error.is_none()
+        && out.text.is_empty()
+        && out.reasoning.is_empty()
+        && out.tool_calls.is_empty()
+        && out.reasoning_items.is_empty()
+        && out.thinking_blocks.is_empty()
+}
+
+fn merge_failure_kind(
+    status: u16,
+    headers: &reqwest::header::HeaderMap,
+    text: &str,
+    provider_classified: Option<&AuthError>,
+) -> LlmFailureKind {
+    if let Some(auth_err) = provider_classified {
+        match auth_err {
+            AuthError::QuotaExhausted { .. } => return LlmFailureKind::QuotaExceeded,
+            AuthError::Unsupported { .. } => return LlmFailureKind::UnsupportedCapability,
+            AuthError::NeedsLogin { .. }
+            | AuthError::Rejected { .. }
+            | AuthError::NotEligible { .. } => {
+                return LlmFailureKind::Auth;
+            }
+            AuthError::Transport(_) => return LlmFailureKind::Transport,
+            AuthError::Unavailable { .. } => {}
+        }
+    }
+    classify_http_failure(status, headers, text)
 }
 
 /// 流被 Stop 切在半截时收下的那部分：正文、思考照留（用户已经看到了），工具调用
@@ -889,6 +1486,20 @@ impl SessionRouting {
         send
     }
 
+    fn header_pairs(&self, turn: &dyn SampleHost) -> Vec<(String, String)> {
+        let mut pairs: Vec<(String, String)> = self
+            .headers
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), value.clone()))
+            .collect();
+        if let Some((name, key)) = &self.turn_state {
+            if let Some(token) = turn.routing_token(key) {
+                pairs.push(((*name).to_string(), token));
+            }
+        }
+        pairs
+    }
+
     /// 成功的响应带回来的令牌记进这一轮（一轮里只认第一次给的）。
     fn remember(&self, response: &reqwest::header::HeaderMap, turn: &dyn SampleHost) {
         let Some((name, key)) = &self.turn_state else {
@@ -933,29 +1544,47 @@ async fn resolve_subscription(
     manager: Option<&AuthManager>,
     choice: &config::ModelChoice,
     provider_id: &str,
-) -> Result<Subscription, String> {
+) -> Result<Subscription, (String, Option<LlmFailureKind>)> {
     if let Some(conflict) = choice.auth_conflict() {
-        return Err(conflict);
+        return Err((conflict, Some(LlmFailureKind::InvalidRequest)));
     }
     let Some(manager) = manager else {
-        return Err("鉴权服务没挂上，这条模型走的是订阅通道。".into());
+        return Err((
+            "鉴权服务没挂上，这条模型走的是订阅通道。".into(),
+            Some(LlmFailureKind::Auth),
+        ));
     };
     let Some(provider) = manager.provider(provider_id) else {
         // 开关关掉是最常见的一种「没装」：给一句能照着做的提示。
         if dock_base::auth::subscription_disabled(provider_id) {
-            return Err(format!(
-                "订阅通道被开关关掉了（{} = off）：这条模型改用 api_key，或把开关放开。",
-                dock_base::auth::subscription_env(provider_id)
+            return Err((
+                format!(
+                    "订阅通道被开关关掉了（{} = off）：这条模型改用 api_key，或把开关放开。",
+                    dock_base::auth::subscription_env(provider_id)
+                ),
+                Some(LlmFailureKind::Auth),
             ));
         }
-        return Err(format!(
-            "没有装 {provider_id} 的鉴权插件，这条模型暂时用不了。"
+        return Err((
+            format!("没有装 {provider_id} 的鉴权插件，这条模型暂时用不了。"),
+            Some(LlmFailureKind::Auth),
         ));
     };
     let lease = manager
         .lease(provider_id, std::time::Duration::from_secs(120))
         .await
-        .map_err(|e| e.message())?;
+        .map_err(|e| {
+            let kind = match &e {
+                AuthError::QuotaExhausted { .. } => Some(LlmFailureKind::QuotaExceeded),
+                AuthError::NeedsLogin { .. }
+                | AuthError::NotEligible { .. }
+                | AuthError::Rejected { .. } => Some(LlmFailureKind::Auth),
+                AuthError::Transport(_) => Some(LlmFailureKind::Transport),
+                AuthError::Unavailable { .. } => Some(LlmFailureKind::ServerOverloaded),
+                AuthError::Unsupported { .. } => Some(LlmFailureKind::UnsupportedCapability),
+            };
+            (e.message(), kind)
+        })?;
     // 通道的请求体约束跟着 provider 走，**不给逐模型关掉**：官方要求这条通道上的
     // 每个请求都 `store: false` + `stream: true`，关掉约束发出去只会是 400。
     Ok(Subscription {
@@ -978,6 +1607,7 @@ fn http_error_output(
     request_id: Option<String>,
     text: &str,
     classified: Option<dock_base::auth::AuthError>,
+    failure_kind: LlmFailureKind,
 ) -> LlmOutput {
     let id = request_id
         .as_deref()
@@ -995,6 +1625,7 @@ fn http_error_output(
     };
     LlmOutput {
         error: Some(error),
+        failure_kind: Some(failure_kind),
         ..LlmOutput::default()
     }
 }
@@ -1281,7 +1912,12 @@ mod tests {
             model: "judge".into(),
             ..SampleConfig::default()
         };
-        let out = sample(&cfg, &NoHost, empty_request(), Box::new(|_| {})).await;
+        let out = tokio::time::timeout(
+            Duration::from_secs(3),
+            sample(&cfg, &NoHost, empty_request(), Box::new(|_| {})),
+        )
+        .await
+        .expect("retries_429 timed out");
         drop(env);
         let error = out.error.unwrap_or_default();
         assert!(error.contains("决策模型"), "{error}");
@@ -1310,19 +1946,19 @@ mod tests {
         let err = resolve_subscription(Some(&manager), &choice, "chatgpt")
             .await
             .unwrap_err();
-        assert!(err.contains("api_key"), "{err}");
+        assert!(err.0.contains("api_key"), "{err:?}");
 
         // 没装那个插件 = 用不了，不是崩。
         choice.api_key = None;
         let err = resolve_subscription(Some(&manager), &choice, "chatgpt")
             .await
             .unwrap_err();
-        assert!(err.contains("没有装"), "{err}");
+        assert!(err.0.contains("没有装"), "{err:?}");
         // 鉴权服务没挂上也一样在发请求之前报。
         let err = resolve_subscription(None, &choice, "chatgpt")
             .await
             .unwrap_err();
-        assert!(err.contains("鉴权服务没挂上"), "{err}");
+        assert!(err.0.contains("鉴权服务没挂上"), "{err:?}");
     }
 
     /// 订阅通道的请求体约束、基址、Bearer 都跟着 provider 走（用**真的** ChatGPT
@@ -1344,7 +1980,7 @@ mod tests {
         let err = resolve_subscription(Some(&manager), &choice, "chatgpt")
             .await
             .unwrap_err();
-        assert!(err.contains("还没登录"), "{err}");
+        assert!(err.0.contains("还没登录"), "{err:?}");
 
         let now = dock_auth::credentials_now();
         store
@@ -1468,8 +2104,13 @@ mod tests {
 
     #[test]
     fn stream_transport_error_goes_to_error_not_text() {
-        let out = merge_stream_transport_error(LlmOutput::default(), "boom".into());
+        let out = merge_stream_transport_error(
+            LlmOutput::default(),
+            "boom".into(),
+            LlmFailureKind::Transport,
+        );
         assert!(out.text.is_empty(), "{}", out.text);
+        assert_eq!(out.failure_kind, Some(LlmFailureKind::Transport));
         assert!(
             out.error
                 .as_deref()
@@ -1487,6 +2128,7 @@ mod tests {
                 ..LlmOutput::default()
             },
             "boom".into(),
+            LlmFailureKind::Transport,
         );
         assert_eq!(out.text, "he");
         assert!(
@@ -1506,6 +2148,7 @@ mod tests {
                 ..LlmOutput::default()
             },
             "boom".into(),
+            LlmFailureKind::Transport,
         );
         assert_eq!(out.error.as_deref(), Some("first"));
         assert!(out.text.is_empty());
@@ -1613,6 +2256,7 @@ mod tests {
         let over = Override {
             effort: Some("low".into()),
             max_output_tokens: Some(1024),
+            strip_images: false,
         };
         let params = WireParams::resolve(Some(&choice), None, Some(&over));
         assert_eq!(params.effort, "low");
@@ -1629,6 +2273,386 @@ mod tests {
         let params = WireParams::resolve(Some(&choice), None, Some(&over));
         assert_eq!(params.reasoning, Reasoning::Unsupported);
         assert!(params.effort.is_empty());
+    }
+
+    #[test]
+    fn wire_params_strip_images_overrides_model_vision() {
+        let mut choice = model("vision-m");
+        choice.supports_images = Some(true);
+        let over = Override {
+            strip_images: true,
+            ..Override::default()
+        };
+        let params = WireParams::resolve(Some(&choice), None, Some(&over));
+        assert!(!params.images);
+    }
+
+    type MockReply = (u16, Vec<(&'static str, &'static str)>, String, u64);
+
+    async fn spawn_mock_http_server(
+        replies: Vec<MockReply>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_bg = hits.clone();
+        let handle = tokio::spawn(async move {
+            let mut iter = replies.into_iter();
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let (status, headers, body, hang_ms) = iter.next().unwrap_or_else(|| {
+                    (
+                        500,
+                        vec![("content-type", "text/plain")],
+                        "unexpected extra request".into(),
+                        0,
+                    )
+                });
+                hits_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    // 读完整个请求头与 body，避免提前 close 触发 TCP RST。
+                    let mut raw = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let mut content_len: Option<usize> = None;
+                    let mut header_end: Option<usize> = None;
+                    while let Ok(n) = sock.read(&mut tmp).await {
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let head_str = String::from_utf8_lossy(&raw[..pos]);
+                                content_len = head_str.lines().find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                });
+                            }
+                        }
+                        if let Some(end) = header_end {
+                            if raw.len() >= end + content_len.unwrap_or(0) {
+                                break;
+                            }
+                        }
+                    }
+                    let mut head = format!("HTTP/1.1 {status} OK\r\nconnection: close\r\n");
+                    let has_len = headers
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case("content-length"));
+                    let is_sse = headers.iter().any(|(k, v)| {
+                        k.eq_ignore_ascii_case("content-type") && v.contains("event-stream")
+                    });
+                    for (k, v) in headers {
+                        head.push_str(&format!("{k}: {v}\r\n"));
+                    }
+                    if !has_len && !is_sse {
+                        head.push_str(&format!("content-length: {}\r\n", body.len()));
+                    }
+                    head.push_str("\r\n");
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(body.as_bytes()).await;
+                    let _ = sock.flush().await;
+                    if hang_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(hang_ms)).await;
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}/v1"), hits, handle)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retries_429_rate_limit_and_succeeds() {
+        let _env = dock_base::test_env::scoped().home();
+        let home = std::env::var("DOCK_HOME").unwrap();
+        let (base, hits, server) = spawn_mock_http_server(vec![
+            (
+                429,
+                vec![
+                    ("content-type", "application/json"),
+                    ("retry-after-ms", "20"),
+                ],
+                r#"{"error":{"code":"rate_limit_exceeded","message":"TPM limit"}}"#.into(),
+                0,
+            ),
+            (
+                200,
+                vec![("content-type", "text/event-stream")],
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n".into(),
+                0,
+            ),
+        ])
+        .await;
+        std::fs::write(
+            std::path::Path::new(&home).join("config.toml"),
+            format!("[model.\"rl-test\"]\napi_base_url = \"{base}\"\napi_key = \"sk-test\"\nmax_retries = 2\n"),
+        )
+        .unwrap();
+        #[derive(Default)]
+        struct RetrySpy {
+            notices: std::sync::Mutex<Vec<SampleRetryNotice>>,
+        }
+        impl SampleHost for RetrySpy {
+            fn on_retry(&self, notice: &SampleRetryNotice) {
+                self.notices.lock().unwrap().push(notice.clone());
+            }
+        }
+        let spy = RetrySpy::default();
+        let cfg = SampleConfig {
+            model: "rl-test".into(),
+            ..SampleConfig::default()
+        };
+        let out = tokio::time::timeout(
+            Duration::from_secs(3),
+            sample(&cfg, &spy, empty_request(), Box::new(|_| {})),
+        )
+        .await
+        .expect("retries_429 timed out");
+        server.abort();
+        assert_eq!(out.error, None, "{out:?}");
+        assert_eq!(out.text, "recovered");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let notices = spy.notices.lock().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].attempt, 1);
+        assert_eq!(notices[0].max_attempts, 2);
+        assert!(notices[0].reason.contains("429"), "{notices:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stream_idle_timeout_retries_before_output_and_keeps_partial_text_after_output() {
+        let _env = dock_base::test_env::scoped().home();
+        let home = std::env::var("DOCK_HOME").unwrap();
+        // 1) 首包前卡住超时 -> 触发重试并成功；
+        // 2) 吐出部分正文 + 半截工具调用后卡住超时 -> 保留正文、丢弃工具调用并报 Timeout。
+        let (base, hits, server) = spawn_mock_http_server(vec![
+            (200, vec![("content-type", "text/event-stream")], String::new(), 3000),
+            (
+                200,
+                vec![("content-type", "text/event-stream")],
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n".into(),
+                0,
+            ),
+            (
+                200,
+                vec![("content-type", "text/event-stream")],
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"half\"}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"bash\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"delta\":\"{\\\"cmd\\\"\"}\n\n".into(),
+                3000,
+            ),
+        ])
+        .await;
+        std::fs::write(
+            std::path::Path::new(&home).join("config.toml"),
+            format!("[model.\"idle-test\"]\napi_base_url = \"{base}\"\napi_key = \"sk-test\"\nstream_idle_timeout_secs = 1\nmax_retries = 2\n"),
+        )
+        .unwrap();
+        let cfg = SampleConfig {
+            model: "idle-test".into(),
+            ..SampleConfig::default()
+        };
+        let first = sample(&cfg, &NoHost, empty_request(), Box::new(|_| {})).await;
+        assert_eq!(first.error, None, "{first:?}");
+        assert_eq!(first.text, "ok");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let second = sample(&cfg, &NoHost, empty_request(), Box::new(|_| {})).await;
+        server.abort();
+        assert_eq!(second.text, "half");
+        assert!(second.tool_calls.is_empty(), "半截工具调用不能保留");
+        assert_eq!(second.failure_kind, Some(LlmFailureKind::Timeout));
+        assert!(second
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("空闲超时")));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn circuit_breaker_opens_after_repeated_server_errors() {
+        let _env = dock_base::test_env::scoped().home();
+        let home = std::env::var("DOCK_HOME").unwrap();
+        let replies = (0..5)
+            .map(|_| (500, vec![("content-type", "text/plain")], "down".into(), 0))
+            .collect();
+        let (base, hits, server) = spawn_mock_http_server(replies).await;
+        std::fs::write(
+            std::path::Path::new(&home).join("config.toml"),
+            format!("[model.\"cb-test\"]\napi_base_url = \"{base}\"\napi_key = \"sk-test\"\nmax_retries = 0\n"),
+        )
+        .unwrap();
+        let cfg = SampleConfig {
+            model: "cb-test".into(),
+            ..SampleConfig::default()
+        };
+        for _ in 0..5 {
+            let out = tokio::time::timeout(
+                Duration::from_secs(3),
+                sample(&cfg, &NoHost, empty_request(), Box::new(|_| {})),
+            )
+            .await
+            .expect("retries_429 timed out");
+            assert_eq!(out.failure_kind, Some(LlmFailureKind::ServerOverloaded));
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 5);
+
+        // 第 6 次请求被熔断器直接拦截，不打上游。
+        let fast_fail = sample(&cfg, &NoHost, empty_request(), Box::new(|_| {})).await;
+        server.abort();
+        assert_eq!(fast_fail.failure_kind, Some(LlmFailureKind::CircuitOpen));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 5);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gzip_compression_extra_headers_telemetry_and_ws_fallback_work_e2e() {
+        use std::io::Read as _;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        #[derive(Default)]
+        struct RecordingHost {
+            telemetry: std::sync::Mutex<Vec<SampleTelemetry>>,
+        }
+
+        impl SampleHost for RecordingHost {
+            fn identity(&self) -> String {
+                "p2-gzip-ws-test".into()
+            }
+
+            fn record_telemetry(&self, telemetry: SampleTelemetry) {
+                self.telemetry.lock().unwrap().push(telemetry);
+            }
+        }
+
+        let _env = dock_base::test_env::scoped().home();
+        let home = std::env::var("DOCK_HOME").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let saw_gzip = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_extra = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_gzip_srv = saw_gzip.clone();
+        let saw_extra_srv = saw_extra.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let saw_gzip_srv = saw_gzip_srv.clone();
+                let saw_extra_srv = saw_extra_srv.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                    let head_lower = head.to_ascii_lowercase();
+                    // 若是 WebSocket 握手请求，直接返回 426 触发 WS -> HTTP SSE 降级
+                    if head_lower.contains("upgrade: websocket") {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                    let content_len = head_lower
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    while raw.len() < header_end + content_len {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&tmp[..n]);
+                    }
+                    let req_body = &raw[header_end..header_end + content_len];
+                    if head_lower.contains("x-custom-trace: dock-p2") {
+                        saw_extra_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    if head_lower.contains("content-encoding: gzip") {
+                        let mut decoder = flate2::read::GzDecoder::new(req_body);
+                        let mut json_str = String::new();
+                        if decoder.read_to_string(&mut json_str).is_ok()
+                            && serde_json::from_str::<Value>(&json_str).is_ok()
+                        {
+                            saw_gzip_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                    let sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ws-fallback-ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-RateLimit-Remaining-Requests: 77\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        sse.len(),
+                        sse
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let base = format!("http://{addr}/v1");
+        std::fs::write(
+            std::path::Path::new(&home).join("config.toml"),
+            format!(
+                "[model.\"p2-gzip-test\"]\napi_base_url = \"{base}\"\napi_key = \"sk-test\"\nrequest_compression = \"gzip\"\nuse_websocket = true\nmax_retries = 0\n\n[model.\"p2-gzip-test\".extra_headers]\nX-Custom-Trace = \"dock-p2\"\n"
+            ),
+        )
+        .unwrap();
+
+        let cfg = SampleConfig {
+            model: "p2-gzip-test".into(),
+            ..SampleConfig::default()
+        };
+        let mut req = empty_request();
+        // 超过 64KB 门槛，确保真正走 gzip 压缩路径
+        req.history
+            .push(LogEvent::User("x".repeat(70 * 1024).into()));
+        let host = RecordingHost::default();
+        let out = tokio::time::timeout(
+            Duration::from_secs(3),
+            sample(&cfg, &host, req, Box::new(|_| {})),
+        )
+        .await
+        .expect("p2 test timed out");
+        server.abort();
+
+        assert_eq!(out.error, None, "{out:?}");
+        assert_eq!(out.text, "ws-fallback-ok");
+        assert!(
+            saw_gzip.load(std::sync::atomic::Ordering::SeqCst),
+            "未收到 gzip 请求体"
+        );
+        assert!(
+            saw_extra.load(std::sync::atomic::Ordering::SeqCst),
+            "未收到 extra_headers"
+        );
+        let telemetry = host.telemetry.lock().unwrap();
+        assert_eq!(telemetry.len(), 1);
+        assert!(telemetry[0].compressed);
+        assert_eq!(
+            telemetry[0]
+                .rate_limit
+                .as_ref()
+                .and_then(|r| r.remaining_requests),
+            Some(77)
+        );
     }
 
     /// 三态各自发什么：不支持 = 什么都不发，关掉 = 显式 none，开着 = 按强度。

@@ -183,6 +183,13 @@ impl Sampler for FakeSampler {
 
 pub fn llm() -> Plugin {
     plugin("llm", Inject::new(), |ctx, cfg: &LlmConfig| {
+        crate::llm::http::install_recovery_handlers(ctx);
+        if matches!(cfg.mode, LlmMode::Http | LlmMode::Workspace) {
+            if let Some(model) = crate::llm::http::request_model(ctx).or_else(|| cfg.model.clone())
+            {
+                crate::llm::http::prewarm_model_bg(&model);
+            }
+        }
         let provided = match cfg.mode {
             LlmMode::Http => {
                 // 端点和模型都来自 config / env，这里不再替用户猜一个 xAI 地址

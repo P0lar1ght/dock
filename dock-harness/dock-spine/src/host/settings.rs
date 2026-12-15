@@ -28,6 +28,8 @@ pub struct ModelOverride {
     /// 推理强度。模型不支持推理时无效（那时一律不发强度）。
     pub effort: Option<String>,
     pub max_output_tokens: Option<u32>,
+    /// 错误恢复时强制剥离请求中的图片（应对 413 / 图片拒收）。
+    pub strip_images: bool,
 }
 
 impl ModelOverride {
@@ -97,6 +99,7 @@ impl AppSettings {
         let model = model.into();
         *self.model.lock().unwrap() = model.clone();
         self.seed_from_model(&model);
+        crate::llm::http::prewarm_model_bg(&model);
     }
 
     /// `[model.<id>]` 的 `reasoning` / `reasoning_effort` → 运行时默认值。

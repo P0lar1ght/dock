@@ -809,6 +809,23 @@ impl Transcript {
         });
     }
 
+    /// 采样重试 / 自愈恢复状态（`turn/status`）。只推不记（`seq` 为 0），不进 `thread/history`。
+    pub fn retry_status(&mut self, status: Option<&str>) {
+        let _ = self.tx.send(ProjectedEvent {
+            seq: 0,
+            method: "turn/status".into(),
+            page: self.page.clone(),
+            thread_id: self.thread_id.clone(),
+            turn_id: self.projector.turn_id.clone(),
+            timestamp: iso_now(),
+            payload: json!({
+                "threadId": self.thread_id,
+                "turnId": self.projector.turn_id,
+                "status": status,
+            }),
+        });
+    }
+
     /// 模型还在写某次工具调用的参数：又流进来一段（`item/tool_input_delta`）。
     ///
     /// 和压缩进展一样只推不记：`seq` 为 0，不进 `thread/history`。随后的

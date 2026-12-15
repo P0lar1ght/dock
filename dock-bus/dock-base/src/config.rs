@@ -1950,6 +1950,27 @@ struct CatalogRow {
     /// 走订阅通道（Auth Manager），值是 provider id。
     #[serde(default)]
     auth: Option<String>,
+    /// SSE 流单段空闲超时（秒），默认 120；0 = 禁用。
+    #[serde(default)]
+    stream_idle_timeout_secs: Option<u64>,
+    /// 网关层最大瞬态重试次数（不含首轮尝试），默认 4。
+    #[serde(default)]
+    max_retries: Option<u32>,
+    /// 主模型不可用 / 熔断 / 配额耗尽时的备用模型 id 列表。
+    #[serde(default)]
+    fallback_models: Option<Vec<String>>,
+    /// 是否启用按上游 origin 隔离的熔断器（默认 true）。
+    #[serde(default)]
+    circuit_breaker: Option<bool>,
+    /// 大请求体压缩模式（`"gzip"` / `"none"`）。
+    #[serde(default)]
+    request_compression: Option<String>,
+    /// 对 Responses 协议是否启用 WebSocket v2 增量长连接。
+    #[serde(default)]
+    use_websocket: Option<bool>,
+    /// 附加在上游请求上的自定义 HTTP 头。
+    #[serde(default)]
+    extra_headers: Option<BTreeMap<String, String>>,
 }
 
 /// `[model.<id>.responses]` / `.chat_completions` / `.messages` 三个可选子表。
@@ -2021,6 +2042,27 @@ pub(crate) struct ModelOverride {
     /// 走订阅通道（Auth Manager），值是 provider id。
     #[serde(default)]
     auth: Option<String>,
+    /// SSE 流单段空闲超时（秒），默认 120；0 = 禁用。
+    #[serde(default)]
+    stream_idle_timeout_secs: Option<u64>,
+    /// 网关层最大瞬态重试次数（不含首轮尝试），默认 4。
+    #[serde(default)]
+    max_retries: Option<u32>,
+    /// 主模型不可用 / 熔断 / 配额耗尽时的备用模型 id 列表。
+    #[serde(default)]
+    fallback_models: Option<Vec<String>>,
+    /// 是否启用按上游 origin 隔离的熔断器（默认 true）。
+    #[serde(default)]
+    circuit_breaker: Option<bool>,
+    /// 大请求体压缩模式（`"gzip"` / `"none"`）。
+    #[serde(default)]
+    request_compression: Option<String>,
+    /// 对 Responses 协议是否启用 WebSocket v2 增量长连接。
+    #[serde(default)]
+    use_websocket: Option<bool>,
+    /// 附加在上游请求上的自定义 HTTP 头。
+    #[serde(default)]
+    extra_headers: Option<BTreeMap<String, String>>,
 }
 
 /// `[provider.<id>]`：同一家供应商的模型共用的连接。只收连接键；能力和单价是
@@ -2040,6 +2082,20 @@ pub(crate) struct ProviderRow {
     api_backends: Option<Vec<String>>,
     #[serde(default)]
     auth_scheme: Option<String>,
+    #[serde(default)]
+    stream_idle_timeout_secs: Option<u64>,
+    #[serde(default)]
+    max_retries: Option<u32>,
+    #[serde(default)]
+    fallback_models: Option<Vec<String>>,
+    #[serde(default)]
+    circuit_breaker: Option<bool>,
+    #[serde(default)]
+    request_compression: Option<String>,
+    #[serde(default)]
+    use_websocket: Option<bool>,
+    #[serde(default)]
+    extra_headers: Option<BTreeMap<String, String>>,
     #[serde(flatten)]
     backends: BackendTables,
 }
@@ -2133,6 +2189,234 @@ pub fn load_default_model() -> Option<String> {
 
 pub fn lookup_model(id: &str) -> Option<ModelChoice> {
     load_catalog().into_iter().find(|m| m.id == id)
+}
+
+/// 请求体压缩策略。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RequestCompression {
+    #[default]
+    None,
+    /// 大请求体（>= 64KB）使用标准 HTTP `gzip` 压缩发送。
+    Gzip,
+}
+
+impl RequestCompression {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "gzip" | "gz" | "auto" => Self::Gzip,
+            _ => Self::None,
+        }
+    }
+}
+
+/// 单个模型的网关弹性配置：从 `[provider.<id>]` 继承、由 `[model.<id>]` 覆盖，
+/// 最终再由环境变量（`DOCK_STREAM_IDLE_TIMEOUT_SECS` / `DOCK_LLM_MAX_RETRIES` /
+/// `DOCK_CIRCUIT_BREAKER` / `DOCK_REQUEST_COMPRESSION` / `DOCK_RESPONSES_WS`）兜底或覆写。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ModelResilienceConfig {
+    /// SSE 两个 chunk 之间允许的最长静默时长；`None` 表示不设空闲超时。
+    pub stream_idle_timeout: Option<std::time::Duration>,
+    /// 网关层瞬态错误最大重试次数（默认 2，总计 3 次尝试）。
+    pub max_retries: u32,
+    /// 按顺序尝试的备用模型 id。
+    pub fallback_models: Vec<String>,
+    /// 是否启用端点级滑动窗口熔断器（默认 true）。
+    pub circuit_breaker: bool,
+    /// 大请求体压缩模式（默认 `None`；设 `"gzip"` 后 >= 64KB 自动 gzip）。
+    pub request_compression: RequestCompression,
+    /// Responses 协议是否优先使用 WebSocket v2 增量长连接（失败自动降级 HTTP）。
+    pub use_websocket: bool,
+    /// 附加在上游请求上的自定义 HTTP 头（`[provider.<id>]` 与 `[model.<id>]` 合并）。
+    pub extra_headers: BTreeMap<String, String>,
+}
+
+impl Default for ModelResilienceConfig {
+    fn default() -> Self {
+        Self {
+            stream_idle_timeout: Some(std::time::Duration::from_secs(120)),
+            max_retries: 2,
+            fallback_models: Vec::new(),
+            circuit_breaker: true,
+            request_compression: RequestCompression::None,
+            use_websocket: false,
+            extra_headers: BTreeMap::new(),
+        }
+    }
+}
+
+struct ResilienceAcc {
+    idle_secs: Option<u64>,
+    max_retries: Option<u32>,
+    fallback_models: Option<Vec<String>>,
+    circuit_breaker: Option<bool>,
+    request_compression: Option<String>,
+    use_websocket: Option<bool>,
+    extra_headers: BTreeMap<String, String>,
+}
+
+struct ResiliencePatch<'a> {
+    idle_secs: Option<u64>,
+    max_retries: Option<u32>,
+    fallback_models: Option<&'a Vec<String>>,
+    circuit_breaker: Option<bool>,
+    request_compression: Option<&'a String>,
+    use_websocket: Option<bool>,
+    extra_headers: Option<&'a BTreeMap<String, String>>,
+}
+
+impl ResilienceAcc {
+    fn apply(&mut self, patch: ResiliencePatch<'_>) {
+        if let Some(v) = patch.idle_secs {
+            self.idle_secs = Some(v);
+        }
+        if let Some(v) = patch.max_retries {
+            self.max_retries = Some(v);
+        }
+        if let Some(v) = patch.fallback_models {
+            self.fallback_models = Some(v.clone());
+        }
+        if let Some(v) = patch.circuit_breaker {
+            self.circuit_breaker = Some(v);
+        }
+        if let Some(v) = patch.request_compression {
+            self.request_compression = Some(v.clone());
+        }
+        if let Some(v) = patch.use_websocket {
+            self.use_websocket = Some(v);
+        }
+        if let Some(headers) = patch.extra_headers {
+            for (k, v) in headers {
+                let k = k.trim();
+                let v = v.trim();
+                if !k.is_empty() && !v.is_empty() {
+                    self.extra_headers.insert(k.to_string(), v.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// 解析某个模型在当前配置下的弹性策略。
+pub fn lookup_resilience(id: &str) -> ModelResilienceConfig {
+    lookup_resilience_from(&catalog_paths(), id)
+}
+
+/// 从指定配置文件集合解析某个模型的弹性策略（测试可传临时路径）。
+pub fn lookup_resilience_from(paths: &[PathBuf], id: &str) -> ModelResilienceConfig {
+    let mut cfg = ModelResilienceConfig::default();
+    let files: Vec<FileConfig> = paths.iter().filter_map(|p| read_file(p)).collect();
+    let mut providers = BTreeMap::new();
+    for file in &files {
+        providers.extend(file.provider.clone());
+    }
+    let mut acc = ResilienceAcc {
+        idle_secs: None,
+        max_retries: None,
+        fallback_models: None,
+        circuit_breaker: None,
+        request_compression: None,
+        use_websocket: None,
+        extra_headers: BTreeMap::new(),
+    };
+    for file in &files {
+        for row in &file.models.catalog {
+            if row.id != id {
+                continue;
+            }
+            acc.apply(ResiliencePatch {
+                idle_secs: row.stream_idle_timeout_secs,
+                max_retries: row.max_retries,
+                fallback_models: row.fallback_models.as_ref(),
+                circuit_breaker: row.circuit_breaker,
+                request_compression: row.request_compression.as_ref(),
+                use_websocket: row.use_websocket,
+                extra_headers: row.extra_headers.as_ref(),
+            });
+        }
+        for (key, ov) in &file.model {
+            let model_id = ov.model.as_deref().unwrap_or(key.as_str());
+            if model_id != id && key != id {
+                continue;
+            }
+            if let Some(pname) = nonempty(ov.provider.clone()) {
+                if let Some(p) = providers.get(&pname) {
+                    acc.apply(ResiliencePatch {
+                        idle_secs: p.stream_idle_timeout_secs,
+                        max_retries: p.max_retries,
+                        fallback_models: p.fallback_models.as_ref(),
+                        circuit_breaker: p.circuit_breaker,
+                        request_compression: p.request_compression.as_ref(),
+                        use_websocket: p.use_websocket,
+                        extra_headers: p.extra_headers.as_ref(),
+                    });
+                }
+            }
+            acc.apply(ResiliencePatch {
+                idle_secs: ov.stream_idle_timeout_secs,
+                max_retries: ov.max_retries,
+                fallback_models: ov.fallback_models.as_ref(),
+                circuit_breaker: ov.circuit_breaker,
+                request_compression: ov.request_compression.as_ref(),
+                use_websocket: ov.use_websocket,
+                extra_headers: ov.extra_headers.as_ref(),
+            });
+        }
+    }
+    if let Ok(raw) = std::env::var("DOCK_STREAM_IDLE_TIMEOUT_SECS") {
+        if let Ok(v) = raw.trim().parse::<u64>() {
+            acc.idle_secs = Some(v);
+        }
+    }
+    if let Ok(raw) = std::env::var("DOCK_LLM_MAX_RETRIES") {
+        if let Ok(v) = raw.trim().parse::<u32>() {
+            acc.max_retries = Some(v);
+        }
+    }
+    if let Ok(raw) = std::env::var("DOCK_CIRCUIT_BREAKER") {
+        if let Some(b) = parse_bool_flag(&raw) {
+            acc.circuit_breaker = Some(b);
+        }
+    }
+    if let Ok(raw) = std::env::var("DOCK_REQUEST_COMPRESSION") {
+        acc.request_compression = Some(raw);
+    }
+    if let Ok(raw) = std::env::var("DOCK_RESPONSES_WS") {
+        if let Some(b) = parse_bool_flag(&raw) {
+            acc.use_websocket = Some(b);
+        }
+    }
+    if let Some(secs) = acc.idle_secs {
+        cfg.stream_idle_timeout = (secs > 0).then(|| std::time::Duration::from_secs(secs));
+    }
+    if let Some(r) = acc.max_retries {
+        cfg.max_retries = r;
+    }
+    if let Some(list) = acc.fallback_models {
+        cfg.fallback_models = list
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != id)
+            .collect();
+    }
+    if let Some(cb) = acc.circuit_breaker {
+        cfg.circuit_breaker = cb;
+    }
+    if let Some(comp) = acc.request_compression {
+        cfg.request_compression = RequestCompression::parse(&comp);
+    }
+    if let Some(ws) = acc.use_websocket {
+        cfg.use_websocket = ws;
+    }
+    cfg.extra_headers = acc.extra_headers;
+    cfg
+}
+
+fn parse_bool_flag(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "0" | "false" | "off" | "no" => Some(false),
+        "1" | "true" | "on" | "yes" => Some(true),
+        _ => None,
+    }
 }
 
 pub fn catalog_has_http() -> bool {
