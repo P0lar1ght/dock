@@ -11,9 +11,16 @@ use crate::names::{PRE_STEP, SESSIONS, STEP_START, TODOS, TOOLS, TOOLS_EXECUTE, 
 use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use dock_base::types::{
-    LogEvent, PreStep, StepStart, ToolCall, ToolResult, ToolSpec, TurnEnd, ORDER_STEP_START_TODO,
-    ORDER_TURN_END_TODO,
+    ContextItem, LogEvent, PreStep, StepStart, ToolCall, ToolResult, ToolSpec, TurnEnd,
+    ORDER_STEP_START_TODO, ORDER_TURN_END_TODO,
 };
+
+/// 上一轮没收完的待办，下一轮第一步带上（docs/HARNESS-POLICY.md 第 7 节）。
+pub const ITEM_CARRIED: &str = "todo.carried";
+/// 一轮中途清单落后于工作的催办。
+pub const ITEM_WATCH: &str = "todo.watch";
+/// 收尾前的记账票（`agent/turn-end`）。
+pub const VOTE_BOOKKEEPING: &str = "todo.bookkeeping";
 
 /// Turn-end bookkeeping steps per user prompt. One.
 ///
@@ -288,7 +295,7 @@ fn wire_todo_waterfalls(ctx: &Context) {
             return next;
         };
         if let Some(body) = carried.lock().unwrap().take() {
-            next.remind(ORDER_STEP_START_TODO, body);
+            next.put(ContextItem::tail(ITEM_CARRIED, ORDER_STEP_START_TODO, body));
         }
         let mut watch = watch.lock().unwrap();
         if next.step == 0 {
@@ -299,7 +306,7 @@ fn wire_todo_waterfalls(ctx: &Context) {
             .get::<Sessions>(SESSIONS)
             .and_then(|s| s.with_log(|events, _| last_step_test_or_build(events)));
         if let Some(body) = watch.step(&todos, verified.as_deref()) {
-            next.remind(ORDER_STEP_START_TODO, body);
+            next.put(ContextItem::tail(ITEM_WATCH, ORDER_STEP_START_TODO, body));
         }
         next
     });
@@ -327,10 +334,16 @@ fn wire_todo_waterfalls(ctx: &Context) {
             // round, or the step can be skipped (no todo_write, Stop, compact
             // threshold) — then neither the quota nor `bookkept` moves.
             let (spent, ran) = (fires.clone(), bookkept.clone());
-            next.bookkeep_with(ORDER_TURN_END_TODO, body, BOOKKEEPING_TOOLS, move || {
-                spent.fetch_add(1, Ordering::Relaxed);
-                ran.store(true, Ordering::Relaxed);
-            });
+            next.bookkeep_with(
+                VOTE_BOOKKEEPING,
+                ORDER_TURN_END_TODO,
+                body,
+                BOOKKEEPING_TOOLS,
+                move || {
+                    spent.fetch_add(1, Ordering::Relaxed);
+                    ran.store(true, Ordering::Relaxed);
+                },
+            );
         }
         next
     });

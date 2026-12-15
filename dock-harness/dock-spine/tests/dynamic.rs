@@ -4440,3 +4440,330 @@ async fn the_bundled_workspace_plugin_decides_isolation() {
     assert_eq!(found.path, user);
     assert_eq!(shadowed.unwrap(), bundled.join("workspace"));
 }
+
+// —— 效果 map（docs/HARNESS-POLICY.md 第 4–5 节）————————————————————————————
+
+/// 一颗插件每步排一条 `every` 尾部条目。
+const RHAI_NAGGER: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/step-start", |s| {
+            #{ context: [#{ id: "nag.tail", body: "<system-reminder>别忘了</system-reminder>" }] }
+        });
+    }
+}"#;
+
+/// 另一颗：排一条 `changed` 前导条目，并按前缀压掉 `nag.*`（不论那颗先挂还是后挂）。
+const RHAI_POLICY: &str = r##"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/step-start", |s| {
+            #{
+                context: [#{
+                    id: "rules.mine",
+                    place: "preamble",
+                    order: 1,
+                    refresh: "changed",
+                    body: "<system-reminder>\n# 我的规矩\n只说中文\n</system-reminder>",
+                }],
+                suppress: ["nag.*"],
+            }
+        });
+    }
+}"##;
+
+/// 脚本排的条目和内置的是同一种：`changed` 前导只发一次、排在首条用户消息之前；
+/// `suppress` 压得掉别的插件排的条目，和挂载先后无关。
+#[tokio::test]
+async fn rhai_effect_map_puts_items_and_suppresses_others() {
+    let root = boot_with_loop().await;
+    run_rhai(&root, "nagger", RHAI_NAGGER).await;
+    run_rhai(&root, "policy", RHAI_POLICY).await;
+    let handle = root.require::<LoopHandle>(AGENT_LOOP).unwrap();
+    handle.run("第一轮").await.unwrap();
+    handle.run("第二轮").await.unwrap();
+
+    let seen = reminders(&root);
+    assert!(
+        !seen.iter().any(|t| t.contains("别忘了")),
+        "nag.* 被压掉了：{seen:?}"
+    );
+    let rules: Vec<_> = seen.iter().filter(|t| t.contains("我的规矩")).collect();
+    assert_eq!(rules.len(), 1, "changed：没变就不重发：{seen:?}");
+    let events = root.require::<Sessions>(SESSIONS).unwrap().events();
+    let rule_at = events
+        .iter()
+        .position(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("我的规矩")))
+        .unwrap();
+    let user_at = events
+        .iter()
+        .position(|e| matches!(e, LogEvent::User(_)))
+        .unwrap();
+    assert!(rule_at < user_at, "新会话的前导排在首条用户消息之前");
+}
+
+/// 脚本的记账票：只再采一步、只给这几颗工具，然后收尾——和内置待办记账同一种。
+const RHAI_BOOKKEEP: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/turn-end", |e| {
+            if e.rounds < 1 {
+                #{ keep_working: #{ reason: "<system-reminder>记一笔</system-reminder>", only_tools: ["todo_write"] } }
+            } else { () }
+        });
+    }
+}"#;
+
+#[tokio::test]
+async fn rhai_turn_end_can_vote_a_bookkeeping_step() {
+    let root = boot_with_loop().await;
+    root.plugin(tool_todo(), ()).unwrap().wait().await.unwrap();
+    run_rhai(&root, "bk", RHAI_BOOKKEEP).await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    assert_eq!(samples(&root), 2, "记账就一步");
+    assert!(
+        reminders(&root).iter().any(|t| t.contains("记一笔")),
+        "{:?}",
+        reminders(&root)
+    );
+}
+
+/// 压掉内置的待办记账票：清单有没收完的项，这一轮也照样收尾。
+const RHAI_NO_BOOKKEEPING: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/turn-end", |e| { #{ suppress: ["todo.bookkeeping"] } });
+    }
+}"#;
+
+#[tokio::test]
+async fn rhai_can_suppress_the_builtin_todo_bookkeeping() {
+    let root = boot_with_loop().await;
+    root.plugin(tool_todo(), ()).unwrap().wait().await.unwrap();
+    run_rhai(&root, "quiet", RHAI_NO_BOOKKEEPING).await;
+    exec(
+        &root,
+        "todo_write",
+        r#"{"merge":false,"todos":[{"id":"a","content":"读代码","status":"in_progress"}]}"#,
+    )
+    .await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    assert_eq!(samples(&root), 1, "记账票被压掉了");
+    assert!(
+        !reminders(&root)
+            .iter()
+            .any(|t| t.contains(dock_spine::TODO_BOOKKEEPING_SENTINEL)),
+        "{:?}",
+        reminders(&root)
+    );
+}
+
+/// 系统提示的效果 map：加带 id 和槽位的段，压掉基座。
+const RHAI_PROMPT_MAP: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("system-prompt/assemble", |p| {
+            #{ sections: [#{ id: "mine", order: 1, body: "MY-SECTION" }], suppress: ["base"] }
+        });
+    }
+}"#;
+
+#[tokio::test]
+async fn rhai_prompt_map_adds_sections_and_suppresses_the_base() {
+    let root = boot_with_loop().await;
+    run_rhai(&root, "prompt", RHAI_PROMPT_MAP).await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    let prompt = root
+        .require::<Sessions>(SESSIONS)
+        .unwrap()
+        .events()
+        .iter()
+        .find_map(|e| match e {
+            LogEvent::Prompt(text) => Some(text.clone()),
+            _ => None,
+        })
+        .expect("这一轮记下了系统提示");
+    assert!(prompt.starts_with("MY-SECTION"), "{prompt}");
+    assert!(!prompt.contains("You are a test agent"), "{prompt}");
+}
+
+/// `host.view` 读这一页的状态；写错名字直接报错并列出有哪些。
+const RHAI_VIEW: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/step-start", |s| {
+            if s.step != 0 { return (); }
+            let v = host.view("session");
+            "<system-reminder>turns=" + v.turns + " main=" + v.main + "</system-reminder>"
+        });
+        host.register_tool(#{
+            name: "peek_view",
+            parameters: #{ type: "object", properties: #{} },
+            execute: |a| { host.view("nope") }
+        });
+    }
+}"#;
+
+#[tokio::test]
+async fn rhai_can_read_views() {
+    let root = boot_with_loop().await;
+    run_rhai(&root, "viewer", RHAI_VIEW).await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    assert!(
+        reminders(&root)
+            .iter()
+            .any(|t| t.contains("turns=1 main=true")),
+        "{:?}",
+        reminders(&root)
+    );
+    let out = exec(&root, "peek_view", "{}").await;
+    assert!(out.contains("没有视图") && out.contains("session"), "{out}");
+}
+
+/// 换掉内置规约的写法：压掉 `instructions`，拿视图里的各层原文自己拼一条前导。
+const RHAI_OWN_RULES: &str = r##"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/step-start", |s| {
+            let v = host.view("instructions");
+            if v.layers.len() == 0 { return #{ suppress: ["instructions"] }; }
+            let text = "<system-reminder>\n# 我拼的规约\n";
+            for layer in v.layers { text += layer.text + "\n"; }
+            text += "</system-reminder>";
+            #{
+                context: [#{ id: "rules.own", place: "preamble", order: 5, refresh: "changed", body: text }],
+                suppress: ["instructions"],
+            }
+        });
+    }
+}"##;
+
+#[tokio::test]
+async fn rhai_can_replace_the_builtin_instructions_with_its_own() {
+    // 用户级的 `~/.dock/AGENTS.md` 指向临时目录，不读本机的。
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot_with_loop().await;
+    // `boot` 把会话钉在临时项目目录上：规约写在那里。
+    let project = root
+        .require::<Sessions>(SESSIONS)
+        .unwrap()
+        .workspace_cwd()
+        .expect("boot pins a project");
+    std::fs::write(project.join("AGENTS.md"), "先跑测试。\n").unwrap();
+    // 自带策略装上（`instructions` 会排内置的规约），再装要压掉它的那颗。
+    dock_spine::install_policies(&root).await.unwrap();
+    run_rhai(&root, "own-rules", RHAI_OWN_RULES).await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    let seen = reminders(&root);
+    assert!(
+        !seen.iter().any(|t| t.contains("# 工作区工程规约")),
+        "内置的被压掉了：{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|t| t.contains("# 我拼的规约") && t.contains("先跑测试。")),
+        "{seen:?}"
+    );
+}
+
+/// 每次都调同一颗 `cordis_inspect`（同样的参数）的采样器：拿来造原地打转。数着采了几次。
+struct Repeats(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl dock_spine::Sampler for Repeats {
+    fn sample<'a>(
+        &'a self,
+        _request: dock_spine::PromptRequest,
+        _on_delta: Box<dyn FnMut(dock_spine::StreamDelta) + Send + 'a>,
+    ) -> dock_spine::BoxFuture<'a, dock_spine::LlmOutput> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            dock_spine::LlmOutput {
+                tool_calls: vec![ToolCall {
+                    id: "c".into(),
+                    name: "cordis_inspect".into(),
+                    arguments: r#"{"what":"services"}"#.into(),
+                }],
+                ..dock_spine::LlmOutput::default()
+            }
+        })
+    }
+}
+
+/// Rhai 换掉内置的原地打转策略：压掉 `loop.stationary`，第 3 次重复时自己提醒、
+/// 第 3 次之后的那一步停下，说明是脚本给的。
+const RHAI_STEP_END: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/step-end", |e| {
+            if e.kind != "tools" { return (); }
+            if e.repeat_run >= 4 {
+                return #{ stop: "脚本：重复 " + e.repeat_run + " 次，停下", suppress: ["loop.stationary"] };
+            }
+            if e.repeat_run == 3 {
+                return #{
+                    context: [#{ id: "mine.nudge", body: "<system-reminder>别再查了：" + e.repeat_tool + "</system-reminder>" }],
+                    suppress: ["loop.stationary"],
+                };
+            }
+            #{ suppress: ["loop.stationary"] }
+        });
+    }
+}"#;
+
+#[tokio::test]
+async fn rhai_step_end_replaces_the_stationary_policy() {
+    let root = boot().await;
+    let sampled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    root.provide(
+        dock_spine::LLM,
+        dock_spine::Llm::from_sampler(root.clone(), std::sync::Arc::new(Repeats(sampled.clone()))),
+    )
+    .unwrap();
+    root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
+    run_rhai(&root, "loopy", RHAI_STEP_END).await;
+    let out = root
+        .require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await;
+    match out {
+        Err(dock_spine::Error::Stopped { ref by, ref reason }) => {
+            assert_eq!(by, "plugin:loopy");
+            assert_eq!(reason, "脚本：重复 4 次，停下");
+        }
+        other => panic!("脚本的停下票要生效：{other:?}"),
+    }
+    assert_eq!(sampled.load(std::sync::atomic::Ordering::SeqCst), 4);
+    let seen = reminders(&root);
+    assert_eq!(
+        seen.iter()
+            .filter(|t| t.contains("别再查了：cordis_inspect"))
+            .count(),
+        1,
+        "{seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|t| t.contains("完全相同的参数")),
+        "{seen:?}"
+    );
+}

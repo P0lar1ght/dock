@@ -32,3 +32,4 @@ pub mod tui_slots;
 pub mod turn_cards;
 pub mod turn_changes;
 pub mod user_edits;
+pub mod views;

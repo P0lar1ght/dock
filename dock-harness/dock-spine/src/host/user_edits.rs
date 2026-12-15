@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use cordis::{plugin, Context, Inject, Plugin};
-use dock_base::types::{StepStart, ORDER_STEP_START_USER_EDITS};
+use dock_base::types::{ContextItem, StepStart, ORDER_STEP_START_USER_EDITS};
+
+/// 用户改了文件的提醒（docs/HARNESS-POLICY.md 第 7 节）。
+pub const ITEM_ID: &str = "user-edits";
 
 use crate::names::{SESSIONS, STEP_START, USER_EDITS};
 use crate::session::log::Sessions;
@@ -82,7 +85,11 @@ pub fn user_edits() -> Plugin {
         let handle = ctx.on_waterfall(STEP_START, move |start: StepStart, args| {
             let mut next = args.next::<StepStart>().unwrap_or(start);
             if let Some(body) = edits.take_reminder(&next.identity) {
-                next.remind(ORDER_STEP_START_USER_EDITS, body);
+                next.put(ContextItem::tail(
+                    ITEM_ID,
+                    ORDER_STEP_START_USER_EDITS,
+                    body,
+                ));
             }
             next
         })?;

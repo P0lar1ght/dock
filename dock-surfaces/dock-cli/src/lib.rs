@@ -7,7 +7,6 @@ mod names;
 mod schedule_cli;
 mod session;
 mod setup;
-mod system_prompt;
 mod tab;
 
 pub use check_cli::{parse_check_args, run_check, CheckCmd, CHECK_USAGE};
@@ -16,7 +15,6 @@ pub use error::{Error, Result};
 pub use names::SESSION;
 pub use schedule_cli::{parse_schedule_args, run_schedule_cmd, ScheduleCmd, SCHEDULE_USAGE};
 pub use session::{session_actor, SessionHandle};
-pub use system_prompt::system_prompt;
 pub use tab::{tab_mount, tab_mount_headless};
 
 pub use setup::{

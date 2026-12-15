@@ -285,7 +285,8 @@ pub trait SpawnPort {
 - **来源** `Lineage.base`：隔离出来的会话 / 升格接过树的会话记基线提交（dock.1 `lineage.base`）。
 - **内置插件来源**：编译期嵌入，启动时物化到 `$DOCK_HOME/bundled/plugins/<id>/`（`source.rhai` 跟着二进制重写，
   `plugin.toml` 只在没有时写，停用留得住），按用户级信任、不问；`plugin_roots()` 里排第一，
-  同 id 的用户级（`~/.dock/plugins/<id>/`）/ 项目级盖住它。
+  同 id 的用户级（`~/.dock/plugins/<id>/`）/ 项目级盖住它。开发时 `DOCK_BUNDLED_DIR` 指向源码目录，
+  同名 `source.rhai` 以那个目录为准（见 `docs/DEVELOPMENT.md`）。
 - **内置策略 `workspace`**：只读 → 不表态；git → `isolate: true`；非 git 能写 → 提醒共用目录。
   想换策略：同名插件盖住，或设置里停用。
 - Dock 退出时（TUI / serve / serve --remote 都走 `main` 末尾）`Subagents::settle_worktrees` 把还挂着的树一起收尾，留下的分支打到 stderr。

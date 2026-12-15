@@ -1,0 +1,2 @@
+name = "循环守卫"
+purpose = "一步收尾后看模型是不是只给了推理、是不是原地打转：先提醒，还不改就停下这一轮（docs/HARNESS-POLICY.md）"

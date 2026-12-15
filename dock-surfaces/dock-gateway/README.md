@@ -162,8 +162,9 @@ ticket 由 `PairingStore::issue_trusted` 签出：不要求绑定、不经 TUI �
 | `mcp/login { name }` | HTTP 服务器的浏览器 OAuth，等授权完才回 |
 | `cua/status` / `cua/action` | cua-driver 状态机；`install` / `grant` 在后台跑，进度靠轮询 `cua/status` |
 | `browser/status` | 内置浏览器状态 + 有头偏好 |
-| `plugin/list` | 插件目录（用户级 + 每个已知项目，按根分组、按目录认），带运行状态与最近的错误；项目自带、还没点过头的插件 `untrusted: true`（`plugin/enable` 就是同意） |
-| `plugin/enable` / `plugin/delete { path }` | 按插件目录启停 / 删除；启用 = 读最新文件重载，失败回到上一版；目录必须在某个插件根下 |
+| `plugin/list` | 插件目录（Dock 自带 + 用户级 + 每个已知项目，按根分组、按目录认；`scope` 是 `bundled` / `user` / `project`，`policy: true` = 这个 id 是 Dock 自带的策略，预设名单管不住它；顶层带 `bundledRoot`），带运行状态与最近的错误；项目自带、还没点过头的插件 `untrusted: true`（`plugin/enable` 就是同意） |
+| `plugin/enable` / `plugin/delete { path }` | 按插件目录启停 / 删除；启用 = 读最新文件重载，失败回到上一版；目录必须在某个插件根下。自带插件不能删；删的是盖住自带策略的那份时，自带的装回来 |
+| `plugin/customize { path }` | 把 Dock 自带的插件复制到 `~/.dock/plugins/<id>/` 并换上它（自带的源码随 Dock 更新、启动时重写，要改就改这份）；回列表，外加 `path` = 复制出来的目录。用户级已有同名的报错；复制的那份跑不起来就换回自带的并报错 |
 | `skill/list` | 每层发现的技能，被同名遮住的标 `shadowed` |
 | `secret/list` / `secret/set` / `secret/delete` | `$DOCK_HOME/secrets.json`（0600） |
 | `pairing/list` / `pairing/resolve` / `pairing/revoke` / `pairing/accept` | `dock serve` 没有 TUI：网页配对在 GUI 里批；`accept` 不落盘 |
@@ -177,7 +178,7 @@ ticket 由 `PairingStore::issue_trusted` 签出：不要求绑定、不经 TUI �
 - `delete` 时没别的供应商 / 模型用着的密钥，从 secrets.json 一起删；删到默认模型，默认改成剩下的第一条。
 - `keySource`：`secret` / `env`（环境变量，盖过 secrets.json）/ `inline` / `missing` / `none`。
 
-会等外部的（`model/test`、`provider/models`、`provider/catalog`、`mcp/save|delete|enable|login`、`plugin/enable|promote|discard`）不占连接锁。
+会等外部的（`model/test`、`provider/models`、`provider/catalog`、`mcp/save|delete|enable|login`、`plugin/enable|customize|promote|discard`）不占连接锁。
 
 开页（`thread/open` / `thread/start {cwd}`）时在后台加载那个项目的 `.dock/plugins`。
 

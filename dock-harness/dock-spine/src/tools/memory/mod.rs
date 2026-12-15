@@ -23,18 +23,21 @@ use dock_memory::{
     ApiEmbeddingProvider, EmbeddingProvider, MemoryFileWatcher, MemorySearchConfig,
 };
 
-use crate::names::{MEMORY, SESSIONS, STEP_START, TOOLS};
+use crate::names::{MEMORY, SESSIONS, TOOLS};
 use crate::prompt::project_instructions::neutralize_reminder_tags;
 use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
-use dock_base::types::{
-    LogEvent, StepStart, ToolCall, ToolResult, ToolSpec, ORDER_STEP_START_MEMORY,
-};
+use dock_base::types::{ToolCall, ToolResult, ToolSpec};
 
 pub use ops::{run_dream, run_flush, run_remember, run_remember_async};
 
 /// 每份记忆注入块固定的开头结构化标记。
 pub const MEMORY_MARKER: &str = "<system-reminder>\n# 长期记忆";
+
+/// 认「完整的一份」记忆块用的开头（[`MEMORY_MARKER`] 后面紧跟空行）。自带插件 `memory`
+/// 之后只发变了的条目，那种增量的标题是 `# 长期记忆 · 索引更新`：也以 [`MEMORY_MARKER`]
+/// 开头，但不是完整的一份，认副本时不能算进来。
+pub const MEMORY_COPY_MARKER: &str = "<system-reminder>\n# 长期记忆\n\n";
 
 /// 渲染出来的注入块（含 `<system-reminder>` 包裹与 [`MEMORY_MARKER`] 开头）。
 ///
@@ -45,37 +48,42 @@ pub fn render_reminder_body(root: &MemoryRoot) -> String {
     format!("{MEMORY_MARKER}\n\n{body}\n</system-reminder>")
 }
 
-/// 这一步该注入的记忆块，`None` = 未启用或历史里最新一份已经和当前一致。
+/// 这一页的记忆块（含 `<system-reminder>` 包裹与 [`MEMORY_MARKER`] 开头），`None` = 没开。
 ///
-/// 与 `AGENTS.md` 同一条规则：只追加、不原地改写。内容与历史里最近一份一致就
-/// 不注入，前缀一个字节不动；记忆变了就在尾部追加新版本；压缩吃掉旧副本后
-/// 历史里找不到，下一步重新注入。
-pub(crate) fn pending_memory_reminder(exec: &Context, mem: &Memory) -> Option<String> {
+/// 怎么进对话是自带插件 `memory` 的策略（前导 7、`changed`）：和 `AGENTS.md` 同一条规则——
+/// 只追加、不原地改写；内容和历史里最近一份一致就不注，记忆变了在尾部追加新版本，压缩
+/// 吃掉旧副本后下一步重新注入。
+pub(crate) fn memory_body(mem: &Memory) -> Option<String> {
     if !mem.enabled() {
         return None;
     }
     let root = mem.root();
     let _ = root.ensure_layout();
-    let body = render_reminder_body(&root);
-    let latest = exec
-        .get::<Sessions>(SESSIONS)
-        .and_then(|s| latest_copy(&s.model_history()));
-    (latest.as_deref() != Some(body.as_str())).then_some(body)
+    Some(render_reminder_body(&root))
+}
+
+/// `host.view("memory")`：`enabled`、`body`（[`memory_body`]，没开是 `null`）、`marker`
+/// （认完整一份的开头，[`MEMORY_COPY_MARKER`]）。
+///
+/// 自带插件 `memory` 再用通用的 `host.history` 读历史里的记忆提醒，还原「模型眼里现在的
+/// 索引」，只发变了的条目——那是脚本里的策略，这里只给渲染好的内容。
+pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
+    let mem = exec.get::<Memory>(MEMORY)?;
+    Some(serde_json::json!({
+        "marker": MEMORY_COPY_MARKER,
+        "enabled": mem.enabled(),
+        "body": memory_body(&mem),
+    }))
 }
 
 /// 本会话历史里那份记忆副本的原文，`None` = 还没注入过。
 ///
 /// `/context` 用它把记忆从「消息」里单列出来统计实际注入的 token 数。
 pub fn injected_copy(exec: &Context) -> Option<String> {
-    latest_copy(&exec.get::<Sessions>(SESSIONS)?.model_history())
-}
-
-/// 历史里最近一份记忆副本。认的是 [`MEMORY_MARKER`] 开头。
-fn latest_copy(history: &[LogEvent]) -> Option<String> {
-    history.iter().rev().find_map(|e| match e {
-        LogEvent::SystemReminder(text) if text.starts_with(MEMORY_MARKER) => Some(text.clone()),
-        _ => None,
-    })
+    crate::prompt::items::latest_with_markers(
+        &exec.get::<Sessions>(SESSIONS)?.model_history(),
+        &[MEMORY_COPY_MARKER],
+    )
 }
 
 const SEARCH_PARAMS: &str = r#"{"type":"object","properties":{"query":{"type":"string","description":"Search query. Prefer specific technical terms."},"max_results":{"type":"integer"},"min_score":{"type":"number"}},"required":["query"]}"#;
@@ -299,31 +307,14 @@ pub fn tool_memory() -> Plugin {
         let memory = Memory::new();
         ctx.provide(MEMORY, memory.clone())?;
 
-        let handle = ctx.on_waterfall(STEP_START, move |start: StepStart, args| {
-            let mut next = args.next::<StepStart>().unwrap_or(start);
-            let Some(exec) = crate::tools::registry::exec_ctx() else {
-                return next;
-            };
-            let Some(mem) = exec.get::<Memory>(MEMORY) else {
-                return next;
-            };
-            if let Some(body) = pending_memory_reminder(&exec, &mem) {
-                next.remind_preamble(ORDER_STEP_START_MEMORY, body);
-            }
-            next
-        })?;
-
         let tools = ctx.require::<Tools>(TOOLS)?;
         memory.bind_tools((*tools).clone());
         let mem_dispose = memory.clone();
         own_registered(
             ctx,
-            vec![
-                handle,
-                Disposable::from_fn(move || {
-                    mem_dispose.clear_tool_registration();
-                }),
-            ],
+            vec![Disposable::from_fn(move || {
+                mem_dispose.clear_tool_registration();
+            })],
         )?;
         Ok(None)
     })
@@ -502,6 +493,7 @@ pub async fn maybe_flush_before_compact(ctx: &Context) {
 mod tests {
     use super::*;
     use crate::names::CONTEXT;
+    use dock_base::types::LogEvent;
     use dock_memory::index::MemoryIndex;
     use dock_memory::search_memory;
     use dock_memory::storage::save_remember_note;
@@ -534,6 +526,22 @@ mod tests {
             !rendered.contains("<memory>"),
             "system prompt must never contain <memory> section to protect KV cache"
         );
+    }
+
+    /// 这一步真的会进历史的那份记忆：条目经循环同一个解析。
+    fn pending_memory_reminder(exec: &Context, mem: &Memory) -> Option<String> {
+        let sessions = exec.get::<Sessions>(crate::names::SESSIONS)?;
+        // 自带插件 `memory` 排的那条（前导 7、`changed`）。
+        let items = memory_body(mem)
+            .map(|body| {
+                dock_base::types::ContextItem::preamble("memory", 7, body)
+                    .refresh(dock_base::types::Refresh::Changed)
+                    .marker(MEMORY_COPY_MARKER)
+            })
+            .into_iter()
+            .collect();
+        let (pre, tail) = crate::prompt::items::resolve(&sessions, items);
+        pre.into_iter().chain(tail).next()
     }
 
     #[tokio::test]
@@ -588,6 +596,8 @@ mod tests {
             .wait()
             .await
             .unwrap();
+        // 记忆怎么进对话是自带插件 `memory` 的策略。
+        crate::install_policies(&root).await.unwrap();
         root.plugin(crate::agent_loop(), ())
             .unwrap()
             .wait()

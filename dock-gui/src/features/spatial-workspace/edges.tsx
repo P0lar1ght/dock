@@ -16,6 +16,12 @@ export type RoughEdgeData = {
   dashed?: boolean;
   width?: number;
   label?: string;
+  /** 正在运行：沿手绘路径叠加流动的虚线脉冲。 */
+  active?: boolean;
+  /** 同源出线的扇形序位偏移（减少多线重叠）。 */
+  fan?: number;
+  /** 来源线：点击标签跳到对应的父会话。 */
+  jump?: { host: string; sessionId: string };
   /** 线上一句话（发给子代理的消息），由笔写出来。 */
   say?: { text: string };
   /** 应用卡的线：中点放折叠钮，折叠 / 展开那张卡。 */
@@ -39,11 +45,11 @@ function rand(seed: number, i: number): number {
 type P = [number, number];
 
 /** 一条随手画的三次曲线：起止点 + 两个控制点。 */
-export function organic(id: string, s: P, sp: Position, t: P, tp: Position): { start: P; c1: P; c2: P; end: P } {
+export function organic(id: string, s: P, sp: Position, t: P, tp: Position, fan = 0): { start: P; c1: P; c2: P; end: P } {
   const seed = seedOf(id);
   const [ox, oy] = OUT[sp];
-  // 同一个挂点出来好几条线：起点沿着卡片边错开一点。
-  const spread = (rand(seed, 1) - 0.5) * 22;
+  // 同一个挂点出来好几条线：结合 fan 序位和 seed 沿着卡片边错开，避免重叠打架。
+  const spread = fan !== 0 ? fan * 10 + (rand(seed, 1) - 0.5) * 8 : (rand(seed, 1) - 0.5) * 22;
   const start: P = [s[0] + (oy !== 0 ? spread : 0), s[1] + (ox !== 0 ? spread : 0)];
   const end = t;
   const dx = end[0] - start[0];
@@ -53,8 +59,8 @@ export function organic(id: string, s: P, sp: Position, t: P, tp: Position): { s
   const k1 = dist * (0.22 + rand(seed, 2) * 0.28);
   const k2 = dist * (0.18 + rand(seed, 3) * 0.28);
   const [ix, iy] = OUT[tp];
-  // 往一边鼓：垂直于起止连线挪控制点。
-  const bow = dist * (rand(seed, 4) - 0.5) * 0.3;
+  // 往一边鼓：垂直于起止连线挪控制点（兼顾 fan 错开）。
+  const bow = dist * ((rand(seed, 4) - 0.5) * 0.24 + fan * 0.04);
   const nx = -dy / dist;
   const ny = dx / dist;
   const c1: P = [start[0] + ox * k1 + nx * bow, start[1] + oy * k1 + ny * bow];
@@ -87,7 +93,7 @@ export const RoughEdge = memo(function RoughEdge({ id, sourceX, sourceY, sourceP
   const width = data?.width ?? STROKE.edge;
   const seed = seedOf(id);
   // 取整再算：拖动时坐标抖小数，不取整 roughjs 的缓存全是一次性的。
-  const { start, c1, c2, end } = organic(id, [r(sourceX), r(sourceY)], sourcePosition, [r(targetX), r(targetY)], targetPosition);
+  const { start, c1, c2, end } = organic(id, [r(sourceX), r(sourceY)], sourcePosition, [r(targetX), r(targetY)], targetPosition, data?.fan ?? 0);
   const d = `M ${r(start[0])} ${r(start[1])} C ${r(c1[0])} ${r(c1[1])}, ${r(c2[0])} ${r(c2[1])}, ${end[0]} ${end[1]}`;
   const line = roughLine(d, seed, color, width, ROUGHNESS.edge + 0.2);
   const head = roughLine(arrowHead(end, c2), seed + 1, color, width, 0.6);
@@ -99,6 +105,8 @@ export const RoughEdge = memo(function RoughEdge({ id, sourceX, sourceY, sourceP
   };
   const [mx, my] = at(0.5);
   const [sx, sy] = at(0.72);
+  // 来源线标签放到偏目标会话一侧（t = 0.78），避开父会话右边分叉出来的 TODO / 应用列。
+  const [lx, ly] = data?.jump ? at(0.78) : [mx, my];
   return (
     <>
       <g ref={g}>
@@ -109,14 +117,39 @@ export const RoughEdge = memo(function RoughEdge({ id, sourceX, sourceY, sourceP
           <path key={`h${i}`} d={l.d} fill="none" stroke={l.stroke} strokeWidth={l.strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
         ))}
       </g>
+      {data?.active && (
+        <path
+          d={d}
+          fill="none"
+          stroke={color}
+          strokeWidth={width + 0.8}
+          strokeLinecap="round"
+          className="sw-edge-flow pointer-events-none opacity-65"
+        />
+      )}
       {data?.label && (
         <EdgeLabelRenderer>
-          <div
-            className="sw-hand pointer-events-none absolute max-w-[220px] truncate rounded bg-white/90 px-1.5 text-[14px] leading-[1.4] text-ink-3"
-            style={{ transform: `translate(-50%, -50%) translate(${mx}px, ${my}px)` }}
-          >
-            {data.label}
-          </div>
+          {data.jump ? (
+            <button
+              type="button"
+              title="点击定位到来源会话"
+              onClick={(e) => {
+                e.stopPropagation();
+                act.focusSession(data.jump!.host, data.jump!.sessionId);
+              }}
+              className="nodrag nopan sw-hand motion-colors pointer-events-auto absolute max-w-[220px] truncate rounded border border-transparent bg-white/90 px-1.5 text-[14px] leading-[1.4] text-ink-3 hover:border-[#d0bfff] hover:bg-[#f1f0ff] hover:text-[#6965db]"
+              style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)` }}
+            >
+              {data.label}
+            </button>
+          ) : (
+            <div
+              className="sw-hand pointer-events-none absolute max-w-[220px] truncate rounded bg-white/90 px-1.5 text-[14px] leading-[1.4] text-ink-3"
+              style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)` }}
+            >
+              {data.label}
+            </div>
+          )}
         </EdgeLabelRenderer>
       )}
       {data?.say && (
