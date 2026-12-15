@@ -29,6 +29,7 @@ MCP 要等模型来调；插件包在模型外面，每一次调用、每一轮�
 | 成本、缓存命中、每一步复盘 | `session/entry` 的 `assistant` 条目带用量（`plugins/hooks.md`） | — |
 | 让模型复审 / 分类 | `host.llm` | — |
 | 跨重启的计数和状态 | `host.load` / `host.save` | — |
+| 只发变了的、或看这段对话里说过没有 | `host.history`（`plugins/host-api.md`）。别自己记「上次发了什么」 | 自带 `memory` |
 
 ## 1. 插件就是一个目录
 

@@ -334,6 +334,7 @@ pub const BROWSER_STATUS: &str = "browser/status";
 pub const PLUGIN_LIST: &str = "plugin/list";
 pub const PLUGIN_ENABLE: &str = "plugin/enable";
 pub const PLUGIN_DELETE: &str = "plugin/delete";
+pub const PLUGIN_CUSTOMIZE: &str = "plugin/customize";
 pub const SKILL_LIST: &str = "skill/list";
 pub const SECRET_LIST: &str = "secret/list";
 pub const SECRET_SET: &str = "secret/set";

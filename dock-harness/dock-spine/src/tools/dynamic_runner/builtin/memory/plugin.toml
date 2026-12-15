@@ -1,0 +1,2 @@
+name = "长期记忆"
+purpose = "记忆开着时，把各范围的 MEMORY.md 索引放进对话开头的 system-reminder（docs/HARNESS-POLICY.md）"

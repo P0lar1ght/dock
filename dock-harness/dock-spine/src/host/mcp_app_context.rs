@@ -12,7 +12,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use cordis::{plugin, Context, Inject, Plugin};
-use dock_base::types::{StepStart, ORDER_STEP_START_MCP_APPS};
+use dock_base::types::{ContextItem, StepStart, ORDER_STEP_START_MCP_APPS};
+
+/// MCP App 界面交来的状态（docs/HARNESS-POLICY.md 第 7 节）。
+pub const ITEM_ID: &str = "mcp-apps.context";
 use serde_json::Value;
 
 use crate::names::{MCP_APP_CONTEXT_STORE, SESSIONS, STEP_START};
@@ -153,7 +156,7 @@ pub fn mcp_app_context() -> Plugin {
                 .map(|s| page_key(&s))
                 .unwrap_or_else(|| format!("{}|", next.identity));
             if let Some(body) = store.take_reminder(&key) {
-                next.remind(ORDER_STEP_START_MCP_APPS, body);
+                next.put(ContextItem::tail(ITEM_ID, ORDER_STEP_START_MCP_APPS, body));
             }
             next
         })?;

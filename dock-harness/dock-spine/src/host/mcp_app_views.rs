@@ -20,7 +20,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cordis::{plugin, Context, Disposable, Inject, Plugin};
-use dock_base::types::{StepStart, ToolCall, ToolResult, ToolSpec, ORDER_STEP_START_MCP_APPS};
+use dock_base::types::{
+    ContextItem, StepStart, ToolCall, ToolResult, ToolSpec, ORDER_STEP_START_MCP_APPS,
+};
+
+/// MCP App 界面视图变化的提醒（docs/HARNESS-POLICY.md 第 7 节）。
+pub const ITEM_ID: &str = "mcp-apps.views";
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
@@ -514,7 +519,7 @@ pub fn mcp_app_views() -> Plugin {
                 .filter(|s| s.identity() == next.identity)
                 .map(|s| page_key(&s));
             if let Some(body) = page.and_then(|p| reminders.take_reminder(&p)) {
-                next.remind(ORDER_STEP_START_MCP_APPS, body);
+                next.put(ContextItem::tail(ITEM_ID, ORDER_STEP_START_MCP_APPS, body));
             }
             next
         })?;

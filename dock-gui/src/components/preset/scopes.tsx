@@ -361,6 +361,8 @@ export function PluginsSection({ draft, patch }: { draft: PresetDraft; patch: Pa
     if (!data) return null;
     const seen = new Set<string>();
     return data.disk
+      // Dock 自带的策略（系统提示、规约、记忆…）不归预设名单管，每个预设里都在：不列出来勾。
+      .filter((p: DiskPlugin) => !p.policy)
       .filter((p: DiskPlugin) => !seen.has(p.id) && !!seen.add(p.id))
       .map((p) => ({
         id: p.id,
@@ -375,7 +377,7 @@ export function PluginsSection({ draft, patch }: { draft: PresetDraft; patch: Pa
     <>
       <SectionHeader
         title="行为插件与 hooks"
-        subtitle="改 agent 行为的插件（拦工具调用、回合结束自检、每步提醒…）只在绑了它的预设里生效"
+        subtitle="改 agent 行为的插件（拦工具调用、回合结束自检、每步提醒…）只在绑了它的预设里生效。Dock 自带的策略插件不在这里选，每个预设里都在"
         actions={
           <button
             type="button"

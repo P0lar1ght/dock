@@ -30,7 +30,8 @@ pub fn user_edits() -> Plugin {
         let handle = ctx.on_waterfall(STEP_START, move |start: StepStart, args| {
             let mut next = args.next::<StepStart>().unwrap_or(start); // 先让后面的人处理
             if let Some(body) = edits.take_reminder(&next.identity) {
-                next.remind(ORDER_STEP_START_USER_EDITS, body);       // 往这一步前插一条提醒
+                // 往这一步前排一条带 id 的条目；放哪、要不要重发由循环判
+                next.put(ContextItem::tail("user-edits", ORDER_STEP_START_USER_EDITS, body));
             }
             next                                                     // 必须交回去，链不能吞
         })?;
@@ -68,7 +69,8 @@ async fn grok_turn(ctx: &Context, prompt: String) -> Result<TurnOutcome> {
         drain_parent_mailbox(ctx, &sessions);               // 子代理的回报 / 回合结束通知进来
         drain_steers(ctx, &sessions);                       // 用户在这一轮里插的话
         compact.maybe_auto(ctx).await?;                     // 到阈值就自动压缩
-        let (preamble, tail) = step_start_reminders(ctx, &sessions, steps); // agent/step-start
+        // agent/step-start：各插件排带 id 的条目，循环对照历史决定发不发、放哪
+        let (preamble, tail) = items::step_start(ctx, &sessions, steps);
         for r in preamble { sessions.insert_preamble(LogEvent::SystemReminder(r)); }
         for r in tail { sessions.append(LogEvent::SystemReminder(r)); }
         let output = llm.stream_on(ctx, PromptRequest {
@@ -98,31 +100,40 @@ Esc / Stop 在每个采样边界检查。
 
 ### 系统提示：只由预设决定，整份稳定
 
-`"context"`（`ContextBook`）按槽位拼，**没有一段跟着 cwd 或轮次变**——前缀缓存因此能跨会话命中：
+整份系统提示是 Dock **自带的 Rhai 插件** `system-prompt` 在 `system-prompt/assemble` 上拼的（源码在
+`$DOCK_HOME/bundled/plugins/system-prompt/source.rhai`，基座正文就写在里面），**没有一段跟着 cwd 或轮次变**——
+前缀缓存因此能跨会话命中：
 
-| 槽位 | 内容 |
+| 段（id / 槽位） | 内容 |
 | --- | --- |
-| base | Dock 的基础提示（身份、工具使用守则） |
-| `ORDER_PERSONA = 20` | 当前预设的 `persona`（`replace_prompt: true` 时整份替换 base） |
-| `ORDER_COLLAB = 22` | 预设声明的分组与共享状态（`<collaboration>` 段，见 `presets.md`） |
-| `ORDER_HOOKS = 45` | 磁盘插件 `host.on("system-prompt/assemble")` 加的段 |
+| `base` | Dock 的基座：身份与不随预设变的工作底线，不点名工具 |
+| `persona` 20 | 当前预设的 `persona`（`replace_prompt: true` 时整份替换，段名 `persona-replace`） |
+| `collab` 22 | 预设声明的分组与共享状态（`<collaboration>` 段，见 `presets.md`） |
+| `hook:<id>` 45 | 磁盘插件 `host.on("system-prompt/assemble")` 回字符串加的段 |
+
+想换系统提示：在 `~/.dock/plugins/system-prompt/` 放一份同名插件盖住它（照着自带那份改）。
 
 ### 消息：会变的背景走 `<system-reminder>`，只追加不改写
 
-每一步采样前跑 `agent/step-start`，各插件按槽位塞提醒。**前导**（standing context）在会话还没发过
-请求时插到第一句用户话**之前**，之后的版本追加在尾部；内容和历史里最近一份一样就不再发：
+每一步采样前跑 `agent/step-start`，各插件排**带 id 的上下文条目**（id、前导 / 尾部、槽位、正文、
+`refresh`），循环对照模型看得到的历史统一决定发不发、放哪。**前导**（standing context）在会话还没发过
+请求时插到第一句用户话**之前**，之后的版本追加在尾部；`changed` 的条目内容和历史里最近一份一样就不再发：
 
-| 槽位 | 来源 |
-| --- | --- |
-| 5 | 工程规约（工作区的 `AGENTS.md` / `CLAUDE.md`，`<agents>` 包裹） |
-| 7 | 长期记忆（各范围的 `MEMORY.md` 索引，`# 长期记忆`；记忆开着时） |
-| 8 | 用户在 GUI 里改过的文件 |
-| 9 | MCP App 界面交给模型的状态 |
-| 10 | 待办（`todo_write`）该更新了的提醒 |
-| 11 / 12 | 技能目录 / 工作流目录 |
-| 13 | 子代理名册（这一页叫得动 `task` 时）、同组组员名册 |
-| 20 | `/goal` 目标 |
-| 50 | 磁盘插件的 `agent/step-start` |
+| 槽位 | id | 来源 |
+| --- | --- | --- |
+| 5 | `instructions` | 工程规约（`AGENTS.md`、`USER.md`，`<agents>` 包裹）——自带插件 `instructions` |
+| 7 | `memory` | 长期记忆（各范围的 `MEMORY.md` 索引；记忆开着时）——自带插件 `memory`：先发完整的一份，之后只发变了的条目 |
+| 8 | `user-edits` | 用户在 GUI 里改过的文件 |
+| 9 | `mcp-apps.*` | MCP App 界面交给模型的状态 |
+| 10 | `todo.*` | 待办（`todo_write`）该更新了的提醒 |
+| 11 / 12 | `skills.listing` / `workflows.listing` | 技能目录 / 工作流目录——自带插件 `listings` |
+| 13 | `subagents.*` | 子代理名册（这一页叫得动 `task` 时）、同组组员名册——自带插件 `roster`；到点汇报 |
+| 14 | `chat.projects` | 日常聊天页的背景——自带插件 `chat` |
+| 20 | `goal.checkin` | `/goal` 目标自查 |
+| 50 | `plugin:<id>` | 磁盘插件回字符串时 |
+
+标「自带插件」的是 `$DOCK_HOME/bundled/plugins/<id>/source.rhai`：内容由 Rust 渲染、经 `host.view` 交给脚本，
+放哪、怎么重发写在脚本里。模型已经看到的历史用 `host.history`，不在视图里。任何插件都能按 id `suppress` 掉一条换自己的，或放同名插件整颗盖住。
 
 用户敲 `/<技能>` 时技能正文也作为一条 `<system-reminder>` 进来（`<skill name=…>` 包裹）。
 
@@ -194,6 +205,7 @@ own_registered(ctx, vec![tools.register(
 | 拒掉这一轮 | `agent/pre-step` | `host.on("agent/pre-step", …)`（磁盘插件） |
 | 改系统提示 | `system-prompt/assemble` | 同名（磁盘插件） |
 | 每步前插提醒 | `agent/step-start` | 同名，任何插件 |
+| 一步收尾后：提醒 / 停下（卡住了） | `agent/step-end` | 同名，任何插件 |
 | 不许收尾、接着干 | `agent/turn-end` | 同名，任何插件 |
 | 拦 / 要确认 / 改写工具调用 | `tools/pre-execute` | 同名（磁盘插件） |
 | 改工具结果 | `tools/execute` | 同名（磁盘插件） |

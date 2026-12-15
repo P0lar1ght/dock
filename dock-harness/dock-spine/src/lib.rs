@@ -34,8 +34,8 @@ pub use auth::{
     GrokProvider, LoginState,
 };
 pub use bundle::{
-    install_app, install_core, install_fakes, install_foundation, install_offline, install_spine,
-    install_without_llm,
+    install_app, install_core, install_fakes, install_foundation, install_offline,
+    install_policies, install_spine, install_without_llm,
 };
 pub use dock_base::acp::PermissionOptionKind;
 pub use dock_base::config::{
@@ -52,13 +52,14 @@ pub use dock_base::types::{
     approval_timed_out_tool_result, AgentMessageNote, ApprovalBy, ApprovalNote,
 };
 pub use dock_base::types::{
-    side_note_reminder, side_note_text, LlmOutput, LogEvent, NoticeKind, PreExecute, PreStep,
-    PromptRequest, StepStart, ThinkingBlock, ToolCall, ToolResult, ToolSpec, TurnEnd, TurnEndRound,
-    TurnOutcome, UserImage, AUTO_COMPACT_FAILED_PREFIX, COMPACT_NOTICE, INTERRUPTED_TOOL_RESULT,
-    ORDER_STEP_START_DYNAMIC, ORDER_STEP_START_INSTRUCTIONS, ORDER_STEP_START_MCP_APPS,
-    ORDER_STEP_START_MEMORY, ORDER_STEP_START_ROSTER, ORDER_STEP_START_SKILLS,
-    ORDER_STEP_START_TODO, ORDER_STEP_START_USER_EDITS, ORDER_STEP_START_WORKFLOWS,
-    ORDER_TURN_END_DYNAMIC, ORDER_TURN_END_GOAL, ORDER_TURN_END_TODO,
+    side_note_reminder, side_note_text, ContextItem, ContextPlace, LlmOutput, LogEvent, NoticeKind,
+    PreExecute, PreStep, PromptRequest, Refresh, RepeatClass, StepEnd, StepKind, StepStart,
+    ThinkingBlock, ToolCall, ToolResult, ToolSpec, TurnEnd, TurnEndRound, TurnOutcome, UserImage,
+    AUTO_COMPACT_FAILED_PREFIX, COMPACT_NOTICE, INTERRUPTED_TOOL_RESULT, ORDER_STEP_END_DYNAMIC,
+    ORDER_STEP_END_GUARD, ORDER_STEP_START_DYNAMIC, ORDER_STEP_START_INSTRUCTIONS,
+    ORDER_STEP_START_MCP_APPS, ORDER_STEP_START_MEMORY, ORDER_STEP_START_ROSTER,
+    ORDER_STEP_START_SKILLS, ORDER_STEP_START_TODO, ORDER_STEP_START_USER_EDITS,
+    ORDER_STEP_START_WORKFLOWS, ORDER_TURN_END_DYNAMIC, ORDER_TURN_END_GOAL, ORDER_TURN_END_TODO,
     PERMISSION_DENIED_TOOL_RESULT, SIDE_NOTE_MAX_CHARS, STEER_REMINDER, TURN_STOPPED_REMINDER,
 };
 pub use dock_base::usage::{
@@ -112,6 +113,7 @@ pub use host::turn_changes::{
     TurnChangesChanged, TurnSummary,
 };
 pub use host::user_edits::{record_user_edit, user_edits, UserEdits};
+pub use host::views::{views, Views};
 pub use llm::compact::{
     compact, compact_command, estimate_text_tokens, exceeds_threshold, Compact,
     DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
@@ -128,10 +130,10 @@ pub use names::{
     PROMPT_ASSEMBLE, RHAI_BAGS, RHAI_EXTENSIONS, ROSTER, SCHEDULE_CHANGED, SESSION, SESSIONS,
     SESSION_CHILD_EVENT, SESSION_COMPACTION, SESSION_EVENT, SESSION_PAGE_EVENT, SESSION_PORT,
     SESSION_RESET, SESSION_TOOL_INPUT, SESSION_TURN_END, SETTINGS, SKILLS, SLASH, STATUS_CHANGED,
-    STATUS_ITEMS, STEP_START, SUBAGENTS, SUBAGENT_CHANGED, SYSTEM_PROMPT, TABS, TABS_PAGE_CLOSED,
-    TABS_PAGE_OPENED, TODOS, TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TOOL_VIEWS,
+    STATUS_ITEMS, STEP_END, STEP_START, SUBAGENTS, SUBAGENT_CHANGED, SYSTEM_PROMPT, TABS,
+    TABS_PAGE_CLOSED, TABS_PAGE_OPENED, TODOS, TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TOOL_VIEWS,
     TOOL_VIEWS_CHANGED, TUI_SLOTS, TUI_SLOTS_CHANGED, TURN, TURN_CARDS, TURN_CARDS_CHANGED,
-    TURN_CHANGES, TURN_CHANGES_CHANGED, TURN_END, USER_EDITS, WORKFLOWS, WORKFLOW_CHANGED,
+    TURN_CHANGES, TURN_CHANGES_CHANGED, TURN_END, USER_EDITS, VIEWS, WORKFLOWS, WORKFLOW_CHANGED,
 };
 pub use prompt::assemble::{system_prompt, PromptAssembly, PromptPart, SystemPrompt};
 pub use prompt::context_book::{context, own_sections, ContextBook};
@@ -140,7 +142,10 @@ pub use prompt::context_usage::{
     snapshot_context, usage_from, workflow_item_detail, ContextBase, ContextCategory,
     ContextSnapshot, ContextUsage, DetailGroup, DetailRow, OccupancyDetail, OccupancyKind,
 };
-pub use prompt::project_instructions::{project_instructions, INSTRUCTIONS_FILE, USER_FILE};
+pub use prompt::items::{
+    resolve as resolve_context_items, step_start as resolve_step_start, step_start_reminders,
+};
+pub use prompt::project_instructions::{INSTRUCTIONS_FILE, USER_FILE};
 pub use session::attachments::{
     blob_path, digest_of, hydrate as hydrate_user_image, image_len as user_image_len,
     store as store_user_image, UserImageRef, MAX_USER_IMAGE_BYTES,
@@ -188,11 +193,11 @@ pub use tools::cron::{
 };
 pub use tools::dynamic_runner::extend::{rhai_extensions, RhaiExtension, RhaiExtensions, RhaiHost};
 pub use tools::dynamic_runner::{
-    builtins_lines, bundled_root, delete_secret, dynamic_runner, find_disk, persist_root,
-    plugin_roots, project_root, secret_names, set_secret, DisableReceipt, DiskPluginView, DiskSpec,
-    DynEcho, DynNote, DynamicRunner, PersistScope, PluginOrigin, PluginReference, PluginSel,
-    ReloadReceipt, ReloadStatus, RhaiBag, RhaiBags, RunMode, SourceInput, Surface, DYN_ECHO,
-    DYN_ECHO_TOOL, DYN_NOTE, RHAI_FACTORY,
+    builtins_lines, bundled_root, delete_secret, dynamic_runner, find_disk, is_bundled_dir,
+    is_bundled_id, persist_root, plugin_roots, project_root, secret_names, set_secret,
+    DisableReceipt, DiskPluginView, DiskSpec, DynEcho, DynNote, DynamicRunner, PersistScope,
+    PluginOrigin, PluginReference, PluginSel, ReloadReceipt, ReloadStatus, RhaiBag, RhaiBags,
+    RunMode, SourceInput, Surface, DYN_ECHO, DYN_ECHO_TOOL, DYN_NOTE, RHAI_FACTORY,
 };
 pub use tools::goal::{
     goal_command, goal_composer_fill, goal_continuation_directive, goal_instruction,
