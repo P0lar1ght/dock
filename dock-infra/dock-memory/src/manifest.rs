@@ -60,6 +60,23 @@ struct Entry {
     supersedes: Vec<String>,
     /// 被哪篇替代了（算出来的）。
     superseded_by: Option<String>,
+    /// 类型 / 状态（排序用）。
+    meta_kind: crate::record::Kind,
+    meta_status: crate::record::Status,
+}
+
+impl Entry {
+    /// 索引放不下时谁先留：负向、认领在前；普通事实居中；被推翻、被替代的最后。
+    fn rank(&self) -> u8 {
+        use crate::record::{Kind, Status};
+        if self.meta_status == Status::Refuted || self.superseded_by.is_some() {
+            2
+        } else if matches!(self.meta_kind, Kind::Negative | Kind::Claim) {
+            0
+        } else {
+            1
+        }
+    }
 }
 
 /// Regenerate `MEMORY.md` for both global and workspace scopes.
@@ -117,7 +134,10 @@ fn render_scope(scope_dir: &Path, which: MemoryScope) -> std::io::Result<Manifes
 
     entries.sort_by(|left, right| {
         left.kind.cmp(&right.kind).then_with(|| match left.kind {
-            EntryKind::Topic => left.relative_path.cmp(&right.relative_path),
+            EntryKind::Topic => left
+                .rank()
+                .cmp(&right.rank())
+                .then_with(|| left.relative_path.cmp(&right.relative_path)),
             EntryKind::Observation => right
                 .modified
                 .cmp(&left.modified)
@@ -262,6 +282,8 @@ fn collect_entries(
             stem,
             supersedes: meta.supersedes,
             superseded_by: None,
+            meta_kind: meta.kind,
+            meta_status: meta.status,
         });
     }
     Ok(())
@@ -320,6 +342,8 @@ fn collect_flat_observation_entries(
             stem,
             supersedes: meta.supersedes,
             superseded_by: None,
+            meta_kind: meta.kind,
+            meta_status: meta.status,
         });
     }
     Ok(())
@@ -496,5 +520,50 @@ mod tests {
         );
         assert!(line("旧部署流程").contains("已被 deploy 替代"), "{text}");
         assert!(!line("**部署流程**").contains("替代"), "{text}");
+    }
+
+    /// 索引放不下时先保住负向 / 认领：它们排在前面，被推翻、被替代的排在最后。
+    /// 以前按文件名排，名字靠后的负向笔记会被挤掉，别的代理就看不到这条死路。
+    #[test]
+    fn negative_and_claim_entries_survive_an_overflowing_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/manifest-priority"));
+        root.ensure_layout().unwrap();
+        let topics = &root.workspace.topics;
+        for i in 0..66 {
+            std::fs::write(
+                topics.join(format!("a-fact-{i:02}.md")),
+                format!("# 事实 {i}\n\n内容\n"),
+            )
+            .unwrap();
+        }
+        for i in 0..3 {
+            std::fs::write(
+                topics.join(format!("z-dead-end-{i}.md")),
+                format!("---\nkind: negative\nanchor: /api/{i}\n---\n# 死路 {i}\n\n不行\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            topics.join("z-claim.md"),
+            "---\nkind: claim\n---\n# 甲在打 /upload\n\n别重复\n",
+        )
+        .unwrap();
+        std::fs::write(
+            topics.join("b-refuted.md"),
+            "---\nstatus: refuted\n---\n# 被推翻的猜测\n\n不成立\n",
+        )
+        .unwrap();
+        let text = regenerate_scope(&root.workspace, MemoryScope::Workspace)
+            .unwrap()
+            .content;
+        for i in 0..3 {
+            assert!(text.contains(&format!("死路 {i}")), "负向笔记被挤掉了");
+        }
+        assert!(text.contains("甲在打 /upload"), "认领被挤掉了");
+        assert!(
+            !text.contains("被推翻的猜测"),
+            "被推翻的该排在最后、先被挤掉"
+        );
     }
 }

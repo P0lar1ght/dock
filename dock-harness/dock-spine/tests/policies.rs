@@ -384,3 +384,39 @@ async fn memory_sends_only_the_changed_entries() {
     assert!(framed[0].starts_with("<system-reminder>\n# 长期记忆\n\n<memory>"));
     assert!(framed[0].contains("Pending observations"), "{}", framed[0]);
 }
+
+/// 同一工作区里别的会话（或进程）写进一篇负向笔记：这一页下一步的索引增量里就有它，
+/// 带着「负向」标签——并行的代理靠这个及时知道别人证伪过的路。
+#[tokio::test]
+async fn a_negative_note_written_elsewhere_reaches_the_next_step_with_its_label() {
+    let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+    let root = tree(None).await;
+    root.plugin(dock_spine::tool_memory(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let mem = root
+        .require::<dock_spine::Memory>(dock_spine::MEMORY)
+        .unwrap();
+    let topics = mem.root().workspace.topics.clone();
+    std::fs::create_dir_all(&topics).unwrap();
+    std::fs::write(topics.join("start.md"), "# 开场\n\n已知的事。\n").unwrap();
+    assert_eq!(memory_only(step(&root, 0)).len(), 1, "开局完整的一份");
+
+    // 另一个会话直接写文件（共享的工作区记忆）。
+    std::fs::write(
+        topics.join("login-sqli.md"),
+        "---\nkind: negative\nstatus: refuted\nanchor: /api/login\n---\n# 登录注入不成立\n\nusername 走了参数化。\n",
+    )
+    .unwrap();
+    let delta = memory_only(step(&root, 1));
+    assert_eq!(delta.len(), 1, "{delta:?}");
+    assert!(
+        delta[0].contains("新增：")
+            && delta[0].contains("登录注入不成立")
+            && delta[0].contains("负向 · 已推翻"),
+        "{}",
+        delta[0]
+    );
+}
