@@ -487,6 +487,9 @@ impl MemoryIndex {
     ///
     /// 检索库是所有项目共用的，`prefixes` 给的是这个项目认的范围目录
     /// （[`crate::MemoryRoot::search_prefixes`]）；筛选在 `LIMIT` 之前做，候选数不被别的项目占掉。
+    ///
+    /// 多个词按**笔记**求交：每个词都要在这篇笔记里出现，不要求落在同一块（块是切出来的，
+    /// 1600 字节上下，词多了很容易分在不同块）。候选是这些笔记里含任意一个词的块，按 BM25 排。
     pub fn search_fts_scoped(
         &self,
         query: &str,
@@ -494,14 +497,29 @@ impl MemoryIndex {
         sources: &[&str],
         prefixes: &[String],
     ) -> Result<Vec<FtsResult>, rusqlite::Error> {
-        let fts_query = fts_match_query(query);
-        if fts_query.is_empty() {
+        let terms = fts_terms(query);
+        if terms.is_empty() {
             return Ok(vec![]);
         }
         let mut vals: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-        vals.push(Box::new(fts_query));
+        vals.push(Box::new(terms.join(" OR ")));
         vals.push(Box::new(limit as i64));
         let mut filters = String::new();
+        if terms.len() > 1 {
+            let every = terms
+                .iter()
+                .map(|term| {
+                    vals.push(Box::new(term.clone()));
+                    format!(
+                        "SELECT path FROM chunks WHERE rowid IN \
+                         (SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?{})",
+                        vals.len()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" INTERSECT ");
+            filters.push_str(&format!(" AND c.path IN ({every})"));
+        }
         if !sources.is_empty() {
             let placeholders = sources
                 .iter()
@@ -797,27 +815,34 @@ pub fn scope_prefix(prefixes: &[String], path: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Build an FTS5 MATCH expression from free text.
+/// Build one FTS5 MATCH expression per keyword of free text.
 ///
-/// Multi-keyword queries use **AND** so every term must appear. OR made queries
-/// like `"Lynn Dock review style"` match notes that only mention Dock.
+/// Every keyword must appear (the caller intersects them per note). OR alone made
+/// queries like `"Lynn Dock review style"` match notes that only mention Dock.
 ///
 /// CJK text is normalized the same way as at index time: a run like `语言偏好`
 /// becomes overlapping bigrams (`语言 言偏 偏好`) so a single Chinese keyword can
-/// match inside a longer run. Terms containing FTS5 syntax characters such as
-/// `dock.1` or `agent/pre-step` are wrapped as phrases instead of raising a
-/// syntax error.
-fn fts_match_query(query: &str) -> String {
+/// match inside a longer run. The bigrams of one keyword are ANDed into a single
+/// expression so they still have to meet in one chunk. Terms containing FTS5
+/// syntax characters such as `dock.1` or `agent/pre-step` are wrapped as phrases
+/// instead of raising a syntax error.
+fn fts_terms(query: &str) -> Vec<String> {
     extract_keywords(query)
         .into_iter()
-        .flat_map(|keyword| {
+        .filter_map(|keyword| {
             // A keyword may mix scripts; the bigram expansion must match the
             // stored text token-for-token.
-            tokenize::tokenize_for_fts(&keyword)
+            let tokens: Vec<String> = tokenize::tokenize_for_fts(&keyword)
+                .iter()
+                .map(|token| tokenize::escape_fts_term(token))
+                .collect();
+            match tokens.len() {
+                0 => None,
+                1 => tokens.into_iter().next(),
+                _ => Some(format!("({})", tokens.join(" AND "))),
+            }
         })
-        .map(|token| tokenize::escape_fts_term(&token))
-        .collect::<Vec<_>>()
-        .join(" AND ")
+        .collect()
 }
 
 /// Normalize chunk text for FTS indexing.
@@ -886,13 +911,17 @@ mod tests {
     }
 
     #[test]
-    fn fts_match_query_joins_with_and() {
+    fn fts_terms_one_expression_per_keyword() {
         assert_eq!(
-            fts_match_query("Lynn Dock review style"),
-            "lynn AND dock AND review AND style"
+            fts_terms("Lynn Dock review style"),
+            vec!["lynn", "dock", "review", "style"]
         );
-        assert_eq!(fts_match_query("blake3"), "blake3");
-        assert!(fts_match_query("what is that?").is_empty());
+        assert_eq!(fts_terms("blake3"), vec!["blake3"]);
+        assert!(fts_terms("what is that?").is_empty());
+        assert_eq!(
+            fts_terms("语言偏好 dock"),
+            vec!["(语言 AND 言偏 AND 偏好)", "dock"]
+        );
     }
 
     #[test]
@@ -913,6 +942,66 @@ mod tests {
             hits.is_empty(),
             "AND FTS must not return Dock-only notes for multi-term query; hits={hits:?}"
         );
+    }
+
+    /// 两节、各自超过半个块上限，切成两块；`use_tool` `tool_batch` 在前一块，`item` 在后一块。
+    fn two_chunk_note() -> String {
+        let filler = "alpha bravo charlie delta echo foxtrot golf hotel india juliet\n".repeat(14);
+        format!(
+            "# 批量调用\n\n## Calls\n\nuse_tool wraps one call; tool_batch runs several.\n\n{filler}\n\
+             ## Shape\n\nEach item carries a name and arguments.\n\n{filler}"
+        )
+    }
+
+    /// 回归：多个词要求落在同一块里。词分在一篇笔记的不同块，多加一个词就零结果。
+    #[test]
+    fn fts_terms_may_spread_across_chunks_of_one_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/fts-spread"));
+        root.ensure_layout().unwrap();
+        let spread = root.workspace.topics.join("batch.md");
+        std::fs::write(&spread, two_chunk_note()).unwrap();
+        // 只有前两个词：多加的词不在这篇，照样不该回。
+        let partial = root.workspace.topics.join("partial.md");
+        std::fs::write(
+            &partial,
+            "## Calls\n\nuse_tool and tool_batch are both tools.\n",
+        )
+        .unwrap();
+        let mut idx = MemoryIndex::open_or_create(&root.search_db()).unwrap();
+        assert!(idx.reindex_file(&spread, "workspace").unwrap().added >= 2);
+        idx.reindex_file(&partial, "workspace").unwrap();
+
+        assert!(!idx
+            .search_fts("use_tool tool_batch", 10)
+            .unwrap()
+            .is_empty());
+        let hits = idx.search_fts("use_tool tool_batch item", 10).unwrap();
+        assert!(!hits.is_empty(), "词分在同一篇的不同块也要命中");
+        for hit in &hits {
+            let chunk = idx.get_chunk(&hit.chunk_id).unwrap().unwrap();
+            assert_eq!(Path::new(&chunk.path), spread, "缺词的笔记不该回：{hits:?}");
+        }
+    }
+
+    /// 中文词按二元组拆开后同属一个词，不能拆到不同的块里各凑一半。
+    #[test]
+    fn fts_cjk_keyword_stays_within_one_chunk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/fts-cjk-unit"));
+        root.ensure_layout().unwrap();
+        let filler = "alpha bravo charlie delta echo foxtrot golf hotel india juliet\n".repeat(14);
+        // 「智能」「授权」分在两块，没有哪一块写着「智能授权」。
+        let topic = root.workspace.topics.join("split.md");
+        std::fs::write(
+            &topic,
+            format!("## 一\n\n智能体\n\n{filler}\n## 二\n\n授权码\n\n{filler}"),
+        )
+        .unwrap();
+        let mut idx = MemoryIndex::open_or_create(&root.search_db()).unwrap();
+        assert!(idx.reindex_file(&topic, "workspace").unwrap().added >= 2);
+        assert!(idx.search_fts("智能授权", 10).unwrap().is_empty());
+        assert!(idx.search_fts("智能授权 alpha", 10).unwrap().is_empty());
     }
 
     /// Regression: a Chinese keyword could not match inside a longer CJK run.

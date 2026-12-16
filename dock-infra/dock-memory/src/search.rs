@@ -267,7 +267,7 @@ pub fn hybrid_search_merge(
 
     // 全文分 = 相对最好那条的 BM25 比值（FTS5 的 rank 是负的 bm25，越小越好）：最好的是 1，
     // 和它差不多相关的也接近 1。以前按候选集 min-max 归一，最弱的一条恒为 0、被门槛砍掉，
-    // 两条命中只回一条。全文检索本来就要求每个词都出现（AND），门槛只用来去掉明显的尾巴。
+    // 两条命中只回一条。全文检索本来就要求每个词都在这篇笔记里出现，门槛只用来去掉明显的尾巴。
     let best_rank = fts_results
         .iter()
         .map(|r| r.rank)
@@ -457,6 +457,33 @@ mod tests {
         let hits = search_memory(&root, "bearer tokens", 5).unwrap();
         assert!(!hits.is_empty(), "hits={hits:?}");
         assert!(hits.first().unwrap().text.to_lowercase().contains("bearer"));
+    }
+
+    /// 回归：`use_tool tool_batch` 有结果，多加一个 `item`（在同一篇的另一块里）就零结果。
+    #[test]
+    fn memory_search_matches_words_spread_over_one_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/hybrid-spread"));
+        root.ensure_layout().unwrap();
+        let filler = "alpha bravo charlie delta echo foxtrot golf hotel india juliet\n".repeat(14);
+        let note = root.workspace.topics.join("batch.md");
+        std::fs::write(
+            &note,
+            format!(
+                "# 批量调用\n\n## Calls\n\nuse_tool wraps one call; tool_batch runs several.\n\n{filler}\n\
+                 ## Shape\n\nEach item carries a name and arguments.\n\n{filler}"
+            ),
+        )
+        .unwrap();
+        for query in ["use_tool tool_batch", "use_tool tool_batch item"] {
+            let hits = search_memory(&root, query, 5).unwrap();
+            assert!(!hits.is_empty(), "{query}: 没有结果");
+            assert!(hits.iter().all(|h| std::path::Path::new(&h.path) == note));
+        }
+        // 这篇里没有的词照样让它落空。
+        assert!(search_memory(&root, "use_tool tool_batch zulu", 5)
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
