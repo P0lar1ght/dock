@@ -115,14 +115,12 @@ impl MemoryRoot {
         }
     }
 
-    /// Paths that tools may read (new layout + legacy read-only compat).
+    /// 工具能读的目录：全局、当前工作区，加旧版项目内 `.dock/memory`（只读兼容）。
+    ///
+    /// 不含记忆根目录本身：那下面还有别的项目的工作区。旧版平铺在根目录下的笔记由
+    /// [`crate::storage::read_memory_file`] 单独放行（只认直接放在根目录下的文件）。
     pub fn read_roots(&self) -> Vec<PathBuf> {
-        let mut roots = vec![
-            self.home.clone(),
-            self.global.root.clone(),
-            self.workspace.root.clone(),
-        ];
-        // Legacy layout (~/.dock/memory flat / .dock/memory) — read-only.
+        let mut roots = vec![self.global.root.clone(), self.workspace.root.clone()];
         let legacy_project = std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(".dock")
@@ -133,14 +131,53 @@ impl MemoryRoot {
         roots
     }
 
-    pub fn classify_source(&self, path: &Path) -> &'static str {
-        if path.starts_with(&self.workspace.root) {
-            "workspace"
-        } else if path.starts_with(&self.global.root) {
-            "global"
-        } else {
-            "legacy"
+    /// 把记忆根目录下的路径换成以 [`Self::home`] 开头的写法；不在根目录下是 `None`。
+    ///
+    /// 文件监听报的是真实路径（macOS 上 `/var` 是 `/private/var` 的符号链接），检索库里存的
+    /// 是按 `home` 拼出来的路径：不换过来同一个文件会存成两份，也对不上范围前缀。
+    pub fn normalize(&self, path: &Path) -> Option<PathBuf> {
+        if path.starts_with(&self.home) {
+            return Some(path.to_path_buf());
         }
+        let real_home = self.home.canonicalize().ok()?;
+        let rel = path.strip_prefix(&real_home).ok()?;
+        Some(self.home.join(rel))
+    }
+
+    /// 来源标签：按路径自己落在哪个范围里算（别的项目的工作区笔记也是 `workspace`），
+    /// 不在任何范围目录下是 `legacy`。
+    pub fn classify_source(&self, path: &Path) -> &'static str {
+        let class = self
+            .normalize(path)
+            .map(|p| crate::access::classify_under_home(&self.home, &p))
+            .unwrap_or(crate::access::PathClass::Outside);
+        match class.scope() {
+            Some(MemoryScope::Global) => "global",
+            Some(MemoryScope::Workspace) => "workspace",
+            None => "legacy",
+        }
+    }
+
+    /// 这个文件该不该进检索库（任意范围的主题 / 观察 `.md`；归档、`MEMORY.md` 不进）。
+    pub fn is_indexed_note(&self, path: &Path) -> bool {
+        self.normalize(path).is_some_and(|p| {
+            crate::access::is_indexed_class(crate::access::classify_under_home(&self.home, &p), &p)
+        })
+    }
+
+    /// 这个项目检索时认的路径前缀：全局 + 当前工作区（带结尾分隔符，`workspace-a` 不会
+    /// 匹配到 `workspace-ab`）。
+    pub fn search_prefixes(&self) -> Vec<String> {
+        [&self.global.root, &self.workspace.root]
+            .into_iter()
+            .map(|root| {
+                let mut prefix = root.to_string_lossy().into_owned();
+                if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
+                    prefix.push(std::path::MAIN_SEPARATOR);
+                }
+                prefix
+            })
+            .collect()
     }
 }
 
@@ -267,5 +304,16 @@ mod tests {
             std::fs::read_to_string(root.global.inbox.join("same.md")).unwrap(),
             "inbox\n"
         );
+    }
+    /// 来源按路径自己属于哪个范围算，不拿当前项目去比：别的项目的笔记也是 `workspace`。
+    #[test]
+    fn classify_source_follows_the_path_not_the_current_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = MemoryRoot::open(tmp.path(), Path::new("/tmp/classify-a"));
+        let b = MemoryRoot::open(tmp.path(), Path::new("/tmp/classify-b"));
+        let other = a.workspace.topics.join("x.md");
+        assert_eq!(b.classify_source(&other), "workspace");
+        assert_eq!(b.classify_source(&b.global.topics.join("y.md")), "global");
+        assert_eq!(b.classify_source(Path::new("/elsewhere/z.md")), "legacy");
     }
 }

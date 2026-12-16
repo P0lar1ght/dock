@@ -31,6 +31,15 @@ memory/
 - sqlite-vec 可用时走 **FTS + 向量 KNN 混合**；不可用自动降级为 **FTS-only**（`tracing::warn` 提示，不报错）
 - sqlite-vec 被 pin 在 `=0.1.7-alpha.2`，升级必须重新验证（源码里有 SAFETY 注释说明 ABI 假设）
 
+范围与对盘：
+
+- 检索库所有项目共用；`search_memory*` 只查全局 + 当前工作区（`MemoryRoot::search_prefixes` 的路径前缀）。
+- 每个进程第一次查某个库 / 范围时对一遍盘（`search.rs` 的 `reconcile`）：
+  清掉归档、`MEMORY.md`、根目录外、文件已不在的条目；全局和当前工作区按内容哈希增量重建。
+- `sync_dirty_paths` 先把监听报的真实路径换成以 `MemoryRoot::home` 开头的写法，
+  只把主题 / 观察（`access::is_indexed_class`）同步进库，其余删掉它在库里的条目。
+- 来源标签按路径自己落在哪个范围算（`MemoryRoot::classify_source`），别的项目的笔记也是 `workspace`。
+
 检索管线（`search.rs` + 相关模块）：
 
 | 模块 | 职责 |
@@ -44,7 +53,7 @@ memory/
 | `access.rs` | `forget` / 归档 / 路径分类（`PathClass`、`MemoryAccessPolicy`） |
 | `manifest.rs` | `MEMORY.md` 生成与刷新（`refresh_all` / `regenerate_scope`，有预算限制） |
 | `flush.rs` | flush 机制（`should_flush` / `process_flush_response`） |
-| `dream.rs` | 记忆整理（`auto_dream_eligibility` / `process_dream_response`） |
+| `dream.rs` | 记忆整理（`auto_dream_eligibility` / `process_dream_response`）；`write_topics_from_dream` 按标题认主题、重名加序号、覆盖前存档 |
 | `watcher.rs` | `MemoryFileWatcher`：外部 `.md` 编辑后同步索引 |
 | `storage.rs` | `persist_observation` / `save_remember_note` / `write_flush_observation` |
 

@@ -110,12 +110,20 @@ pub fn read_memory_file(
             canonical.display()
         ));
     }
-    let allowed = root.read_roots().iter().any(|r| {
-        r.canonicalize()
+    let under = |dir: &Path| {
+        dir.canonicalize()
             .ok()
-            .is_some_and(|cr| canonical.starts_with(cr))
-            || canonical.starts_with(r)
+            .is_some_and(|real| canonical.starts_with(real))
+            || canonical.starts_with(dir)
+    };
+    // 旧版平铺布局：笔记直接放在记忆根目录下（不是子目录，子目录里有别的项目）。
+    let legacy_flat = canonical.parent().is_some_and(|parent| {
+        root.home
+            .canonicalize()
+            .ok()
+            .is_some_and(|home| parent == home)
     });
+    let allowed = legacy_flat || root.read_roots().iter().any(|r| under(r));
     if !allowed {
         return Err("path is outside memory directories".into());
     }
@@ -230,5 +238,30 @@ mod tests {
         std::fs::write(&path, "## Hello\n\nworld\n").unwrap();
         let body = read_memory_file(&root, &path, None, None).unwrap();
         assert!(body.contains("world"));
+    }
+    /// `memory_get` 只读全局 + 当前工作区（和旧版平铺目录），别的项目的工作区笔记不给读。
+    #[test]
+    fn read_memory_file_refuses_another_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = MemoryRoot::open(tmp.path(), Path::new("/tmp/read-scope-a"));
+        let b = MemoryRoot::open(tmp.path(), Path::new("/tmp/read-scope-b"));
+        a.ensure_layout().unwrap();
+        b.ensure_layout().unwrap();
+        let theirs = a.workspace.topics.join("theirs.md");
+        std::fs::write(&theirs, "## Theirs\n\nproject a only\n").unwrap();
+        let err = read_memory_file(&b, &theirs, None, None).unwrap_err();
+        assert!(err.contains("outside"), "unexpected: {err}");
+
+        let shared = b.global.topics.join("shared.md");
+        std::fs::write(&shared, "## Shared\n\nboth\n").unwrap();
+        assert!(read_memory_file(&b, &shared, None, None)
+            .unwrap()
+            .contains("both"));
+        // 旧版平铺在记忆根目录下的笔记照旧只读兼容。
+        let legacy = b.home.join("legacy-note.md");
+        std::fs::write(&legacy, "## Legacy\n\nflat\n").unwrap();
+        assert!(read_memory_file(&b, &legacy, None, None)
+            .unwrap()
+            .contains("flat"));
     }
 }

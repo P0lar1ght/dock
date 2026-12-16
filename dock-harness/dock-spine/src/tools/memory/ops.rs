@@ -210,7 +210,7 @@ pub async fn run_dream(ctx: &Context) -> Result<String> {
         DreamStatus::NothingToConsolidate => Ok("Dream：没有需要整理的内容。".into()),
         DreamStatus::Failed(reason) => Ok(format!("Dream 失败：{reason}")),
         DreamStatus::Completed { .. } => {
-            let n = write_topics_from_dream(&root.workspace.topics, &output.text)
+            let n = write_topics_from_dream(&root.workspace, &output.text)
                 .map_err(|e| Error::Compact(format!("dream 写入：{e}")))?;
             let mut index = MemoryIndex::open_or_create(&root.search_db())
                 .map_err(|e| Error::Compact(format!("记忆索引：{e}")))?;

@@ -62,9 +62,15 @@ pub fn refresh_all(root: &MemoryRoot) -> std::io::Result<()> {
 }
 
 /// Rebuild one scope's `MEMORY.md` with an atomic replace.
+///
+/// 内容和盘上一样就不写：记忆开着时每一步都会刷新，每次都换文件会让文件监听白忙。
 pub fn regenerate_scope(scope: &ScopePaths, which: MemoryScope) -> std::io::Result<Manifest> {
     let manifest = render_scope(&scope.root, which)?;
-    persist_replacing(&scope.root.join("MEMORY.md"), manifest.content.as_bytes())?;
+    let path = scope.root.join("MEMORY.md");
+    let unchanged = std::fs::read(&path).is_ok_and(|old| old == manifest.content.as_bytes());
+    if !unchanged {
+        persist_replacing(&path, manifest.content.as_bytes())?;
+    }
     Ok(manifest)
 }
 
@@ -378,5 +384,27 @@ mod tests {
         assert!(md.contains("topics/ownership.md"));
         let global = std::fs::read_to_string(root.global.root.join("MEMORY.md")).unwrap();
         assert!(global.contains("No memory files"));
+    }
+    /// 内容没变就不重写：记忆开着时每一步都会刷新索引，每次都换文件会让 watcher 白忙。
+    #[cfg(unix)]
+    #[test]
+    fn regenerate_leaves_an_unchanged_index_alone() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/manifest-same"));
+        root.ensure_layout().unwrap();
+        std::fs::write(root.global.topics.join("a.md"), "# A\n\nbody\n").unwrap();
+        regenerate_scope(&root.global, MemoryScope::Global).unwrap();
+        let path = memory_md_path(&root.global);
+        let before = std::fs::metadata(&path).unwrap().ino();
+        regenerate_scope(&root.global, MemoryScope::Global).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().ino(),
+            before,
+            "没变也重写了"
+        );
+        std::fs::write(root.global.topics.join("b.md"), "# B\n\nbody\n").unwrap();
+        regenerate_scope(&root.global, MemoryScope::Global).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("b.md"));
     }
 }
