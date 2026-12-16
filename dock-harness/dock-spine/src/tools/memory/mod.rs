@@ -380,13 +380,15 @@ const PROTECTED_WRITE: &str = "记忆目录里的 `MEMORY.md`、`archive/`、数
 /// 写文件工具（`write_file` / `search_replace`）这次写的是记忆目录里的哪一类；别的工具、
 /// 或路径不在记忆目录下是 `None`。相对路径按发起调用那一页的工作目录解。
 pub(crate) fn write_target(exec: &Context, tool: &str, arguments: &str) -> Option<WriteTarget> {
-    let key = match tool {
-        "write_file" => "target_file",
-        "search_replace" => "file_path",
+    // 和工具取同一个路径：同样的参数名、同样的先后、同样跳过空串（别名不能绕过判定）。
+    let keys = match tool {
+        "write_file" => crate::tools::write_file::PATH_KEYS,
+        "search_replace" => crate::tools::search_replace::PATH_KEYS,
         _ => return None,
     };
     let args: serde_json::Value = serde_json::from_str(arguments).ok()?;
-    let raw = args.get(key)?.as_str()?;
+    let raw = crate::tools::fs_common::str_field(&args, keys)?;
+    let raw = raw.as_str();
     let cwd = crate::session::cwd::session_cwd(exec);
     // 先只看碰没碰记忆目录：绝大多数写的是项目文件，不必再算工作区（要跑 `git`）。
     let home = dock_memory::layout::memory_home(&dock_base::config::dock_home());
@@ -823,6 +825,23 @@ mod tests {
             (
                 "write_file",
                 serde_json::json!({ "target_file": manifest, "contents": "hacked" }),
+            ),
+            // 工具认的别名、空串跳过：判定要和工具取同一个路径。
+            (
+                "write_file",
+                serde_json::json!({ "path": manifest, "contents": "hacked" }),
+            ),
+            (
+                "write_file",
+                serde_json::json!({ "target_file": "", "file_path": manifest, "contents": "hacked" }),
+            ),
+            (
+                "search_replace",
+                serde_json::json!({
+                    "path": mroot.workspace.root.join("MEMORY.md"),
+                    "old_string": "",
+                    "new_string": "x",
+                }),
             ),
             (
                 "search_replace",

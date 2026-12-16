@@ -144,7 +144,7 @@ impl MemoryRoot {
         Some(self.home.join(rel))
     }
 
-    /// 工具参数里的路径（相对 `cwd`、`~/` 开头或绝对）落在记忆根目录下时，换成以
+    /// 工具参数里的路径（相对 `cwd` 或绝对，`~` 不展开）落在记忆根目录下时，换成以
     /// [`Self::home`] 开头的写法；不在根目录下（或根目录还没建）是 `None`。
     ///
     /// 按真实路径比（和智能授权的「项目里」同一个规则）：存在的那一截 canonicalize，解开
@@ -198,20 +198,14 @@ pub fn memory_home(dock_home: &Path) -> PathBuf {
 
 /// [`MemoryRoot::locate`]，只要记忆根目录 `home`：不用先算工作区（那要跑 `git`），
 /// 适合先筛「这次到底碰没碰记忆目录」。
+///
+/// 路径的解法和写文件工具一样：绝对路径原样，其余接在 `cwd` 后面，`~` 不展开
+/// （工具也不展开）。判定和写入看到的必须是同一个文件。
 pub fn locate_under(home: &Path, raw: &str, cwd: &Path) -> Option<PathBuf> {
-    let raw = raw.trim();
     if raw.is_empty() {
         return None;
     }
-    let user_home = || std::env::var_os("HOME").map(PathBuf::from);
-    let expanded = if raw == "~" {
-        user_home()?
-    } else if let Some(rest) = raw.strip_prefix("~/") {
-        user_home()?.join(rest)
-    } else {
-        cwd.join(raw)
-    };
-    let real = real_path(&expanded)?;
+    let real = real_path(&cwd.join(raw))?;
     let real_home = home.canonicalize().ok()?;
     let rel = real.strip_prefix(&real_home).ok()?;
     Some(home.join(rel))
