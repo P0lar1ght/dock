@@ -36,8 +36,11 @@ struct Catalog {
     /// First rendered listing, per preset skill filter (`skills` in the preset
     /// YAML; `None` = every skill). A catalog reminder that re-rendered on
     /// every window / activation change would append a new copy per step, so
-    /// the text stays stable; mid-session discoveries get their own one-liners.
+    /// the text stays stable; mid-session additions go out as a separate
+    /// delta (see [`Skills::added_since_listing`]).
     frozen_listing: std::collections::HashMap<Option<Vec<String>>, String>,
+    /// 冻结那一刻那份目录覆盖的技能名（含超出预算没列出来的）：之后才可用的就是「新增」。
+    frozen_names: std::collections::HashMap<Option<Vec<String>>, HashSet<String>>,
 }
 
 impl Catalog {
@@ -45,6 +48,7 @@ impl Catalog {
         Self {
             skills: discover::scan_all_at(cwd),
             frozen_listing: std::collections::HashMap::new(),
+            frozen_names: std::collections::HashMap::new(),
         }
     }
 }
@@ -52,10 +56,6 @@ impl Catalog {
 struct SkillsInner {
     /// 项目目录 → 那里看得到的技能。启动目录那份在挂载时扫，其余第一次用到时扫。
     catalogs: std::collections::HashMap<PathBuf, Catalog>,
-    announced: HashSet<String>,
-    /// 本会话**中途**发现的技能名。启动时就在目录里的不算——那些在目录
-    /// reminder 里，压缩后还会重新注入。
-    discovered: Vec<String>,
     activated: HashSet<String>,
     extras: Vec<Disposable>,
     overlay: Option<Disposable>,
@@ -72,13 +72,10 @@ impl Skills {
     fn discover(ctx: Context) -> Self {
         let cwd = crate::session::cwd::current_cwd();
         let catalog = Catalog::scan(&cwd);
-        let announced = catalog.skills.iter().map(|s| s.name.clone()).collect();
         let skills = Self {
             ctx,
             inner: Arc::new(Mutex::new(SkillsInner {
                 catalogs: std::collections::HashMap::from([(cwd, catalog)]),
-                announced,
-                discovered: Vec::new(),
                 activated: HashSet::new(),
                 extras: Vec::new(),
                 overlay: None,
@@ -190,25 +187,36 @@ impl Skills {
                 .filter(|s| skill_in(filter.as_deref(), &s.name))
                 .collect();
             let text = render_listing(&list, listing_budget_chars(window));
+            c.frozen_names.insert(
+                filter.clone(),
+                list.iter().map(|s| s.name.clone()).collect(),
+            );
             c.frozen_listing.insert(filter.clone(), text.clone());
             text
         })
     }
 
-    /// 压缩后重发的「中途发现」提示，没有中途发现就返回 `None`。
+    /// `cwd` 那个项目、预设名单 `filter` 下，那份冻结的目录之后才可用的技能（中途在磁盘上
+    /// 发现的、按 `paths` 激活的），按目录顺序。目录还没冻结就是空的——冻结时会把它们列进去。
     ///
-    /// 目录在会话里冻结（见 [`Self::occupancy_rows`] 的说明：文案不随窗口 /
-    /// 激活变化重写），所以这些技能只靠历史里那条 reminder 让模型知道；压缩
-    /// 抹掉它之后得再说一遍。
-    pub fn rediscovery_notice(&self) -> Option<String> {
-        let found = self.inner.lock().unwrap().discovered.clone();
-        if found.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "本会话中途发现的技能：{}。用 `/name` 或 skill 工具加载全文。",
-            found.join("、")
-        ))
+    /// 目录文案不随这些变化重写（重写一次就多一份副本），模型靠自带插件 `listings` 发的
+    /// 增量知道它们；告诉过没有，插件从历史里看。
+    pub fn added_since_listing(
+        &self,
+        cwd: &std::path::Path,
+        filter: Option<&[String]>,
+    ) -> Vec<SkillInfo> {
+        let key = filter.map(<[String]>::to_vec);
+        self.with_catalog(cwd, |c, activated| {
+            let Some(frozen) = c.frozen_names.get(&key) else {
+                return Vec::new();
+            };
+            listable(&c.skills, activated)
+                .into_iter()
+                .filter(|s| skill_in(filter, &s.name) && !frozen.contains(&s.name))
+                .cloned()
+                .collect()
+        })
     }
 
     /// Rows behind the `/context` 技能 slice.
@@ -326,7 +334,6 @@ impl Skills {
             self.activate_for_paths(paths);
             return;
         }
-        let mut new_names = Vec::new();
         let cwd = Self::cwd();
         let fresh: Vec<SkillInfo> = self.with_catalog(&cwd, |c, _| {
             let mut fresh = Vec::new();
@@ -340,34 +347,15 @@ impl Skills {
             }
             fresh
         });
-        {
-            let mut inner = self.inner.lock().unwrap();
-            for skill in fresh {
-                if !inner.announced.contains(&skill.name) {
-                    new_names.push(skill.name.clone());
-                    inner.announced.insert(skill.name.clone());
-                    inner.discovered.push(skill.name.clone());
-                }
-            }
-        }
         self.activate_for_paths(paths);
-        if !new_names.is_empty() {
+        // 模型那边不在这里说：自带插件 `listings` 下一步开头从 `host.view("skills")` 的
+        // `added` 里看到它们，只补还没告诉过的。
+        if !fresh.is_empty() {
             self.sync_slash();
-            // 预设没开的技能不提：提了模型也加载不了。
-            new_names.retain(|n| self.allowed_here(n));
-        }
-        if !new_names.is_empty() {
-            if let Some(sessions) = self.target_sessions() {
-                sessions.append(LogEvent::SystemReminder(format!(
-                    "发现新技能：{}。用 `/name` 或 skill 工具加载全文。",
-                    new_names.join("、")
-                )));
-            }
         }
     }
 
     fn activate_for_paths(&self, paths: &[PathBuf]) {
-        let mut newly = Vec::new();
         let gated = self.catalog();
         {
             let mut inner = self.inner.lock().unwrap();
@@ -381,21 +369,8 @@ impl Skills {
                 })
                 .map(|skill| skill.name.clone())
                 .collect();
-            for name in names {
-                if inner.activated.insert(name.clone()) {
-                    newly.push(name);
-                }
-            }
-        }
-        newly.retain(|n| self.allowed_here(n));
-        if newly.is_empty() {
-            return;
-        }
-        if let Some(sessions) = self.target_sessions() {
-            sessions.append(LogEvent::SystemReminder(format!(
-                "技能现已可用：{}。用 `/name` 或 skill 工具加载全文。",
-                newly.join("、")
-            )));
+            // 激活了就进 `added`：自带插件 `listings` 下一步告诉模型。
+            inner.activated.extend(names);
         }
     }
 
@@ -403,10 +378,12 @@ impl Skills {
         let Some(slash) = self.ctx.get::<Slash>(SLASH) else {
             return;
         };
+        // 整次同步在一把锁里：两页同时重扫时，后到的不会拿旧目录盖掉新的，也不会丢掉
+        // 对方登记的句柄。`Slash::register` / 注销只动斜杠表自己的锁，不回头碰这里。
+        let mut inner = self.inner.lock().unwrap();
         // 斜杠表是全局的：列出所有已扫过的项目里的技能（同名只留一条）。用不了的
         // 那个项目里按 `/name` 也只是当普通文字发出去。
         let catalog: Vec<SkillInfo> = {
-            let inner = self.inner.lock().unwrap();
             let mut seen = HashSet::new();
             inner
                 .catalogs
@@ -417,10 +394,11 @@ impl Skills {
                 .collect()
         };
         let overlay_text = overlay_body(&catalog);
-        {
-            let mut inner = self.inner.lock().unwrap();
-            inner.extras.clear();
-            inner.overlay = None;
+        // 先注销上一轮登记的：`Disposable` 丢掉不会注销，只清句柄的话旧条目一直留着，
+        // 同名再登记撞上 duplicate 被跳过——`/skills` 的列表、描述都停在第一次同步。
+        let overlay_old = inner.overlay.take();
+        for old in inner.extras.drain(..).chain(overlay_old) {
+            old.dispose_sync();
         }
         let overlay = slash
             .register(SlashEntry {
@@ -469,7 +447,6 @@ impl Skills {
                 }
             }
         }
-        let mut inner = self.inner.lock().unwrap();
         inner.overlay = overlay;
         inner.extras = extras;
     }
@@ -592,6 +569,9 @@ fn sibling_files(dir: &std::path::Path) -> Vec<String> {
 const LISTING_MARKER: &str = "<system-reminder>\n可用技能";
 /// 切换预设后旧目录还在历史里，补一句让它失效，免得模型照着调一颗已经不存在的工具。
 const RETRACT_MARKER: &str = "<system-reminder>\n技能目录不再适用";
+/// 目录发出之后才可用的技能（自带插件 `listings` 发的增量）的开头。不能以上面两个标记开头：
+/// 那样会被当成目录副本，目录就每一步都重发。
+const ADDED_MARKER: &str = "<system-reminder>\n新增技能";
 
 /// 本会话实际注入的那份目录（`/context` 用它报「已计入消息」）。最近一条是撤回说明
 /// 时算没有。
@@ -606,20 +586,35 @@ pub(crate) fn injected_copy(exec: &Context) -> Option<String> {
 /// `host.view("skills")`（docs/HARNESS-POLICY.md 第 4 节）：`allowed` = 这一页叫得动
 /// `skill`（主会话，或 `listings: true` 的子代理）；`body` = 目录（含包裹，首帧冻结；
 /// `null` = 目录为空或没挂目录服务）；`retract` = 叫不动时撤回旧目录的那句；`markers` =
-/// 认副本用的两个开头（目录 / 撤回）。放哪、怎么重发是自带插件 `listings` 的策略。
+/// 认副本用的两个开头（目录 / 撤回）。
+///
+/// 目录冻结之后才可用的（中途发现的、按 `paths` 激活的）在 `added`：每条 `name`、`row`
+/// （同目录的写法）、`brief`（只剩名字）；`added_head` 是增量的开头（以 `added_marker` 开头），
+/// `budget` 是一条增量能占的字数。放哪、怎么重发、告诉过没有是自带插件 `listings` 的策略。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let allowed = wants_listing(exec, "skill");
     // 只列这一页的预设开了的技能（预设 YAML 的 `skills`）。
     let filter = exec
         .get::<AgentPresets>(AGENT_PRESETS)
         .and_then(|p| p.skill_filter());
+    let cwd = crate::session::cwd::session_cwd(exec);
     // 叫不动就不算：目录首帧冻结，不能在不发它的时候先冻上。
-    let body = allowed
-        .then(|| exec.get::<Skills>(SKILLS))
-        .flatten()
-        .map(|s| s.listing_text_filtered(&crate::session::cwd::session_cwd(exec), filter))
+    let skills = allowed.then(|| exec.get::<Skills>(SKILLS)).flatten();
+    let body = skills
+        .as_ref()
+        .map(|s| s.listing_text_filtered(&cwd, filter.clone()))
         .filter(|listing| !listing.trim().is_empty())
         .map(|listing| format!("<system-reminder>\n{listing}</system-reminder>"));
+    // 先拿目录（第一次会冻结），再算冻结之后多出来的。
+    let added: Vec<serde_json::Value> = skills
+        .map(|s| s.added_since_listing(&cwd, filter.as_deref()))
+        .unwrap_or_default()
+        .iter()
+        .map(|skill| {
+            let (row, brief) = crate::prompt::listing::entry_rows(skill);
+            serde_json::json!({ "name": skill.name, "row": row, "brief": brief })
+        })
+        .collect();
     Some(serde_json::json!({
         "allowed": allowed,
         "body": body,
@@ -627,6 +622,12 @@ pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
             "{RETRACT_MARKER}：当前预设调不动 `skill`，上面那份清单照着调会被拒绝。\n</system-reminder>"
         ),
         "markers": [LISTING_MARKER, RETRACT_MARKER],
+        "added": added,
+        "added_marker": ADDED_MARKER,
+        "added_head": format!(
+            "{ADDED_MARKER}（目录发出之后才可用；用 `/name` 或 `skill` 工具加载全文）：\n\n"
+        ),
+        "budget": crate::prompt::listing::budget_on(exec),
     }))
 }
 
@@ -1136,6 +1137,25 @@ mod tests {
         );
     }
 
+    /// 像循环那样跑一步 step-start，把这一步会落的提醒写进 `exec` 的会话，回它们。
+    fn step(exec: &Context) -> Vec<String> {
+        let got = crate::prompt::items::step_start_reminders(exec, 1);
+        let sessions = exec.require::<Sessions>(SESSIONS).unwrap();
+        for text in &got {
+            sessions.append(LogEvent::SystemReminder(text.clone()));
+        }
+        got
+    }
+
+    fn added_only(got: Vec<String>) -> Vec<String> {
+        got.into_iter()
+            .filter(|t| t.starts_with(ADDED_MARKER))
+            .collect()
+    }
+
+    /// 中途在磁盘上发现的技能：目录不重写，下一步发一条「新增技能」增量（同目录的写法），
+    /// 只发一次；压缩吃掉了就补；别的页也知道（以前只写进动了文件的那一页，压缩后另由
+    /// Rust 补一句只有名字的）。
     #[tokio::test]
     async fn tools_execute_discovers_new_skill() {
         let dir = tempfile::tempdir().unwrap();
@@ -1147,6 +1167,13 @@ mod tests {
         let _env = dock_base::test_env::scoped().home().cwd(dir.path());
         let ctx = cordis::Context::new();
         mount_skills(&ctx).await;
+        let first = step(&ctx);
+        assert!(
+            first
+                .iter()
+                .any(|t| t.starts_with(LISTING_MARKER) && t.contains("demo-skill")),
+            "{first:?}"
+        );
         let late = dir.path().join(".dock").join("skills").join("late-skill");
         std::fs::create_dir_all(&late).unwrap();
         let skill_md = late.join("SKILL.md");
@@ -1169,13 +1196,58 @@ mod tests {
             extras.iter().any(|e| e.command == "late-skill"),
             "{extras:?}"
         );
-        let events = ctx.get::<Sessions>(SESSIONS).unwrap().events();
+        // 回归：重扫以前只丢掉旧句柄（`Disposable` 丢掉不会注销），`/skills` 重新登记撞上
+        // duplicate 被跳过，列表一直停在第一次同步。
+        let overlay = extras.iter().find(|e| e.command == "skills").unwrap();
         assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("late-skill"))),
-            "{events:?}"
+            overlay.text.contains("late-skill"),
+            "`/skills` 要列出新发现的技能：{}",
+            overlay.text
         );
+        assert_eq!(
+            extras.iter().filter(|e| e.command == "skills").count(),
+            1,
+            "{extras:?}"
+        );
+
+        let next = step(&ctx);
+        let added = added_only(next.clone());
+        assert_eq!(added.len(), 1, "{next:?}");
+        assert!(
+            added[0].contains("- `late-skill` — Discovered mid session.\n"),
+            "{}",
+            added[0]
+        );
+        assert!(
+            !added[0].contains("demo-skill"),
+            "目录里有的不重发：{}",
+            added[0]
+        );
+        assert!(
+            !next.iter().any(|t| t.starts_with(LISTING_MARKER)),
+            "目录不重写：{next:?}"
+        );
+        assert!(added_only(step(&ctx)).is_empty(), "告诉过就不再发");
+
+        // 压缩吃掉了目录和增量：目录照旧冻结的那份，新增的再补一次。
+        let sessions = ctx.require::<Sessions>(SESSIONS).unwrap();
+        sessions.replace_compacted(vec![LogEvent::SystemReminder("summary".into())]);
+        let again = step(&ctx);
+        assert!(
+            again.iter().any(|t| t.starts_with(LISTING_MARKER)),
+            "{again:?}"
+        );
+        let added = added_only(again);
+        assert_eq!(added.len(), 1, "{added:?}");
+        assert!(added[0].contains("late-skill"), "{}", added[0]);
+
+        // 另一页也知道。
+        let page = ctx.isolate("sessions");
+        page.provide(SESSIONS, Sessions::tab(page.clone(), 2))
+            .unwrap();
+        let other = added_only(step(&page));
+        assert_eq!(other.len(), 1, "{other:?}");
+        assert!(other[0].contains("late-skill"), "{}", other[0]);
     }
 
     #[tokio::test]
@@ -1190,8 +1262,8 @@ mod tests {
         let ctx = cordis::Context::new();
         mount_skills(&ctx).await;
         // 激活前：不进 listing，skill 工具拒绝加载。
-        let listing = ctx.get::<Skills>(SKILLS).unwrap().listing_text();
-        assert!(!listing.contains("gated-one"), "{listing}");
+        let first = step(&ctx);
+        assert!(first.iter().all(|t| !t.contains("gated-one")), "{first:?}");
         let tools = ctx.require::<Tools>(TOOLS).unwrap();
         let blocked = tools
             .execute(dock_base::types::ToolCall {
@@ -1205,7 +1277,7 @@ mod tests {
             "{}",
             blocked.content
         );
-        // 触碰匹配路径 → 激活提示，之后工具可加载。
+        // 触碰匹配路径 → 激活，下一步的增量告诉模型；之后工具可加载。
         let result = ToolResult {
             call_id: "g2".into(),
             name: "edit_file".into(),
@@ -1213,12 +1285,12 @@ mod tests {
             ..Default::default()
         };
         ctx.waterfall(TOOLS_EXECUTE, result.clone(), move || result);
-        let events = ctx.get::<Sessions>(SESSIONS).unwrap().events();
+        let added = added_only(step(&ctx));
+        assert_eq!(added.len(), 1, "{added:?}");
         assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("gated-one"))),
-            "{events:?}"
+            added[0].contains("- `gated-one` — Only for Cargo manifests."),
+            "{}",
+            added[0]
         );
         let ok = tools
             .execute(dock_base::types::ToolCall {
@@ -1228,6 +1300,15 @@ mod tests {
             })
             .await;
         assert!(ok.content.contains("Cargo rules now"), "{}", ok.content);
+
+        // 激活过的压缩之后也补（以前压缩后只补「中途发现的」，激活的就丢了）。
+        let sessions = ctx.require::<Sessions>(SESSIONS).unwrap();
+        sessions.replace_compacted(vec![LogEvent::SystemReminder("summary".into())]);
+        let added = added_only(step(&ctx));
+        assert!(
+            added.len() == 1 && added[0].contains("gated-one"),
+            "{added:?}"
+        );
     }
 
     #[tokio::test]

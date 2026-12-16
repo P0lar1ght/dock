@@ -7,7 +7,7 @@
 //! and internal `skills/get` (for manifest cache / digest checks) stay in the
 //! client; those methods are not exposed as model tools.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
@@ -345,103 +345,56 @@ fn error_text(err: &Value) -> String {
     err.to_string()
 }
 
-/// `<mcp-server-instructions server="name">…</mcp-server-instructions>`
-pub fn wrap_instructions(server: &str, body: &str) -> String {
-    format!(
-        "<{INSTRUCTIONS_TAG} server=\"{}\">\n{body}\n</{INSTRUCTIONS_TAG}>",
-        escape_attr(server)
-    )
+/// 服务器 instructions 正文里伪造 / 提前闭合框架的标签（`<system-reminder>`、
+/// `<mcp-server-instructions>`）转义掉：正文是服务器给的，自带插件 `mcp` 把它包在这两层里。
+pub(crate) fn neutralize_instructions(body: &str) -> String {
+    static FRAME_TAG_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(&format!(r"(?i)<(\s*/?\s*{INSTRUCTIONS_TAG}\b)")).unwrap()
+    });
+    let body = crate::prompt::project_instructions::neutralize_reminder_tags(body);
+    FRAME_TAG_RE.replace_all(&body, "&lt;$1").into_owned()
 }
 
-/// Servers whose full instructions already appear in the model-visible history
-/// (a previous `<mcp-server-instructions>` `SystemReminder`, or an older
-/// `search_tool` result that still had the block inlined). The first-round
-/// `<mcp_servers>` catalog does not count.
-pub fn instructions_in_context(history: &[LogEvent]) -> HashSet<String> {
-    let mut out = HashSet::new();
-    for event in history {
-        let text = match event {
-            LogEvent::SystemReminder(t) => t.as_str(),
-            LogEvent::ToolExecute { content, .. } => content.as_str(),
-            LogEvent::Prompt(t) => t.as_str(),
-            _ => continue,
-        };
-        collect_instruction_servers(text, &mut out);
+/// `names` 里哪几台服务器被这一页模型看得到的 `search_tool` 结果命中过
+/// （结果 JSON 的 `results[].server`）。先按子串挑出候选再解析，不逐条解析每一次搜索结果。
+pub(crate) fn searched_servers(
+    sessions: &crate::session::log::Sessions,
+    names: &[String],
+) -> HashSet<String> {
+    let mut hit = HashSet::new();
+    if names.is_empty() {
+        return hit;
     }
-    out
-}
-
-pub fn collect_instruction_servers(text: &str, out: &mut HashSet<String>) {
-    let open = format!("<{INSTRUCTIONS_TAG} ");
-    let mut rest = text;
-    while let Some(i) = rest.find(&open) {
-        rest = &rest[i + open.len()..];
-        let Some(name) = attr_server(rest) else {
-            continue;
+    let needles: Vec<(String, String)> = names
+        .iter()
+        .map(|n| {
+            let quoted = serde_json::to_string(n).unwrap_or_default();
+            (n.clone(), format!("\"server\":{quoted}"))
+        })
+        .collect();
+    sessions.for_each_model_event(|event| {
+        let LogEvent::ToolExecute { name, content, .. } = event else {
+            return;
         };
-        if !name.is_empty() {
-            out.insert(name);
+        if name != super::SEARCH_TOOL_NAME {
+            return;
         }
-    }
-}
-
-fn attr_server(after_tag: &str) -> Option<String> {
-    let key = "server=\"";
-    let i = after_tag.find(key)?;
-    let rest = &after_tag[i + key.len()..];
-    let end = rest.find('"')?;
-    Some(unescape_attr(&rest[..end]))
-}
-
-fn escape_attr(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-}
-
-fn unescape_attr(s: &str) -> String {
-    s.replace("&quot;", "\"")
-        .replace("&lt;", "<")
-        .replace("&amp;", "&")
-}
-
-/// Pick instructions for `servers` that are not already in `already`.
-/// First occurrence of a server wins; empty text is skipped.
-pub fn pending_instructions(
-    wanted: &[String],
-    published: &HashMap<String, String>,
-    already: &HashSet<String>,
-) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for name in wanted {
-        if already.contains(name) || !seen.insert(name.clone()) {
-            continue;
+        let candidates: Vec<&String> = needles
+            .iter()
+            .filter(|(n, needle)| !hit.contains(n) && content.contains(needle.as_str()))
+            .map(|(n, _)| n)
+            .collect();
+        if candidates.is_empty() {
+            return;
         }
-        if let Some(text) = published.get(name) {
-            let text = text.trim();
-            if !text.is_empty() {
-                out.push((name.clone(), text.to_string()));
+        let servers = servers_from_search_body(content);
+        for n in candidates {
+            if servers.iter().any(|s| s == n) {
+                hit.insert(n.clone());
             }
         }
-    }
-    out
-}
-
-/// Format pending server instructions as a standalone system reminder.
-///
-/// The body is *not* appended to a tool result: the GUI parses tool output
-/// as JSON, so instructions go in a following `LogEvent::SystemReminder`.
-pub fn format_instructions_reminder(entries: &[(String, String)]) -> Option<String> {
-    if entries.is_empty() {
-        return None;
-    }
-    let mut text = String::new();
-    for (server, body) in entries {
-        text.push_str(&wrap_instructions(server, body));
-        text.push('\n');
-    }
-    Some(format!("<system-reminder>\n{text}</system-reminder>"))
+    });
+    hit
 }
 
 /// Server names from a clean `search_tool` JSON body (`results[].server`).
@@ -786,45 +739,6 @@ mod tests {
     }
 
     #[test]
-    fn instruction_tags_round_trip_and_dedup() {
-        let block = wrap_instructions("sungods-mcp", "Please read skill://sungods-mcp/SKILL.md");
-        assert!(block.contains("skill://sungods-mcp/SKILL.md"));
-        let mut found = HashSet::new();
-        collect_instruction_servers(&block, &mut found);
-        assert_eq!(found, HashSet::from(["sungods-mcp".into()]));
-
-        let history = vec![LogEvent::SystemReminder(format!(
-            "<system-reminder>\n{block}\n</system-reminder>"
-        ))];
-        let already = instructions_in_context(&history);
-        let published = HashMap::from([
-            (
-                "sungods-mcp".into(),
-                "Please read skill://sungods-mcp/SKILL.md".into(),
-            ),
-            ("other".into(), "other instructions".into()),
-        ]);
-        let pending = pending_instructions(
-            &["sungods-mcp".into(), "other".into(), "sungods-mcp".into()],
-            &published,
-            &already,
-        );
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].0, "other");
-
-        let reminder = format_instructions_reminder(&pending).unwrap();
-        assert!(reminder.starts_with("<system-reminder>"), "{reminder}");
-        assert!(
-            !reminder.contains("{}"),
-            "must not wrap a tool-result body: {reminder}"
-        );
-        let mut found = HashSet::new();
-        collect_instruction_servers(&reminder, &mut found);
-        assert!(found.contains("other"));
-        assert!(!found.contains("sungods-mcp"));
-    }
-
-    #[test]
     fn digest_format_and_match() {
         let d = sha256_digest(b"hello");
         assert!(d.starts_with("sha256:"));
@@ -835,14 +749,6 @@ mod tests {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert!(digest_matches(&d, b"hello"));
         assert!(!digest_matches(&d, b"Hello"));
-    }
-
-    #[test]
-    fn pending_skips_blank_and_unknown_servers() {
-        let published = HashMap::from([("a".into(), "  \n".into())]);
-        let pending =
-            pending_instructions(&["a".into(), "missing".into()], &published, &HashSet::new());
-        assert!(pending.is_empty());
     }
 
     #[test]

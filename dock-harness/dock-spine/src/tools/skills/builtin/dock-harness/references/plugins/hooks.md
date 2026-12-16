@@ -99,12 +99,12 @@ host.on("agent/step-start", |s| {
 逐字节相同，跨会话命中前缀缓存），之后和 `tail` 一样追加在尾部。
 
 内置条目的 id：`instructions`、`memory`、`user-edits`、`mcp-apps.context`、
-`mcp-apps.views`、`todo.carried`、`todo.watch`、`skills.listing`、`workflows.listing`、
-`subagents.roster`、`subagents.team`、`subagents.checkin`、`chat.projects`、`goal.checkin`、
-`hooks.context`；脚本回字符串时是 `plugin:<插件id>`。
+`mcp-apps.views`、`todo.carried`、`todo.watch`、`skills.listing`、`skills.added`、
+`workflows.listing`、`workflows.added`、`subagents.roster`、`subagents.team`、`subagents.checkin`、
+`chat.projects`、`mcp.catalog`、`mcp.instructions`、`goal.checkin`、`hooks.context`；脚本回字符串时是 `plugin:<插件id>`。
 
-其中规约、记忆、两份目录、名册、日常聊天背景本身就是 **Dock 自带的 Rhai 插件**排的
-（`instructions`、`memory`、`listings`、`roster`、`chat`，源码在 `$DOCK_HOME/bundled/plugins/<id>/source.rhai`），
+其中规约、记忆、两份目录、名册、日常聊天背景、MCP 工具清单本身就是 **Dock 自带的 Rhai 插件**排的
+（`instructions`、`memory`、`listings`、`roster`、`chat`、`mcp`，源码在 `$DOCK_HOME/bundled/plugins/<id>/source.rhai`），
 和你写的插件用的是同一套 API：想改它们的写法，照着那份源码改一份放到 `~/.dock/plugins/<同一个 id>/`
 就整颗盖住了（GUI 侧栏「插件」→「Dock 自带」→「复制一份来改」做的就是这一步）。改仓库里的自带源码、不想重编时，设 `DOCK_BUNDLED_DIR` 指向 `dynamic_runner/builtin/`，再 `cordis_plugin reload <id>`。预设的 `plugins` 名单
 管不住自带插件；要关掉一颗用 `cordis_plugin disable <id>`，或在 GUI 的插件页停用。
@@ -183,9 +183,10 @@ host.on("system-prompt/assemble", |p| {
 | `instructions` | `body`（拼好的规约块，`()` = 没有可读的 AGENTS.md）、`marker`、`layers`（`[#{ label, path, text }]`，各层原文）、`budget_chars` |
 | `memory` | `enabled`、`body`（没开是 `()`）、`marker`（认完整一份的开头）。模型看得到的记忆提醒不在这份视图里：自带 `memory` 用 `host.history(#{ kind: "reminder", prefix: "<system-reminder>\n# 长期记忆" })` 还原索引，只发变了的条目 |
 | `chat` | `chat`（是不是日常聊天页）、`home`、`body`（不适用是 `()`）、`marker`、`projects` |
-| `skills` / `workflows` | `allowed`（这一页叫得动加载工具）、`body`（目录或 `()`）、`retract`（撤回那句）、`markers` |
+| `skills` / `workflows` | `allowed`（这一页叫得动加载工具）、`body`（目录或 `()`）、`retract`（撤回那句）、`markers`；目录冻结之后才可用的：`added`（`[#{ name, row, brief }]`，`row` 同目录写法、`brief` 只剩名字）、`added_head`（增量开头）、`added_marker`、`budget`（一条增量能占的字数） |
 | `roster` | `body`（子代理名册或 `()`）、`marker` |
 | `team` | `body`（同组成员或 `()`，不在组里是 `()`）、`alone`（组里只剩自己）、`marker` |
+| `mcp` | `servers`（`[#{ name, tools }]`：已启用、已连上、这一页的预设准用的服务器，按配置先后；`tools` 是启用的工具公名，排好序）。没挂 MCP 客户端是 `()`。`instructions`（`[#{ server, body, searched }]`：这一页的预设准用、给了 instructions 的服务器，`body` 里伪造框架的标签已转义，`searched` = 这一页模型看得到的 `search_tool` 结果命中过它）。自带 `mcp` 用 `host.history(#{ kind: "reminder", prefix: "<system-reminder>\n<mcp_servers" })` 还原模型眼里的清单，只发增减 |
 
 `preset` 往下几份是自带策略插件拼上下文用的原料（内容由 Rust 渲染好、标签已中和）：想换写法就
 `suppress` 掉内置 id，拿 `body` / `layers` 自己拼一条，放到想要的位置。

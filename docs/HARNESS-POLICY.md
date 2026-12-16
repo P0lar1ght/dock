@@ -9,7 +9,7 @@
 ## 1. 一句话
 
 **内置策略和用户插件用同一套 API 写。**
-系统提示、规约、记忆、目录、名册、日常聊天背景、循环守卫、工作区策略都是 Dock 自带的 Rhai 插件
+系统提示、规约、记忆、目录、名册、日常聊天背景、MCP 工具清单、循环守卫、工作区策略都是 Dock 自带的 Rhai 插件
 （`dock-harness/dock-spine/src/tools/dynamic_runner/builtin/<id>/source.rhai`，启动时物化到
 `$DOCK_HOME/bundled/plugins/<id>/`）。想换策略就放一份同名插件盖住它，或用 `suppress` 压掉一条。
 Rust 负责的是不论谁写策略都必须对的那部分：渲染内容（读文件、中和标签、算预算）、放在哪、
@@ -78,8 +78,9 @@ let s = host.view("session");    // #{ identity, main, cwd, root, preset, model,
 | `session`、`todos`、`goal` | 任何插件看状态 |
 | `preset` | `system-prompt`：人设、协作方式、`replace_prompt` |
 | `instructions`、`memory`、`chat` | 同名自带插件：渲染好的正文 + 认副本的标记（规约还给各层原文） |
-| `skills`、`workflows` | `listings`：目录、能不能用、撤回那句 |
+| `skills`、`workflows` | `listings`：目录、能不能用、撤回那句；目录冻结之后才可用的条目（`added`） |
 | `roster`、`team` | `roster`：子代理名册、同组成员 |
+| `mcp` | `mcp`：这一页能看到的 MCP 服务器和工具公名（已启用、已连上、预设准用）；各服务器的 instructions 和这一页的 `search_tool` 命中过没有 |
 
 - 视图登记在 named service `"views"`（`host/views.rs`），调用时 live-lookup，按**这段代码替哪一页跑**取那一页的
   状态（循环里是正在跑的 agent；拼系统提示时是被拼的那一页——预设预览的临时页、子代理都对；不在任何一轮里是
@@ -152,8 +153,10 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 | `system-prompt` | `system-prompt/assemble` | 基座正文（写在脚本里）+ 预设人设 + 协作方式；`replace_prompt` 整份替换 | `base`、`persona` 20、`collab` 22、`persona-replace` |
 | `instructions` | `agent/step-start` | `AGENTS.md` / `USER.md` 进对话 | `instructions` 前导 5 changed |
 | `memory` | `agent/step-start` | `MEMORY.md` 索引进对话；之后只发变了的条目（从历史还原模型眼里的索引来比） | `memory` 前导 7 changed（完整的一份）+ 尾部 every（增量） |
-| `listings` | `agent/step-start` | 技能 / 工作流目录，叫不动时撤回 | `skills.listing` 11、`workflows.listing` 12（changed / replace） |
+| `listings` | `agent/step-start` | 技能 / 工作流目录，叫不动时撤回；目录冻结之后才可用的（中途发现、按 `paths` 激活）另发增量，只发历史里还没列过的 | `skills.listing` 11、`workflows.listing` 12（changed / replace）；`skills.added` 11、`workflows.added` 12（尾部 every） |
 | `roster` | `agent/step-start` | 子代理名册、同组成员 | `subagents.roster` 前导 13、`subagents.team` 尾部 13 |
+| `mcp` | `agent/step-start` | 主会话的 MCP 工具清单；之后只发增减（从历史还原模型眼里的清单来比）：新连上的列全部工具、工具增删只列那几颗、不在了的标 `(unavailable)`，全部断开也说；增量不比完整的一份短就换一份完整的 | `mcp.catalog` 前导 15 every（第一份完整的）+ 尾部 every（增量 / 换一份完整的） |
+| | | `search_tool` 命中、历史里还没有全文的服务器补 instructions（任何会话，子代理也算） | `mcp.instructions` 尾部 16 every |
 | `chat` | `agent/step-start` | 日常聊天页的背景 | `chat.projects` 前导 14 once |
 | `loop-guard` | `agent/step-end` | 空采样、原地打转的阈值与文案 | `loop.empty`、`loop.stationary`（提醒和停下票同 id） |
 | `workspace` | `session/spawn` | 分出 agent 时隔离工作树还是共用目录 | — |

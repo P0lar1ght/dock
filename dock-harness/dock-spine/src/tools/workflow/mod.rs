@@ -9,7 +9,7 @@ mod listing;
 mod registry;
 mod schema_contract;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -46,7 +46,11 @@ pub(crate) fn catalog_listing() -> Vec<(String, String)> {
 }
 
 fn scan_catalog() -> Vec<WorkflowListing> {
-    registry::list_workflows(Some(&crate::session::cwd::current_cwd()))
+    scan_catalog_at(&crate::session::cwd::current_cwd())
+}
+
+fn scan_catalog_at(cwd: &Path) -> Vec<WorkflowListing> {
+    registry::list_workflows(Some(cwd))
 }
 
 /// One workflow's metadata plus its full Rhai script (builtin + disk), for the
@@ -122,11 +126,11 @@ pub struct Workflows {
     state: Arc<drain::WorkflowState>,
     pub handle: WorkflowLaunchHandle,
     extras: Mutex<Vec<Disposable>>,
-    announced: Mutex<HashSet<String>>,
-    /// 本会话**中途**发现的工作流名。启动时就在目录里的不算——那些在目录
-    /// reminder 里，压缩后还会重新注入。
-    discovered: Mutex<Vec<String>>,
-    frozen_listing: Mutex<Option<String>>,
+    /// 项目目录 → 那里看得到的工作流。第一次用到时扫；在工作流目录附近动过文件时重扫。
+    catalogs: Mutex<HashMap<PathBuf, Vec<WorkflowListing>>>,
+    /// 项目目录 → 第一次渲染的目录（之后不再重写，重写一次就多一份副本）和它覆盖的名字
+    /// （含超出预算没列出来的）。之后才有的工作流是「新增」，见 [`Self::added_since_listing`]。
+    frozen: Mutex<HashMap<PathBuf, (String, HashSet<String>)>>,
 }
 
 impl Workflows {
@@ -146,9 +150,27 @@ impl Workflows {
         self.state.cancel(&run_id).then_some(run_id)
     }
 
-    pub(crate) fn listing_text(&self) -> String {
-        if let Some(frozen) = self.frozen_listing.lock().unwrap().clone() {
-            return frozen;
+    /// `cwd` 那个项目看得到的工作流（缓存；第一次用到这个目录才扫，扫到新项目补斜杠）。
+    fn catalog_at(&self, cwd: &Path) -> Vec<WorkflowListing> {
+        let (catalog, fresh) = {
+            let mut catalogs = self.catalogs.lock().unwrap();
+            let fresh = !catalogs.contains_key(cwd);
+            let catalog = catalogs
+                .entry(cwd.to_path_buf())
+                .or_insert_with(|| scan_catalog_at(cwd))
+                .clone();
+            (catalog, fresh)
+        };
+        if fresh {
+            self.sync_slash();
+        }
+        catalog
+    }
+
+    /// `cwd` 那个项目的工作流目录（第一次渲染后冻结）。
+    pub(crate) fn listing_text_at(&self, cwd: &Path) -> String {
+        if let Some((frozen, _)) = self.frozen.lock().unwrap().get(cwd) {
+            return frozen.clone();
         }
         let window = self
             .ctx
@@ -164,21 +186,63 @@ impl Workflows {
                 })
             })
             .unwrap_or(128_000);
-        let text = listing::render_listing(&scan_catalog(), listing::listing_budget_chars(window));
-        *self.frozen_listing.lock().unwrap() = Some(text.clone());
-        text
+        let catalog = self.catalog_at(cwd);
+        let text = listing::render_listing(&catalog, listing::listing_budget_chars(window));
+        let names = catalog.into_iter().map(|w| w.name).collect();
+        self.frozen
+            .lock()
+            .unwrap()
+            .entry(cwd.to_path_buf())
+            .or_insert((text, names))
+            .0
+            .clone()
+    }
+
+    /// `cwd` 那个项目在那份冻结的目录之后才有的工作流，按目录顺序。目录还没冻结就是空的。
+    /// 模型靠自带插件 `listings` 发的增量知道它们；告诉过没有，插件从历史里看。
+    pub(crate) fn added_since_listing(&self, cwd: &Path) -> Vec<WorkflowListing> {
+        let Some(names) = self
+            .frozen
+            .lock()
+            .unwrap()
+            .get(cwd)
+            .map(|(_, names)| names.clone())
+        else {
+            return Vec::new();
+        };
+        self.catalog_at(cwd)
+            .into_iter()
+            .filter(|w| !names.contains(&w.name))
+            .collect()
     }
 
     fn sync_slash(&self) {
         let Some(slash) = self.ctx.get::<Slash>(SLASH) else {
             return;
         };
-        {
-            let mut extras = self.extras.lock().unwrap();
-            extras.clear();
+        // 整次同步在 `extras` 这把锁里：两页同时重扫时，后到的不会拿旧目录盖掉新的，也不会
+        // 丢掉对方登记的句柄。锁序 extras → catalogs；`Slash` 的登记 / 注销不回头碰这里。
+        let mut extras = self.extras.lock().unwrap();
+        // 斜杠表是全局的：列出所有扫过的项目里的工作流（同名按项目目录排序取第一个）。
+        // 在别的项目里按 `/name` 会报找不到这个工作流。
+        let catalog: Vec<WorkflowListing> = {
+            let catalogs = self.catalogs.lock().unwrap();
+            let mut roots: Vec<&PathBuf> = catalogs.keys().collect();
+            roots.sort();
+            let mut seen = HashSet::new();
+            roots
+                .into_iter()
+                .flat_map(|root| catalogs[root].iter())
+                .filter(|w| seen.insert(w.name.clone()))
+                .cloned()
+                .collect()
+        };
+        // 先注销上一轮登记的：`Disposable` 丢掉不会注销，只清句柄的话删掉的工作流一直留在
+        // 斜杠表里，同名再登记撞上 duplicate 被跳过，描述也不更新。
+        for old in extras.drain(..) {
+            old.dispose_sync();
         }
-        let mut extras = Vec::new();
-        for workflow in scan_catalog() {
+        for workflow in catalog {
             if slash.is_builtin(&workflow.name) || workflow.name == "skills" {
                 continue;
             }
@@ -194,52 +258,19 @@ impl Workflows {
                 extras.push(d);
             }
         }
-        *self.extras.lock().unwrap() = extras;
     }
 
-    /// 压缩后重发的「中途发现」提示，没有中途发现就返回 `None`。
-    ///
-    /// 目录在会话里冻结（不随磁盘扫描重写），所以这些工作流只靠历史里那条
-    /// reminder 让模型知道；压缩抹掉它之后得再说一遍。
-    pub fn rediscovery_notice(&self) -> Option<String> {
-        let found = self.discovered.lock().unwrap().clone();
-        if found.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "本会话中途发现的工作流：{}。用 `/name` 启动，或 `workflow` 工具 source.type=name。",
-            found.join("、")
-        ))
-    }
-
+    /// 在工作流目录附近动过文件：重扫这个项目，补斜杠。模型那边不在这里说：自带插件
+    /// `listings` 下一步开头从 `host.view("workflows")` 的 `added` 里看到新的，只补还没
+    /// 告诉过的。
     fn notice_paths(&self, paths: &[PathBuf]) {
         if !paths.iter().any(|p| path_near_workflows(p)) {
             return;
         }
-        let catalog = scan_catalog();
-        let mut new_names = Vec::new();
-        {
-            let mut announced = self.announced.lock().unwrap();
-            for workflow in &catalog {
-                if announced.insert(workflow.name.clone()) {
-                    new_names.push(workflow.name.clone());
-                }
-            }
-        }
-        {
-            let mut discovered = self.discovered.lock().unwrap();
-            discovered.extend(new_names.iter().cloned());
-        }
+        let cwd = crate::session::cwd::current_cwd();
+        let catalog = scan_catalog_at(&cwd);
+        self.catalogs.lock().unwrap().insert(cwd, catalog);
         self.sync_slash();
-        if new_names.is_empty() {
-            return;
-        }
-        if let Some(sessions) = self.ctx.get::<Sessions>(SESSIONS) {
-            sessions.append(LogEvent::SystemReminder(format!(
-                "发现新工作流：{}。用 `/name` 启动，或 `workflow` 工具 source.type=name。",
-                new_names.join("、")
-            )));
-        }
     }
 }
 
@@ -352,6 +383,8 @@ const PARAMS: &str = r#"{"type":"object","properties":{"source":{"description":"
 const LISTING_MARKER: &str = "<system-reminder>\n可用工作流";
 /// 切换预设后旧目录还在历史里，补一句让它失效，免得模型照着调一颗已经不存在的工具。
 const RETRACT_MARKER: &str = "<system-reminder>\n工作流目录不再适用";
+/// 目录发出之后才有的工作流（自带插件 `listings` 发的增量）的开头。不能以上面两个标记开头。
+const ADDED_MARKER: &str = "<system-reminder>\n新增工作流";
 
 /// 本会话实际注入的那份目录（`/context` 用它报「已计入消息」）。最近一条是撤回说明
 /// 时算没有。
@@ -364,18 +397,33 @@ pub(crate) fn injected_copy(exec: &Context) -> Option<String> {
 }
 
 /// `host.view("workflows")`（docs/HARNESS-POLICY.md 第 4 节）：`allowed` = 这一页叫得动
-/// `workflow`（主会话，或 `listings: true` 的子代理）；`body` = 目录（含包裹，首帧冻结；
-/// `null` = 目录为空或没挂目录服务）；`retract` = 叫不动时撤回旧目录的那句；`markers` =
-/// 认副本用的两个开头（目录 / 撤回）。放哪、怎么重发是自带插件 `listings` 的策略。
+/// `workflow`（主会话，或 `listings: true` 的子代理）；`body` = 这一页项目的目录（含包裹，
+/// 首帧冻结；`null` = 目录为空或没挂目录服务）；`retract` = 叫不动时撤回旧目录的那句；
+/// `markers` = 认副本用的两个开头（目录 / 撤回）。
+///
+/// 目录冻结之后才有的工作流在 `added`：每条 `name`、`row`（同目录的写法）、`brief`（只剩
+/// 名字）；`added_head` 是增量的开头（以 `added_marker` 开头），`budget` 是一条增量能占的
+/// 字数。放哪、怎么重发、告诉过没有是自带插件 `listings` 的策略。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let allowed = wants_listing(exec, WORKFLOW_TOOL_NAME);
+    let cwd = crate::session::cwd::session_cwd(exec);
     // 叫不动就不算：目录首帧冻结，不能在不发它的时候先冻上。
-    let body = allowed
-        .then(|| exec.get::<Workflows>(WORKFLOWS))
-        .flatten()
-        .map(|w| w.listing_text())
+    let workflows = allowed.then(|| exec.get::<Workflows>(WORKFLOWS)).flatten();
+    let body = workflows
+        .as_ref()
+        .map(|w| w.listing_text_at(&cwd))
         .filter(|listing| !listing.trim().is_empty())
         .map(|listing| format!("<system-reminder>\n{listing}</system-reminder>"));
+    // 先拿目录（第一次会冻结），再算冻结之后多出来的。
+    let added: Vec<serde_json::Value> = workflows
+        .map(|w| w.added_since_listing(&cwd))
+        .unwrap_or_default()
+        .iter()
+        .map(|workflow| {
+            let (row, brief) = crate::prompt::listing::entry_rows(workflow);
+            serde_json::json!({ "name": workflow.name, "row": row, "brief": brief })
+        })
+        .collect();
     Some(serde_json::json!({
         "allowed": allowed,
         "body": body,
@@ -383,6 +431,12 @@ pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
             "{RETRACT_MARKER}：当前预设调不动 `workflow`，上面那份清单照着调会被拒绝。\n</system-reminder>"
         ),
         "markers": [LISTING_MARKER, RETRACT_MARKER],
+        "added": added,
+        "added_marker": ADDED_MARKER,
+        "added_head": format!(
+            "{ADDED_MARKER}（目录发出之后才有；用 `/name` 或 `workflow` 工具按注册名启动）：\n\n"
+        ),
+        "budget": crate::prompt::listing::budget_on(exec),
     }))
 }
 
@@ -406,15 +460,17 @@ pub fn tool_workflow() -> Plugin {
             let ctx = ctx.clone();
             tokio::spawn(drain::drain_loop_with_ctx(state, ctx, rx));
         }
-        let catalog_names: HashSet<String> = scan_catalog().into_iter().map(|w| w.name).collect();
         let handle = Workflows {
             ctx: ctx.clone(),
             state,
             handle: WorkflowLaunchHandle(tx),
             extras: Mutex::new(Vec::new()),
-            announced: Mutex::new(catalog_names),
-            discovered: Mutex::new(Vec::new()),
-            frozen_listing: Mutex::new(None),
+            // 启动目录那份挂载时就扫（斜杠表要有内置和这个项目的），其余项目第一次用到时扫。
+            catalogs: Mutex::new(HashMap::from([(
+                crate::session::cwd::current_cwd(),
+                scan_catalog(),
+            )])),
+            frozen: Mutex::new(HashMap::new()),
         };
         handle.sync_slash();
         let provided = ctx.provide(WORKFLOWS, handle)?;
@@ -727,12 +783,35 @@ mod tests {
         );
     }
 
+    /// 像循环那样跑一步 step-start，把这一步会落的提醒写进 `exec` 的会话，回它们。
+    fn step(exec: &Context) -> Vec<String> {
+        let got = crate::prompt::items::step_start_reminders(exec, 1);
+        let sessions = exec.require::<Sessions>(SESSIONS).unwrap();
+        for text in &got {
+            sessions.append(LogEvent::SystemReminder(text.clone()));
+        }
+        got
+    }
+
+    fn added_only(got: Vec<String>) -> Vec<String> {
+        got.into_iter()
+            .filter(|t| t.starts_with(ADDED_MARKER))
+            .collect()
+    }
+
+    /// 中途发现的工作流：目录不重写，下一步发一条「新增工作流」增量，只发一次；压缩吃掉了
+    /// 就补；别的页也知道（以前只写进第 1 页）。
     #[tokio::test]
     async fn tools_execute_discovers_new_workflow() {
         let dir = tempfile::tempdir().unwrap();
         let _env = env_in(dir.path());
         let ctx = cordis::Context::new();
         mount_workflows(&ctx).await;
+        let first = step(&ctx);
+        assert!(
+            first.iter().any(|t| t.starts_with(LISTING_MARKER)),
+            "{first:?}"
+        );
         let wf_dir = dir.path().join(".dock").join("workflows");
         std::fs::create_dir_all(&wf_dir).unwrap();
         let path = wf_dir.join("late-flow.rhai");
@@ -749,13 +828,136 @@ mod tests {
             extras.iter().any(|e| e.command == "late-flow"),
             "{extras:?}"
         );
-        let events = ctx.get::<Sessions>(SESSIONS).unwrap().events();
+
+        let next = step(&ctx);
+        let added = added_only(next.clone());
+        assert_eq!(added.len(), 1, "{next:?}");
         assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("late-flow"))),
-            "{events:?}"
+            added[0].contains("- `late-flow` — Discovered mid session.\n"),
+            "{}",
+            added[0]
         );
+        assert!(
+            !added[0].contains("deep-research"),
+            "目录里有的不重发：{}",
+            added[0]
+        );
+        assert!(
+            !next.iter().any(|t| t.starts_with(LISTING_MARKER)),
+            "目录不重写：{next:?}"
+        );
+        assert!(added_only(step(&ctx)).is_empty(), "告诉过就不再发");
+
+        let sessions = ctx.require::<Sessions>(SESSIONS).unwrap();
+        sessions.replace_compacted(vec![LogEvent::SystemReminder("summary".into())]);
+        let added = added_only(step(&ctx));
+        assert!(
+            added.len() == 1 && added[0].contains("late-flow"),
+            "压缩后补：{added:?}"
+        );
+
+        let page = ctx.isolate("sessions");
+        page.provide(SESSIONS, Sessions::tab(page.clone(), 2))
+            .unwrap();
+        let other = added_only(step(&page));
+        assert!(
+            other.len() == 1 && other[0].contains("late-flow"),
+            "别的页也知道：{other:?}"
+        );
+    }
+
+    /// 回归：斜杠表只扫当前目录，只经视图第一次扫到的项目登不上斜杠；而且重扫时只丢掉旧
+    /// 句柄（`Disposable` 丢掉不会注销），删掉的工作流一直留在斜杠表里，描述改了也不更新
+    /// （同名再登记撞 duplicate 被跳过）。现在斜杠表列所有扫过的项目，重扫先注销再登。
+    #[tokio::test]
+    async fn slash_extras_cover_every_project_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = env_in(dir.path());
+        let ctx = cordis::Context::new();
+        mount_workflows(&ctx).await;
+        let project = |name: &str, flow: &str| {
+            let root = dir.path().join(name);
+            let wf_dir = root.join(".dock").join("workflows");
+            std::fs::create_dir_all(&wf_dir).unwrap();
+            let path = wf_dir.join(format!("{flow}.rhai"));
+            std::fs::write(&path, script(flow, "A project workflow.")).unwrap();
+            (root, path)
+        };
+        let page = |root: &std::path::Path, index: usize| {
+            let page = ctx.isolate("sessions");
+            let sessions = Sessions::tab(page.clone(), index);
+            sessions.pin_workspace_cwd(root);
+            page.provide(SESSIONS, sessions).unwrap();
+            page
+        };
+        // 在某一页的工具调用里写了工作流文件（tools/execute 在那一页的 exec ctx 里跑）。
+        let wrote = |page: &Context, path: &std::path::Path| {
+            let result = ToolResult {
+                call_id: "w".into(),
+                name: "write_file".into(),
+                content: format!("created {}", path.display()),
+                ..Default::default()
+            };
+            crate::tools::registry::with_exec_ctx(page, || {
+                ctx.waterfall(TOOLS_EXECUTE, result.clone(), move || result)
+            });
+        };
+        let commands = || -> Vec<String> {
+            ctx.get::<Slash>(SLASH)
+                .unwrap()
+                .list()
+                .into_iter()
+                .map(|e| e.command)
+                .collect()
+        };
+
+        let (a_root, a_flow) = project("a", "a-flow");
+        let a = page(&a_root, 2);
+        wrote(&a, &a_flow);
+        assert!(
+            commands().contains(&"a-flow".to_string()),
+            "{:?}",
+            commands()
+        );
+
+        let (b_root, b_flow) = project("b", "b-flow");
+        let b = page(&b_root, 3);
+        wrote(&b, &b_flow);
+        let now = commands();
+        assert!(now.contains(&"b-flow".to_string()), "{now:?}");
+        assert!(
+            now.contains(&"a-flow".to_string()),
+            "B 页重扫不该注销 A 项目的斜杠：{now:?}"
+        );
+
+        // 只经视图第一次扫到的项目（那一页开始第一步），斜杠也登上。
+        let (c_root, _) = project("c", "c-flow");
+        let c = page(&c_root, 4);
+        step(&c);
+        let now = commands();
+        assert!(now.contains(&"c-flow".to_string()), "{now:?}");
+        assert!(
+            now.contains(&"a-flow".to_string()) && now.contains(&"b-flow".to_string()),
+            "{now:?}"
+        );
+        assert!(
+            now.contains(&"deep-research".to_string()),
+            "内置的还在：{now:?}"
+        );
+
+        // A 项目删掉 a-flow、B 项目改了 b-flow 的描述：重扫之后斜杠表跟着变。
+        std::fs::remove_file(&a_flow).unwrap();
+        wrote(&a, &a_flow);
+        std::fs::write(&b_flow, script("b-flow", "Rewritten description.")).unwrap();
+        wrote(&b, &b_flow);
+        let entries = ctx.get::<Slash>(SLASH).unwrap().list();
+        assert!(
+            !entries.iter().any(|e| e.command == "a-flow"),
+            "删掉的工作流要从斜杠表里下去：{entries:?}"
+        );
+        let b_entry = entries.iter().find(|e| e.command == "b-flow").unwrap();
+        assert_eq!(b_entry.description, "Rewritten description.");
+        assert!(entries.iter().any(|e| e.command == "c-flow"), "{entries:?}");
     }
 
     #[test]

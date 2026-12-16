@@ -126,9 +126,10 @@ Esc / Stop 在每个采样边界检查。
 | 8 | `user-edits` | 用户在 GUI 里改过的文件 |
 | 9 | `mcp-apps.*` | MCP App 界面交给模型的状态 |
 | 10 | `todo.*` | 待办（`todo_write`）该更新了的提醒 |
-| 11 / 12 | `skills.listing` / `workflows.listing` | 技能目录 / 工作流目录——自带插件 `listings` |
+| 11 / 12 | `skills.*` / `workflows.*` | 技能目录 / 工作流目录（`.listing`），目录之后才可用的另发增量（`.added`）——自带插件 `listings` |
 | 13 | `subagents.*` | 子代理名册（这一页叫得动 `task` 时）、同组组员名册——自带插件 `roster`；到点汇报 |
 | 14 | `chat.projects` | 日常聊天页的背景——自带插件 `chat` |
+| 15 / 16 | `mcp.catalog` / `mcp.instructions` | 连着的 MCP 服务器和工具公名（主会话；先发完整的一份，之后只发增减）、`search_tool` 命中的服务器的 instructions 全文——自带插件 `mcp` |
 | 20 | `goal.checkin` | `/goal` 目标自查 |
 | 50 | `plugin:<id>` | 磁盘插件回字符串时 |
 
