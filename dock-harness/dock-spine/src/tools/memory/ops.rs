@@ -70,6 +70,19 @@ pub async fn maybe_flush_before_compact(ctx: &Context) {
 
 /// Manual `/flush` or compact-hook flush.
 pub async fn run_flush(ctx: &Context, force: bool) -> Result<String> {
+    flush_from(ctx, force, None, None).await
+}
+
+/// flush 一次。`source` 是要看的那段日志（自动 flush 只给上次 flush 之后的）；
+/// `None` = 模型看得到的历史（手动 `/flush`、压缩前）。模型回了话（不管记没记）就把这段会话
+/// 的自动 flush 进度推到 `seen_to`（日志前多少条算看过；`None` = 现在的长度），自动 flush
+/// 不再重复看这些。自动 flush 传它拍快照时的长度：flush 跑着时新追加的还没送过。
+pub(crate) async fn flush_from(
+    ctx: &Context,
+    force: bool,
+    source: Option<&[LogEvent]>,
+    seen_to: Option<usize>,
+) -> Result<String> {
     let memory = ctx
         .get::<Memory>(MEMORY)
         .ok_or_else(|| Error::Compact("记忆服务未挂载".into()))?;
@@ -85,7 +98,12 @@ pub async fn run_flush(ctx: &Context, force: bool) -> Result<String> {
     let sessions = ctx.require::<Sessions>(SESSIONS)?;
     let llm = ctx.require::<Llm>(LLM)?;
 
-    let mut prompt_history = flush_history(&sessions.model_history());
+    let log = sessions.events();
+    let seen_to = seen_to.unwrap_or(log.len()).min(log.len());
+    let mut prompt_history = match source {
+        Some(events) => flush_history(events),
+        None => flush_history(&sessions.model_history()),
+    };
     prompt_history.push(LogEvent::User(
         "Now write the memory summary as described in the system prompt.".into(),
     ));
@@ -112,6 +130,10 @@ pub async fn run_flush(ctx: &Context, force: bool) -> Result<String> {
     if let Some(err) = output.error {
         return Err(Error::Compact(format!("记忆 flush 的 LLM 调用失败：{err}")));
     }
+    memory.marks().flushed(
+        &sessions.live_session_id(),
+        log.get(..seen_to).unwrap_or(&[]),
+    );
 
     match process_flush_response(&output.text, &cfg.flush) {
         FlushResult::NothingToStore => Ok("记忆 flush：没有需要保存的内容。".into()),
@@ -153,13 +175,41 @@ pub async fn run_dream(ctx: &Context) -> Result<String> {
         ("工作区", &root.workspace, MemoryScope::Workspace),
         ("全局", &root.global, MemoryScope::Global),
     ] {
-        lines.push(format!(
-            "{label}：{}",
-            dream_scope(ctx, &llm, &cfg, &root, scope, which).await?
-        ));
+        // 和自动整理抢同一个认领：别的 Dock 正在整理这个范围就跳过，不两边同时写主题。
+        let now = chrono::Utc::now().timestamp();
+        let Some(claim) =
+            dock_memory::state::try_claim_dream(scope, now, super::auto::DREAM_CLAIM_TTL_SECS)
+        else {
+            lines.push(format!("{label}：另一个 Dock 正在整理，跳过"));
+            continue;
+        };
+        let result = dream_scope(ctx, &llm, &cfg, &root, scope, which).await;
+        dock_memory::state::release_dream_claim(scope, &claim);
+        let line = result?;
+        let _ = dock_memory::state::set_last_dream_at(scope, now);
+        lines.push(format!("{label}：{line}"));
     }
     embed_missing_after_write(&cfg.embedding, &root).await;
     Ok(format!("Dream：\n{}", lines.join("\n")))
+}
+
+/// 自动整理一个范围（调用方已经判过该不该整理、抢到了认领）。整理过（不管有没有写出主题）
+/// 就记下时间，`min_hours` 之内不再自动整理它。
+pub(crate) async fn dream_one(
+    ctx: &Context,
+    scope: &ScopePaths,
+    which: MemoryScope,
+) -> Result<String> {
+    let memory = ctx
+        .get::<Memory>(MEMORY)
+        .ok_or_else(|| Error::Compact("记忆服务未挂载".into()))?;
+    let cfg = memory.config();
+    let llm = ctx.require::<Llm>(LLM)?;
+    let root = memory.root();
+    let line = dream_scope(ctx, &llm, &cfg, &root, scope, which).await?;
+    let _ = dock_memory::state::set_last_dream_at(scope, chrono::Utc::now().timestamp());
+    embed_missing_after_write(&cfg.embedding, &root).await;
+    Ok(line)
 }
 
 /// 整理一个范围：没有观察就跳过；写回主题、重建索引、刷新这个范围的 `MEMORY.md`，
@@ -275,6 +325,11 @@ pub(crate) fn flush_history(history: &[LogEvent]) -> Vec<LogEvent> {
         .position(|e| !matches!(e, LogEvent::ToolExecute { .. }))
         .unwrap_or(picked.len());
     picked.split_off(start)
+}
+
+/// 这段日志里 flush 会看的对话有多少字（工具输出按截短后算）。自动 flush 按它判断攒没攒够。
+pub(crate) fn new_talk_chars(events: &[LogEvent]) -> usize {
+    flush_history(events).iter().map(event_chars).sum()
 }
 
 /// flush 一次最多送多少字的对话。

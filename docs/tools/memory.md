@@ -53,6 +53,27 @@ $DOCK_HOME/memory/
 
 压缩前若达到 flush 门槛会自动 `/flush`（失败不影响 compact）。compact 段仍写 `sessions/.../compaction/`。
 
+### 自动沉淀
+
+**默认关**：会在后台调模型、花钱。`[memory] auto_deposit = true` 打开（桌面端：设置 › 记忆 › 自动沉淀）。
+手动 `/flush` `/dream`、压缩前的 flush 不受它管。
+
+打开后，一页（主代理）的一轮跑完后在后台：
+
+- **flush**：自上次 flush 以来新增的对话（按 flush 会看的算，工具输出截短后）够 2 万字，就 flush 一次，只送新增的那段。
+  - 手动 `/flush`、压缩前的 flush 也算 flush 过；同一段会话不叠着 flush。
+  - 进度推到实际送出的那段的末尾：flush 跑着时开始的下一轮下次还会送。
+  - 恢复出来的会话第一次只从最近一条用户消息所在的那一轮算（以前的部分可能早就 flush 过）。
+  - 撤回截短了日志时进度自己对得上：进度点之前几条的指纹变了，就从这一轮重新算。
+  - 失败后 10 分钟内不再自动 flush 这段会话。
+- **dream**：某个范围收件箱攒够 `[memory.dream] min_sessions` 篇（默认 5），且距上次整理过了 `min_hours` 小时（默认 24，从没整理过不看这条），就整理它。
+  - 时间和「谁在整理」的认领记在这个范围的 `memory_state.sqlite`：多个 Dock 进程共用记忆目录时只有一个去整理；认领 15 分钟过期，释放时只删自己的那份。
+  - 手动 `/dream` 也抢同一个认领（别的 Dock 正在整理的范围跳过并说明），也记时间。
+  - 自动整理失败后 30 分钟内不再试这个范围。
+- 都走 flush / dream 的同一条路：用 `flush_model`（建议配便宜模型；没配用这一页的模型），花费记进 `/usage`，不写进对话，失败只记日志。
+- 子代理、`/btw` 旁问页不单独沉淀：子代理的结论回到父页的对话里，旁问页种的是父页的快照。
+- `[memory.flush] enabled = false` / `[memory.dream] enabled = false` 分别关掉。
+
 ## 工具
 
 - `memory_search` — FTS5；若 `[memory.embedding]` 已配置则查询侧 embed + hybrid；搜索前若 file watcher dirty 则 `sync_dirty_paths`。写入后 soft-fail `embed_missing_chunks`
@@ -204,4 +225,4 @@ under `archive/`, tombstones in `memory_state.sqlite`, drops index rows).
 
 ## Deferred (not in this tip)
 
-auto-capture / auto-dream timer / drag_select.
+auto-capture from tool failures / drag_select.

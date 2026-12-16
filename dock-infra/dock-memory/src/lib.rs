@@ -40,6 +40,7 @@ pub mod schema;
 pub mod search;
 pub mod similarity;
 pub mod slug;
+pub mod state;
 pub mod storage;
 pub mod text_utils;
 pub mod tokenize;

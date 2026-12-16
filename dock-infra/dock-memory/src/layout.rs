@@ -235,7 +235,7 @@ fn real_path(path: &Path) -> Option<PathBuf> {
 
 const STATE_SCHEMA_VERSION: &str = "1";
 
-fn ensure_state_db(path: &Path) -> std::io::Result<()> {
+pub(crate) fn ensure_state_db(path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
