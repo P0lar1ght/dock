@@ -172,7 +172,8 @@ fn label_of(scene: &Scene, e: &Value, id: &str) -> Option<(String, f64)> {
 
 /// 文字元素的原文；图形 / 箭头是它的标签原文（骨架的 `label.text`，或绑着的那段文字的
 /// `originalText`——`text` 里有折行插进去的换行）；图章是它的说明（`customData.dockStampLabel`，
-/// 骨架是 `text`）。线没有标签；公式（`math`）的 LaTeX 不是要画的文字，不查。
+/// 骨架是 `text`）。线没有标签；公式（`math`）的 LaTeX 不是要画的文字，不查。扇区、坐标轴的
+/// 标签在图表自己的部件里，改它们走图表的参数（`text` / `xLabel`…），这项检查不管。
 fn source_text(scene: &Scene, e: &Value, id: &str, kind: &str) -> Option<String> {
     let original = |t: &Value| {
         t.get("originalText")
@@ -188,6 +189,10 @@ fn source_text(scene: &Scene, e: &Value, id: &str, kind: &str) -> Option<String>
         .and_then(Value::as_str)
     {
         return Some(caption.to_string());
+    }
+    // 坐标轴的代理也带 `dockStamp`（`chart/axes`）：不是图章，没有要查的说明。
+    if charts::axes_meta(e).is_some() || charts::slice_meta(e).is_some() {
+        return None;
     }
     if kind == "stamp" || e.pointer("/customData/dockStamp").is_some() {
         return e.get("text").and_then(Value::as_str).map(str::to_string);
@@ -209,16 +214,19 @@ fn source_text(scene: &Scene, e: &Value, id: &str, kind: &str) -> Option<String>
 
 /// 反斜杠后面紧跟 n / t 的 LaTeX 命令：普通文字里写它们是要画出这几个字符（文字不排版），
 /// 不当成多转义的换行。按反斜杠后面整段 ASCII 字母比，`\nUser` 这种照样算换行。
+/// `\nu` `\ni` `\ne` 这种短的不放：普通文字里少见，放了会把「换行 + u / i / e」也放过。
 const TEX_WORDS: &[&str] = &[
     "newline",
+    "newpage",
+    "noindent",
+    "nonumber",
+    "normalsize",
+    "node",
     "nabla",
-    "ne",
     "neq",
     "neg",
-    "nu",
     "not",
     "notin",
-    "ni",
     "nmid",
     "nexists",
     "nearrow",
@@ -232,8 +240,14 @@ const TEX_WORDS: &[&str] = &[
     "texttt",
     "textrm",
     "textsf",
+    "textsc",
+    "textup",
+    "textnormal",
     "textcolor",
     "tilde",
+    "tiny",
+    "title",
+    "tag",
     "to",
     "top",
     "triangle",
@@ -573,7 +587,7 @@ pub fn check(scene: &Scene, touched: &[String]) -> Vec<Warning> {
                 };
                 warns.push(Warning::with(
                     format!(
-                        "「{}」的文字「{}」里有字面的{what}，会照原样画成两个字符：{want}（JSON 字符串里只转义一层）",
+                        "「{}」的文字「{}」里有字面的{what}，会照原样画出反斜杠和字母：{want}（JSON 字符串里只转义一层）",
                         a.id,
                         escape_snippet(src, found.first)
                     ),
@@ -951,6 +965,42 @@ mod tests {
         ]));
         let w = check(&s, &ids(&["tex", "eq"]));
         assert!(escape_hits(&w).is_empty(), "{w:?}");
+
+        // 复审 #378：表里补了常见的 `\newpage` `\noindent` `\node` `\tiny` `\title`……；
+        // `\nu` `\ni` `\ne` 去掉了——普通文字里少见，留着会把「换行 + u / i / e」放过。
+        let s = scene(json!([
+            { "type": "rectangle", "id": "more", "x": 0, "y": 0, "width": 400, "height": 100,
+              "text": "\\newpage \\noindent \\node \\tiny \\title{x} \\tag{1}" },
+            { "type": "rectangle", "id": "short", "x": 0, "y": 200, "width": 400, "height": 100,
+              "text": "A\\ni B\\nu C\\ne" }
+        ]));
+        let w = check(&s, &ids(&["more", "short"]));
+        let hits = escape_hits(&w);
+        assert!(!hits.iter().any(|m| m.text.contains("「more」")), "{w:?}");
+        assert_eq!(
+            hits.iter()
+                .find(|m| m.text.contains("「short」"))
+                .and_then(|m| m.fix.clone()),
+            Some(json!({ "update": [{ "id": "short", "text": "A\ni B\nu C\ne" }] }))
+        );
+    }
+
+    /// 复审 #378：坐标轴的代理也带 `customData.dockStamp`（`chart/axes`），不能当图章读它的
+    /// `text`；扇区、坐标轴的标签不在这项检查里（文档写明了）。
+    #[test]
+    fn chart_proxies_are_not_read_as_stamps() {
+        let axes = json!({ "type": "rectangle", "id": "ax", "text": "a\\nb",
+            "customData": { "dockStamp": "chart/axes", "dockAxes": { "domain": [0, 1] } } });
+        assert_eq!(
+            source_text(&Scene::default(), &axes, "ax", "rectangle"),
+            None
+        );
+        let stamp = json!({ "type": "rectangle", "id": "db", "text": "a\\nb",
+            "customData": { "dockStamp": "sys/relational-db" } });
+        assert_eq!(
+            source_text(&Scene::default(), &stamp, "db", "rectangle").as_deref(),
+            Some("a\\nb")
+        );
     }
 
     /// 审阅 #378：这次没碰到的不翻旧账；图章说明也查（存在 `customData.dockStampLabel`，
