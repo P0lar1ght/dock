@@ -444,7 +444,10 @@ const MAX_SUMMARY_CHARS: usize = 160;
 ///
 /// 有一级标题用一级标题。`/flush` 写的摘要没有一级标题，开头是模板里的
 /// `## Decisions & rationale`，每篇都一样、当标题没法认，所以退而取第一行正文。
+///
+/// 开头的 frontmatter（`kind:` 之类）不算正文。
 pub fn describe(text: &str, stem: &str) -> (String, String) {
+    let text = crate::record::split_frontmatter(text).1;
     let mut first_heading: Option<String> = None;
     let mut h1: Option<String> = None;
     let mut first_body: Option<String> = None;
@@ -914,6 +917,23 @@ mod tests {
         // 太长的截断。
         let long = "长".repeat(100);
         assert_eq!(describe(&long, "x").0.chars().count(), MAX_TITLE_CHARS + 1);
+    }
+
+    /// 回归：frontmatter 的 `kind: negative` 被当成第一行正文，标题、摘要都成了它。
+    #[test]
+    fn describe_skips_frontmatter() {
+        assert_eq!(
+            describe(
+                "---\nkind: negative\nanchor: /api/login\n---\n# 登录死路\n\n别再试明文密码\n",
+                "login"
+            ),
+            ("登录死路".to_string(), "别再试明文密码".to_string())
+        );
+        // 只有 frontmatter 没正文：用文件名。
+        assert_eq!(
+            describe("---\nkind: claim\n---\n", "claim-a"),
+            ("claim-a".to_string(), String::new())
+        );
     }
 
     fn loaded(vault: &MemoryVault) -> Vec<LoadedNote> {

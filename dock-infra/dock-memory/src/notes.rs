@@ -480,8 +480,14 @@ fn single_line(title: &str) -> String {
     title.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// 换掉正文开头的一级标题；开头不是一级标题就加一行。
+/// 换掉正文开头的一级标题；开头不是一级标题就加一行。frontmatter 留在最前面不动。
 fn set_title(text: &str, title: &str) -> String {
+    let body = crate::record::split_frontmatter(text).1;
+    let front = text.get(..text.len() - body.len()).unwrap_or("");
+    format!("{front}{}", set_body_title(body, title))
+}
+
+fn set_body_title(text: &str, title: &str) -> String {
     let mut offset = 0usize;
     for line in text.split_inclusive('\n') {
         let body = line.trim();
@@ -837,6 +843,39 @@ mod tests {
         );
         assert_eq!(titled.note.title, "登录方案的决定");
         assert!(text(&vault, "global/MEMORY.md").contains("登录方案的决定"));
+    }
+
+    /// 回归：带 frontmatter 的笔记改标题，新标题加在 `---` 前面，frontmatter 不在开头就不算了。
+    #[test]
+    fn rename_title_keeps_frontmatter_on_top() {
+        let front = "---\nkind: negative\nanchor: /api/login\n---\n";
+        let (_tmp, vault) = vault_with(&[
+            (
+                "global/topics/titled.md",
+                &format!("{front}# 登录\n\n别再试明文密码\n"),
+            ),
+            (
+                "global/topics/untitled.md",
+                &format!("{front}别再试明文密码\n"),
+            ),
+        ]);
+        let titled =
+            rename_note(&vault, "global/topics/titled.md", Some("登录死路"), None).unwrap();
+        assert_eq!(
+            titled.note.text,
+            format!("{front}# 登录死路\n\n别再试明文密码\n")
+        );
+        let untitled =
+            rename_note(&vault, "global/topics/untitled.md", Some("登录死路"), None).unwrap();
+        assert_eq!(
+            untitled.note.text,
+            format!("{front}# 登录死路\n\n别再试明文密码\n")
+        );
+        assert_eq!(untitled.note.title, "登录死路");
+        assert_eq!(
+            crate::record::parse_note(&untitled.note.text).meta.kind,
+            crate::record::Kind::Negative
+        );
     }
 
     #[test]
