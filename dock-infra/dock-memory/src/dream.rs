@@ -210,9 +210,9 @@ pub fn process_dream_response(response: &str) -> DreamStatus {
     }
 }
 
-/// 把 dream 输出的 markdown 按节写成 `scope.topics/` 下的主题文件，返回写了几节。
+/// 把 dream 输出的 markdown 按节写成 `scope.topics/` 下的主题文件，返回真正写了盘的有几节。
 ///
-/// - 先按标题认已有主题（文件第一行 `# 标题`，不分大小写）：认得出就更新那个文件，
+/// - 先按标题认已有主题（[`heading_title`]，不分大小写）：认得出就更新那个文件，
 ///   文件名不必是标题的 slug。
 /// - 认不出就用 slug 起新文件名；和已有文件（别的标题）或这一批里别的节重名时加序号，
 ///   不覆盖别人（「ChatGPT 订阅通道」「ChatGPT 额度」都会 slug 成 `chatgpt`）。
@@ -258,12 +258,17 @@ pub fn write_topics_from_dream(
                 let backup = crate::access::unique_archive_path(&scope.archive, name);
                 std::fs::write(backup, old)?;
                 write_atomic(&path, &file)?;
+                written += 1;
             }
-            Err(_) => write_atomic(&path, &file)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                write_atomic(&path, &file)?;
+                written += 1;
+            }
+            // 读不出来（不是 UTF-8、没权限）就不碰它：存不了档，覆盖了就找不回来。
+            Err(e) => return Err(e),
         }
         by_title.insert(key, path.clone());
         claimed.insert(path);
-        written += 1;
     }
     Ok(written)
 }
@@ -272,7 +277,31 @@ fn title_key(title: &str) -> String {
     title.trim().to_lowercase()
 }
 
-/// `topics/` 下各主题文件的标题（第一个非空行是 `# 标题` 的才算）→ 文件。
+/// 笔记的标题：跳过开头的 frontmatter（`---` 包起来的一段），第一个非空行是
+/// `# 标题` 或 `## 标题` 才算。手写的主题两种都有。
+pub(crate) fn heading_title(text: &str) -> Option<String> {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .peekable();
+    if lines.peek() == Some(&"---") {
+        lines.next();
+        for line in lines.by_ref() {
+            if line == "---" {
+                break;
+            }
+        }
+    }
+    let first = lines.next()?;
+    first
+        .strip_prefix("# ")
+        .or_else(|| first.strip_prefix("## "))
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+/// `topics/` 下各主题文件的标题（[`heading_title`]）→ 文件。
 fn existing_topic_titles(
     topics_dir: &Path,
 ) -> std::collections::HashMap<String, std::path::PathBuf> {
@@ -290,9 +319,8 @@ fn existing_topic_titles(
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-        if let Some(title) = first.strip_prefix("# ") {
-            out.entry(title_key(title)).or_insert(path);
+        if let Some(title) = heading_title(&text) {
+            out.entry(title_key(&title)).or_insert(path);
         }
     }
     out
@@ -573,5 +601,33 @@ mod tests {
             "# Authentication\n\nkeep me\n"
         );
         assert_eq!(md_files(&scope.topics), vec!["auth-2.md", "auth.md"]);
+    }
+    /// 手写的主题标题行可能是 `## 标题`，开头也可能有 frontmatter：都要认得出来，
+    /// 同标题的节更新那个文件，不另起一份重复的。
+    #[test]
+    fn dream_recognizes_level_two_titles_and_frontmatter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.topics).unwrap();
+        std::fs::write(
+            scope.topics.join("prefs.md"),
+            "---\nkind: fact\n---\n\n## 用户偏好\n\n旧的\n",
+        )
+        .unwrap();
+        std::fs::write(scope.topics.join("style.md"), "## Code Style\n\n旧的\n").unwrap();
+        dream(&scope, "## 用户偏好\n新的\n\n## Code Style\n新的\n");
+        assert_eq!(md_files(&scope.topics), vec!["prefs.md", "style.md"]);
+        assert!(std::fs::read_to_string(scope.topics.join("prefs.md"))
+            .unwrap()
+            .contains("新的"));
+    }
+
+    /// 内容没变、没写盘的节不算「写入」。
+    #[test]
+    fn unchanged_sections_are_not_counted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        assert_eq!(dream(&scope, "## Auth\nuse JWT\n"), 1);
+        assert_eq!(dream(&scope, "## Auth\nuse JWT\n"), 0);
     }
 }
