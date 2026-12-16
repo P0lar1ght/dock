@@ -120,6 +120,30 @@ agent 写记忆就用 `write_file` / `search_replace`，没有单独的写记忆
 
 Memory **启用**时两颗工具 `register` 进 sampler 工具表（模型可直接调用，无需 `search_tool`/`use_tool`）。`DOCK_MEMORY=0` / 配置关闭 / 会话 `t` 关掉：从表移除（或调用返回 disabled）。会话 `t` 再打开则恢复常驻。
 
+## 笔记的类型：frontmatter
+
+笔记开头可以加一段 frontmatter（`---` 包起来的 YAML）。infra 只认下面几个键，别的键不管（留给应用）；不写就是普通事实、进行中。
+
+```markdown
+---
+kind: negative        # fact（默认）| negative | claim
+status: refuted       # open（默认）| confirmed | refuted
+anchor: /api/login    # 说的是什么：路径、路径:行、URL、命令前缀、错误签名
+tags: [trail]         # 应用自定义，infra 只拿来过滤
+supersedes: old-note  # 替代了哪篇（文件名或 [[链接]]，可以写成列表）
+---
+# 一句话结论
+```
+
+- `negative`：试过不行的路。正文写清条件、做了什么、为什么不行、何时可以重试；最好写 `anchor`。
+- `claim`：认领，谁在做什么，避免并行时重复劳动。
+- 生成的 `MEMORY.md` 条目上标出 `负向` / `认领` / `已确认` / `已推翻`；被 `supersedes` 点名的标「已被 X 替代」。
+- 检索结果多一行 `**Meta:**`（类型、状态、锚点、已被替代）；被替代的笔记分数减半。
+  检索库 `chunks` 补了 `kind` / `status` / `anchor` / `supersedes` 四列（旧库打开时补列，不重建、不丢向量）。
+- 用写文件工具写笔记时，认的键写错了（`kind: nagative`、YAML 不合法、负向笔记没写 `anchor`），工具结果后面会附中文说明，改了再写。
+- dream 按标题更新已有主题时保留原来的 frontmatter，只换正文。
+- 实现：`dock-infra/dock-memory/src/record.rs`。
+
 ## 笔记之间的链接
 
 笔记用 `[[文件名]]` 互相链接，语法和 Obsidian 一样。

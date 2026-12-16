@@ -128,6 +128,7 @@ pub fn search_memory_with_config(
             text: r.snippet,
             source: r.source,
             score: r.score,
+            meta: r.meta,
         })
         .collect())
 }
@@ -310,6 +311,7 @@ pub fn hybrid_search_merge(
         .unwrap_or_default()
         .as_secs() as i64;
     let half_life = config.effective_half_life_days();
+    let superseded = index.superseded_names(scope).unwrap_or_default();
 
     let mut ranked: Vec<(f64, SearchResult)> = Vec::new();
     for (chunk_id, base_score) in &scores {
@@ -327,7 +329,15 @@ pub fn hybrid_search_merge(
             .copied()
             .unwrap_or(1.0) as f64;
         let access_boost = 1.0 + (chunk.access_count as f64).ln_1p() * 0.05;
-        let raw_score = base_score * decay_multiplier * source_weight * access_boost;
+        // 被别的笔记替代了：降一半，结果里标出来。
+        let stem = std::path::Path::new(&chunk.path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let replaced = superseded.contains(&stem);
+        let supersede_weight = if replaced { 0.5 } else { 1.0 };
+        let raw_score =
+            base_score * decay_multiplier * source_weight * access_boost * supersede_weight;
         let display_score = raw_score.clamp(0.0, 1.0);
         if display_score >= effective_min_score {
             ranked.push((
@@ -341,6 +351,7 @@ pub fn hybrid_search_merge(
                     snippet: chunk.text.clone(),
                     source: chunk.source.clone(),
                     created_at: chunk.created_at,
+                    meta: hit_meta(&chunk, replaced),
                 },
             ));
         }
@@ -371,14 +382,44 @@ pub fn hybrid_search_merge(
     })
 }
 
+/// 一条结果的说明：类型 / 状态标签、锚点、是否已被替代。
+fn hit_meta(chunk: &crate::index::ChunkRecord, replaced: bool) -> String {
+    let meta = crate::record::NoteMeta {
+        kind: match chunk.kind.as_str() {
+            "negative" => crate::record::Kind::Negative,
+            "claim" => crate::record::Kind::Claim,
+            _ => crate::record::Kind::Fact,
+        },
+        status: match chunk.status.as_str() {
+            "confirmed" => crate::record::Status::Confirmed,
+            "refuted" => crate::record::Status::Refuted,
+            _ => crate::record::Status::Open,
+        },
+        ..Default::default()
+    };
+    let mut parts: Vec<String> = meta.labels().into_iter().collect();
+    if let Some(anchor) = &chunk.anchor {
+        parts.push(format!("锚点 `{anchor}`"));
+    }
+    if replaced {
+        parts.push("已被替代".into());
+    }
+    parts.join(" · ")
+}
+
 pub fn format_search_results(hits: &[SearchHit]) -> String {
     if hits.is_empty() {
         return "No memory results found for query.".into();
     }
     let mut out = format!("Found {} memory result(s):\n", hits.len());
     for (i, hit) in hits.iter().enumerate() {
+        let meta = if hit.meta.is_empty() {
+            String::new()
+        } else {
+            format!("**Meta:** {}\n", hit.meta)
+        };
         out.push_str(&format!(
-            "\n### Result {} (score: {:.2}, source: {})\n**File:** {} (lines {}-{})\n```\n{}\n```\n",
+            "\n### Result {} (score: {:.2}, source: {})\n**File:** {} (lines {}-{})\n{meta}```\n{}\n```\n",
             i + 1,
             hit.score,
             hit.source,
@@ -847,5 +888,45 @@ mod tests {
             .vector_search_scoped(&[1.0, 0.0, 0.0, 0.0], 2, &a.search_prefixes())
             .unwrap();
         assert_eq!(hits.len(), 1, "当前项目那一块被别的项目挤没了：{hits:?}");
+    }
+
+    /// 检索结果带上 frontmatter 的类型 / 状态 / 锚点；被替代的笔记标出来、排在替代它的后面。
+    #[test]
+    fn results_carry_record_labels_and_superseded_notes_rank_lower() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/search-labels"));
+        root.ensure_layout().unwrap();
+        let topics = &root.workspace.topics;
+        std::fs::write(
+            topics.join("login-sqli.md"),
+            "---\nkind: negative\nstatus: refuted\nanchor: /api/login\n---\n# 登录注入\n\nlogin injection with sqlmap failed, username is parameterized\n",
+        )
+        .unwrap();
+        std::fs::write(
+            topics.join("old-deploy.md"),
+            "# 旧部署\n\ndeploy flamingo pipeline by scp\n",
+        )
+        .unwrap();
+        std::fs::write(
+            topics.join("deploy.md"),
+            "---\nsupersedes: old-deploy\n---\n# 部署\n\ndeploy flamingo pipeline by scp step\n",
+        )
+        .unwrap();
+
+        let hits = search_memory(&root, "login injection sqlmap", 5).unwrap();
+        let out = format_search_results(&hits);
+        assert!(
+            out.contains("**Meta:** 负向 · 已推翻 · 锚点 `/api/login`"),
+            "{out}"
+        );
+
+        let hits = search_memory(&root, "flamingo pipeline scp", 5).unwrap();
+        let first = hits.first().expect("有结果");
+        assert!(
+            first.path.ends_with("deploy.md") && !first.path.ends_with("old-deploy.md"),
+            "{hits:?}"
+        );
+        let out = format_search_results(&hits);
+        assert!(out.contains("已被替代"), "{out}");
     }
 }

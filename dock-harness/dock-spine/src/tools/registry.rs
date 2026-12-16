@@ -813,8 +813,12 @@ fn finish(ctx: &Context, arguments: &str, mut result: ToolResult) -> ToolResult 
     if !result.is_error {
         result.is_error = dock_base::types::tool_output_looks_failed(&result.content);
     }
-    CALL_ARGUMENTS.sync_scope(arguments.to_string(), || {
-        ctx.waterfall(TOOLS_EXECUTE, result.clone(), move || result)
+    // 和 `tools/pre-execute` 一样在发起调用那一页的 scope 里跑：监听器拿不到调用方 ctx，
+    // 不在一轮里调（直接 `Tools::execute`）时也要认得出是哪一页。
+    with_exec_ctx(ctx, || {
+        CALL_ARGUMENTS.sync_scope(arguments.to_string(), || {
+            ctx.waterfall(TOOLS_EXECUTE, result.clone(), move || result)
+        })
     })
 }
 

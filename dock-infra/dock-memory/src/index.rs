@@ -45,6 +45,10 @@ pub struct ChunkRecord {
     pub source: String,
     pub access_count: i64,
     pub created_at: i64,
+    /// 这篇笔记 frontmatter 的 `kind` / `status` / `anchor`（[`crate::record`]）。
+    pub kind: String,
+    pub status: String,
+    pub anchor: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +73,8 @@ pub struct SearchHit {
     pub text: String,
     pub source: String,
     pub score: f64,
+    /// 「负向 · 已推翻 · 锚点 `…`」「已被替代」这样的一串说明；没有就是空。
+    pub meta: String,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -209,6 +215,18 @@ impl MemoryIndex {
             [],
         );
         let _ = db.execute("ALTER TABLE chunks ADD COLUMN last_accessed INTEGER", []);
+        // frontmatter 字段（`crate::record`）：补列而不是升版本重建——重建会连向量一起丢，
+        // 配了嵌入的要花钱重算。旧条目在对盘（`search::reconcile`）重建这个范围时补上值。
+        let _ = db.execute(
+            "ALTER TABLE chunks ADD COLUMN kind TEXT NOT NULL DEFAULT 'fact'",
+            [],
+        );
+        let _ = db.execute(
+            "ALTER TABLE chunks ADD COLUMN status TEXT NOT NULL DEFAULT 'open'",
+            [],
+        );
+        let _ = db.execute("ALTER TABLE chunks ADD COLUMN anchor TEXT", []);
+        let _ = db.execute("ALTER TABLE chunks ADD COLUMN supersedes TEXT", []);
 
         Ok(Self {
             db,
@@ -359,8 +377,43 @@ impl MemoryIndex {
             }
         }
 
+        // frontmatter 的字段整篇一份，记在每一块上（正文没变、只改了 frontmatter 的块也要跟着改）。
+        let meta = crate::record::parse_note(content).meta;
+        let supersedes = (!meta.supersedes.is_empty())
+            .then(|| serde_json::to_string(&meta.supersedes).unwrap_or_default());
+        tx.execute(
+            "UPDATE chunks SET kind = ?1, status = ?2, anchor = ?3, supersedes = ?4 WHERE path = ?5",
+            params![
+                meta.kind.as_str(),
+                meta.status.as_str(),
+                meta.anchor,
+                supersedes,
+                path_str
+            ],
+        )?;
         tx.commit()?;
         Ok(result)
+    }
+
+    /// 这些路径前缀下的笔记被 `supersedes` 点名替代的名字（小写的文件名 / 标题）。
+    pub fn superseded_names(
+        &self,
+        prefixes: &[String],
+    ) -> Result<std::collections::HashSet<String>, rusqlite::Error> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT DISTINCT path, supersedes FROM chunks WHERE supersedes IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = std::collections::HashSet::new();
+        for row in rows {
+            let (path, json) = row?;
+            if !prefixes.is_empty() && !prefixes.iter().any(|p| path.starts_with(p.as_str())) {
+                continue;
+            }
+            let names: Vec<String> = serde_json::from_str(&json).unwrap_or_default();
+            out.extend(names.into_iter().map(|n| n.to_lowercase()));
+        }
+        Ok(out)
     }
 
     fn get_chunks_for_path(
@@ -466,7 +519,8 @@ impl MemoryIndex {
     pub fn get_chunk(&self, id: &str) -> Result<Option<ChunkRecord>, rusqlite::Error> {
         let mut stmt = self.db.prepare(
             "SELECT id, path, start_line, end_line, text, source, \
-             COALESCE(access_count, 0), created_at FROM chunks WHERE id = ?1",
+             COALESCE(access_count, 0), created_at, kind, status, anchor \
+             FROM chunks WHERE id = ?1",
         )?;
         let result = stmt
             .query_row(params![id], |row| {
@@ -479,6 +533,9 @@ impl MemoryIndex {
                     source: row.get(5)?,
                     access_count: row.get(6)?,
                     created_at: row.get(7)?,
+                    kind: row.get(8)?,
+                    status: row.get(9)?,
+                    anchor: row.get(10)?,
                 })
             })
             .optional()?;
@@ -625,6 +682,7 @@ impl MemoryIndex {
                     text: chunk.text,
                     source: chunk.source,
                     score,
+                    meta: String::new(),
                 });
             }
         }
@@ -1032,6 +1090,33 @@ mod tests {
         assert!(
             idx.chunks_without_embeddings().unwrap().is_empty(),
             "锁着的时候读不到维度，按默认维度把向量表重建了"
+        );
+    }
+
+    /// 旧库（没有 frontmatter 那几列）打开时补列，不重建、不丢向量。
+    #[test]
+    fn an_old_index_gains_the_record_columns_without_a_rebuild() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("search.sqlite");
+        {
+            let db = Connection::open(&db_path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO meta VALUES ('schema_version', '1'), ('embedding_dimensions', '1024');
+                 CREATE TABLE chunks (rowid INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
+                   path TEXT NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL,
+                   text TEXT NOT NULL, hash TEXT NOT NULL, source TEXT NOT NULL,
+                   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 INSERT INTO chunks (id, path, start_line, end_line, text, hash, source, created_at, updated_at)
+                   VALUES ('old:0', '/x/old.md', 0, 1, 'kept', 'h', 'global', 0, 0);",
+            )
+            .unwrap();
+        }
+        let idx = MemoryIndex::open_or_create(&db_path).unwrap();
+        let chunk = idx.get_chunk("old:0").unwrap().expect("旧条目还在");
+        assert_eq!(
+            (chunk.kind.as_str(), chunk.status.as_str()),
+            ("fact", "open")
         );
     }
 }

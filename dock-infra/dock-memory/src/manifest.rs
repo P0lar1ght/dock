@@ -52,6 +52,14 @@ struct Entry {
     title: String,
     description: String,
     modified: Option<std::time::SystemTime>,
+    /// frontmatter 里的类型 / 状态标签（`负向 · 已推翻`），默认值不标。
+    labels: Option<String>,
+    /// 文件名（不带 `.md`），`supersedes` 按它或标题对。
+    stem: String,
+    /// 这篇替代了哪几篇（frontmatter 的 `supersedes`）。
+    supersedes: Vec<String>,
+    /// 被哪篇替代了（算出来的）。
+    superseded_by: Option<String>,
 }
 
 /// Regenerate `MEMORY.md` for both global and workspace scopes.
@@ -105,6 +113,7 @@ fn render_scope(scope_dir: &Path, which: MemoryScope) -> std::io::Result<Manifes
         &mut entries,
     )?;
     collect_flat_observation_entries(scope_dir, &mut entries)?;
+    mark_superseded(&mut entries);
 
     entries.sort_by(|left, right| {
         left.kind.cmp(&right.kind).then_with(|| match left.kind {
@@ -147,6 +156,16 @@ fn render_scope(scope_dir: &Path, which: MemoryScope) -> std::io::Result<Manifes
         addition.push_str("\n- **");
         addition.push_str(&entry.title);
         addition.push_str("**");
+        if let Some(labels) = &entry.labels {
+            addition.push_str(" `");
+            addition.push_str(labels);
+            addition.push('`');
+        }
+        if let Some(by) = &entry.superseded_by {
+            addition.push_str(" （已被 ");
+            addition.push_str(&sanitize_inline(by));
+            addition.push_str(" 替代）");
+        }
         if entry.kind == EntryKind::Topic && !entry.description.is_empty() {
             addition.push_str(" — ");
             addition.push_str(&entry.description);
@@ -169,6 +188,27 @@ fn render_scope(scope_dir: &Path, which: MemoryScope) -> std::io::Result<Manifes
         content,
         included_entries: included,
     })
+}
+
+/// 按 frontmatter 的 `supersedes` 标出被替代的条目（按文件名或标题对，不分大小写）。
+fn mark_superseded(entries: &mut [Entry]) {
+    let mut by: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for entry in entries.iter() {
+        for name in &entry.supersedes {
+            by.entry(name.to_lowercase())
+                .or_insert_with(|| entry.stem.clone());
+        }
+    }
+    if by.is_empty() {
+        return;
+    }
+    for entry in entries.iter_mut() {
+        let hit = by
+            .get(&entry.stem.to_lowercase())
+            .or_else(|| by.get(&entry.title.to_lowercase()))
+            .filter(|winner| **winner != entry.stem);
+        entry.superseded_by = hit.cloned();
+    }
 }
 
 fn collect_entries(
@@ -205,20 +245,23 @@ fn collect_entries(
     }
     candidates.sort_by(|a, b| a.0.cmp(&b.0));
     for (relative_path, path, modified) in candidates {
-        let (title, description) = summarize_file(&path).unwrap_or_else(|_| {
-            let title = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("memory")
-                .to_owned();
-            (title, String::new())
-        });
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("memory")
+            .to_owned();
+        let (title, description, meta) = summarize_file(&path)
+            .unwrap_or_else(|_| (stem.clone(), String::new(), Default::default()));
         entries.push(Entry {
             kind,
             relative_path: sanitize_inline(&relative_path),
             title: sanitize_inline(&truncate_chars(&title, MAX_DESCRIPTION_BYTES)),
             description: sanitize_inline(&description),
             modified,
+            labels: meta.labels(),
+            stem,
+            supersedes: meta.supersedes,
+            superseded_by: None,
         });
     }
     Ok(())
@@ -260,35 +303,40 @@ fn collect_flat_observation_entries(
     }
     candidates.sort_by(|a, b| a.0.cmp(&b.0));
     for (relative_path, path, modified) in candidates {
-        let (title, description) = summarize_file(&path).unwrap_or_else(|_| {
-            let title = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("memory")
-                .to_owned();
-            (title, String::new())
-        });
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("memory")
+            .to_owned();
+        let (title, description, meta) = summarize_file(&path)
+            .unwrap_or_else(|_| (stem.clone(), String::new(), Default::default()));
         entries.push(Entry {
             kind: EntryKind::Observation,
             relative_path: sanitize_inline(&relative_path),
             title: sanitize_inline(&truncate_chars(&title, MAX_DESCRIPTION_BYTES)),
             description: sanitize_inline(&description),
             modified,
+            labels: meta.labels(),
+            stem,
+            supersedes: meta.supersedes,
+            superseded_by: None,
         });
     }
     Ok(())
 }
 
-fn summarize_file(path: &Path) -> std::io::Result<(String, String)> {
+/// 一篇笔记的标题、摘要和 frontmatter 字段。标题、摘要取 frontmatter 之后的正文。
+fn summarize_file(path: &Path) -> std::io::Result<(String, String, crate::record::NoteMeta)> {
     let mut file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     std::io::Read::by_ref(&mut file)
         .take(MAX_SOURCE_BYTES)
         .read_to_end(&mut bytes)?;
-    let body = String::from_utf8_lossy(&bytes);
+    let text = String::from_utf8_lossy(&bytes);
+    let parsed = crate::record::parse_note(&text);
     let mut title = None;
     let mut description = None;
-    for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for line in parsed.body.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if title.is_none() && line.starts_with('#') {
             let heading = line.trim_start_matches('#').trim();
             if !heading.is_empty() {
@@ -312,7 +360,11 @@ fn summarize_file(path: &Path) -> std::io::Result<(String, String)> {
         .and_then(|s| s.to_str())
         .unwrap_or("memory")
         .to_owned();
-    Ok((title.unwrap_or(fallback), description.unwrap_or_default()))
+    Ok((
+        title.unwrap_or(fallback),
+        description.unwrap_or_default(),
+        parsed.meta,
+    ))
 }
 
 fn sanitize_inline(value: &str) -> String {
@@ -406,5 +458,43 @@ mod tests {
         std::fs::write(root.global.topics.join("b.md"), "# B\n\nbody\n").unwrap();
         regenerate_scope(&root.global, MemoryScope::Global).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("b.md"));
+    }
+
+    /// 带 frontmatter 的笔记：标题和摘要取正文的，条目上标出类型 / 状态；
+    /// 被别的笔记 `supersedes` 的标「已被替代」。
+    #[test]
+    fn entries_show_labels_and_superseded_notes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/manifest-labels"));
+        root.ensure_layout().unwrap();
+        let topics = &root.workspace.topics;
+        std::fs::write(
+            topics.join("login-sqli.md"),
+            "---\nkind: negative\nstatus: refuted\nanchor: /api/login\n---\n# 登录注入不成立\n\nusername 走了参数化。\n",
+        )
+        .unwrap();
+        std::fs::write(topics.join("old-deploy.md"), "# 旧部署流程\n\n手动 scp。\n").unwrap();
+        std::fs::write(
+            topics.join("deploy.md"),
+            "---\nsupersedes: \"[[old-deploy]]\"\n---\n# 部署流程\n\n走流水线。\n",
+        )
+        .unwrap();
+        let manifest = regenerate_scope(&root.workspace, MemoryScope::Workspace).unwrap();
+        let text = manifest.content;
+        let line = |needle: &str| {
+            text.lines()
+                .find(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("没有 {needle}：{text}"))
+                .to_string()
+        };
+        let sqli = line("登录注入不成立");
+        assert!(sqli.contains("负向 · 已推翻"), "{sqli}");
+        assert!(sqli.contains("username 走了参数化"), "摘要取正文：{sqli}");
+        assert!(
+            !text.contains("kind: negative"),
+            "frontmatter 进了摘要：{text}"
+        );
+        assert!(line("旧部署流程").contains("已被 deploy 替代"), "{text}");
+        assert!(!line("**部署流程**").contains("替代"), "{text}");
     }
 }
