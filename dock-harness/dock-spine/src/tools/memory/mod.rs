@@ -359,7 +359,7 @@ pub fn tool_memory() -> Plugin {
             let root = ctx.clone();
             let memory = memory.clone();
             ctx.on(SESSION_TURN_END, move |end: &PageTurnEnd| {
-                if !memory.enabled() {
+                if !memory.enabled() || !memory.config().auto_deposit {
                     return;
                 }
                 memory.marks().retain(&auto::live_sessions(&root));
@@ -1666,6 +1666,7 @@ context_window = 1000
         use crate::host::tabs::{tabs, TabsConfig};
         use crate::names::TABS;
         let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        auto_on();
         let root = Context::new();
         root.plugin(crate::tools::registry::tools(), ())
             .unwrap()
@@ -1722,7 +1723,17 @@ context_window = 1000
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
+    /// 打开自动沉淀（`[memory] auto_deposit = true`）。要在 `Memory::new()` 之前写：配置在建服务时读。
+    fn auto_on() {
+        std::fs::write(
+            dock_base::config::dock_home().join("config.toml"),
+            "[memory]\nauto_deposit = true\n",
+        )
+        .unwrap();
+    }
+
     fn page_with_memory(reply: &str) -> (Context, Arc<std::sync::Mutex<Vec<PromptRequest>>>) {
+        auto_on();
         let root = Context::new();
         root.provide(SESSIONS, Sessions::new(root.clone())).unwrap();
         root.provide(MEMORY, Memory::new()).unwrap();
@@ -1927,6 +1938,7 @@ context_window = 1000
     #[tokio::test]
     async fn a_failed_auto_flush_cools_down() {
         let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        auto_on();
         let root = Context::new();
         root.provide(SESSIONS, Sessions::new(root.clone())).unwrap();
         root.provide(MEMORY, Memory::new()).unwrap();
@@ -2048,5 +2060,29 @@ context_window = 1000
         assert_ne!(aside_identity, main.identity());
         assert!(super::auto::page_of(&root, main.identity()).is_some());
         assert!(super::auto::page_of(&root, &aside_identity).is_none());
+    }
+
+    /// 自动沉淀默认关：攒够了、收件箱也满了，一轮结束后什么都不做（不在后台调模型）。
+    #[tokio::test]
+    async fn auto_deposit_is_off_by_default() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        root.provide(SESSIONS, Sessions::new(root.clone())).unwrap();
+        root.provide(MEMORY, Memory::new()).unwrap();
+        let seen = capture(&root, "## Decisions\n\n- x\n");
+        let memory = (*root.get::<Memory>(MEMORY).unwrap()).clone();
+        let mroot = memory.root();
+        mroot.ensure_layout().unwrap();
+        for i in 0..6 {
+            std::fs::write(
+                mroot.workspace.inbox.join(format!("o{i}.md")),
+                "## 观察\n\n内容\n",
+            )
+            .unwrap();
+        }
+        let sessions = root.get::<Sessions>(SESSIONS).unwrap();
+        talk(&sessions, "A", 25_000);
+        super::auto::after_turn(&root, &memory).await;
+        assert!(seen.lock().unwrap().is_empty(), "默认关，不该自动调模型");
     }
 }

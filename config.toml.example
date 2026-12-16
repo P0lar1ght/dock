@@ -244,6 +244,7 @@ prompt_cache = true
 # File watcher dirty-syncs before search; post-write embed_missing is soft-fail.
 # [memory]
 # enabled = false
+# auto_deposit = false  # 自动沉淀：一轮结束攒够了后台 flush、收件箱攒够了自动 dream（后台调模型，默认关）
 # [memory.flush]
 # enabled = true
 # soft_threshold_tokens = 4000
