@@ -517,10 +517,14 @@ mod tests {
         open.first = None;
         open.cwd = Some(dir.path().to_path_buf());
         let page = open_independent(&source, open).await.unwrap();
-        assert!(page
-            .get::<Sessions>(SESSIONS)
-            .unwrap()
-            .fixed_head()
-            .is_none());
+        let new = page.get::<Sessions>(SESSIONS).unwrap();
+        assert!(new.fixed_head().is_none());
+        // 和 fork 那条一样：这页落盘也只落在隔离的 DOCK_HOME 里。
+        let saved = new.disk_session_dir().expect("独立会话挂了盘");
+        assert!(
+            saved.starts_with(dock_base::config::dock_home()),
+            "落在隔离的 DOCK_HOME 里，不碰本机的：{}",
+            saved.display()
+        );
     }
 }

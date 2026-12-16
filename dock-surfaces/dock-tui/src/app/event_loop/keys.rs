@@ -2807,18 +2807,13 @@ mod tests {
 
     /// 本测试二进制共用一个隔离的 `DOCK_HOME`，并显式关掉内置 cua-driver：
     /// 否则挂上 `mcp-client` 会去连本机真实配置里的 MCP 服务器。
-    fn isolated_env() {
-        static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-        ONCE.get_or_init(|| {
-            let dir = std::env::temp_dir().join(format!("dock-tui-keys-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            std::env::set_var("DOCK_HOME", &dir);
-            std::env::set_var("DOCK_CUA_DRIVER", "off");
-        });
-    }
-
-    async fn boot_computer() -> Context {
-        isolated_env();
+    /// 桌面那组插件挂在隔离的 `DOCK_HOME` 上、不去找本机的 cua-driver。环境走
+    /// `test_env::scoped()`：和别的用例共用一把锁，用例结束（guard drop）还原。以前在这里
+    /// 直接 `set_var` 一次、不还原，`cargo test` 多线程跑时会改掉别的用例正在用的 `DOCK_HOME`。
+    async fn boot_computer() -> (dock_base::test_env::EnvScope, Context) {
+        let env = dock_base::test_env::scoped()
+            .home()
+            .set(dock_base::cua::DRIVER_ENV, "off");
         let root = Context::new();
         for fiber in [
             root.plugin(dock_spine::slash(), ()).unwrap(),
@@ -2832,7 +2827,7 @@ mod tests {
             .wait()
             .await
             .unwrap();
-        root
+        (env, root)
     }
 
     fn run(ctx: &Context, action: Action, overlay: &mut Overlay) -> Vec<Effect> {
@@ -2851,7 +2846,7 @@ mod tests {
     /// 按 `i` 只进确认态。下载并执行外部脚本这种事，不能一个键就开跑。
     #[tokio::test]
     async fn install_takes_two_keys() {
-        let ctx = boot_computer().await;
+        let (_env, ctx) = boot_computer().await;
         let mut overlay = computer_overlay(None);
 
         let effects = run(&ctx, Action::OverlayChar('i'), &mut overlay);
@@ -2881,7 +2876,7 @@ mod tests {
     /// 没有待确认动作时，Enter 还是和别的只读驾驶舱一样关窗。
     #[tokio::test]
     async fn enter_without_confirmation_still_closes() {
-        let ctx = boot_computer().await;
+        let (_env, ctx) = boot_computer().await;
         let mut overlay = computer_overlay(None);
         let effects = run(&ctx, Action::OverlayAccept, &mut overlay);
         assert!(effects.is_empty(), "{effects:?}");
@@ -2891,7 +2886,7 @@ mod tests {
     /// 确认态里的 Esc 是「不装了」，不是「关窗」。
     #[tokio::test]
     async fn esc_cancels_confirmation_before_closing() {
-        let ctx = boot_computer().await;
+        let (_env, ctx) = boot_computer().await;
         let mut overlay = computer_overlay(Some(CuaAction::Install));
 
         run(&ctx, Action::OverlayClose, &mut overlay);
@@ -2905,7 +2900,7 @@ mod tests {
     /// 没装 driver（也就没授权可谈）时按 `p` 不进确认态。
     #[tokio::test]
     async fn grant_key_is_inert_without_a_driver() {
-        let ctx = boot_computer().await;
+        let (_env, ctx) = boot_computer().await;
         let mut overlay = computer_overlay(None);
         let effects = run(&ctx, Action::OverlayChar('p'), &mut overlay);
         assert!(effects.is_empty(), "{effects:?}");

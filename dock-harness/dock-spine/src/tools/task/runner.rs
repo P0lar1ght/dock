@@ -1406,6 +1406,35 @@ mod parent_tests {
         released(idle_ctx, "闲置收掉").await;
     }
 
+    /// 审阅 #377：provide 之后起不来提前返回（`return failed(...)`）时，`run_dock_child` 里的
+    /// `hold` 跟着 drop——守卫一丢掉，它登记的服务就要下去。这几条提前返回从外面触发不稳定
+    /// （「起之前就被取消」要卡在登记和回报 Started 之间），这里钉住它们靠的那一步。
+    #[tokio::test]
+    async fn dropping_child_services_releases_them() {
+        let parent = Context::new();
+        let child = parent.isolate(SESSIONS).isolate("turn");
+        let mut hold = ChildServices::default();
+        hold.push(
+            child
+                .provide(SESSIONS, Sessions::isolated_as(child.clone(), "early"))
+                .unwrap(),
+        );
+        hold.push(child.provide(TURN, TurnControl::new()).unwrap());
+        assert!(child.get::<Sessions>(SESSIONS).is_some());
+        assert!(child.get::<TurnControl>(TURN).is_some());
+
+        drop(hold);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while child.get::<Sessions>(SESSIONS).is_some() || child.get::<TurnControl>(TURN).is_some()
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "守卫丢掉之后服务还挂着"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     /// 第 2 页记下的父 ctx 才是孩子的隔离根。从根隔离的话，没再隔离的
     /// `todos` 会落到第 1 页。
     #[tokio::test]
