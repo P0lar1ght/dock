@@ -1584,10 +1584,13 @@ context_window = 1000
         sessions.append(LogEvent::User(
             "决定：自动沉淀在一轮结束时按新增字数触发".into(),
         ));
-        sessions.append(LogEvent::LlmStream(LlmOutput {
-            text: "好的，记下了。".repeat(4_000),
-            ..LlmOutput::default()
-        }));
+        // 单条超过 8000 字 flush 会截短，拆成几条凑够 2 万字。
+        for _ in 0..6 {
+            sessions.append(LogEvent::LlmStream(LlmOutput {
+                text: "好的，记下了。".repeat(600),
+                ..LlmOutput::default()
+            }));
+        }
         sessions.end_turn(dock_base::types::TurnEndStatus::Completed);
 
         let inbox = MemoryRoot::open_default(&std::env::current_dir().unwrap())
@@ -1618,12 +1621,15 @@ context_window = 1000
         (root, seen)
     }
 
+    /// 一轮对话：约 `chars` 字，拆成每条 4000 字的回复（单条超过 8000 字 flush 会截短）。
     fn talk(sessions: &Sessions, marker: &str, chars: usize) {
         sessions.append(LogEvent::User(format!("{marker} 开始").into()));
-        sessions.append(LogEvent::LlmStream(LlmOutput {
-            text: format!("{marker} {}", "细节".repeat(chars / 2)),
-            ..LlmOutput::default()
-        }));
+        for _ in 0..chars.div_ceil(4_000) {
+            sessions.append(LogEvent::LlmStream(LlmOutput {
+                text: format!("{marker} {}", "细节".repeat(2_000)),
+                ..LlmOutput::default()
+            }));
+        }
         sessions.end_turn(dock_base::types::TurnEndStatus::Completed);
     }
 
