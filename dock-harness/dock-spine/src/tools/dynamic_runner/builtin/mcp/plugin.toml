@@ -1,0 +1,2 @@
+name = "MCP 工具清单"
+purpose = "把连着的 MCP 服务器和工具公名放进对话；之后只发增减（新连上、工具增删、断开），全部断开也会说（docs/HARNESS-POLICY.md）"

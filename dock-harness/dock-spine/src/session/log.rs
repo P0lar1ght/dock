@@ -1510,6 +1510,29 @@ impl Sessions {
             .collect()
     }
 
+    /// 按先后把模型下一次采样看得到的历史（[`Self::model_history`] 那一份）逐条交给 `f`，
+    /// 不整份拷贝。`f` 在锁里跑：只看，别回头碰这个会话。
+    pub(crate) fn for_each_model_event(&self, mut f: impl FnMut(&LogEvent)) {
+        let prefix = self.compact_prefix.lock().unwrap();
+        let Some(prefix) = prefix.as_ref() else {
+            for event in self.events.lock().unwrap().iter() {
+                if model_visible(event) {
+                    f(event);
+                }
+            }
+            return;
+        };
+        let from = *self.compact_from.lock().unwrap();
+        let events = self.events.lock().unwrap();
+        let start = from.min(events.len());
+        for event in prefix
+            .iter()
+            .chain(events[start..].iter().filter(|e| model_visible(e)))
+        {
+            f(event);
+        }
+    }
+
     /// History sent to the sampler. After compact this is the summary prefix
     /// plus turns that landed after the visible notice — not the pager log.
     pub fn model_history(&self) -> Vec<LogEvent> {

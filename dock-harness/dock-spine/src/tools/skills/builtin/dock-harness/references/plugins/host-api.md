@@ -11,7 +11,7 @@ HTTP 与编解码见 `http.md`。
 | `host.call_tool_result(name, args)` | `tools` | 同上，回 `#{ name, text, json, is_error, images }`，见下 |
 | `host.provide(name, map)` | — | 把一张 map 挂成命名服务（RhaiBag）。重名失败；停包时撤掉 |
 | `host.get(name)` | — | bag → map 的拷贝；活着的非 bag 服务 → `true`；没有 → `()` |
-| `host.view(name)` | — | harness 状态的只读视图（`session` / `todos` / `goal` / `preset` / `instructions` / `memory` / `chat` / `skills` / `workflows` / `roster` / `team`，按这一页取），见 `hooks.md`「读状态」；没有这份视图抛错 |
+| `host.view(name)` | — | harness 状态的只读视图（`session` / `todos` / `goal` / `preset` / `instructions` / `memory` / `chat` / `skills` / `workflows` / `roster` / `team` / `mcp`，按这一页取），见 `hooks.md`「读状态」；没有这份视图抛错 |
 | `host.history(filter?)` | — | 这一页模型看得到的历史（压缩、撤回之后是新的那份），见下 |
 | `host.secret(name)` | — | 读密钥，见下 |
 | `host.log(msg)` / `print(msg)` | — | 写日志，前缀 `[cordis:{pluginId}]` |
@@ -103,7 +103,7 @@ let notes = host.history(#{
 | `reminder` | `text` |
 
 过滤字段类型不对、`kind` 为空或写了别的值都会抛错。用来「只发变了的部分」或「这段对话里说过没有」——自己不记状态。
-自带插件 `memory` 就是这样还原模型眼里的索引的。
+自带插件 `memory` 就是这样还原模型眼里的索引的，`mcp` 也这样还原模型眼里的 MCP 工具清单。
 
 ## `host.secret(name)`
 

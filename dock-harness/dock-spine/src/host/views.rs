@@ -7,7 +7,7 @@
 //!
 //! 内置的几份在这里登记：`session`、`todos`、`goal`，以及自带策略插件拼上下文要的原料——
 //! `preset`（人设、协作方式）、`instructions`、`memory`、`chat`、`skills`、`workflows`、
-//! `roster`、`team`（docs/HARNESS-POLICY.md）；spine 之外的 crate 拿
+//! `roster`、`team`、`mcp`（docs/HARNESS-POLICY.md）；spine 之外的 crate 拿
 //! `ctx.get::<Views>(VIEWS)` 再 [`Views::register`] 加自己的。
 
 use std::sync::{Arc, Mutex};
@@ -156,6 +156,7 @@ pub fn views() -> Plugin {
             views.register("workflows", crate::tools::workflow::view)?,
             views.register("roster", crate::tools::task::roster_view)?,
             views.register("team", crate::tools::task::team_view)?,
+            views.register("mcp", crate::tools::mcp::view)?,
         ];
         let provided = ctx.provide(VIEWS, views)?;
         crate::prompt::context_book::own_sections(ctx, owned)?;

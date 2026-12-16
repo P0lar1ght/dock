@@ -14,7 +14,7 @@ use crate::host::settings::ModelOverride;
 use crate::llm::compact::Compact;
 use crate::llm::sampler::Llm;
 use crate::names::{
-    AGENTS, AGENT_PRESETS, COMPACT, LLM, MCP, MODEL_OVERRIDE, PRE_STEP, REQUEST_ERROR, SESSIONS,
+    AGENTS, AGENT_PRESETS, COMPACT, LLM, MODEL_OVERRIDE, PRE_STEP, REQUEST_ERROR, SESSIONS,
     STEP_END, SUBAGENTS, SYSTEM_PROMPT, TOOLS, TURN, TURN_END,
 };
 use crate::prompt::assemble::SystemPrompt;
@@ -431,7 +431,7 @@ async fn grok_sample_loop(
                             result
                         }
                     };
-                    append_tool_result(ctx, sessions, arguments, result);
+                    append_tool_result(sessions, arguments, result);
                 }
                 if stopped {
                     // 这一批里还没轮到的调用补上中断结果，否则下一次采样会因为
@@ -635,18 +635,14 @@ fn bookkeeping_specs(
         .collect()
 }
 
-/// Record a tool result, then inject any pending MCP server instructions as a
-/// following system reminder (not as part of the tool output — the GUI parses
-/// tool results as JSON). The reminder is a tail `LogEvent::SystemReminder`,
-/// so it sits after the tool result and is in context for the next sample.
+/// Record a tool result. MCP server instructions for servers a `search_tool`
+/// hit are not glued on here: the bundled `mcp` policy adds them as a tail
+/// reminder at the next `agent/step-start`, after every result of this step.
 fn append_tool_result(
-    ctx: &Context,
     sessions: &Sessions,
     arguments: String,
     result: dock_base::types::ToolResult,
 ) {
-    let name = result.name.clone();
-    let content = result.content.clone();
     sessions.append(LogEvent::ToolExecute {
         id: result.call_id,
         name: result.name,
@@ -655,12 +651,6 @@ fn append_tool_result(
         images: result.images,
         is_error: result.is_error,
     });
-    crate::tools::mcp::announce_instructions_after_search(
-        sessions,
-        ctx.get::<crate::tools::mcp::Mcp>(MCP).as_deref(),
-        &name,
-        &content,
-    );
 }
 
 /// One bookkeeping step ([`TurnEnd::bookkeep_with`]): sample once with only
@@ -707,7 +697,7 @@ async fn bookkeeping_step(
             match execute_cancellable(ctx, tools, call).await {
                 Executed::Done(result) => result,
                 Executed::Stopped(result) => {
-                    append_tool_result(ctx, sessions, arguments, result);
+                    append_tool_result(sessions, arguments, result);
                     sessions.seal_incomplete_tool_calls();
                     return Err(Error::Cancelled);
                 }
@@ -724,7 +714,7 @@ async fn bookkeeping_step(
                 is_error: true,
             }
         };
-        append_tool_result(ctx, sessions, arguments, result);
+        append_tool_result(sessions, arguments, result);
     }
     Ok(())
 }

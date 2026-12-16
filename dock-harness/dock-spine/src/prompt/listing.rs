@@ -131,6 +131,21 @@ fn fill<E: ListEntry>(
     (body, included)
 }
 
+/// 一个条目在目录里的两种写法：带说明的整行，和预算不够时只剩名字的那行。目录之后才
+/// 可用的条目（自带插件 `listings` 发的增量）用同样的写法。
+pub(crate) fn entry_rows<E: ListEntry>(entry: &E) -> (String, String) {
+    (format_entry(entry, true), format_entry(entry, false))
+}
+
+/// 这一页一份目录（或一条增量）能占的字数：按这一页的窗口算。
+pub(crate) fn budget_on(exec: &Context) -> usize {
+    budget_chars(
+        exec.get::<Sessions>(SESSIONS)
+            .map(|s| s.usage().window)
+            .unwrap_or(0),
+    )
+}
+
 fn format_entry<E: ListEntry>(entry: &E, with_desc: bool) -> String {
     let mut out = if with_desc {
         format!("- `{}` — {}\n", entry.name(), entry_desc(entry))

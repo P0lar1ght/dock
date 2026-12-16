@@ -107,7 +107,7 @@ pub fn project_root(project: &Path) -> PathBuf {
 /// 优先级最低：同 id 的用户级 / 项目级插件盖住它。
 ///
 /// harness 自己的策略都在这里（docs/HARNESS-POLICY.md）：系统提示怎么拼、规约 / 记忆 /
-/// 目录 / 名册怎么进对话、循环什么时候算卡住、分出 agent 时的工作区。Rust 只给机制和
+/// 目录 / 名册 / MCP 工具清单怎么进对话、循环什么时候算卡住、分出 agent 时的工作区。Rust 只给机制和
 /// 视图（`host.view`）。
 ///
 /// 开发时设 `DOCK_BUNDLED_DIR` 指向这份源码目录：同名文件盖住下面嵌入的副本，
@@ -155,6 +155,8 @@ pub(crate) const BUILTIN_FILES: &[(&str, &str)] = &[
         "roster/source.rhai",
         include_str!("builtin/roster/source.rhai"),
     ),
+    ("mcp/plugin.toml", include_str!("builtin/mcp/plugin.toml")),
+    ("mcp/source.rhai", include_str!("builtin/mcp/source.rhai")),
     (
         "loop-guard/plugin.toml",
         include_str!("builtin/loop-guard/plugin.toml"),

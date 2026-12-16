@@ -7,7 +7,7 @@
 - **ctx**：`"mcp"` + `"tools"`
 - **模型工具**：`search_tool` `use_tool` `list_resources` `read_resource`
 
-stdio + Streamable HTTP。先走 MCP `2026-07-28`（无 initialize / 无 session，`_meta` + `MCP-Protocol-Version`）；服务器仍是 initialize 时代则回退 `2025-11-25`。fail-open。MCP 工具 `inputSchema` 原样 `register_mcp`，公名 `mcp_{server}__{tool}`，与 `register_deferred` 的本地工具一起 **不进** sampler `specs_for_model`。模型只看见静态描述的 `search_tool` / `use_tool`（`code` / `cordis` / `warden` 允许名单含这两项，`minimal` 不含）以及常驻的 `list_resources` / `read_resource`，外加一条工具名 `<system-reminder>`（见下）。`search_tool` 用 **BM25**（`bm25` crate，`Language::English`，标识符按 `__` / `_` / `-` / camelCase 拆词进文档与查询）匹配组/本名/描述/入参名，只返回命中项（每项完整 `input_schema`），limit 默认 5、最大 255；`total_hidden_tools` 是目录总数。**分数不到头名一半的命中不发**（只沾上一个常见词的远房工具，例如搜 `job` 时描述里碰巧有 job 的桌面工具）；分数只用来排序，不进输出。输出是紧凑 JSON（结果留在历史里每轮重发，缩进是白花的 token）。零命中回退子串扫描，仍为零时 note 指出下一步（目录是英文，换 server / 能力名再搜）。**查询点名了已经在模型工具表里的工具**（常驻的 `bash`、`grep`……；`jobs__job` 这种照 MCP 公名猜的写法取 `__` 后那段）时，note 直接说「已经在你的工具表里，直接调」——按需目录本来就搜不到常驻工具，模型曾为找当时常驻的 `job` 连搜五次。查询**只有**常驻工具名（`job`、`jobs__job`）时只回这句、不附带命中；还有别的词（`job terminate`）照常搜，配套的按需工具（`kill_task`）可能正是它要的。精确点名一颗隐藏工具（`mcp_fs__read_file`）时以那颗为准，不出常驻提示。名单和采样器发出去的是同一份（`specs_for_model_on`），预设没给的工具不算。**不重复发 schema**：命中的工具如果 schema 已在本会话模型历史里（`Sessions::model_history()` 扫既往 `search_tool` 结果，压缩后自动失效），该行只剩 `tool_name` + `schema_in_context: true`（描述和 schema 上次都给过）；**精确工具名搜索永远回完整 schema**，是重复搜索的逃生舱。输出另有 15KB 预算（紧凑 JSON 的字节数，按命中行计，JSON 外壳不计）：schema 先花掉其中 3/5，之后的命中降级成 `schema_omitted: "budget"`（只剩名字和短描述，仍可直接 `use_tool`），预算耗尽才整条不发、并在 note 里说清丢了几条。保住 `limit` 255 的 parity，又不至于一次把整个目录灌进历史。`use_tool` 调度 MCP 或按需本地工具，输出 20KB 帽：超帽时全文落 `$DOCK_HOME/tool-output/<call_id>.txt`，内联只留开头约 2KB 预览，提示给路径和接着读的行号（写盘失败退回内联 20KB）。第一类工具误走 `use_tool` 会纠正。`/mcps` Space 立刻 `dispose` 注销或追加注册，不改系统提示；目录变化在 `agent/pre-step` 与开关时写工具名 `<system-reminder>`：**按会话记**（页号 + 落盘 id），每一页第一轮都会收到完整清单、写进正在跑的那一页（以前整个进程只发一次、只写第 1 页，GUI 另开的对话里模型不知道有浏览器）；清单格式为 `<mcp_servers>`，每个已连接服务器一个 `## <name> (N tools)` 小节并列出全部工具公名。`tools/list` 跟 `nextCursor`（最多 64 页）；`notifications/tools/list_changed` 50ms 合并后重列。advertise `elicitation.form` + `elicitation.url`；stdio 读循环 / HTTP POST SSE / GET SSE 收 `elicitation/create`，**服务器请求交给单独任务处理**（回复 stdio 直接写、HTTP 走 `reply_tx`）—— 内联 await 会让读侧一直等到用户填完整张表单，期间连本次 `tools/call` 的结果都读不到。两页可以同时打同一台服务器。HTTP 上 `elicitation/create` 出现在那次 `tools/call` 的 POST 响应里，提问归发出这次调用的页，各页弹各页的框。stdio 是一条共享流：只有一路在飞时归那一页，多路同时在飞时按发送顺序各领一道还没人领的题。单次 JSON-RPC 有兜底超时：默认 600s，`DOCK_MCP_CALL_TIMEOUT_SECS=<秒数>` 覆盖（`0` = 不限），超时/放弃时按规范发 `notifications/cancelled`。工具执行本身由 agent 循环与 `TurnControl` 赛跑，所以 `[stop]` 对 MCP 调用同样生效，不必等服务器回话。HTTP GET 长连接；initialize 时代 `Mcp-Session-Id` 的 POST 404 会重新握手再试一次。只认 session 的服务器（如 Yaklang / Yakit）不回规范的信号：没带 session 回 HTTP 400 + `-32602 Missing session ID`，过期回 `-32602 Invalid session ID`——握手时前者回退 initialize；带着 session 的请求遇到后者（`-32602` 且消息含 session）同 404，重新 initialize 再发一次，第二次还这样就原样交回错误（工具自己的参数错误里也可能有 session 字样）。session id / 协议版本用 `send_replace` 记：后台 GET 监听退出（服务器不给 GET 流）之后，重新握手拿到的新值照样生效。HTTP 服务器 `i` 浏览器 PKCE OAuth（DCR 或 `oauth.clientId`），token 在 `~/.dock/mcp_credentials.json`，启动不自动开浏览器
+stdio + Streamable HTTP。先走 MCP `2026-07-28`（无 initialize / 无 session，`_meta` + `MCP-Protocol-Version`）；服务器仍是 initialize 时代则回退 `2025-11-25`。fail-open。MCP 工具 `inputSchema` 原样 `register_mcp`，公名 `mcp_{server}__{tool}`，与 `register_deferred` 的本地工具一起 **不进** sampler `specs_for_model`。模型只看见静态描述的 `search_tool` / `use_tool`（`code` / `cordis` / `warden` 允许名单含这两项，`minimal` 不含）以及常驻的 `list_resources` / `read_resource`，外加一条工具名 `<system-reminder>`（见下）。`search_tool` 用 **BM25**（`bm25` crate，`Language::English`，标识符按 `__` / `_` / `-` / camelCase 拆词进文档与查询）匹配组/本名/描述/入参名，只返回命中项（每项完整 `input_schema`），limit 默认 5、最大 255；`total_hidden_tools` 是目录总数。**分数不到头名一半的命中不发**（只沾上一个常见词的远房工具，例如搜 `job` 时描述里碰巧有 job 的桌面工具）；分数只用来排序，不进输出。输出是紧凑 JSON（结果留在历史里每轮重发，缩进是白花的 token）。零命中回退子串扫描，仍为零时 note 指出下一步（目录是英文，换 server / 能力名再搜）。**查询点名了已经在模型工具表里的工具**（常驻的 `bash`、`grep`……；`jobs__job` 这种照 MCP 公名猜的写法取 `__` 后那段）时，note 直接说「已经在你的工具表里，直接调」——按需目录本来就搜不到常驻工具，模型曾为找当时常驻的 `job` 连搜五次。查询**只有**常驻工具名（`job`、`jobs__job`）时只回这句、不附带命中；还有别的词（`job terminate`）照常搜，配套的按需工具（`kill_task`）可能正是它要的。精确点名一颗隐藏工具（`mcp_fs__read_file`）时以那颗为准，不出常驻提示。名单和采样器发出去的是同一份（`specs_for_model_on`），预设没给的工具不算。**不重复发 schema**：命中的工具如果 schema 已在本会话模型历史里（`Sessions::model_history()` 扫既往 `search_tool` 结果，压缩后自动失效），该行只剩 `tool_name` + `schema_in_context: true`（描述和 schema 上次都给过）；**精确工具名搜索永远回完整 schema**，是重复搜索的逃生舱。输出另有 15KB 预算（紧凑 JSON 的字节数，按命中行计，JSON 外壳不计）：schema 先花掉其中 3/5，之后的命中降级成 `schema_omitted: "budget"`（只剩名字和短描述，仍可直接 `use_tool`），预算耗尽才整条不发、并在 note 里说清丢了几条。保住 `limit` 255 的 parity，又不至于一次把整个目录灌进历史。`use_tool` 调度 MCP 或按需本地工具，输出 20KB 帽：超帽时全文落 `$DOCK_HOME/tool-output/<call_id>.txt`，内联只留开头约 2KB 预览，提示给路径和接着读的行号（写盘失败退回内联 20KB）。第一类工具误走 `use_tool` 会纠正。`/mcps` Space 立刻 `dispose` 注销或追加注册，不改系统提示；工具名清单由自带 Rhai 插件 `mcp`（`dynamic_runner/builtin/mcp/`）在每一步开头发，见下「工具清单」；Rust 只给视图 `host.view("mcp")`。`tools/list` 跟 `nextCursor`（最多 64 页）；`notifications/tools/list_changed` 50ms 合并后重列。advertise `elicitation.form` + `elicitation.url`；stdio 读循环 / HTTP POST SSE / GET SSE 收 `elicitation/create`，**服务器请求交给单独任务处理**（回复 stdio 直接写、HTTP 走 `reply_tx`）—— 内联 await 会让读侧一直等到用户填完整张表单，期间连本次 `tools/call` 的结果都读不到。两页可以同时打同一台服务器。HTTP 上 `elicitation/create` 出现在那次 `tools/call` 的 POST 响应里，提问归发出这次调用的页，各页弹各页的框。stdio 是一条共享流：只有一路在飞时归那一页，多路同时在飞时按发送顺序各领一道还没人领的题。单次 JSON-RPC 有兜底超时：默认 600s，`DOCK_MCP_CALL_TIMEOUT_SECS=<秒数>` 覆盖（`0` = 不限），超时/放弃时按规范发 `notifications/cancelled`。工具执行本身由 agent 循环与 `TurnControl` 赛跑，所以 `[stop]` 对 MCP 调用同样生效，不必等服务器回话。HTTP GET 长连接；initialize 时代 `Mcp-Session-Id` 的 POST 404 会重新握手再试一次。只认 session 的服务器（如 Yaklang / Yakit）不回规范的信号：没带 session 回 HTTP 400 + `-32602 Missing session ID`，过期回 `-32602 Invalid session ID`——握手时前者回退 initialize；带着 session 的请求遇到后者（`-32602` 且消息含 session）同 404，重新 initialize 再发一次，第二次还这样就原样交回错误（工具自己的参数错误里也可能有 session 字样）。session id / 协议版本用 `send_replace` 记：后台 GET 监听退出（服务器不给 GET 流）之后，重新握手拿到的新值照样生效。HTTP 服务器 `i` 浏览器 PKCE OAuth（DCR 或 `oauth.clientId`），token 在 `~/.dock/mcp_credentials.json`，启动不自动开浏览器
 
 浏览器登录失败（包括开浏览器之前就失败）时：
 - 状态留在「需要登录」，`detail` 是 `OAuth 登录失败：…`。
@@ -20,8 +20,8 @@ stdio + Streamable HTTP。先走 MCP `2026-07-28`（无 initialize / 无 session
 启动不等握手：
 - `mcp-client` 挂载时只登记服务器，握手在后台**并发**跑，`dock serve` / TUI 马上就绪。
 - 连上的工具随到随登记；没连完时 `/mcps` 显示「连接中…」，`search_tool` 报 `status: "partial"`。
-- 目录变化在下一轮采样前用 `<system-reminder>` 通告一份 `<mcp_servers>` 清单（已启用且服务器连上、当前预设准用）：每个服务器一个 `## <name> (N tools)` 小节，下面 `Available tools:` 逐行列出全部工具公名（`mcp_<server>__<tool>`），不截断。集合不变不重发；增删或重连导致集合变了再发一份更新后的完整清单。没有已连接的 MCP 时不发空块。`search_tool` 的按需名单从不收录 MCP 名字，所以两边不重复。
-- 代价：启动后马上发的第一轮可能还看不到慢服务器的工具，下一轮补上（不是 bug）。
+- 连上、断开、开关、重载之后，模型那边的工具清单在下一步开头补（见下「工具清单」）。
+- 代价：启动后马上发的第一轮可能还看不到慢服务器的工具，下一步补上增量（不是 bug）。
 - 重连 / 重载期间同样显示「连接中…」、`search_tool` 报 `partial`。
 - 握手途中被停用、重连或换了配置：晚到的结果按 `attempt` 认出过期，成败都不写回。
 
@@ -42,15 +42,26 @@ HTTP 握手与工具清单（`2026-07-28`）：
 - 清单缓存在 `$DOCK_HOME/cache/mcp-skills/<server>/<skill>/MANIFEST.json`。随后 `read_resource` 若能对上清单，会校验大小和 sha256，并把已验证字节写入同一缓存目录。这个目录**不在**本地技能扫描路径里（不是 `~/.dock/skills` / `.dock/skills`），避免 MCP 技能 silently 盖掉同名本地技能，也避免把远程内容当成可执行的本地 Agent Skill。`resources: "dynamic"` 的技能不做摘要校验。
 - 不实现可选的 `resources/directory/read`（除非后续要消费 `directoryRead: true`）。
 
+### 工具清单（自带插件 `mcp`）
+
+主会话（第 1 页和各分页）每一步开头，自带 Rhai 插件 `mcp` 读 `host.view("mcp")`（已启用、已连上、这一页的预设准用的服务器，各带启用的工具公名），用 `<system-reminder>` 告诉模型有哪些 MCP 工具。子代理不发。条目 id `mcp.catalog`，能 `suppress`，也能放同名插件整颗换掉。
+
+- **完整的一份** `<mcp_servers>`：每台服务器一个 `## <name> (N tools)` 小节，下面 `Available tools:` 逐行列出全部工具公名（`mcp_<server>__<tool>`），不截断。模型看得到的历史里还没有完整的一份（新会话、压缩之后）时发，放前导（新会话排在第一条用户消息之前，跨会话命中前缀缓存）。没有能看到的服务器时不发空块。
+- **之后只发增减** `<mcp_servers_update>`：拿「最近一份完整的 + 之后的增量」还原模型眼里的清单，和现在的比，变了才追加一条——新连上的服务器 `## <name> (N tools)` 下 `Added:` 列全部工具；同一台的工具增删在 `Added:` / `Removed:` 下只列那几颗；不在了的服务器（断开、停用、预设不准用）是 `## <name> (unavailable)`，全部断开也会说（以前不发空块，模型一直拿着过期的清单）。没变不发。
+- 增量不比完整的一份短（清单本来就小、整批换掉）就在尾部追加一份完整的，它盖住之前的；之后的增量叠在这份新的上面。
+- 还原只看模型看得到的历史（`host.history`）：换页重开、Dock 重启不重发；撤回、压缩掉了就照模型现在看得到的补。插件自己不记状态。
+- `search_tool` 的按需名单从不收录 MCP 名字，所以两边不重复。
+
 ### MCP Server instructions 注入（去重）
 
 握手拿到的 `instructions`（2026-07-28 在 `server/discover` 结果里；initialize 时代在 `initialize` 结果里）采用**分阶段注入（Progressive Context Injection）**，同一台服务器的全文只注一次：
 
 - **首轮**：只发上面那份 `<mcp_servers>` 工具清单，作为会话开始的索引。不再另发 `<mcp-server-index>` 或把 `initialize.instructions` 全文塞进首轮。没有已连接的 MCP 时不发空清单。
-- **`search_tool`**：命中某台 MCP 服务器的工具时，若该服务器的完整 instructions 还没在上下文里，就在这条工具结果记入会话**之后**追加一条独立的系统提示（`LogEvent::SystemReminder`，网关 `item/system_reminder`，`placement: "tail"`），正文是 `<mcp-server-instructions server="…">`。工具结果本身保持干净的 JSON，不拼接这段提示。同一服务器的多个工具只附一份。首轮的 `<mcp_servers>` 清单不算「已经注过全文」。
+- **`search_tool`**：命中某台 MCP 服务器的工具后，下一步开头自带插件 `mcp`（条目 `mcp.instructions`，尾部）补一条独立的系统提示，正文是 `<mcp-server-instructions server="…">`——落在这一步全部工具结果之后、下一次采样之前（网关 `item/system_reminder`，`placement: "tail"`）。工具结果本身保持干净的 JSON，不拼接这段提示。同一服务器的多个工具只附一份；同一步命中几台合成一条。首轮的 `<mcp_servers>` 清单和之后的 `<mcp_servers_update>` 增量都不算「已经注过全文」。
+- 原料在 `host.view("mcp")` 的 `instructions`：这一页的预设准用、给了 instructions 的每台服务器的正文（`<system-reminder>`、`<mcp-server-instructions>` 这类伪造 / 提前闭合框架的标签已转义）和 `searched`（这一页模型看得到的 `search_tool` 结果命中过它）。子代理也拿得到（它自己 `search_tool`）；工具清单仍只给主会话。
 - **不会**等到真正调用 `use_tool` / `list_resources` / `read_resource` 时才首次注入 instructions。资源正文仍由 `list_resources` / `read_resource` 按需读入。
-- 全文去重扫描本会话模型可见历史（含压缩前的 `model_history`）：已经在上下文里的不再注。压缩掉标记后，下一次 `search_tool` 会再补全文。
-- 预设的 `mcp_servers` 名单外的服务器不进清单，也不会在 `search_tool` 里注入。
+- 去重看本会话模型可见历史（`host.history`）里的 `<mcp-server-instructions server="…">`：已经在上下文里的不再注。压缩掉之后，下一次 `search_tool` 命中再补全文。
+- 预设的 `mcp_servers` 名单外的服务器不进清单，也不会在 `search_tool` 里注入——换预设之前搜到过、结果还留在历史里的也不补，视图的 `instructions` 里也没有它。
 
 ### MCP Elicitation（向用户要信息）
 
