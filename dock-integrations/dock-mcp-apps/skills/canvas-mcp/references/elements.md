@@ -10,7 +10,7 @@ space right of the existing content.
 | Type | Fields |
 | --- | --- |
 | `rectangle`, `ellipse`, `diamond` | `x`, `y`, `width` (180), `height` (80), `text` (a label typed in the middle, wraps to the width), `fontSize`, `fontFamily` |
-| `text` | `x`, `y`, `text` (`\n` breaks lines), `fontSize` (20), `fontFamily`, `textAlign` |
+| `text` | `x`, `y`, `text` (a real line break in the string starts a new line — in JSON that is one escape, `"a\nb"`; a doubled `\\n` arrives as backslash + n and is drawn as those two characters), `fontSize` (20), `fontFamily`, `textAlign` |
 | `stamp` | `stamp` (e.g. `"sys/relational-db"`, `"logo/redis"`, `"person/user"`), `x`, `y`, `width` or `height` (keeps proportions), `text` (its caption), `fontSize` (caption size, default 16). See topic `library`. |
 
 - `textAlign: "center"` makes a text's `x` its middle, `"right"` its right edge — place titles and numbers

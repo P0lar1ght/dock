@@ -263,7 +263,7 @@ fn shape_fields() -> serde_json::Map<String, Value> {
         "y": { "type": "number", "description": "Top edge (y grows downward)." },
         "width": { "type": "number" },
         "height": { "type": "number" },
-        "text": { "type": "string", "description": "Label inside a shape / on an arrow, or the text itself." },
+        "text": { "type": "string", "description": "Label inside a shape / on an arrow, or the text itself. Line breaks are real newlines in the string (JSON \"a\\nb\" = two lines); a backslash followed by n is drawn as those two characters." },
         "fontSize": { "type": "number" },
         "color": { "type": "string", "enum": colors, "description": "Semantic stroke + fill pair." },
         "from": point.clone(),

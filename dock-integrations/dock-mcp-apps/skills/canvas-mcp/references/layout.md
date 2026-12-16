@@ -34,8 +34,8 @@ Shapes fully inside a zone are fine; a shape that pokes out of it is reported.
 After every edit the server measures what it can and reports `版面提示` (text) and `warnings`
 (`structuredContent`). They do not block the change — fix them with another call:
 
-Hints you can fix by measuring (overlaps, too close, a label that does not fit) come with `fix`: the
-`canvas_edit` arguments that fix it (a `dx` / `dy` move, or an `fit_text` op). Send them as they are, or merge
+Hints you can fix by measuring (overlaps, too close, a label that does not fit, a doubled escape) come with `fix`: the
+`canvas_edit` arguments that fix it (a `dx` / `dy` move, a `fit_text` op, or an `update` that turns a literal backslash + n / t in a text into a real line break / tab). Send them as they are, or merge
 several into one call; the others need a judgement (reroute, move something else).
 
 | Hint | Fix |
@@ -48,3 +48,4 @@ several into one call; the others need a judgement (reroute, move something else
 | Line / arrow runs through a text | Move the text beside it, about 20 away |
 | Arrows A and B cross | Move shapes so they don't, or route one with `via` |
 | The arrow's label is longer than the arrow | Move the ends apart, or put the words beside the arrow as `text` |
+| A's text has a literal backslash + n / t | Escape once: send a real line break / tab (the `update` in `fix`). Ignore it when the backslash is meant to be drawn (code, regex); LaTeX commands like `\nabla` and an even run like `\\n` are not flagged; slice and axes labels are not checked |
