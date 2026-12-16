@@ -1491,15 +1491,21 @@ context_window = 1000
         let _seen = capture(&root, &reply);
 
         run_dream(&root).await.unwrap();
+        // 每篇约 5600 字、主题最多占 16000 字：整篇给得下两篇，另两篇没给它看。
+        // 给了的两篇按标题更新；没给的两篇必须原样不动。
         let mut kept = 0;
+        let mut rewritten = 0;
         for name in ["a", "b", "c", "z"] {
             let text =
                 std::fs::read_to_string(mroot.workspace.topics.join(format!("{name}.md"))).unwrap();
             if text.contains(&format!("结尾标记 {name}")) {
                 kept += 1;
+            } else {
+                assert_eq!(text, format!("# 主题 {name}\n\n只剩一句\n"));
+                rewritten += 1;
             }
         }
-        assert!(kept >= 1, "放不下的主题也被整篇重写了");
+        assert_eq!((kept, rewritten), (2, 2), "没给模型看全的主题被重写了");
     }
 
     /// `/dream` 也整理全局收件箱（`/remember` 写在那里），不只工作区。
@@ -1716,5 +1722,42 @@ context_window = 1000
         fill(5);
         super::auto::after_turn(&root, &memory).await;
         assert_eq!(seen.lock().unwrap().len(), 1, "min_hours 之内不再整理");
+    }
+
+    /// 单条用户消息、模型回复太长也要截：不然一条就能把 flush 的窗口撑爆。
+    /// 工具调用的参数太长换成合法 JSON 的占位（有的协议要把参数当 JSON 解析）。
+    #[test]
+    fn flush_history_clips_huge_messages_and_tool_arguments() {
+        let huge = "长".repeat(200_000);
+        let history = vec![
+            LogEvent::User(huge.clone().into()),
+            LogEvent::LlmStream(LlmOutput {
+                text: huge.clone(),
+                tool_calls: vec![ToolCall {
+                    id: "w".into(),
+                    name: "write_file".into(),
+                    arguments: serde_json::json!({ "target_file": "a", "contents": huge })
+                        .to_string(),
+                }],
+                ..LlmOutput::default()
+            }),
+        ];
+        let picked = super::ops::flush_history(&history);
+        assert_eq!(picked.len(), 2, "两条都留着，只是截短");
+        for event in &picked {
+            let size = match event {
+                LogEvent::User(u) => u.to_string().chars().count(),
+                LogEvent::LlmStream(o) => {
+                    let args = &o.tool_calls.first().unwrap().arguments;
+                    assert!(
+                        serde_json::from_str::<serde_json::Value>(args).is_ok(),
+                        "截过的参数要还是合法 JSON"
+                    );
+                    o.text.chars().count() + args.chars().count()
+                }
+                _ => 0,
+            };
+            assert!(size < 20_000, "没截：{size} 字");
+        }
     }
 }
