@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use cordis::Disposable;
 use tokio::sync::Notify;
 
 use crate::agent::capability::CapabilityMode;
@@ -32,7 +31,6 @@ pub(super) struct ChildSlot {
     /// Live child log so the parent TUI can inspect a running turn.
     pub sessions: Mutex<Option<Sessions>>,
     pub turn: Mutex<Option<Arc<TurnControl>>>,
-    pub hold: Mutex<Vec<Disposable>>,
     pub queued: Mutex<VecDeque<Inbound>>,
     /// 同组兄弟发来、没要求叫醒的话（它闲着时到的）：不开新一轮，等它下一轮开跑时
     /// 排在那一轮开头一起带上。
@@ -676,7 +674,6 @@ impl ChildStore {
             event_times: Mutex::new(Vec::new()),
             sessions: Mutex::new(None),
             turn: Mutex::new(None),
-            hold: Mutex::new(Vec::new()),
             queued: Mutex::new(VecDeque::new()),
             held: Mutex::new(Vec::new()),
             team: Mutex::new(None),
@@ -781,12 +778,6 @@ impl ChildStore {
         }
     }
 
-    pub fn set_hold(&self, id: &str, hold: Vec<Disposable>) {
-        if let Some(slot) = self.get(id) {
-            *slot.hold.lock().unwrap() = hold;
-        }
-    }
-
     pub fn set_events(&self, id: &str, events: Vec<LogEvent>) {
         if let Some(slot) = self.get(id) {
             *slot.events.lock().unwrap() = events;
@@ -834,7 +825,6 @@ impl ChildStore {
         if let Some(turn) = slot.turn.lock().unwrap().as_ref() {
             turn.cancel();
         }
-        slot.hold.lock().unwrap().clear();
         // 隔离的工作树收尾：没改动或已经合回去就删，还有没合的改动就留着（分支在）。只收一次。
         if let Some(iso) = slot.isolated.lock().unwrap().take() {
             match dock_sandbox::space::settle_isolated(&iso) {

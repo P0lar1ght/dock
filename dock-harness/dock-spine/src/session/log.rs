@@ -453,6 +453,12 @@ impl Sessions {
         is_main_identity(&self.identity)
     }
 
+    /// 这份会话挂在哪个 ctx 上（子代理是它自己隔离的那个）。只给测试看服务的去留。
+    #[cfg(test)]
+    pub(crate) fn ctx_for_tests(&self) -> Context {
+        self.ctx.clone()
+    }
+
     /// Nested subagent log: same API, no TUI events.
     pub fn isolated(ctx: Context) -> Self {
         Self::isolated_as(ctx, format!("child-{}", uuid::Uuid::now_v7().as_simple()))
