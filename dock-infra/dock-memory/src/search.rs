@@ -10,23 +10,66 @@ use crate::index::{MemoryIndex, SearchHit};
 use crate::layout::MemoryRoot;
 use crate::mmr;
 
-/// Open the index and query. Reindexes once when the DB is missing or empty.
-/// Callers that hold a [`crate::MemoryFileWatcher`] should [`sync_dirty_paths`]
-/// before search when [`crate::MemoryFileWatcher::is_dirty`].
+/// 文件监听交出来的脏路径同步进检索库。
 ///
-/// If a watcher reports dirty paths, reindex existing files and delete_path missing ones.
+/// 先把路径换成以记忆根目录开头的写法（监听报的是真实路径），再看它该不该进库：
+/// 任意范围的主题 / 观察 `.md` 重建；文件不在了、或是归档 / `MEMORY.md` 这类不该进库的，
+/// 删掉它在库里的条目（以前漏进去的也一并清掉）。记忆根目录外的路径不管。
 pub fn sync_dirty_paths(root: &MemoryRoot, index: &mut MemoryIndex, dirty: &[std::path::PathBuf]) {
     for path in dirty {
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
         }
-        if path.is_file() {
-            let source = root.classify_source(path);
-            let _ = index.reindex_file(path, source);
+        let Some(path) = root.normalize(path) else {
+            continue;
+        };
+        if path.is_file() && root.is_indexed_note(&path) {
+            let source = root.classify_source(&path);
+            let _ = index.reindex_file(&path, source);
         } else {
-            let _ = index.delete_path(path);
+            let _ = index.delete_path(&path);
         }
     }
+}
+
+/// 本进程里已经对过盘的东西：检索库文件（清理过）、范围目录（补建过）。
+static RECONCILED: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>,
+> = std::sync::OnceLock::new();
+
+/// 检索前让索引对上盘上的笔记，每个进程每个库 / 范围只做一次，之后靠文件监听增量同步。
+///
+/// - 库：清掉不该在库里的条目（归档、`MEMORY.md`、记忆根目录外、文件已不在的）。
+/// - 范围：全局和当前工作区按内容哈希增量重建。检索库是所有项目共用的，「库不是空的」
+///   不代表这个项目的笔记进过库（比如在别的项目里建的库、或 Dock 没开时写的笔记）。
+fn reconcile(root: &MemoryRoot, index: &mut MemoryIndex) {
+    let done = RECONCILED.get_or_init(Default::default);
+    let seen = |key: &std::path::Path| done.lock().map(|set| set.contains(key)).unwrap_or(false);
+    let mark = |key: std::path::PathBuf| {
+        if let Ok(mut set) = done.lock() {
+            set.insert(key);
+        }
+    };
+    let db = root.search_db();
+    if !seen(&db) && prune_index(root, index).is_ok() {
+        mark(db);
+    }
+    for (scope, source) in [(&root.global, "global"), (&root.workspace, "workspace")] {
+        if !seen(&scope.root) && index.reindex_scope(scope, source).is_ok() {
+            mark(scope.root.clone());
+        }
+    }
+}
+
+fn prune_index(root: &MemoryRoot, index: &mut MemoryIndex) -> Result<(), rusqlite::Error> {
+    for stored in index.indexed_paths()? {
+        let path = std::path::PathBuf::from(&stored);
+        let keep = path.starts_with(&root.home) && path.is_file() && root.is_indexed_note(&path);
+        if !keep {
+            index.delete_path(&path)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn search_memory(
@@ -59,10 +102,24 @@ pub fn search_memory_with_config(
     if missing || index.is_empty() {
         let _ = index.reindex_tree(root);
     }
-    let merge =
-        hybrid_search_merge(&index, query, query_embedding, config).map_err(|e| e.to_string())?;
-    Ok(merge
+    reconcile(root, &mut index);
+    let merge = hybrid_search_merge(
+        &index,
+        query,
+        query_embedding,
+        config,
+        &root.search_prefixes(),
+    )
+    .map_err(|e| e.to_string())?;
+    // 文件已经不在了（Dock 没开时删的、监听漏了）：从库里删掉，不回给调用方。
+    let (results, gone): (Vec<_>, Vec<_>) = merge
         .results
+        .into_iter()
+        .partition(|r| std::path::Path::new(&r.path).is_file());
+    for r in gone {
+        let _ = index.delete_path(std::path::Path::new(&r.path));
+    }
+    Ok(results
         .into_iter()
         .map(|r| SearchHit {
             path: r.path,
@@ -159,11 +216,14 @@ fn temporal_decay_multiplier(
 const FTS_ONLY_MIN_SCORE: f64 = 0.7;
 
 /// Sync merge: FTS (+ optional vector) → normalize → decay → source weight → MMR.
+///
+/// `scope` 是认的路径前缀（[`MemoryRoot::search_prefixes`]），空 = 不筛。
 pub fn hybrid_search_merge(
     index: &MemoryIndex,
     query: &str,
     query_embedding: Option<&[f32]>,
     config: &MemorySearchConfig,
+    scope: &[String],
 ) -> Result<SearchMerge, Box<dyn std::error::Error>> {
     let candidate_limit = config.max_results.saturating_mul(3).max(1);
     let effective_min_score = if query_embedding.is_none() {
@@ -172,9 +232,11 @@ pub fn hybrid_search_merge(
         config.min_score as f64
     };
 
-    let mut fts_results = index.search_fts(query, candidate_limit).unwrap_or_default();
+    let mut fts_results = index
+        .search_fts_scoped(query, candidate_limit, &[], scope)
+        .unwrap_or_default();
     let evergreen = index
-        .search_fts_by_sources(query, candidate_limit, &["global", "workspace"])
+        .search_fts_scoped(query, candidate_limit, &["global", "workspace"], scope)
         .unwrap_or_default();
     let existing: std::collections::HashSet<String> =
         fts_results.iter().map(|r| r.chunk_id.clone()).collect();
@@ -186,7 +248,7 @@ pub fn hybrid_search_merge(
 
     let (vec_results, is_vector_degraded) =
         if let Some(embedding) = query_embedding.filter(|_| index.vec_available()) {
-            match index.vector_search(embedding, candidate_limit) {
+            match index.vector_search_scoped(embedding, candidate_limit, scope) {
                 Ok(results) => (results, false),
                 Err(error) => {
                     tracing::warn!(%error, "vector search failed");
@@ -388,9 +450,14 @@ mod tests {
             .await
             .unwrap();
         let cfg = MemorySearchConfig::default();
-        let merge =
-            hybrid_search_merge(&idx, "semantic embeddings", Some(q.first().unwrap()), &cfg)
-                .unwrap();
+        let merge = hybrid_search_merge(
+            &idx,
+            "semantic embeddings",
+            Some(q.first().unwrap()),
+            &cfg,
+            &root.search_prefixes(),
+        )
+        .unwrap();
         assert!(!merge.results.is_empty() || cfg.min_score > 0.9);
     }
 
@@ -597,5 +664,174 @@ mod tests {
             idx.chunks_without_embeddings().unwrap().is_empty(),
             "没带查询嵌入的一次检索把向量表重建了"
         );
+    }
+    /// 检索库是所有项目共用的：一个项目只能搜到全局 + 自己工作区的笔记，搜不到别的项目的。
+    #[test]
+    fn search_stays_in_global_and_the_current_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = MemoryRoot::open(tmp.path(), Path::new("/tmp/scope-proj-a"));
+        let b = MemoryRoot::open(tmp.path(), Path::new("/tmp/scope-proj-b"));
+        a.ensure_layout().unwrap();
+        b.ensure_layout().unwrap();
+        std::fs::write(
+            a.workspace.topics.join("deploy.md"),
+            "## Deploy\n\nproject alpha deploys with the zebracorn pipeline\n",
+        )
+        .unwrap();
+        std::fs::write(
+            a.global.topics.join("shared.md"),
+            "## Shared\n\nevery project knows the zebracorn mascot\n",
+        )
+        .unwrap();
+        let mut idx = MemoryIndex::open_or_create(&a.search_db()).unwrap();
+        idx.reindex_tree(&a).unwrap();
+        drop(idx);
+
+        // 只有 A 的工作区笔记同时有这两个词。
+        let hits = search_memory(&b, "zebracorn pipeline", 5).unwrap();
+        assert!(
+            hits.is_empty(),
+            "项目 B 搜到了项目 A 的工作区笔记：{hits:?}"
+        );
+        let shared = search_memory(&b, "zebracorn mascot", 5).unwrap();
+        assert!(
+            shared.iter().any(|h| h.source == "global"),
+            "全局笔记两边都该搜得到：{shared:?}"
+        );
+        let a_ws = a.workspace.root.to_string_lossy().to_string();
+        let own = search_memory(&a, "zebracorn pipeline", 5).unwrap();
+        assert!(
+            own.iter().any(|h| h.path.starts_with(&a_ws)),
+            "项目 A 自己的笔记要搜得到：{own:?}"
+        );
+    }
+
+    /// 检索库里已经有别的项目的条目时，当前项目盘上的笔记也要补进索引（不只在库是空的时候建）。
+    #[test]
+    fn search_indexes_a_workspace_the_shared_index_has_not_seen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = MemoryRoot::open(tmp.path(), Path::new("/tmp/unseen-proj-a"));
+        let b = MemoryRoot::open(tmp.path(), Path::new("/tmp/unseen-proj-b"));
+        a.ensure_layout().unwrap();
+        b.ensure_layout().unwrap();
+        std::fs::write(a.workspace.topics.join("a.md"), "## A\n\nalpha otters\n").unwrap();
+        assert!(!search_memory(&a, "otters", 5).unwrap().is_empty());
+
+        std::fs::write(
+            b.workspace.topics.join("b.md"),
+            "## B\n\nbeta quokkas live here\n",
+        )
+        .unwrap();
+        let hits = search_memory(&b, "quokkas", 5).unwrap();
+        assert!(
+            hits.iter().any(|h| h.text.contains("quokkas")),
+            "项目 B 的笔记没进索引：{hits:?}"
+        );
+    }
+
+    /// watcher 交出来的脏路径不分目录：遗忘 / 整理时移进 `archive/` 的文件、生成的
+    /// `MEMORY.md` 都不能因此进索引。
+    #[test]
+    fn dirty_sync_skips_archive_and_the_generated_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/dirty-archive"));
+        root.ensure_layout().unwrap();
+        let note = root.workspace.topics.join("gone.md");
+        let body = "## Gone\n\nquokkaflux should be forgotten\n";
+        std::fs::write(&note, body).unwrap();
+        let mut idx = MemoryIndex::open_or_create(&root.search_db()).unwrap();
+        idx.reindex_tree(&root).unwrap();
+        let hash = blake3::hash(body.as_bytes()).to_hex().to_string();
+        let forgotten = crate::access::forget(&root, &note, &hash, &mut idx).unwrap();
+        let archived = forgotten.archived_to.unwrap();
+        crate::manifest::refresh_all(&root).unwrap();
+        let manifest = crate::manifest::memory_md_path(&root.workspace);
+
+        sync_dirty_paths(&root, &mut idx, &[archived.clone(), manifest.clone()]);
+
+        let leaked: Vec<_> = idx
+            .search("quokkaflux", 5)
+            .unwrap()
+            .into_iter()
+            .chain(idx.search("Workspace memory", 5).unwrap())
+            .map(|h| h.path)
+            .collect();
+        assert!(leaked.is_empty(), "归档 / MEMORY.md 进了索引：{leaked:?}");
+        drop(idx);
+        assert!(search_memory(&root, "quokkaflux", 5).unwrap().is_empty());
+    }
+
+    /// watcher 报的是真实路径（macOS 上 `/var` 是 `/private/var` 的符号链接）：同一个文件
+    /// 不能因为路径写法不同在索引里存两份。
+    #[test]
+    fn dirty_sync_with_a_canonical_path_does_not_duplicate_the_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/dirty-canonical"));
+        root.ensure_layout().unwrap();
+        let note = root.workspace.topics.join("one.md");
+        std::fs::write(&note, "## One\n\nsingle wombat note\n").unwrap();
+        let mut idx = MemoryIndex::open_or_create(&root.search_db()).unwrap();
+        idx.reindex_tree(&root).unwrap();
+        std::fs::write(&note, "## One\n\nsingle wombat note, edited\n").unwrap();
+        sync_dirty_paths(&root, &mut idx, &[note.canonicalize().unwrap()]);
+        drop(idx);
+        let hits = search_memory(&root, "wombat", 5).unwrap();
+        assert_eq!(hits.len(), 1, "同一篇存了两份：{hits:?}");
+        let hit = hits.first().unwrap();
+        assert!(hit.text.contains("edited"), "{hits:?}");
+        assert_eq!(hit.source, "workspace");
+    }
+    /// Dock 没开时被删掉的笔记（监听没看到）：本进程对过盘之后也不能一直被搜出来。
+    #[test]
+    fn a_note_deleted_behind_the_watchers_back_drops_out_of_results() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/deleted-behind"));
+        root.ensure_layout().unwrap();
+        let note = root.workspace.topics.join("gone.md");
+        std::fs::write(&note, "## Gone\n\nwalrus migration notes\n").unwrap();
+        assert!(!search_memory(&root, "walrus migration", 5)
+            .unwrap()
+            .is_empty());
+        std::fs::remove_file(&note).unwrap();
+        let hits = search_memory(&root, "walrus migration", 5).unwrap();
+        assert!(hits.is_empty(), "文件不在了还搜得到：{hits:?}");
+    }
+
+    /// 向量检索按范围筛之前多取的候选不够时要继续往后找：共用库里别的项目的块
+    /// 离查询更近、数量又多，不能把当前项目的结果挤没。
+    #[test]
+    fn vector_search_keeps_looking_past_other_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = MemoryRoot::open(tmp.path(), Path::new("/tmp/vec-scope-a"));
+        let b = MemoryRoot::open(tmp.path(), Path::new("/tmp/vec-scope-b"));
+        a.ensure_layout().unwrap();
+        b.ensure_layout().unwrap();
+        let mut idx = MemoryIndex::open_or_create_with_dimensions(&a.search_db(), 4).unwrap();
+        if !idx.vec_available() {
+            eprintln!("skipping: sqlite-vec not available");
+            return;
+        }
+        for i in 0..30 {
+            std::fs::write(
+                b.workspace.topics.join(format!("b{i}.md")),
+                format!("## B{i}\n\nother project {i}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            a.workspace.topics.join("mine.md"),
+            "## Mine\n\nthis project\n",
+        )
+        .unwrap();
+        idx.reindex_tree(&b).unwrap();
+        idx.reindex_tree(&a).unwrap();
+        for (id, _) in idx.chunks_without_embeddings().unwrap() {
+            let near = if id.contains("vec-scope-b") { 0.0 } else { 1.0 };
+            idx.upsert_embedding(&id, &[1.0, near, 0.0, 0.0]).unwrap();
+        }
+        let hits = idx
+            .vector_search_scoped(&[1.0, 0.0, 0.0, 0.0], 2, &a.search_prefixes())
+            .unwrap();
+        assert_eq!(hits.len(), 1, "当前项目那一块被别的项目挤没了：{hits:?}");
     }
 }

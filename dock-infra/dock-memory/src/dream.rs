@@ -156,30 +156,146 @@ pub fn process_dream_response(response: &str) -> DreamStatus {
     }
 }
 
-/// Split a dream markdown document into per-topic files under `topics_dir`.
-pub fn write_topics_from_dream(topics_dir: &Path, content: &str) -> std::io::Result<usize> {
+/// 把 dream 输出的 markdown 按节写成 `scope.topics/` 下的主题文件，返回真正写了盘的有几节。
+///
+/// - 先按标题认已有主题（[`heading_title`]，不分大小写）：认得出就更新那个文件，
+///   文件名不必是标题的 slug。
+/// - 认不出就用 slug 起新文件名；和已有文件（别的标题）或这一批里别的节重名时加序号，
+///   不覆盖别人（「ChatGPT 订阅通道」「ChatGPT 额度」都会 slug 成 `chatgpt`）。
+/// - 覆盖已有主题之前，旧版存进 `scope.archive/`；内容没变不动。写入是原子替换。
+pub fn write_topics_from_dream(
+    scope: &crate::layout::ScopePaths,
+    content: &str,
+) -> std::io::Result<usize> {
+    let topics_dir = &scope.topics;
     std::fs::create_dir_all(topics_dir)?;
-    let sections = split_topics(content);
+    let mut by_title = existing_topic_titles(topics_dir);
+    let mut claimed: std::collections::HashSet<std::path::PathBuf> = Default::default();
     let mut written = 0usize;
-    for (title, body) in sections {
-        let slug = crate::slug::slugify(&title, 48);
-        // 标题里没有 ASCII 字母数字（纯中文）时上面是空串：换成保留原文字的文件名，
-        // 不然这一节就被丢了，而它的来源观察随后会被归档。有 ASCII 的标题不动，
-        // 已有的主题文件名保持稳定。
-        let slug = if slug.is_empty() {
-            crate::slug::note_stem(&title, 48)
-        } else {
-            slug
+    for (title, body) in split_topics(content) {
+        let key = title_key(&title);
+        let path = match by_title.get(&key).filter(|p| !claimed.contains(*p)) {
+            Some(existing) => existing.clone(),
+            None => {
+                let slug = crate::slug::slugify(&title, 48);
+                // 标题里没有 ASCII 字母数字（纯中文）时上面是空串：换成保留原文字的文件名，
+                // 不然这一节就被丢了，而它的来源观察随后会被归档。
+                let slug = if slug.is_empty() {
+                    crate::slug::note_stem(&title, 48)
+                } else {
+                    slug
+                };
+                if slug.is_empty() {
+                    continue;
+                }
+                free_topic_path(topics_dir, &slug, &claimed)
+            }
         };
-        if slug.is_empty() {
-            continue;
-        }
-        let path = topics_dir.join(format!("{slug}.md"));
         let file = format!("# {title}\n\n{body}\n");
-        std::fs::write(&path, file)?;
-        written += 1;
+        match std::fs::read_to_string(&path) {
+            Ok(old) if old == file => {}
+            Ok(old) => {
+                std::fs::create_dir_all(&scope.archive)?;
+                let name = path.file_name().unwrap_or_default();
+                let backup = crate::access::unique_archive_path(&scope.archive, name);
+                std::fs::write(backup, old)?;
+                write_atomic(&path, &file)?;
+                written += 1;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                write_atomic(&path, &file)?;
+                written += 1;
+            }
+            // 读不出来（不是 UTF-8、没权限）就不碰它：存不了档，覆盖了就找不回来。
+            Err(e) => return Err(e),
+        }
+        by_title.insert(key, path.clone());
+        claimed.insert(path);
     }
     Ok(written)
+}
+
+fn title_key(title: &str) -> String {
+    title.trim().to_lowercase()
+}
+
+/// 笔记的标题：跳过开头的 frontmatter（`---` 包起来的一段），第一个非空行是
+/// `# 标题` 或 `## 标题` 才算。手写的主题两种都有。
+pub(crate) fn heading_title(text: &str) -> Option<String> {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .peekable();
+    if lines.peek() == Some(&"---") {
+        lines.next();
+        for line in lines.by_ref() {
+            if line == "---" {
+                break;
+            }
+        }
+    }
+    let first = lines.next()?;
+    first
+        .strip_prefix("# ")
+        .or_else(|| first.strip_prefix("## "))
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+/// `topics/` 下各主题文件的标题（[`heading_title`]）→ 文件。
+fn existing_topic_titles(
+    topics_dir: &Path,
+) -> std::collections::HashMap<String, std::path::PathBuf> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(entries) = std::fs::read_dir(topics_dir) else {
+        return out;
+    };
+    let mut paths: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("md"))
+        .collect();
+    paths.sort();
+    for path in paths {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Some(title) = heading_title(&text) {
+            out.entry(title_key(&title)).or_insert(path);
+        }
+    }
+    out
+}
+
+/// `<slug>.md`，被占了（盘上已有、或这一批已经用了）就 `<slug>-2.md`、`-3`……
+fn free_topic_path(
+    topics_dir: &Path,
+    slug: &str,
+    claimed: &std::collections::HashSet<std::path::PathBuf>,
+) -> std::path::PathBuf {
+    let taken = |p: &std::path::PathBuf| p.exists() || claimed.contains(p);
+    let first = topics_dir.join(format!("{slug}.md"));
+    if !taken(&first) {
+        return first;
+    }
+    (2..)
+        .map(|n| topics_dir.join(format!("{slug}-{n}.md")))
+        .find(|p| !taken(p))
+        .unwrap_or(first)
+}
+
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".topic-")
+        .suffix(".tmp")
+        .tempfile_in(dir)?;
+    tmp.write_all(text.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 fn split_topics(content: &str) -> Vec<(String, String)> {
@@ -256,34 +372,138 @@ mod tests {
     #[test]
     fn write_topics_splits() {
         let tmp = tempfile::tempdir().unwrap();
-        let n = write_topics_from_dream(tmp.path(), "## Auth\nuse JWT\n\n## Database\npostgres\n")
-            .unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        let n = dream(&scope, "## Auth\nuse JWT\n\n## Database\npostgres\n");
         assert_eq!(n, 2);
-        assert!(tmp.path().join("auth.md").exists());
-        assert!(tmp.path().join("database.md").exists());
+        assert!(scope.topics.join("auth.md").exists());
+        assert!(scope.topics.join("database.md").exists());
     }
 
     /// 标题全是中文时 ASCII slug 是空的：这一节不能被悄悄丢掉（之后观察会被归档，内容就没了）。
     #[test]
     fn write_topics_keeps_sections_with_non_ascii_titles() {
         let tmp = tempfile::tempdir().unwrap();
-        let n = write_topics_from_dream(
-            tmp.path(),
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        let n = dream(
+            &scope,
             "## 审计日志\n降噪与结构化\n\n## Auth\nuse JWT\n\n## ChatGPT 订阅通道\n事实\n",
-        )
-        .unwrap();
+        );
         assert_eq!(n, 3);
-        let mut names: Vec<String> = std::fs::read_dir(tmp.path())
+        // 带 ASCII 的标题文件名和以前一样。
+        assert_eq!(
+            md_files(&scope.topics),
+            vec!["auth.md", "chatgpt.md", "审计日志.md"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(scope.topics.join("审计日志.md")).unwrap(),
+            "# 审计日志\n\n降噪与结构化\n"
+        );
+    }
+    fn dream(scope: &crate::layout::ScopePaths, text: &str) -> usize {
+        write_topics_from_dream(scope, text).unwrap()
+    }
+
+    fn md_files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .flatten()
+            .filter(|e| e.path().is_file())
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        // 带 ASCII 的标题文件名和以前一样（已有的主题文件能被同名标题覆盖更新）。
-        assert_eq!(names, vec!["auth.md", "chatgpt.md", "审计日志.md"]);
-        assert_eq!(
-            std::fs::read_to_string(tmp.path().join("审计日志.md")).unwrap(),
-            "# 审计日志\n\n降噪与结构化\n"
+        names
+    }
+
+    /// 两节标题不同但起出同一个文件名（「ChatGPT 订阅通道」「ChatGPT 额度」都是 chatgpt）：
+    /// 两节都要落盘，不能后一节盖掉前一节。
+    #[test]
+    fn sections_with_the_same_slug_land_in_separate_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        let n = dream(
+            &scope,
+            "## ChatGPT 订阅通道\n第一节内容\n\n## ChatGPT 额度\n第二节内容\n",
         );
+        assert_eq!(n, 2);
+        let bodies: Vec<String> = md_files(&scope.topics)
+            .iter()
+            .map(|f| std::fs::read_to_string(scope.topics.join(f)).unwrap())
+            .collect();
+        assert_eq!(bodies.len(), 2, "{bodies:?}");
+        assert!(
+            bodies.iter().any(|b| b.contains("第一节内容")),
+            "{bodies:?}"
+        );
+        assert!(
+            bodies.iter().any(|b| b.contains("第二节内容")),
+            "{bodies:?}"
+        );
+    }
+
+    /// 已有主题按标题认：标题对得上就更新那个文件（文件名不必是 slug），旧版先存进归档。
+    #[test]
+    fn dream_updates_a_topic_by_title_and_archives_the_old_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.topics).unwrap();
+        std::fs::write(scope.topics.join("prefs.md"), "# 用户偏好\n\n旧的偏好\n").unwrap();
+        dream(&scope, "## 用户偏好\n新的偏好\n");
+        assert_eq!(md_files(&scope.topics), vec!["prefs.md"]);
+        assert_eq!(
+            std::fs::read_to_string(scope.topics.join("prefs.md")).unwrap(),
+            "# 用户偏好\n\n新的偏好\n"
+        );
+        let archived: Vec<String> = md_files(&scope.archive)
+            .iter()
+            .map(|f| std::fs::read_to_string(scope.archive.join(f)).unwrap())
+            .collect();
+        assert_eq!(archived, vec!["# 用户偏好\n\n旧的偏好\n".to_string()]);
+    }
+
+    /// slug 撞上的是另一个标题的已有主题：另起文件名，不覆盖它。
+    #[test]
+    fn dream_does_not_clobber_a_topic_with_a_different_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.topics).unwrap();
+        std::fs::write(
+            scope.topics.join("auth.md"),
+            "# Authentication\n\nkeep me\n",
+        )
+        .unwrap();
+        dream(&scope, "## Auth\nuse JWT\n");
+        assert_eq!(
+            std::fs::read_to_string(scope.topics.join("auth.md")).unwrap(),
+            "# Authentication\n\nkeep me\n"
+        );
+        assert_eq!(md_files(&scope.topics), vec!["auth-2.md", "auth.md"]);
+    }
+    /// 手写的主题标题行可能是 `## 标题`，开头也可能有 frontmatter：都要认得出来，
+    /// 同标题的节更新那个文件，不另起一份重复的。
+    #[test]
+    fn dream_recognizes_level_two_titles_and_frontmatter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.topics).unwrap();
+        std::fs::write(
+            scope.topics.join("prefs.md"),
+            "---\nkind: fact\n---\n\n## 用户偏好\n\n旧的\n",
+        )
+        .unwrap();
+        std::fs::write(scope.topics.join("style.md"), "## Code Style\n\n旧的\n").unwrap();
+        dream(&scope, "## 用户偏好\n新的\n\n## Code Style\n新的\n");
+        assert_eq!(md_files(&scope.topics), vec!["prefs.md", "style.md"]);
+        assert!(std::fs::read_to_string(scope.topics.join("prefs.md"))
+            .unwrap()
+            .contains("新的"));
+    }
+
+    /// 内容没变、没写盘的节不算「写入」。
+    #[test]
+    fn unchanged_sections_are_not_counted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        assert_eq!(dream(&scope, "## Auth\nuse JWT\n"), 1);
+        assert_eq!(dream(&scope, "## Auth\nuse JWT\n"), 0);
     }
 }

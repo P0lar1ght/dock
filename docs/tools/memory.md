@@ -24,6 +24,7 @@ $DOCK_HOME/memory/
 `workspace-<slug>`：优先 git `origin` 的 `org/repo` + blake3 短哈希，否则 cwd 路径哈希。
 
 每个 scope 根目录的 `MEMORY.md` 是生成的精简索引（标题 + 相对路径摘要），在 `/remember`、`/flush`、`/dream` 与 `ensure_layout` 后刷新。工具与模型只读；`memory_get` / `/memory` 可展示。
+内容没变时不重写文件。
 
 旧版扁平 `~/.dock/memory` / `.dock/memory` **只读兼容**，不再双写。
 
@@ -46,7 +47,7 @@ $DOCK_HOME/memory/
 | 命令 | 作用 |
 |---|---|
 | `/flush` | LLM 摘要当前会话 → workspace `observations/_inbox/` |
-| `/dream` | 手动 consolidate observations → `topics/` |
+| `/dream` | 手动 consolidate observations → `topics/`（写法见下「dream 怎么写主题」） |
 | `/memory` | 双栏浏览器：左文件列表（global/workspace），右 markdown 预览（`dock_markdown`）。窄屏单栏；`↑↓`/`Enter` 选择；`/` 过滤文件名；`Esc` 关闭；可选 `t` 会话开关记忆 |
 | `/remember` | 无参数：输入框留下用法；有参数：写一条 global observation |
 
@@ -55,8 +56,21 @@ $DOCK_HOME/memory/
 ## 工具
 
 - `memory_search` — FTS5；若 `[memory.embedding]` 已配置则查询侧 embed + hybrid；搜索前若 file watcher dirty 则 `sync_dirty_paths`。写入后 soft-fail `embed_missing_chunks`
-- `memory_get` — 仅读取 memory 根下 `.md`（拒绝 sqlite/二进制）；体量上限 256KiB
+  - 只搜全局 + 当前工作区。检索库是所有项目共用的，按路径前缀筛，别的项目的工作区笔记搜不到。
+  - 每个进程第一次搜某个范围时先对一遍盘：补进没进过库的笔记（Dock 没开时写的、在别的项目里建的库），
+    清掉不该在库里的条目（归档、`MEMORY.md`、文件已不在的）。之后靠文件监听增量同步。
+  - 文件监听只把主题 / 观察同步进库；`archive/`、`MEMORY.md` 的变化不进库（遗忘的笔记不会被搜回来）。
+  - 检索结果里文件已经不在的（Dock 没开时删的、监听漏了的）当场从库里删掉、不回。
+- `memory_get` — 只读全局 + 当前工作区下的 `.md`（拒绝 sqlite/二进制）；体量上限 256KiB
+  - 别的项目的工作区笔记不给读。旧版平铺在记忆根目录下的笔记、项目内 `.dock/memory` 照旧只读兼容。
+  - 这两种旧版笔记只能用 `memory_get` 读，**不进检索**（`memory_search` 搜不到）；要检索就挪进 `topics/`。
   - `path` 除了 `memory_search` 给的绝对路径，也认笔记引用，见下「笔记之间的链接」。
+
+### dream 怎么写主题
+
+- 按标题认已有主题（文件第一行 `# 标题`，不分大小写）：认得出就更新那个文件，文件名不必是标题的 slug。
+- 认不出就按标题起文件名；和已有文件（别的标题）或同一批别的节重名时加序号（`chatgpt-2.md`），不覆盖。
+- 覆盖已有主题前，旧版存进这个范围的 `archive/`；内容没变不动。写入是原子替换。
 
 Memory **启用**时两颗工具 `register` 进 sampler 工具表（模型可直接调用，无需 `search_tool`/`use_tool`）。`DOCK_MEMORY=0` / 配置关闭 / 会话 `t` 关掉：从表移除（或调用返回 disabled）。会话 `t` 再打开则恢复常驻。
 
@@ -141,6 +155,7 @@ Memory **启用**时两颗工具 `register` 进 sampler 工具表（模型可直
 ## Safety gates
 
 - `memory_get` / `read_memory_file`：仅 `.md`；超过 `MAX_MEMORY_READ_BYTES`（256KiB）拒绝。
+- `memory_get` / `read_memory_file`：只认全局 + 当前工作区（和旧版兼容目录），别的项目的工作区拒绝。
 - `/memory` forget：超过 `MAX_FORGET_FILE_BYTES`（256KiB）拒绝删除（不整文件读入再 hash）。
 
 

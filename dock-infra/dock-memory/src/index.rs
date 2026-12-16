@@ -96,6 +96,9 @@ fn stored_dimensions(db_path: &Path) -> Option<usize> {
     .ok()
 }
 
+/// 一个块在库里的样子：`(hash, rowid, text, source)`。
+type ChunkRow = (String, i64, String, String);
+
 pub struct MemoryIndex {
     db: Connection,
     chunk_config: ChunkConfig,
@@ -269,7 +272,15 @@ impl MemoryIndex {
             seen_ids.insert(chunk_id.clone());
 
             match existing.get(&chunk_id) {
-                Some(old) if old.0 == hash => {}
+                Some(old) if old.0 == hash => {
+                    // 内容没变、来源标签变了（以前按当前项目分错的）：只改标签。
+                    if old.3 != source {
+                        tx.execute(
+                            "UPDATE chunks SET source = ?1 WHERE id = ?2",
+                            params![source, chunk_id],
+                        )?;
+                    }
+                }
                 Some(old) => {
                     tx.execute(
                         "UPDATE chunks SET text = ?1, hash = ?2, start_line = ?3, \
@@ -355,8 +366,9 @@ impl MemoryIndex {
     fn get_chunks_for_path(
         db: &Connection,
         path: &str,
-    ) -> Result<HashMap<String, (String, i64, String)>, rusqlite::Error> {
-        let mut stmt = db.prepare("SELECT id, hash, rowid, text FROM chunks WHERE path = ?1")?;
+    ) -> Result<HashMap<String, ChunkRow>, rusqlite::Error> {
+        let mut stmt =
+            db.prepare("SELECT id, hash, rowid, text, source FROM chunks WHERE path = ?1")?;
         let rows = stmt.query_map(params![path], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -364,6 +376,7 @@ impl MemoryIndex {
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
                 ),
             ))
         })?;
@@ -376,24 +389,7 @@ impl MemoryIndex {
     }
 
     pub fn search_fts(&self, query: &str, limit: usize) -> Result<Vec<FtsResult>, rusqlite::Error> {
-        let fts_query = fts_match_query(query);
-        if fts_query.is_empty() {
-            return Ok(vec![]);
-        }
-        let mut stmt = self.db.prepare(
-            "SELECT c.id, c.rowid, f.rank FROM chunks_fts f \
-             JOIN chunks c ON f.rowid = c.rowid \
-             WHERE chunks_fts MATCH ?1 \
-             ORDER BY f.rank LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![fts_query, limit as i64], |row| {
-            Ok(FtsResult {
-                chunk_id: row.get(0)?,
-                rowid: row.get(1)?,
-                rank: row.get(2)?,
-            })
-        })?;
-        rows.collect()
+        self.search_fts_scoped(query, limit, &[], &[])
     }
 
     /// FTS restricted to given source labels (e.g. evergreen boost).
@@ -403,32 +399,58 @@ impl MemoryIndex {
         limit: usize,
         sources: &[&str],
     ) -> Result<Vec<FtsResult>, rusqlite::Error> {
-        if sources.is_empty() {
-            return self.search_fts(query, limit);
-        }
+        self.search_fts_scoped(query, limit, sources, &[])
+    }
+
+    /// 全文检索，可按来源标签和路径前缀筛（都是空 = 不筛）。
+    ///
+    /// 检索库是所有项目共用的，`prefixes` 给的是这个项目认的范围目录
+    /// （[`crate::MemoryRoot::search_prefixes`]）；筛选在 `LIMIT` 之前做，候选数不被别的项目占掉。
+    pub fn search_fts_scoped(
+        &self,
+        query: &str,
+        limit: usize,
+        sources: &[&str],
+        prefixes: &[String],
+    ) -> Result<Vec<FtsResult>, rusqlite::Error> {
         let fts_query = fts_match_query(query);
         if fts_query.is_empty() {
             return Ok(vec![]);
         }
-        let placeholders = sources
-            .iter()
-            .enumerate()
-            .map(|(i, _)| format!("?{}", i + 3))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT c.id, c.rowid, f.rank FROM chunks_fts f \
-             JOIN chunks c ON f.rowid = c.rowid \
-             WHERE chunks_fts MATCH ?1 AND c.source IN ({placeholders}) \
-             ORDER BY f.rank LIMIT ?2"
-        );
-        let mut stmt = self.db.prepare(&sql)?;
         let mut vals: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
         vals.push(Box::new(fts_query));
         vals.push(Box::new(limit as i64));
-        for s in sources {
-            vals.push(Box::new(s.to_string()));
+        let mut filters = String::new();
+        if !sources.is_empty() {
+            let placeholders = sources
+                .iter()
+                .map(|s| {
+                    vals.push(Box::new(s.to_string()));
+                    format!("?{}", vals.len())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            filters.push_str(&format!(" AND c.source IN ({placeholders})"));
         }
+        if !prefixes.is_empty() {
+            let any = prefixes
+                .iter()
+                .map(|p| {
+                    vals.push(Box::new(p.clone()));
+                    let n = vals.len();
+                    format!("substr(c.path, 1, length(?{n})) = ?{n}")
+                })
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            filters.push_str(&format!(" AND ({any})"));
+        }
+        let sql = format!(
+            "SELECT c.id, c.rowid, f.rank FROM chunks_fts f \
+             JOIN chunks c ON f.rowid = c.rowid \
+             WHERE chunks_fts MATCH ?1{filters} \
+             ORDER BY f.rank LIMIT ?2"
+        );
+        let mut stmt = self.db.prepare(&sql)?;
         let params_ref: Vec<&dyn rusqlite::types::ToSql> =
             vals.iter().map(|b| b.as_ref()).collect();
         let rows = stmt.query_map(params_ref.as_slice(), |row| {
@@ -515,6 +537,50 @@ impl MemoryIndex {
         rows.collect()
     }
 
+    /// [`Self::vector_search`]，只留路径落在 `prefixes` 里的（空 = 不筛）。
+    ///
+    /// KNN 没法在 vec0 里按路径筛：先多取几倍候选再筛，不够就逐步放大重查
+    /// （最多 4096 个候选）。
+    pub fn vector_search_scoped(
+        &self,
+        embedding: &[f32],
+        limit: usize,
+        prefixes: &[String],
+    ) -> Result<Vec<(String, f64)>, rusqlite::Error> {
+        if prefixes.is_empty() {
+            return self.vector_search(embedding, limit);
+        }
+        // 先多取 4 倍，筛完不够、又还没取到底就再放大 4 倍重查，最多取到 MAX_K。
+        const MAX_K: usize = 4096;
+        let mut stmt = self.db.prepare("SELECT path FROM chunks WHERE id = ?1")?;
+        let mut k = limit.saturating_mul(4).max(1);
+        loop {
+            let candidates = self.vector_search(embedding, k)?;
+            let exhausted = candidates.len() < k;
+            let mut out = Vec::with_capacity(limit);
+            for (id, distance) in candidates {
+                let path: Option<String> = stmt.query_row(params![id], |r| r.get(0)).optional()?;
+                if path.is_some_and(|p| prefixes.iter().any(|pre| p.starts_with(pre.as_str()))) {
+                    out.push((id, distance));
+                    if out.len() == limit {
+                        break;
+                    }
+                }
+            }
+            if out.len() == limit || exhausted || k >= MAX_K {
+                return Ok(out);
+            }
+            k = k.saturating_mul(4).min(MAX_K);
+        }
+    }
+
+    /// 检索库里出现过的所有文件路径（清理用）。
+    pub fn indexed_paths(&self) -> Result<Vec<String>, rusqlite::Error> {
+        let mut stmt = self.db.prepare("SELECT DISTINCT path FROM chunks")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect()
+    }
+
     /// Remove all chunks for `path` from chunks / FTS / vec.
     pub fn delete_path(&mut self, path: &Path) -> Result<usize, rusqlite::Error> {
         let path_str = path.to_string_lossy().to_string();
@@ -569,12 +635,19 @@ impl MemoryIndex {
         &mut self,
         root: &crate::layout::MemoryRoot,
     ) -> Result<usize, rusqlite::Error> {
-        let mut n = 0;
-        for (scope_paths, source) in [(&root.global, "global"), (&root.workspace, "workspace")] {
-            n += self.reindex_dir(&scope_paths.topics, source, true)?;
-            n += self.reindex_dir(&scope_paths.inbox, source, false)?;
-            n += self.reindex_flat_observations(&scope_paths.observations, source)?;
-        }
+        Ok(self.reindex_scope(&root.global, "global")?
+            + self.reindex_scope(&root.workspace, "workspace")?)
+    }
+
+    /// 一个范围目录下的笔记（主题、收件箱、旧版平铺观察）按内容哈希增量重建。
+    pub fn reindex_scope(
+        &mut self,
+        scope: &crate::layout::ScopePaths,
+        source: &str,
+    ) -> Result<usize, rusqlite::Error> {
+        let mut n = self.reindex_dir(&scope.topics, source, true)?;
+        n += self.reindex_dir(&scope.inbox, source, false)?;
+        n += self.reindex_flat_observations(&scope.observations, source)?;
         Ok(n)
     }
 

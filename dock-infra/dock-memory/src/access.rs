@@ -121,6 +121,40 @@ impl MemoryAccessPolicy {
     }
 }
 
+/// 记忆根目录 `home` 下任意一个范围里的路径属于哪一类：`global/` 是全局，`workspace-*/`
+/// 是某个工作区（不管是不是当前这个）。不在任何范围目录下（含 `home` 本身下的文件）是
+/// [`PathClass::Outside`]。
+pub fn classify_under_home(home: &Path, path: &Path) -> PathClass {
+    let Ok(rel) = path.strip_prefix(home) else {
+        return PathClass::Outside;
+    };
+    if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return PathClass::Outside;
+    }
+    let mut parts = rel.components();
+    let scope = match parts.next() {
+        Some(Component::Normal(dir)) if dir == "global" => MemoryScope::Global,
+        Some(Component::Normal(dir)) if dir.to_string_lossy().starts_with("workspace-") => {
+            MemoryScope::Workspace
+        }
+        _ => return PathClass::Outside,
+    };
+    let rest = parts.as_path();
+    if rest.as_os_str().is_empty() {
+        return PathClass::Protected(scope);
+    }
+    classify_relative(rest, scope)
+}
+
+/// 这一类路径的 `.md` 进不进检索库：主题、收件箱观察，以及只读的嵌套主题 / 旧版平铺观察。
+/// 生成的 `MEMORY.md`、归档、数据库一律不进。
+pub fn is_indexed_class(class: PathClass, path: &Path) -> bool {
+    matches!(
+        class,
+        PathClass::Topic(_) | PathClass::Observation(_) | PathClass::Nested(_)
+    ) && path.extension().and_then(|e| e.to_str()) == Some("md")
+}
+
 /// 相对 scope 目录的路径属于哪一类（`rel` 不含 `..`，调用方先查过）。
 pub(crate) fn classify_relative(rel: &Path, scope: MemoryScope) -> PathClass {
     let parts: Vec<_> = rel.components().collect();
