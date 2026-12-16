@@ -187,6 +187,16 @@ mod tests {
             classify_on(&ctx, "write_file", "write_file", &note),
             Rule::Allow("记忆笔记")
         );
+        let alias = serde_json::json!({
+            "path": root.workspace.topics.join("alias.md"),
+            "contents": "x",
+        })
+        .to_string();
+        assert_eq!(
+            classify_on(&ctx, "write_file", "write_file", &alias),
+            Rule::Allow("记忆笔记"),
+            "别名 path 也要认"
+        );
         let edit = serde_json::json!({
             "file_path": root.global.inbox.join("obs.md"),
             "old_string": "",
