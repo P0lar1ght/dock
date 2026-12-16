@@ -42,6 +42,7 @@ import {
 import { ForgetDialog, RenameDialog } from "./dialogs";
 import { LocalGraph } from "./LocalGraph";
 import type { GraphSettings } from "./settings";
+import { labelPill, splitFrontmatter } from "./frontmatter";
 import { GROUP_COLOR, groupOf, suggestionsFor } from "./view";
 import { linkifyWikilinks, wikilinkTarget } from "./wikilinks";
 
@@ -140,6 +141,9 @@ export function NoteDrawer({
   const head: MemoryNote | null = note ?? graph.notes.find((n) => n.id === id) ?? null;
   const scope = graph.scopes.find((s) => s.id === head?.scope);
   const suggestions = useMemo(() => suggestionsFor(graph, id), [graph, id]);
+  // frontmatter（类型 / 状态 / 锚点…）单独画成属性块，不交给 Markdown（会被当成分隔线 + 标题）。
+  const front = useMemo(() => (note ? splitFrontmatter(note.text) : null), [note]);
+  const body = front ? front.body : (note?.text ?? "");
 
   const run = useCallback(
     async (label: string, work: () => Promise<void>) => {
@@ -251,6 +255,11 @@ export function NoteDrawer({
           {head && (
             <>
               <Pill kind={head.kind === "topic" ? "blue" : "gray"}>{head.kind === "topic" ? "主题" : "观察"}</Pill>
+              {front?.labels.map((l) => (
+                <Pill key={l} kind={labelPill(l)}>
+                  {l}
+                </Pill>
+              ))}
               <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-4">
                 <span className="size-2 shrink-0 rounded-full" style={{ background: GROUP_COLOR[group] }} />
                 <span className="truncate">{scope ? scopeName(scope) : head.scope}</span>
@@ -420,12 +429,20 @@ export function NoteDrawer({
           ) : (
             <>
               <LocalGraph graph={graph} id={id} settings={settings} colors={colors} onOpen={onSelect} onCreate={onCreateFromLink} />
-              {note.text.trim() ? (
+              {front?.yaml.trim() && (
+                <pre
+                  className="select-text whitespace-pre-wrap break-words rounded-lg border border-line-soft bg-fill px-3 py-2 font-mono text-[11.5px] leading-[1.6] text-ink-3"
+                  aria-label="笔记属性"
+                >
+                  {front.yaml.trimEnd()}
+                </pre>
+              )}
+              {body.trim() ? (
                 <div className="select-text" onClickCapture={followLink}>
-                  <Markdown text={linkifyWikilinks(note.text)} size="view" />
+                  <Markdown text={linkifyWikilinks(body)} size="view" />
                 </div>
               ) : (
-                <span className="text-[12.5px] text-ink-4">这篇笔记是空的。</span>
+                !front?.yaml.trim() && <span className="text-[12.5px] text-ink-4">这篇笔记是空的。</span>
               )}
 
               <Section title="链接到" count={links?.outgoing.length ?? 0}>

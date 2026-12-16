@@ -44,6 +44,7 @@ import { Markdown } from "../Markdown";
 import { fileType } from "../fileType";
 import { programLabel } from "../../dock/programLabel";
 import { Badge, CodeView, FileRow, KeyValues, MoreBar, Panel, stripAnsi, usePeek, type BadgeTone } from "./parts";
+import { memoryLabelTone, parseMemoryHits } from "./memorySearch";
 
 export interface Spec {
   icon: LucideIcon;
@@ -380,30 +381,40 @@ const SIMPLE: Record<string, (args: Record<string, unknown>, out: string) => Spe
       body: (o) => <PagePreview text={m ? m[3] : o} />,
     };
   },
-  // 「Found N memory result(s):」+ 每条「### Result i (score: x, source: s)」「**File:** p (lines a-b)」+ 代码块。
+  // 格式见 memorySearch.ts：每条带分数 / 来源 / 行号，frontmatter 有标注的多一行 **Meta:**（标签 + 锚点）。
   memory_search: (a, out) => {
-    const hits = [...out.matchAll(/### Result \d+ \(score: ([\d.]+), source: ([^)]*)\)\n\*\*File:\*\* (.+?) \(lines (\d+)-(\d+)\)\n```\n([\s\S]*?)\n```/g)];
+    const hits = parseMemoryHits(out);
+    const none = /^No memory/.test(out.trim());
     return {
       icon: FileSearch,
       verb: "Recall",
       detail: `"${str(a.query)}"`,
-      note: out ? (hits.length ? `${hits.length} 条` : "无结果") : undefined,
+      note: out ? (hits.length ? `${hits.length} 条` : none ? "无结果" : undefined) : undefined,
       body: (o) =>
         hits.length ? (
           <div className="flex flex-col gap-1.5">
             {hits.map((h, i) => (
-              <Panel key={i} copy={h[6]}>
+              <Panel key={i} copy={h.text}>
                 <div className="flex min-w-0 items-center gap-2 border-b border-line-soft px-3 py-1.5">
-                  <Badge tone="blue" mono>{Number(h[1]).toFixed(2)}</Badge>
-                  <span className="min-w-0 truncate font-mono text-[11px] text-ink-3">{tildeTail(h[3])}</span>
-                  <span className="ml-auto shrink-0 text-[10.5px] text-ink-5">第 {h[4]}–{h[5]} 行 · {h[2]}</span>
+                  <Badge tone="blue" mono>{h.score.toFixed(2)}</Badge>
+                  {h.labels.map((l) => (
+                    <Badge key={l} tone={memoryLabelTone(l)}>{l}</Badge>
+                  ))}
+                  <span className="min-w-0 truncate font-mono text-[11px] text-ink-3">{tildeTail(h.path)}</span>
+                  <span className="ml-auto shrink-0 text-[10.5px] text-ink-5">第 {h.start}–{h.end} 行 · {h.source}</span>
                 </div>
-                <div className="whitespace-pre-wrap px-3 py-2 text-[12px] leading-[1.6] text-ink-2">{h[6]}</div>
+                {h.anchor && (
+                  <div className="flex min-w-0 items-center gap-1.5 border-b border-line-soft px-3 py-1 text-[11px]">
+                    <span className="shrink-0 text-ink-4">锚点</span>
+                    <span className="min-w-0 truncate font-mono text-ink-2" title={h.anchor}>{h.anchor}</span>
+                  </div>
+                )}
+                <div className="whitespace-pre-wrap px-3 py-2 text-[12px] leading-[1.6] text-ink-2">{h.text}</div>
               </Panel>
             ))}
           </div>
         ) : (
-          <div className="text-[12px] text-ink-4">{/^No memory/.test(o) ? "没有相关记忆。" : o}</div>
+          <div className="whitespace-pre-wrap text-[12px] text-ink-4">{/^No memory/.test(o.trim()) ? "没有相关记忆。" : o}</div>
         ),
     };
   },
