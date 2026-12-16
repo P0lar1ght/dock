@@ -1,5 +1,6 @@
 //! 版面检查：改完之后量一量，能量出来的问题（部分重叠、文字互相盖住、挨得太近、标签放不下、
-//! 箭头穿过别的图形 / 穿过文字、箭头交叉、箭头上的字比箭头还长）回成提示，让模型自己修。
+//! 箭头穿过别的图形 / 穿过文字、箭头交叉、箭头上的字比箭头还长、文字里有多转义一层的 `\\n`）
+//! 回成提示，让模型自己修。
 //!
 //! 只查这次动过的图形（和连在它们上面的箭头），不翻旧账；提示不拦改动。
 //! 量得出改法的（重叠、太近、标签放不下）附一份可以直接交给 `canvas_edit` 的参数（[`Warning::fix`]）。
@@ -146,6 +147,8 @@ struct Item {
     zone: bool,
     chart: bool,
     slice: Option<(f64, f64)>,
+    /// 文字 / 标签的原文（没有折行插进去的换行）：查多转义一层的 `\\n`，改法也按它写。
+    source: Option<String>,
 }
 
 fn label_of(scene: &Scene, e: &Value, id: &str) -> Option<(String, f64)> {
@@ -165,6 +168,40 @@ fn label_of(scene: &Scene, e: &Value, id: &str) -> Option<(String, f64)> {
                 num(t, "fontSize").max(8.0),
             ))
         })
+}
+
+/// 文字元素的原文；图形 / 箭头是它的标签原文（骨架的 `label.text`，或绑着的那段文字的
+/// `originalText`——`text` 里有折行插进去的换行）。线没有标签。
+fn source_text(scene: &Scene, e: &Value, id: &str, kind: &str) -> Option<String> {
+    let original = |t: &Value| {
+        t.get("originalText")
+            .or_else(|| t.get("text"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    match kind {
+        "text" => original(e),
+        "line" => None,
+        _ => e
+            .pointer("/label/text")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                scene
+                    .live()
+                    .find(|t| t.get("containerId").and_then(Value::as_str) == Some(id))
+                    .and_then(original)
+            }),
+    }
+}
+
+/// 文字里多转义一层的换行 / 制表（反斜杠加 n / t，原样画出来是两个字符）换成真的；
+/// 没有就是 `None`。
+fn unescape_literal(text: &str) -> Option<String> {
+    if !text.contains("\\n") && !text.contains("\\t") {
+        return None;
+    }
+    Some(text.replace("\\n", "\n").replace("\\t", "\t"))
 }
 
 fn points_of(e: &Value) -> Option<Vec<(f64, f64)>> {
@@ -244,6 +281,7 @@ fn items(scene: &Scene) -> Vec<Item> {
             && matches!(kind.as_str(), "rectangle" | "ellipse" | "diamond")
             && opacity <= 40.0;
         let slice = charts::slice_meta(e).map(|m| (num(m, "cx"), num(m, "cy")));
+        let source = source_text(scene, e, id, &kind);
         out.push(Item {
             id: id.to_string(),
             label: if matches!(kind.as_str(), "text" | "line") {
@@ -259,6 +297,7 @@ fn items(scene: &Scene) -> Vec<Item> {
             zone,
             chart,
             slice,
+            source,
         });
     }
     out
@@ -391,6 +430,18 @@ pub fn check(scene: &Scene, touched: &[String]) -> Vec<Warning> {
     };
 
     for a in all.iter().filter(|i| focus.contains(i.id.as_str())) {
+        // 0. 多转义一层的换行：模型在 JSON 里写成了 `\\n`，收到的是反斜杠加 n，原样画成两个
+        //    字符。不替它换（画代码片段时就是要这两个字符），提示 + 给一份换成真换行的改法。
+        if let Some(fixed) = a.source.as_deref().and_then(unescape_literal) {
+            warns.push(Warning::with(
+                format!(
+                    "「{}」的文字「{}」里有字面的反斜杠转义（\\n / \\t），会照原样画成两个字符：要换行就在参数里放真正的换行（JSON 字符串里只转义一层）",
+                    a.id,
+                    clip(a.source.as_deref().unwrap_or_default())
+                ),
+                json!({ "update": [{ "id": a.id, "text": fixed }] }),
+            ));
+        }
         // 1. 重叠 / 盖住 / 太近
         if solid(a) {
             for b in all.iter().filter(|b| b.id != a.id && solid(b)) {
@@ -630,6 +681,56 @@ mod tests {
         assert!(check(&s, &ids(&["zone"]))
             .iter()
             .all(|m| !m.text.contains("部分重叠")));
+    }
+
+    /// 模型把换行多转义了一层（JSON 里写成 `\\n`），画布收到的是反斜杠加 n，原样画成两个
+    /// 字符。提示带一份改法：换成真正的换行；照改完不再提示。真正的换行不提示。
+    #[test]
+    fn literal_escape_in_text_is_flagged_with_a_fix() {
+        let s = scene(json!([
+            { "type": "rectangle", "id": "box", "x": 0, "y": 0, "width": 400, "height": 160,
+              "text": "dock-triggers · /loop\\n定时 / cron\\n[待加] Webhook" },
+            { "type": "text", "id": "note", "x": 0, "y": 300, "text": "第一行\\t缩进" },
+            { "type": "rectangle", "id": "ok", "x": 600, "y": 0, "width": 400, "height": 160,
+              "text": "真的\n换行" },
+            { "type": "rectangle", "id": "far", "x": 600, "y": 400, "width": 200, "height": 80 },
+            { "type": "arrow", "id": "edge", "from": "ok", "to": "far", "text": "a\\nb" }
+        ]));
+        let w = check(&s, &ids(&["box", "note", "ok", "edge"]));
+        let flagged: Vec<&Warning> = w.iter().filter(|m| m.text.contains("反斜杠")).collect();
+        let named = |id: &str| {
+            flagged
+                .iter()
+                .any(|m| m.text.contains(&format!("「{id}」")))
+        };
+        assert!(named("box") && named("note") && named("edge"), "{w:?}");
+        assert!(!named("ok"), "真正的换行不提示：{w:?}");
+
+        let mut fixed = s.clone();
+        for m in &flagged {
+            crate::canvas::scene::apply_edit(&mut fixed, m.fix.as_ref().expect("带 fix")).unwrap();
+        }
+        // 骨架和完整元素都认：图形的标签、文字元素的原文。
+        let text_of = |id: &str| -> String {
+            let e = fixed
+                .live()
+                .chain(fixed.pending.iter())
+                .find(|e| id_of(e) == Some(id))
+                .unwrap_or_else(|| panic!("没有 {id}"));
+            source_text(&fixed, e, id, kind_of(e)).unwrap_or_default()
+        };
+        assert_eq!(
+            text_of("box"),
+            "dock-triggers · /loop\n定时 / cron\n[待加] Webhook"
+        );
+        assert_eq!(text_of("edge"), "a\nb");
+        assert_eq!(text_of("note"), "第一行\t缩进");
+        assert!(
+            !check(&fixed, &ids(&["box", "note", "edge"]))
+                .iter()
+                .any(|m| m.text.contains("反斜杠")),
+            "照 fix 改完不再提示"
+        );
     }
 
     #[test]

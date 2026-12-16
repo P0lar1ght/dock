@@ -35,7 +35,7 @@ After every edit the server measures what it can and reports `版面提示` (tex
 (`structuredContent`). They do not block the change — fix them with another call:
 
 Hints you can fix by measuring (overlaps, too close, a label that does not fit) come with `fix`: the
-`canvas_edit` arguments that fix it (a `dx` / `dy` move, or an `fit_text` op). Send them as they are, or merge
+`canvas_edit` arguments that fix it (a `dx` / `dy` move, an `fit_text` op, or an `update` that turns a literal backslash + n / t in a text into a real line break / tab). Send them as they are, or merge
 several into one call; the others need a judgement (reroute, move something else).
 
 | Hint | Fix |
