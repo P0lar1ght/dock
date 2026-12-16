@@ -219,7 +219,8 @@ async fn dream_scope(
 }
 
 /// flush 送给模型的那段对话：用户的话、模型的回复和工具调用，从最近往前取，
-/// 总量不超过 [`FLUSH_HISTORY_CHARS`]，每条工具输出截到 [`FLUSH_TOOL_OUTPUT_CHARS`]。
+/// 总量不超过 [`FLUSH_HISTORY_CHARS`]；每条工具输出截到 [`FLUSH_TOOL_OUTPUT_CHARS`]，
+/// 每条用户消息 / 模型回复截到 [`FLUSH_MESSAGE_CHARS`]，太长的工具参数换成占位。
 ///
 /// 以前只取最后 40 条事件：长会话压缩前，大部分内容进不了 flush；一条大工具输出又能
 /// 自己占满窗口。开头落在一条工具结果上时跳过它（它的调用没带上，配不成对）。
@@ -228,7 +229,22 @@ pub(crate) fn flush_history(history: &[LogEvent]) -> Vec<LogEvent> {
     let mut used = 0usize;
     for event in history.iter().rev() {
         let event = match event {
-            LogEvent::User(_) | LogEvent::LlmStream(_) => event.clone(),
+            LogEvent::User(u) => {
+                let text = u.to_string();
+                if text.chars().count() > FLUSH_MESSAGE_CHARS {
+                    LogEvent::User(clip_chars(&text, FLUSH_MESSAGE_CHARS).into())
+                } else {
+                    event.clone()
+                }
+            }
+            LogEvent::LlmStream(out) => {
+                let mut out = out.clone();
+                out.text = clip_chars(&out.text, FLUSH_MESSAGE_CHARS);
+                for call in &mut out.tool_calls {
+                    call.arguments = clip_arguments(&call.arguments);
+                }
+                LogEvent::LlmStream(out)
+            }
             LogEvent::ToolExecute {
                 id,
                 name,
@@ -265,6 +281,20 @@ pub(crate) fn flush_history(history: &[LogEvent]) -> Vec<LogEvent> {
 const FLUSH_HISTORY_CHARS: usize = 120_000;
 /// 每条工具输出最多留多少字。
 const FLUSH_TOOL_OUTPUT_CHARS: usize = 2_000;
+/// 每条用户消息 / 模型回复最多留多少字。
+const FLUSH_MESSAGE_CHARS: usize = 8_000;
+/// 工具调用的参数超过这么多字就换成占位。
+const FLUSH_TOOL_ARGS_CHARS: usize = 2_000;
+
+/// 太长的工具调用参数换成合法 JSON 的占位（有的协议要把历史里的参数当 JSON 解析），
+/// 里面留前 [`FLUSH_TOOL_ARGS_CHARS`] 字。
+fn clip_arguments(arguments: &str) -> String {
+    if arguments.chars().count() <= FLUSH_TOOL_ARGS_CHARS {
+        return arguments.to_string();
+    }
+    let kept: String = arguments.chars().take(FLUSH_TOOL_ARGS_CHARS).collect();
+    serde_json::json!({ "clipped_for_memory_flush": kept }).to_string()
+}
 
 fn event_chars(event: &LogEvent) -> usize {
     match event {

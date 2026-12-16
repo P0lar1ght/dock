@@ -147,7 +147,13 @@ pub fn build_dream_message(scope: &crate::layout::ScopePaths) -> Option<DreamMes
         }
         let size = text.chars().count();
         if shown + size > MAX_DREAM_TOPIC_CHARS {
-            unseen.push((path, topic_title(text)));
+            // 没有标题行的用文件名：模型得知道有这篇，不然可能写出重复的新节。
+            let label = heading_title(text).unwrap_or_else(|| {
+                path.file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            unseen.push((path, label));
             continue;
         }
         if buf.is_empty() {
@@ -158,7 +164,11 @@ pub fn build_dream_message(scope: &crate::layout::ScopePaths) -> Option<DreamMes
         buf.push_str(text);
         shown += size;
     }
-    let unseen_titles: Vec<&str> = unseen.iter().filter_map(|(_, t)| t.as_deref()).collect();
+    let unseen_titles: Vec<&str> = unseen
+        .iter()
+        .map(|(_, t)| t.as_str())
+        .filter(|t| !t.is_empty())
+        .collect();
     if !unseen_titles.is_empty() {
         buf.push_str(
             "\n\n--- Existing topics not shown (too long to include; do NOT write sections with these titles) ---\n",
@@ -187,14 +197,6 @@ pub fn build_dream_message(scope: &crate::layout::ScopePaths) -> Option<DreamMes
         observation_paths: used,
         unseen_topics: unseen.into_iter().map(|(p, _)| p).collect(),
     })
-}
-
-/// 主题文件的标题：第一个非空行是 `# 标题` 才算。
-fn topic_title(text: &str) -> Option<String> {
-    text.lines()
-        .find(|l| !l.trim().is_empty())
-        .and_then(|l| l.strip_prefix("# "))
-        .map(|t| t.trim().to_string())
 }
 
 pub fn process_dream_response(response: &str) -> DreamStatus {
@@ -629,5 +631,31 @@ mod tests {
         let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
         assert_eq!(dream(&scope, "## Auth\nuse JWT\n"), 1);
         assert_eq!(dream(&scope, "## Auth\nuse JWT\n"), 0);
+    }
+
+    /// 放不下、又没有标题行的主题也要列给模型（用文件名），不然它不知道有这篇，
+    /// 可能写出重复的新节。
+    #[test]
+    fn unseen_topics_without_a_title_are_listed_by_file_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.topics).unwrap();
+        std::fs::create_dir_all(&scope.inbox).unwrap();
+        // 没标题的那篇本身就超过主题预算，必然放不下。
+        let body = "x".repeat(MAX_DREAM_TOPIC_CHARS + 100);
+        std::fs::write(scope.topics.join("titled.md"), "# Titled\n\nshort\n").unwrap();
+        std::fs::write(scope.topics.join("untitled-notes.md"), format!("{body}\n")).unwrap();
+        std::fs::write(scope.inbox.join("o.md"), "## Obs\nnew fact").unwrap();
+        let msg = build_dream_message(&scope).unwrap();
+        assert_eq!(msg.unseen_topics.len(), 1);
+        assert!(msg
+            .unseen_topics
+            .first()
+            .unwrap()
+            .ends_with("untitled-notes.md"));
+        assert!(
+            msg.content.contains("- untitled-notes"),
+            "没标题的那篇没列出来"
+        );
     }
 }
