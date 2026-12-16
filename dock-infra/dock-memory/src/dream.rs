@@ -251,10 +251,12 @@ pub fn write_topics_from_dream(
                 free_topic_path(topics_dir, &slug, &claimed)
             }
         };
-        let file = format!("# {title}\n\n{body}\n");
+        let fresh = format!("# {title}\n\n{body}\n");
         match std::fs::read_to_string(&path) {
-            Ok(old) if old == file => {}
+            Ok(old) if keep_frontmatter(&old, &fresh) == old => {}
             Ok(old) => {
+                // 只换正文：原来的 frontmatter（类型、状态、锚点……）dream 不知道，留着。
+                let file = keep_frontmatter(&old, &fresh);
                 std::fs::create_dir_all(&scope.archive)?;
                 let name = path.file_name().unwrap_or_default();
                 let backup = crate::access::unique_archive_path(&scope.archive, name);
@@ -263,7 +265,7 @@ pub fn write_topics_from_dream(
                 written += 1;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                write_atomic(&path, &file)?;
+                write_atomic(&path, &fresh)?;
                 written += 1;
             }
             // 读不出来（不是 UTF-8、没权限）就不碰它：存不了档，覆盖了就找不回来。
@@ -273,6 +275,14 @@ pub fn write_topics_from_dream(
         claimed.insert(path);
     }
     Ok(written)
+}
+
+/// 新正文前面接上旧文件的 frontmatter（旧文件没有就原样）。
+fn keep_frontmatter(old: &str, fresh: &str) -> String {
+    match crate::record::split_frontmatter(old) {
+        (Some(front), _) => format!("---\n{front}---\n{fresh}"),
+        (None, _) => fresh.to_string(),
+    }
 }
 
 fn title_key(title: &str) -> String {
@@ -656,6 +666,29 @@ mod tests {
         assert!(
             msg.content.contains("- untitled-notes"),
             "没标题的那篇没列出来"
+        );
+    }
+
+    /// dream 更新已有主题时保留它原来的 frontmatter（类型、状态、锚点……），只换正文。
+    #[test]
+    fn dream_keeps_the_frontmatter_of_a_topic_it_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.topics).unwrap();
+        std::fs::write(
+            scope.topics.join("login.md"),
+            "---\nkind: negative\nanchor: /api/login\n---\n# 登录注入\n\n旧的\n",
+        )
+        .unwrap();
+        dream(&scope, "## 登录注入\n新的结论\n");
+        let text = std::fs::read_to_string(scope.topics.join("login.md")).unwrap();
+        assert!(
+            text.starts_with("---\nkind: negative\nanchor: /api/login\n---\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("新的结论") && !text.contains("旧的"),
+            "{text}"
         );
     }
 }

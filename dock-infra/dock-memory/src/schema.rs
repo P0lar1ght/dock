@@ -2,7 +2,8 @@
 //!
 //! The index uses three tables:
 //! - `meta`: key-value metadata (embedding dimensions, schema version)
-//! - `chunks`: indexed text chunks with blake3 content hashes
+//! - `chunks`: indexed text chunks with blake3 content hashes, plus the note's
+//!   frontmatter fields (`kind` / `status` / `anchor` / `supersedes` as JSON) on every chunk
 //! - `chunks_fts`: contentless FTS5 virtual table for BM25 keyword search
 //!
 //! When sqlite-vec is available, a fourth table is created:
@@ -33,7 +34,11 @@ CREATE TABLE IF NOT EXISTS chunks (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     access_count INTEGER DEFAULT 0,
-    last_accessed INTEGER
+    last_accessed INTEGER,
+    kind TEXT NOT NULL DEFAULT 'fact',
+    status TEXT NOT NULL DEFAULT 'open',
+    anchor TEXT,
+    supersedes TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_chunks_path ON chunks(path);

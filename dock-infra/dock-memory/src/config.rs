@@ -123,4 +123,6 @@ pub struct SearchResult {
     pub snippet: String,
     pub source: String,
     pub created_at: i64,
+    /// 给人和模型看的说明（类型 / 状态 / 锚点 / 已被替代）。
+    pub meta: String,
 }

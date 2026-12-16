@@ -24,7 +24,7 @@ use dock_memory::{
     ApiEmbeddingProvider, EmbeddingProvider, MemoryFileWatcher, MemorySearchConfig,
 };
 
-use crate::names::{MEMORY, SESSIONS, SESSION_TURN_END, TOOLS, TOOLS_PRE_EXECUTE};
+use crate::names::{MEMORY, SESSIONS, SESSION_TURN_END, TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE};
 use crate::prompt::project_instructions::neutralize_reminder_tags;
 use crate::session::log::{PageTurnEnd, Sessions};
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
@@ -336,6 +336,24 @@ pub fn tool_memory() -> Plugin {
                 }
                 next
             })?;
+        // 写进记忆笔记之后看一眼 frontmatter：认的字段写错了，把中文说明接在工具结果后面，
+        // 让模型改了再写（post-hoc：写已经发生了，这里只补反馈）。
+        let feedback = ctx
+            .clone()
+            .on_waterfall(TOOLS_EXECUTE, |result: ToolResult, args| {
+                let mut next = args.next::<ToolResult>().unwrap_or(result);
+                if !next.is_error {
+                    if let (Some(exec), Some(arguments)) = (
+                        crate::tools::registry::exec_ctx(),
+                        crate::tools::registry::call_arguments(),
+                    ) {
+                        if let Some(note) = frontmatter_feedback(&exec, &next.name, &arguments) {
+                            next.content.push_str(&note);
+                        }
+                    }
+                }
+                next
+            })?;
         // 一页的一轮跑完：攒够了就后台 flush、收件箱攒够了就整理（`auto`）。
         let turn_end = {
             let root = ctx.clone();
@@ -368,11 +386,42 @@ pub fn tool_memory() -> Plugin {
                     mem_dispose.clear_tool_registration();
                 }),
                 guard,
+                feedback,
                 turn_end,
             ],
         )?;
         Ok(None)
     })
+}
+
+/// 刚写进的记忆笔记 frontmatter 有问题（或有建议）时接在工具结果后面的话；没有、
+/// 记忆关着、不是记忆笔记是 `None`。写错了让它改了再写；只是建议的说可以不改。
+fn frontmatter_feedback(exec: &Context, tool: &str, arguments: &str) -> Option<String> {
+    if !exec.get::<Memory>(MEMORY).is_some_and(|m| m.enabled()) {
+        return None;
+    }
+    let (path, target) = locate_write(exec, tool, arguments)?;
+    if target != WriteTarget::Note {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let parsed = dock_memory::record::parse_note(&text);
+    let mut out = String::new();
+    if !parsed.problems.is_empty() {
+        out.push_str("\n\n记忆笔记写进去了，但 frontmatter 有问题，改了再写一次：");
+        for problem in &parsed.problems {
+            out.push_str("\n- ");
+            out.push_str(problem);
+        }
+    }
+    if !parsed.hints.is_empty() {
+        out.push_str("\n\n记忆笔记的建议（可以不改）：");
+        for hint in &parsed.hints {
+            out.push_str("\n- ");
+            out.push_str(hint);
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// 写 Dock 维护的记忆文件时回给模型的话。
@@ -381,6 +430,11 @@ const PROTECTED_WRITE: &str = "记忆目录里的 `MEMORY.md`、`archive/`、数
 /// 写文件工具（`write_file` / `search_replace`）这次写的是记忆目录里的哪一类；别的工具、
 /// 或路径不在记忆目录下是 `None`。相对路径按发起调用那一页的工作目录解。
 pub(crate) fn write_target(exec: &Context, tool: &str, arguments: &str) -> Option<WriteTarget> {
+    locate_write(exec, tool, arguments).map(|(_, target)| target)
+}
+
+/// [`write_target`]，连同落到的记忆路径（以记忆根开头的写法）。
+fn locate_write(exec: &Context, tool: &str, arguments: &str) -> Option<(PathBuf, WriteTarget)> {
     // 和工具取同一个路径：同样的参数名、同样的先后、同样跳过空串（别名不能绕过判定）。
     let keys = match tool {
         "write_file" => crate::tools::write_file::PATH_KEYS,
@@ -393,8 +447,9 @@ pub(crate) fn write_target(exec: &Context, tool: &str, arguments: &str) -> Optio
     let cwd = crate::session::cwd::session_cwd(exec);
     // 先只看碰没碰记忆目录：绝大多数写的是项目文件，不必再算工作区（要跑 `git`）。
     let home = dock_memory::layout::memory_home(&dock_base::config::dock_home());
-    dock_memory::layout::locate_under(&home, raw, &cwd)?;
-    dock_memory::access::write_target(&MemoryRoot::open_default(&cwd), raw, &cwd)
+    let path = dock_memory::layout::locate_under(&home, raw, &cwd)?;
+    let target = dock_memory::access::write_target(&MemoryRoot::open_default(&cwd), raw, &cwd)?;
+    Some((path, target))
 }
 
 /// 智能授权里的「记忆笔记」：记忆开着，写的是全局 / 当前工作区直接放在 `topics/`、
@@ -884,6 +939,59 @@ mod tests {
             })
             .await;
         assert!(out.content.contains("Dock 维护"), "{}", out.content);
+    }
+
+    /// 写记忆笔记时 frontmatter 写错了（`kind: nagative`），工具结果里回中文说明让它改；
+    /// 写对了不多话。
+    #[tokio::test]
+    async fn a_note_with_a_broken_frontmatter_gets_feedback_in_the_tool_result() {
+        use crate::host::settings::{AppSettings, PermissionMode};
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        let settings = AppSettings::new("x");
+        settings.set_permission_mode(PermissionMode::Allow);
+        let _settings = root.provide(crate::names::SETTINGS, settings).unwrap();
+        // 真的工作区工具（write_file 真写盘），不是回显参数的假工具表。
+        let _tools = root.provide(TOOLS, Tools::workspace(root.clone())).unwrap();
+        root.plugin(tool_memory(), ())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let tools = (*root.get::<Tools>(TOOLS).unwrap()).clone();
+        let mroot = root.get::<Memory>(MEMORY).unwrap().root();
+        mroot.ensure_layout().unwrap();
+        let write = |name: &str, contents: &str| ToolCall {
+            id: name.into(),
+            name: "write_file".into(),
+            arguments: serde_json::json!({
+                "target_file": mroot.workspace.topics.join(name),
+                "contents": contents,
+            })
+            .to_string(),
+        };
+        let bad = tools
+            .execute(write("bad.md", "---\nkind: nagative\n---\n# 坏的\n"))
+            .await;
+        assert!(!bad.is_error, "{}", bad.content);
+        assert!(
+            bad.content.contains("frontmatter") && bad.content.contains("nagative"),
+            "{}",
+            bad.content
+        );
+        let good = tools
+            .execute(write(
+                "good.md",
+                "---\nkind: negative\nanchor: /api/login\n---\n# 好的\n",
+            ))
+            .await;
+        assert!(!good.content.contains("frontmatter"), "{}", good.content);
+        // 缺 anchor 只是建议：语气不能是「改了再写」。
+        let hinted = tools
+            .execute(write("hint.md", "---\nkind: negative\n---\n# 没锚点\n"))
+            .await;
+        assert!(hinted.content.contains("可以不改"), "{}", hinted.content);
+        assert!(!hinted.content.contains("改了再写"), "{}", hinted.content);
     }
 
     #[test]

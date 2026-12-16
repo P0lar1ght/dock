@@ -35,6 +35,7 @@ pub mod manifest;
 pub mod mmr;
 pub mod notes;
 pub mod query_expansion;
+pub mod record;
 pub mod rewrite;
 pub mod schema;
 pub mod search;

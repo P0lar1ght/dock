@@ -128,6 +128,7 @@ pub fn search_memory_with_config(
             text: r.snippet,
             source: r.source,
             score: r.score,
+            meta: r.meta,
         })
         .collect())
 }
@@ -310,6 +311,7 @@ pub fn hybrid_search_merge(
         .unwrap_or_default()
         .as_secs() as i64;
     let half_life = config.effective_half_life_days();
+    let superseded = index.superseded_names(scope).unwrap_or_default();
 
     let mut ranked: Vec<(f64, SearchResult)> = Vec::new();
     for (chunk_id, base_score) in &scores {
@@ -327,7 +329,15 @@ pub fn hybrid_search_merge(
             .copied()
             .unwrap_or(1.0) as f64;
         let access_boost = 1.0 + (chunk.access_count as f64).ln_1p() * 0.05;
-        let raw_score = base_score * decay_multiplier * source_weight * access_boost;
+        // 被别的笔记替代了：降一半，结果里标出来。
+        let stem = std::path::Path::new(&chunk.path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let replaced = superseded.contains(&(crate::index::scope_prefix(scope, &chunk.path), stem));
+        let supersede_weight = if replaced { 0.5 } else { 1.0 };
+        let raw_score =
+            base_score * decay_multiplier * source_weight * access_boost * supersede_weight;
         let display_score = raw_score.clamp(0.0, 1.0);
         if display_score >= effective_min_score {
             ranked.push((
@@ -341,6 +351,7 @@ pub fn hybrid_search_merge(
                     snippet: chunk.text.clone(),
                     source: chunk.source.clone(),
                     created_at: chunk.created_at,
+                    meta: hit_meta(&chunk, replaced),
                 },
             ));
         }
@@ -371,14 +382,50 @@ pub fn hybrid_search_merge(
     })
 }
 
+/// 一条结果的说明：类型 / 状态标签、锚点、是否已被替代。
+fn hit_meta(chunk: &crate::index::ChunkRecord, replaced: bool) -> String {
+    let meta = crate::record::NoteMeta {
+        kind: match chunk.kind.as_str() {
+            "negative" => crate::record::Kind::Negative,
+            "claim" => crate::record::Kind::Claim,
+            _ => crate::record::Kind::Fact,
+        },
+        status: match chunk.status.as_str() {
+            "confirmed" => crate::record::Status::Confirmed,
+            "refuted" => crate::record::Status::Refuted,
+            _ => crate::record::Status::Open,
+        },
+        ..Default::default()
+    };
+    let mut parts: Vec<String> = meta.labels().into_iter().collect();
+    if let Some(anchor) = &chunk.anchor {
+        // 一行放得下：换行压成空格，反引号换掉，不把 `**Meta:**` 这一行拆开。
+        let flat = anchor
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace('`', "'");
+        parts.push(format!("锚点 `{flat}`"));
+    }
+    if replaced {
+        parts.push("已被替代".into());
+    }
+    parts.join(" · ")
+}
+
 pub fn format_search_results(hits: &[SearchHit]) -> String {
     if hits.is_empty() {
         return "No memory results found for query.".into();
     }
     let mut out = format!("Found {} memory result(s):\n", hits.len());
     for (i, hit) in hits.iter().enumerate() {
+        let meta = if hit.meta.is_empty() {
+            String::new()
+        } else {
+            format!("**Meta:** {}\n", hit.meta)
+        };
         out.push_str(&format!(
-            "\n### Result {} (score: {:.2}, source: {})\n**File:** {} (lines {}-{})\n```\n{}\n```\n",
+            "\n### Result {} (score: {:.2}, source: {})\n**File:** {} (lines {}-{})\n{meta}```\n{}\n```\n",
             i + 1,
             hit.score,
             hit.source,
@@ -847,5 +894,110 @@ mod tests {
             .vector_search_scoped(&[1.0, 0.0, 0.0, 0.0], 2, &a.search_prefixes())
             .unwrap();
         assert_eq!(hits.len(), 1, "当前项目那一块被别的项目挤没了：{hits:?}");
+    }
+
+    /// 检索结果带上 frontmatter 的类型 / 状态 / 锚点；被替代的笔记标出来、排在替代它的后面。
+    #[test]
+    fn results_carry_record_labels_and_superseded_notes_rank_lower() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/search-labels"));
+        root.ensure_layout().unwrap();
+        let topics = &root.workspace.topics;
+        std::fs::write(
+            topics.join("login-sqli.md"),
+            "---\nkind: negative\nstatus: refuted\nanchor: /api/login\n---\n# 登录注入\n\nlogin injection with sqlmap failed, username is parameterized\n",
+        )
+        .unwrap();
+        std::fs::write(
+            topics.join("old-deploy.md"),
+            "# 旧部署\n\ndeploy flamingo pipeline by scp\n",
+        )
+        .unwrap();
+        std::fs::write(
+            topics.join("deploy.md"),
+            "---\nsupersedes: old-deploy\n---\n# 部署\n\ndeploy flamingo pipeline by scp step\n",
+        )
+        .unwrap();
+
+        let hits = search_memory(&root, "login injection sqlmap", 5).unwrap();
+        let out = format_search_results(&hits);
+        assert!(
+            out.contains("**Meta:** 负向 · 已推翻 · 锚点 `/api/login`"),
+            "{out}"
+        );
+
+        let hits = search_memory(&root, "flamingo pipeline scp", 5).unwrap();
+        let first = hits.first().expect("有结果");
+        assert!(
+            first.path.ends_with("deploy.md") && !first.path.ends_with("old-deploy.md"),
+            "{hits:?}"
+        );
+        let out = format_search_results(&hits);
+        assert!(out.contains("已被替代"), "{out}");
+    }
+    /// frontmatter 不进检索块：只在 frontmatter 里出现的词搜不到，摘录里也没有 `kind:` 这些行。
+    #[test]
+    fn frontmatter_stays_out_of_search_chunks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/search-front"));
+        root.ensure_layout().unwrap();
+        std::fs::write(
+            root.workspace.topics.join("x.md"),
+            "---\nkind: negative\nanchor: /api/x\ntags: [okapitag]\n---\n# 标题\n\nbody mentions narwhal\n",
+        )
+        .unwrap();
+        assert!(
+            search_memory(&root, "okapitag", 5).unwrap().is_empty(),
+            "frontmatter 进了检索"
+        );
+        let hits = search_memory(&root, "narwhal", 5).unwrap();
+        let hit = hits.first().expect("正文搜得到");
+        assert!(!hit.text.contains("kind:"), "{}", hit.text);
+        assert_eq!(hit.start_line, 5, "行号保留原文件里的位置");
+    }
+
+    /// `supersedes` 按文件名对、只在同一个范围里算：工作区笔记替代了 `prefs`，
+    /// 不能把全局的 `prefs.md` 也标成被替代。标题写在 `supersedes` 里不算（和索引一致）。
+    #[test]
+    fn supersedes_matches_file_names_within_the_same_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/search-supersede-scope"));
+        root.ensure_layout().unwrap();
+        std::fs::write(
+            root.global.topics.join("prefs.md"),
+            "# 偏好\n\nwombat prefs global\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.workspace.topics.join("new-prefs.md"),
+            "---\nsupersedes: prefs\n---\n# 新偏好\n\nwombat prefs workspace\n",
+        )
+        .unwrap();
+        let hits = search_memory(&root, "wombat prefs", 5).unwrap();
+        let global = hits
+            .iter()
+            .find(|h| h.source == "global")
+            .expect("全局那篇在结果里");
+        assert!(!global.meta.contains("已被替代"), "跨范围误标：{hits:?}");
+    }
+
+    /// 锚点里有换行、反引号时不能把 `**Meta:**` 那一行拆开。
+    #[test]
+    fn meta_line_stays_on_one_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/search-meta-line"));
+        root.ensure_layout().unwrap();
+        std::fs::write(
+            root.workspace.topics.join("x.md"),
+            "---\nkind: negative\nanchor: |\n  line one\n  `two`\n---\n# t\n\nquokka meta\n",
+        )
+        .unwrap();
+        let out = format_search_results(&search_memory(&root, "quokka meta", 5).unwrap());
+        let meta = out
+            .lines()
+            .find(|l| l.starts_with("**Meta:**"))
+            .expect("有 Meta 行");
+        assert!(meta.contains("line one") && meta.contains("two"), "{out}");
+        assert_eq!(meta.matches('`').count(), 2, "锚点里的反引号要清掉：{meta}");
     }
 }
