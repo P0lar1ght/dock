@@ -48,13 +48,16 @@ pub fn set_last_dream_at(scope: &ScopePaths, at: i64) -> rusqlite::Result<()> {
 pub fn try_claim_dream(scope: &ScopePaths, now: i64, ttl: i64) -> Option<String> {
     let db = open(scope).ok()?;
     // 值是「时间 持有者」：SQLite 把它转整数时取开头的数字，过期判断照旧。
+    // 同一进程里也不重：进程号 + 纳秒 + 递增序号。
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let token = format!(
-        "{now} {}-{}",
+        "{now} {}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
-            .unwrap_or(0)
+            .unwrap_or(0),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     let changed = db
         .execute(

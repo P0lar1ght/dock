@@ -29,7 +29,7 @@ use crate::session::log::Sessions;
 /// 没配 `flush_model` 时用的是这一页的模型，一次 flush 最多送 12 万字：门槛太低每轮都 flush，太贵。
 pub(crate) const AUTO_FLUSH_MIN_CHARS: usize = 20_000;
 /// 整理认领的有效期（秒）：持有的进程崩了，过了这么久别的进程可以接手。
-const DREAM_CLAIM_TTL_SECS: i64 = 15 * 60;
+pub(crate) const DREAM_CLAIM_TTL_SECS: i64 = 15 * 60;
 /// 自动 flush 失败后多久再试（上游一直出错时不每轮都调一次模型）。
 const FLUSH_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 /// 自动整理失败后多久再试。
@@ -113,6 +113,11 @@ impl AutoMarks {
     /// 只留还开着的会话（`/new`、恢复、关页之后旧的不再用）。
     pub(crate) fn retain(&self, live: &HashSet<String>) {
         self.pages.lock().unwrap().retain(|id, _| live.contains(id));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked(&self) -> usize {
+        self.pages.lock().unwrap().len()
     }
 
     fn dream_cooling(&self, scope: &PathBuf) -> bool {

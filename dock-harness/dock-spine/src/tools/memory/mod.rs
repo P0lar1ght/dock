@@ -1977,4 +1977,64 @@ context_window = 1000
         super::auto::after_turn(&root, &memory).await;
         assert!(seen.lock().unwrap().is_empty(), "默认关，不该自动调模型");
     }
+
+    /// 进度表只留还开着的会话。
+    #[test]
+    fn auto_marks_keep_only_live_sessions() {
+        let marks = super::auto::AutoMarks::default();
+        marks.flushed("a", &[]);
+        marks.flushed("b", &[]);
+        assert_eq!(marks.tracked(), 2);
+        marks.retain(&["a".to_string()].into_iter().collect());
+        assert_eq!(marks.tracked(), 1);
+    }
+
+    /// 自动整理失败后有冷却：上游一直出错时，不是每轮结束都再调一次模型。
+    #[tokio::test]
+    async fn a_failed_auto_dream_cools_down() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        auto_on();
+        let root = Context::new();
+        root.provide(SESSIONS, Sessions::new(root.clone())).unwrap();
+        root.provide(MEMORY, Memory::new()).unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        struct Failing(Arc<std::sync::atomic::AtomicUsize>);
+        impl Sampler for Failing {
+            fn sample<'a>(
+                &'a self,
+                _request: PromptRequest,
+                _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+            ) -> BoxFuture<'a, LlmOutput> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    LlmOutput {
+                        error: Some("503".into()),
+                        ..LlmOutput::default()
+                    }
+                })
+            }
+        }
+        root.provide(
+            LLM,
+            Llm::from_sampler(root.clone(), Arc::new(Failing(calls.clone()))),
+        )
+        .unwrap();
+        let memory = (*root.get::<Memory>(MEMORY).unwrap()).clone();
+        let mroot = memory.root();
+        mroot.ensure_layout().unwrap();
+        for i in 0..6 {
+            std::fs::write(
+                mroot.workspace.inbox.join(format!("o{i}.md")),
+                "## 观察\n\n内容\n",
+            )
+            .unwrap();
+        }
+        super::auto::after_turn(&root, &memory).await;
+        super::auto::after_turn(&root, &memory).await;
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "冷却期内又整理了一次"
+        );
+    }
 }
