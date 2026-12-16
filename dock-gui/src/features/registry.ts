@@ -7,6 +7,7 @@
 // - 工具卡：头部图标、展开时可以换掉默认正文（插件视图）、标题行下面的附件（MCP App 界面）。
 // - 设置页插件行：行内操作 + 展开区（插件设置卡）。
 // - 输入框工具栏：右组最前面的小部件（状态项）。
+// - 输入框输入源：发送键左边的按钮 + 输入框下方的空位，能读写输入框的字（语音输入）。
 // - 轮次脚注：一轮结束后、回复操作行上面的卡片（这一轮改了哪些文件）。
 // - 文件预览：文件面板按文件名找预览器（表格、文档）。
 // - 文件编辑器：文件面板里改文本文件用的编辑器（只有一个）。
@@ -324,6 +325,37 @@ export function registerComposerItem(Item: ComponentType<{ threadId: string }>) 
 }
 
 export const useComposerItems = () => composerItems;
+
+// ---- 输入框输入源 ----
+// 往输入框里写字的功能（语音输入）：发送键左边一个按钮；要画东西就 createPortal 进输入框下方那条空位。
+// 没有功能登记时宿主在同一个位置留「即将推出」的麦克风。
+
+export interface ComposerEditor {
+  /** 现在的文字和选区。 */
+  read: () => { text: string; start: number; end: number };
+  /** 换掉整段文字，光标停在 `caret`（草稿、输入框高度跟着更新）。 */
+  write: (text: string, caret: number) => void;
+  focus: () => void;
+  /** 输入框的根节点（判断焦点、是不是被 inert 盖住）；还没挂上是 null。 */
+  root: () => HTMLElement | null;
+  /** 输入框本身（量光标位置用）；还没挂上是 null。 */
+  textarea: () => HTMLTextAreaElement | null;
+}
+
+export interface ComposerInputProps {
+  threadId: string;
+  editor: ComposerEditor;
+  /** 输入框下方、和输入框同宽的空位（空着不占地方）；还没挂上是 null。 */
+  below: HTMLElement | null;
+}
+
+const composerInputs: ComponentType<ComposerInputProps>[] = [];
+
+export function registerComposerInput(Input: ComponentType<ComposerInputProps>) {
+  composerInputs.push(Input);
+}
+
+export const useComposerInputs = () => composerInputs;
 
 // ---- 跟着会话的后台功能 ----
 

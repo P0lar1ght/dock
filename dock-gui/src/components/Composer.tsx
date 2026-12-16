@@ -10,6 +10,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
@@ -22,7 +23,15 @@ import type { ComposerSettings, ContextBreakdown, ImageInput, SlashCommand, Slas
 import { useGatewayId, type SendMode, useDockStore } from "../dock/store";
 import { COMING_SOON } from "./chrome";
 import { ContextRing } from "./ContextRing";
-import { ComposerMentionsContext, findMentions, stripMentions, useComposerItems, useThreadWatchers } from "../features/registry";
+import {
+  ComposerMentionsContext,
+  findMentions,
+  stripMentions,
+  useComposerInputs,
+  useComposerItems,
+  useThreadWatchers,
+  type ComposerEditor,
+} from "../features/registry";
 import { ImageViewer } from "./ImageViewer";
 import { MAX_IMAGES, describeImage, prepareImage } from "./imageInput";
 import { MenuButton } from "./Popover";
@@ -137,6 +146,7 @@ export function Composer({
 } & ComposerActions) {
   const store = useDockStore();
   const composerItems = useComposerItems();
+  const composerInputs = useComposerInputs();
   const threadWatchers = useThreadWatchers();
   const gw = useGatewayId();
   const draftId = `${gw}\n${draftScope ?? threadId}`;
@@ -186,6 +196,9 @@ export function Composer({
   const [goalArmed, setGoalArmed] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // 输入框下方的空位：输入源功能（语音输入）往里画东西，空着时不占地方。
+  const [below, setBelow] = useState<HTMLDivElement | null>(null);
   const mirrorRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // 当前模型是不是走订阅通道（`auth = "chatgpt"`）。是就标出「Using ChatGPT plan」（官方 UI 规范）。
@@ -216,6 +229,29 @@ export function Composer({
         ref.current?.focus();
       }),
     [threadId],
+  );
+
+  // 给输入源功能（features/registry 的 registerComposerInput）读写这里的字。
+  const editor = useMemo<ComposerEditor>(
+    () => ({
+      read: () => {
+        const el = ref.current;
+        const cur = textRef.current;
+        return { text: cur, start: el?.selectionStart ?? cur.length, end: el?.selectionEnd ?? cur.length };
+      },
+      write: (next, caret) => {
+        textRef.current = next;
+        setText(next);
+        window.requestAnimationFrame(() => {
+          const el = ref.current;
+          if (el && document.activeElement === el) el.setSelectionRange(caret, caret);
+        });
+      },
+      focus: () => ref.current?.focus(),
+      root: () => rootRef.current,
+      textarea: () => ref.current,
+    }),
+    [],
   );
 
   useLayoutEffect(() => {
@@ -528,7 +564,9 @@ export function Composer({
   const canSend = (!!text.trim() || images.length > 0) && !busy;
 
   return (
+    <>
     <div
+      ref={rootRef}
       // @container：分屏时输入框窄，底栏按自身宽度收起文字（审批只留图标、「推理」前缀、模型名截短）。
       onDragOver={(e) => {
         if (![...e.dataTransfer.types].includes("Files")) return;
@@ -822,13 +860,18 @@ export function Composer({
               }
             />
           )}
-          <button
-            type="button"
-            title={`语音输入 · ${COMING_SOON}`}
-            className="motion-colors flex size-7 shrink-0 items-center justify-center rounded-full bg-[#f5f5f7] text-ink-3 hover:bg-[#ececf0]"
-          >
-            <Mic size={14} />
-          </button>
+          {/* 输入源（语音输入），见 features/registry.ts 的 registerComposerInput。 */}
+          {composerInputs.length > 0 ? (
+            composerInputs.map((Input, i) => <Input key={`in${i}`} threadId={threadId} editor={editor} below={below} />)
+          ) : (
+            <button
+              type="button"
+              title={`语音输入 · ${COMING_SOON}`}
+              className="motion-colors flex size-7 shrink-0 items-center justify-center rounded-full bg-[#f5f5f7] text-ink-3 hover:bg-[#ececf0]"
+            >
+              <Mic size={14} />
+            </button>
+          )}
           {running && !canSend ? (
             <button
               type="button"
@@ -860,5 +903,8 @@ export function Composer({
       </div>
       {preview && <ImageViewer url={preview.url} caption={describeImage(preview)} onClose={() => setPreview(null)} />}
     </div>
+    {/* 输入框下方的空位（语音输入的字符柱画在这，见 registerComposerInput）；空着不占地方。 */}
+    <div ref={setBelow} className="mx-4 shrink-0 empty:hidden" />
+    </>
   );
 }

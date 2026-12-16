@@ -12,3 +12,4 @@ import "./plugin-cards";
 import "./memory-graph";
 import "./sandbox-trace";
 import "./spatial-workspace";
+import "./voice-input";

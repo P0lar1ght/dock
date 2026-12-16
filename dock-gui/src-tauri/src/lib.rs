@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod app_icon;
+mod dictation;
 mod dock;
 mod mcp_app;
 mod pty;
@@ -9,6 +10,7 @@ mod tunnel;
 #[cfg(target_os = "macos")]
 mod webkit;
 
+use dictation::Dictation;
 use dock::DockProcess;
 use pty::Terminals;
 use remote::{Remote, RemoteStore, Remotes, SshTarget, FATAL};
@@ -840,10 +842,34 @@ fn pty_kill(terms: tauri::State<'_, Terminals>, id: u32) {
     terms.kill(id);
 }
 
+/// 语音输入：拉起听写助手，事件（一行一个 JSON）走 `on_event`。返回这一路的 id。
+#[tauri::command]
+fn dictation_start(
+    webview: tauri::Webview,
+    dictation: tauri::State<'_, Dictation>,
+    locale: Option<String>,
+    on_event: Channel<String>,
+) -> Result<u32, String> {
+    dictation.start(webview.label(), locale, on_event)
+}
+
+/// 停止录音，已经录的识别完再结束。
+#[tauri::command]
+fn dictation_stop(dictation: tauri::State<'_, Dictation>, id: u32) {
+    dictation.stop(id);
+}
+
+/// 不要了：立刻结束。
+#[tauri::command]
+fn dictation_cancel(dictation: tauri::State<'_, Dictation>, id: u32) {
+    dictation.cancel(id);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let dock = DockProcess::default();
     let terms = Terminals::default();
+    let dictation = Dictation::default();
     let tunnels = Tunnels::default();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -851,12 +877,16 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(dock.clone())
         .manage(terms.clone())
+        .manage(dictation.clone())
         // 页面重载（开发时热更新、⌘R）：旧页面的终端标签没了，它开的 shell 一并收掉，不留孤儿。
+        // 它开着的语音输入也一样（不然一直占着麦克风）。
         .on_page_load({
             let terms = terms.clone();
+            let dictation = dictation.clone();
             move |webview, payload| {
                 if payload.event() == tauri::webview::PageLoadEvent::Started {
                     terms.kill_owned_by(webview.label());
+                    dictation.kill_owned_by(webview.label());
                 }
             }
         })
@@ -918,6 +948,9 @@ pub fn run() {
             pty_write,
             pty_resize,
             pty_kill,
+            dictation_start,
+            dictation_stop,
+            dictation_cancel,
             mcp_app::mcp_app_doc
         ])
         .build(tauri::generate_context!())
@@ -935,6 +968,7 @@ pub fn run() {
             RunEvent::Exit => {
                 dock.shutdown();
                 terms.kill_all();
+                dictation.kill_current();
                 tunnels.stop_all();
             }
             _ => {}

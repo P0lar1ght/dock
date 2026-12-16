@@ -21,6 +21,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "toggleCanvas", label: "画布", group: "面板", default: "Meta+Shift+C" },
   { id: "toggleSideChat", label: "侧边聊天", group: "面板", default: "Alt+Meta+S" },
   { id: "quickOpen", label: "快速打开文件", group: "面板", default: "Meta+P" },
+  { id: "voiceInput", label: "语音输入（开始 / 结束）", group: "输入框", default: "Alt+Meta+V" },
   { id: "send", label: "发送", group: "输入框", default: "Enter", fixed: true },
   { id: "newline", label: "换行", group: "输入框", default: "Shift+Enter", fixed: true },
   { id: "stopAndSend", label: "生成中停止并发送", group: "输入框", default: "Meta+Enter", fixed: true },
