@@ -629,6 +629,8 @@ struct BrowserSection {
 #[serde(default)]
 pub struct MemorySection {
     pub enabled: Option<bool>,
+    /// 自动沉淀（一轮结束后攒够了就后台 flush、收件箱攒够了自动 dream）。默认关。
+    pub auto_deposit: Option<bool>,
     pub flush: MemoryFlushSection,
     pub dream: MemoryDreamSection,
     pub embedding: MemoryEmbeddingSection,
@@ -666,6 +668,9 @@ pub struct MemoryConfig {
     pub enabled: bool,
     /// Process-wide force off (`DOCK_MEMORY=0`).
     pub force_disabled: bool,
+    /// `[memory] auto_deposit`：一轮结束后攒够了就后台 flush、收件箱攒够了自动 dream。
+    /// 默认关：会在后台调模型、花钱。手动 `/flush` `/dream`、压缩前的 flush 不受它管。
+    pub auto_deposit: bool,
     pub flush: MemoryFlushConfig,
     pub dream: MemoryDreamConfig,
     pub embedding: MemoryEmbeddingConfig,
@@ -741,6 +746,7 @@ impl MemoryConfig {
         Self {
             enabled,
             force_disabled,
+            auto_deposit: section.auto_deposit.unwrap_or(false),
             flush: MemoryFlushConfig {
                 enabled: flush_s.enabled.unwrap_or(defaults.flush.enabled),
                 soft_threshold_tokens: flush_s
@@ -1706,6 +1712,9 @@ pub fn load_memory_config_from(paths: &[PathBuf]) -> MemoryConfig {
         // Field-wise overlay: later files win per-option.
         if file.memory.enabled.is_some() {
             section.enabled = file.memory.enabled;
+        }
+        if file.memory.auto_deposit.is_some() {
+            section.auto_deposit = file.memory.auto_deposit;
         }
         if file.memory.flush.enabled.is_some() {
             section.flush.enabled = file.memory.flush.enabled;
@@ -4169,6 +4178,16 @@ proxy_endpont = "http://127.0.0.1:7890"
         assert!(!cfg.enabled);
         assert!(!cfg.force_disabled);
         assert!(cfg.flush.enabled);
+        assert!(!cfg.auto_deposit, "自动沉淀默认关（会在后台调模型）");
+    }
+
+    #[test]
+    fn memory_auto_deposit_is_opt_in() {
+        let _env = crate::test_env::scoped().remove("DOCK_MEMORY");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[memory]\nenabled = true\nauto_deposit = true\n").unwrap();
+        assert!(load_memory_config_from(&[path]).auto_deposit);
     }
 
     #[test]

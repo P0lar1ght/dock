@@ -56,7 +56,7 @@ export function MemoryPane() {
   return (
     <Page
       title="记忆"
-      subtitle="跨会话记忆默认关闭；启用后可自动整理与归纳"
+      subtitle="跨会话记忆默认关闭；自动沉淀另有开关，也默认关"
       actions={
         !remote && (
           <button
@@ -85,9 +85,25 @@ export function MemoryPane() {
         </Card>
       </Section>
 
+      <Section title="自动沉淀">
+        <Card>
+          <Row
+            label="一轮结束后自动沉淀"
+            desc="新增对话够 2 万字就在后台整理一次；收件箱攒够了自动归纳。会在后台调模型（建议配 flush_model 便宜模型），默认关"
+            disabled={off}
+          >
+            <Toggle
+              on={c.get<boolean>("memory.auto_deposit") ?? false}
+              disabled={off}
+              onChange={(v) => void c.write("memory.auto_deposit", v ? true : null)}
+            />
+          </Row>
+        </Card>
+      </Section>
+
       <Section title="自动整理 flush">
         <Card>
-          <Row label="启用自动整理" desc="上下文快满时把会话要点写进记忆" disabled={off}>
+          <Row label="启用自动整理" desc="上下文快满时把会话要点写进记忆（开了自动沉淀时，一轮结束攒够了也整理）" disabled={off}>
             <Toggle
               on={c.get<boolean>("memory.flush.enabled") ?? true}
               disabled={off}
@@ -101,15 +117,15 @@ export function MemoryPane() {
 
       <Section title="定期归纳 dream">
         <Card>
-          <Row label="启用定期归纳" desc="后台把零散的记录归纳成长期记忆" disabled={off}>
+          <Row label="启用归纳" desc="把零散的观察归纳成长期记忆（/dream；开了自动沉淀时也会定期自动归纳）" disabled={off}>
             <Toggle
               on={c.get<boolean>("memory.dream.enabled") ?? true}
               disabled={off}
               onChange={(v) => void c.write("memory.dream.enabled", v ? null : false)}
             />
           </Row>
-          {intRow("memory.dream.min_hours", "至少间隔", "两次归纳之间最短间隔", "24", "小时")}
-          {intRow("memory.dream.min_sessions", "至少会话数", "累积这么多会话后再归纳", "5", "个")}
+          {intRow("memory.dream.min_hours", "至少间隔", "两次自动归纳之间最短间隔", "24", "小时")}
+          {intRow("memory.dream.min_sessions", "至少观察数", "收件箱攒够这么多篇观察才自动归纳", "5", "篇")}
         </Card>
       </Section>
 

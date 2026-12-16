@@ -1042,6 +1042,7 @@ pub const SETTING_KEYS: &[(&str, KeyKind)] = &[
     ("toolset.web_fetch.proxy_endpoint", KeyKind::Str),
     ("toolset.web_fetch.allow_local", KeyKind::Bool),
     ("memory.enabled", KeyKind::Bool),
+    ("memory.auto_deposit", KeyKind::Bool),
     ("memory.flush.enabled", KeyKind::Bool),
     ("memory.flush.soft_threshold_tokens", KeyKind::Int),
     ("memory.flush.max_flush_write_chars", KeyKind::Int),

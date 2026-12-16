@@ -1,4 +1,5 @@
-//! 自动沉淀：一页的一轮跑完，自上次 flush 以来攒够了对话就在后台 flush 一次；
+//! 自动沉淀（`[memory] auto_deposit`，默认关）：一页的一轮跑完，自上次 flush 以来攒够了
+//! 对话就在后台 flush 一次；
 //! 收件箱攒够了（`[memory.dream]` 的 `min_sessions` 篇、距上次整理过了 `min_hours`
 //! 小时）就自动整理。都用 flush / dream 的同一条路（`flush_model`、记进 `/usage`），
 //! 不阻塞这一页，失败只记日志、冷却一阵再试。
@@ -199,10 +200,11 @@ pub(crate) fn live_sessions(root: &Context) -> HashSet<String> {
 /// 一轮跑完之后：攒够了就 flush，收件箱攒够了就整理。在那一页的执行上下文里跑
 /// （记忆根按那一页的工作目录取）。
 pub(crate) async fn after_turn(page: &Context, memory: &Memory) {
-    if !memory.enabled() {
+    let cfg = memory.config();
+    // 默认关：会在后台调模型、花钱（`[memory] auto_deposit = true` 打开）。
+    if !memory.enabled() || !cfg.auto_deposit {
         return;
     }
-    let cfg = memory.config();
     if cfg.flush.enabled {
         flush_if_enough(page, memory).await;
     }
