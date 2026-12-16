@@ -269,7 +269,15 @@ impl MemoryIndex {
         source: &str,
         content: &str,
     ) -> Result<ReindexResult, rusqlite::Error> {
-        let new_chunks = chunk_markdown(content, &self.chunk_config);
+        // frontmatter 不进检索块（短笔记的摘录里会带 `kind:` 这些行，长的会单独成一块）；
+        // 行号还按原文件算。
+        let (_, body) = crate::record::split_frontmatter(content);
+        let offset = crate::record::body_start_line(content);
+        let mut new_chunks = chunk_markdown(body, &self.chunk_config);
+        for chunk in &mut new_chunks {
+            chunk.start_line += offset;
+            chunk.end_line += offset;
+        }
         let path_str = path.to_string_lossy().to_string();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -395,23 +403,43 @@ impl MemoryIndex {
         Ok(result)
     }
 
-    /// 这些路径前缀下的笔记被 `supersedes` 点名替代的名字（小写的文件名 / 标题）。
+    /// 被 `supersedes` 点名替代的笔记：`(范围前缀, 小写文件名)`。只认同一个范围里的——
+    /// 前缀取写 `supersedes` 的那篇所在的范围（`prefixes` 里的哪一个）；`prefixes` 为空时
+    /// 前缀是空串（不分范围）。
     pub fn superseded_names(
         &self,
         prefixes: &[String],
-    ) -> Result<std::collections::HashSet<String>, rusqlite::Error> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT DISTINCT path, supersedes FROM chunks WHERE supersedes IS NOT NULL")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    ) -> Result<std::collections::HashSet<(String, String)>, rusqlite::Error> {
+        let mut vals: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+        let filter = if prefixes.is_empty() {
+            String::new()
+        } else {
+            let any = prefixes
+                .iter()
+                .map(|p| {
+                    vals.push(Box::new(p.clone()));
+                    let n = vals.len();
+                    format!("substr(path, 1, length(?{n})) = ?{n}")
+                })
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            format!(" AND ({any})")
+        };
+        let sql = format!(
+            "SELECT DISTINCT path, supersedes FROM chunks WHERE supersedes IS NOT NULL{filter}"
+        );
+        let mut stmt = self.db.prepare(&sql)?;
+        let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+            vals.iter().map(|b| b.as_ref()).collect();
+        let rows = stmt.query_map(params_ref.as_slice(), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
         let mut out = std::collections::HashSet::new();
         for row in rows {
             let (path, json) = row?;
-            if !prefixes.is_empty() && !prefixes.iter().any(|p| path.starts_with(p.as_str())) {
-                continue;
-            }
+            let scope = scope_prefix(prefixes, &path);
             let names: Vec<String> = serde_json::from_str(&json).unwrap_or_default();
-            out.extend(names.into_iter().map(|n| n.to_lowercase()));
+            out.extend(names.into_iter().map(|n| (scope.clone(), n.to_lowercase())));
         }
         Ok(out)
     }
@@ -758,6 +786,15 @@ impl MemoryIndex {
         }
         Ok(n)
     }
+}
+
+/// `path` 落在 `prefixes` 里的哪一个（范围前缀）；`prefixes` 为空或都不是时是空串。
+pub fn scope_prefix(prefixes: &[String], path: &str) -> String {
+    prefixes
+        .iter()
+        .find(|p| path.starts_with(p.as_str()))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Build an FTS5 MATCH expression from free text.

@@ -394,23 +394,34 @@ pub fn tool_memory() -> Plugin {
     })
 }
 
-/// 刚写进的记忆笔记 frontmatter 有问题时接在工具结果后面的话；没问题、不是记忆笔记是 `None`。
+/// 刚写进的记忆笔记 frontmatter 有问题（或有建议）时接在工具结果后面的话；没有、
+/// 记忆关着、不是记忆笔记是 `None`。写错了让它改了再写；只是建议的说可以不改。
 fn frontmatter_feedback(exec: &Context, tool: &str, arguments: &str) -> Option<String> {
+    if !exec.get::<Memory>(MEMORY).is_some_and(|m| m.enabled()) {
+        return None;
+    }
     let (path, target) = locate_write(exec, tool, arguments)?;
     if target != WriteTarget::Note {
         return None;
     }
     let text = std::fs::read_to_string(path).ok()?;
-    let problems = dock_memory::record::parse_note(&text).problems;
-    if problems.is_empty() {
-        return None;
+    let parsed = dock_memory::record::parse_note(&text);
+    let mut out = String::new();
+    if !parsed.problems.is_empty() {
+        out.push_str("\n\n记忆笔记写进去了，但 frontmatter 有问题，改了再写一次：");
+        for problem in &parsed.problems {
+            out.push_str("\n- ");
+            out.push_str(problem);
+        }
     }
-    let mut out = String::from("\n\n记忆笔记写进去了，但 frontmatter 有问题，改了再写一次：");
-    for problem in problems {
-        out.push_str("\n- ");
-        out.push_str(&problem);
+    if !parsed.hints.is_empty() {
+        out.push_str("\n\n记忆笔记的建议（可以不改）：");
+        for hint in &parsed.hints {
+            out.push_str("\n- ");
+            out.push_str(hint);
+        }
     }
-    Some(out)
+    (!out.is_empty()).then_some(out)
 }
 
 /// 写 Dock 维护的记忆文件时回给模型的话。
@@ -975,6 +986,12 @@ mod tests {
             ))
             .await;
         assert!(!good.content.contains("frontmatter"), "{}", good.content);
+        // 缺 anchor 只是建议：语气不能是「改了再写」。
+        let hinted = tools
+            .execute(write("hint.md", "---\nkind: negative\n---\n# 没锚点\n"))
+            .await;
+        assert!(hinted.content.contains("可以不改"), "{}", hinted.content);
+        assert!(!hinted.content.contains("改了再写"), "{}", hinted.content);
     }
 
     #[test]

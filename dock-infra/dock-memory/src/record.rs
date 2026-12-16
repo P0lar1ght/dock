@@ -5,8 +5,8 @@
 //! kind: negative        # fact（默认）| negative | claim
 //! status: refuted       # open（默认）| confirmed | refuted
 //! anchor: /api/login    # 说的是什么：路径、路径:行、URL、命令前缀、错误签名
-//! tags: [trail]         # 应用自定义，infra 只拿来过滤
-//! supersedes: old-note  # 替代了哪篇（文件名或 [[链接]]，可以写成列表）
+//! tags: [trail]         # 应用自定义，infra 只存着不解释（以后订阅过滤用）
+//! supersedes: old-note  # 替代了同一范围里的哪篇（文件名或 [[链接]]，可以写成列表）
 //! ---
 //! # 一句话结论
 //! ```
@@ -101,7 +101,7 @@ pub struct NoteMeta {
     pub status: Status,
     pub anchor: Option<String>,
     pub tags: Vec<String>,
-    /// 替代了哪几篇：写的是什么就是什么（文件名、`[[链接]]` 去掉括号后的名字）。
+    /// 替代了同一范围里的哪几篇：按文件名（`[[链接]]`、路径都取文件名，不带 `.md`）。
     pub supersedes: Vec<String>,
 }
 
@@ -122,6 +122,8 @@ pub struct ParsedNote<'a> {
     pub meta: NoteMeta,
     pub body: &'a str,
     pub problems: Vec<String>,
+    /// 建议（不算写错）：负向笔记没写 anchor 之类。
+    pub hints: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -133,35 +135,82 @@ struct Front {
     supersedes: Option<serde_yaml::Value>,
 }
 
-/// 拆出 frontmatter 和正文。开头（可以先有空行）是 `---` 行、后面还有一行 `---` 才算。
+/// 拆出 frontmatter 和正文。开头（可以先有 BOM、空行）是 `---` 行、后面还有一行 `---`
+/// 才算；围栏行尾的空白不管。
 pub fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
-    let trimmed = text.trim_start_matches(['\n', '\r', ' ', '\t']);
-    let Some(rest) = trimmed
-        .strip_prefix("---\n")
-        .or_else(|| trimmed.strip_prefix("---\r\n"))
-    else {
-        return (None, text);
-    };
+    match fence(text) {
+        Fence::Closed { front, body } => {
+            (text.get(front.0..front.1), text.get(body..).unwrap_or(""))
+        }
+        Fence::None | Fence::Unclosed => (None, text),
+    }
+}
+
+/// 正文从原文的第几行开始（0 起；没有 frontmatter 是 0）。检索块跳过 frontmatter，
+/// 行号还按原文件算。
+pub fn body_start_line(text: &str) -> usize {
+    match fence(text) {
+        Fence::Closed { body, .. } => text
+            .get(..body)
+            .map_or(0, |head| head.matches('\n').count()),
+        Fence::None | Fence::Unclosed => 0,
+    }
+}
+
+/// 开头是 `---` 却没收尾（frontmatter 写了一半，或者读到的这截还没到收尾）。
+pub fn has_unclosed_frontmatter(text: &str) -> bool {
+    matches!(fence(text), Fence::Unclosed)
+}
+
+enum Fence {
+    None,
+    Unclosed,
+    /// `front` 是 frontmatter 正文的字节区间，`body` 是正文开头的字节位置。
+    Closed {
+        front: (usize, usize),
+        body: usize,
+    },
+}
+
+fn fence(text: &str) -> Fence {
     let mut offset = 0;
-    for line in rest.split_inclusive('\n') {
-        if line.trim_end() == "---" {
-            let front = rest.get(..offset).unwrap_or("");
-            let body = rest.get(offset + line.len()..).unwrap_or("");
-            return (Some(front), body);
+    let mut opened = None;
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim_start_matches('\u{feff}').trim_end();
+        match opened {
+            None if bare.is_empty() => {}
+            None if bare == "---" => opened = Some(offset + line.len()),
+            None => return Fence::None,
+            Some(start) if bare == "---" => {
+                return Fence::Closed {
+                    front: (start, offset),
+                    body: offset + line.len(),
+                }
+            }
+            Some(_) => {}
         }
         offset += line.len();
     }
-    (None, text)
+    if opened.is_some() {
+        Fence::Unclosed
+    } else {
+        Fence::None
+    }
 }
 
 pub fn parse_note(text: &str) -> ParsedNote<'_> {
     let (front, body) = split_frontmatter(text);
     let mut problems = Vec::new();
+    let mut hints = Vec::new();
     let Some(front) = front else {
+        if has_unclosed_frontmatter(text) {
+            problems.push("开头的 --- 没有收尾：frontmatter 要用两行 --- 包起来".into());
+        }
         return ParsedNote {
             meta: NoteMeta::default(),
             body,
             problems,
+            hints,
         };
     };
     let raw: Front = if front.trim().is_empty() {
@@ -214,7 +263,7 @@ pub fn parse_note(text: &str) -> ParsedNote<'_> {
         }
     }
     if meta.kind == Kind::Negative && meta.anchor.is_none() {
-        problems.push(
+        hints.push(
             "负向笔记最好写 anchor（说的是哪个路径 / URL / 命令），别人动手前才对得上".into(),
         );
     }
@@ -222,6 +271,7 @@ pub fn parse_note(text: &str) -> ParsedNote<'_> {
         meta,
         body,
         problems,
+        hints,
     }
 }
 
@@ -245,7 +295,7 @@ fn show(v: &serde_yaml::Value) -> String {
     scalar(v).unwrap_or_else(|| "（不是字符串）".into())
 }
 
-/// `[[name|别名]]` / `[[name#小标题]]` / `name.md` → `name`。
+/// `[[name|别名]]` / `[[name#小标题]]` / `topics/name.md` → `name`（按文件名对）。
 fn link_name(raw: &str) -> String {
     let t = raw.trim();
     let t = t
@@ -253,6 +303,7 @@ fn link_name(raw: &str) -> String {
         .and_then(|r| r.strip_suffix("]]"))
         .unwrap_or(t);
     let t = t.split(['|', '#']).next().unwrap_or(t).trim();
+    let t = t.rsplit(['/', '\\']).next().unwrap_or(t);
     t.strip_suffix(".md").unwrap_or(t).to_string()
 }
 
@@ -292,7 +343,7 @@ mod tests {
         let broken = parse_note("---\nkind: [unclosed\n---\n# x\n");
         assert!(broken.problems.first().unwrap().contains("YAML"));
         let no_anchor = parse_note("---\nkind: negative\n---\n# x\n");
-        assert!(no_anchor.problems.first().unwrap().contains("anchor"));
+        assert!(no_anchor.hints.first().unwrap().contains("anchor"));
     }
 
     #[test]
@@ -300,5 +351,32 @@ mod tests {
         let parsed = parse_note("---\nkind: negative\n# 没有收尾\n");
         assert_eq!(parsed.meta, NoteMeta::default());
         assert_eq!(parsed.body, "---\nkind: negative\n# 没有收尾\n");
+    }
+    /// 开头是 `---` 却没收尾：告诉它（以前当成没有 frontmatter，什么都不说）。
+    #[test]
+    fn an_unclosed_fence_is_reported() {
+        let parsed = parse_note("---\nkind: negative\n# 没有收尾\n");
+        assert!(
+            parsed.problems.iter().any(|p| p.contains("收尾")),
+            "{:?}",
+            parsed.problems
+        );
+    }
+
+    /// 缺 anchor 只是建议，不算「写错了」。
+    #[test]
+    fn a_missing_anchor_is_a_hint_not_a_problem() {
+        let parsed = parse_note("---\nkind: negative\n---\n# x\n");
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+        assert!(parsed.hints.iter().any(|h| h.contains("anchor")));
+    }
+
+    /// BOM、围栏行尾的空格都认；`supersedes` 写成路径取文件名。
+    #[test]
+    fn bom_trailing_spaces_and_path_supersedes_are_tolerated() {
+        let parsed =
+            parse_note("\u{feff}--- \nkind: claim\nsupersedes: topics/old-note.md\n---  \n# x\n");
+        assert_eq!(parsed.meta.kind, Kind::Claim, "{:?}", parsed.problems);
+        assert_eq!(parsed.meta.supersedes, vec!["old-note"]);
     }
 }

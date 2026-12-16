@@ -14,6 +14,8 @@ const MAX_MANIFEST_BYTES: usize = 8 * 1024;
 const MAX_MANIFEST_ENTRIES: usize = 64;
 const MAX_DESCRIPTION_BYTES: usize = 160;
 const MAX_SOURCE_BYTES: u64 = 8 * 1024;
+/// frontmatter 很长时摘要最多读到这里。
+const MAX_FRONTMATTER_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Manifest {
@@ -210,7 +212,7 @@ fn render_scope(scope_dir: &Path, which: MemoryScope) -> std::io::Result<Manifes
     })
 }
 
-/// 按 frontmatter 的 `supersedes` 标出被替代的条目（按文件名或标题对，不分大小写）。
+/// 按 frontmatter 的 `supersedes` 标出被替代的条目（同一个范围里按文件名对，不分大小写）。
 fn mark_superseded(entries: &mut [Entry]) {
     let mut by: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for entry in entries.iter() {
@@ -223,9 +225,9 @@ fn mark_superseded(entries: &mut [Entry]) {
         return;
     }
     for entry in entries.iter_mut() {
+        // 只按文件名对（和检索一致；`supersedes` 写链接、路径都取文件名）。
         let hit = by
             .get(&entry.stem.to_lowercase())
-            .or_else(|| by.get(&entry.title.to_lowercase()))
             .filter(|winner| **winner != entry.stem);
         entry.superseded_by = hit.cloned();
     }
@@ -356,7 +358,15 @@ fn summarize_file(path: &Path) -> std::io::Result<(String, String, crate::record
     std::io::Read::by_ref(&mut file)
         .take(MAX_SOURCE_BYTES)
         .read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    // frontmatter 比读取上限还长：读到的这截里没有收尾，多读一些再认（最多 64 KiB）。
+    if crate::record::has_unclosed_frontmatter(&text) && bytes.len() as u64 == MAX_SOURCE_BYTES {
+        let mut more = Vec::new();
+        std::fs::File::open(path)?
+            .take(MAX_FRONTMATTER_BYTES)
+            .read_to_end(&mut more)?;
+        text = String::from_utf8_lossy(&more).into_owned();
+    }
     let parsed = crate::record::parse_note(&text);
     let mut title = None;
     let mut description = None;
@@ -565,5 +575,22 @@ mod tests {
             !text.contains("被推翻的猜测"),
             "被推翻的该排在最后、先被挤掉"
         );
+    }
+    /// frontmatter 比读取上限（8 KiB）还长时也认得出来，不把 `---` 当标题。
+    #[test]
+    fn a_long_frontmatter_is_still_recognized() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/manifest-long-front"));
+        root.ensure_layout().unwrap();
+        let padding = format!("note: \"{}\"\n", "x".repeat(9_000));
+        std::fs::write(
+            root.workspace.topics.join("long.md"),
+            format!("---\nkind: negative\n{padding}---\n# 真标题\n\n正文\n"),
+        )
+        .unwrap();
+        let text = regenerate_scope(&root.workspace, MemoryScope::Workspace)
+            .unwrap()
+            .content;
+        assert!(text.contains("**真标题** `负向`"), "{text}");
     }
 }
