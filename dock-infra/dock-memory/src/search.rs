@@ -208,13 +208,6 @@ fn temporal_decay_multiplier(
     (-lambda * age_days).exp()
 }
 
-/// Floor applied when searching without a query embedding.
-///
-/// FTS ranks are min-max normalized into [0, 1], so a lone weak BM25 hit can
-/// land at ~1.0. Raising the FTS-only gate toward Grok's 0.7 avoids relying on
-/// that lift alone; hybrid (vec) paths keep `config.min_score`.
-const FTS_ONLY_MIN_SCORE: f64 = 0.7;
-
 /// Sync merge: FTS (+ optional vector) → normalize → decay → source weight → MMR.
 ///
 /// `scope` 是认的路径前缀（[`MemoryRoot::search_prefixes`]），空 = 不筛。
@@ -226,11 +219,7 @@ pub fn hybrid_search_merge(
     scope: &[String],
 ) -> Result<SearchMerge, Box<dyn std::error::Error>> {
     let candidate_limit = config.max_results.saturating_mul(3).max(1);
-    let effective_min_score = if query_embedding.is_none() {
-        (config.min_score as f64).max(FTS_ONLY_MIN_SCORE)
-    } else {
-        config.min_score as f64
-    };
+    let effective_min_score = config.min_score as f64;
 
     let mut fts_results = index
         .search_fts_scoped(query, candidate_limit, &[], scope)
@@ -275,20 +264,20 @@ pub fn hybrid_search_merge(
             .is_some_and(|chunk| !is_content_free(&chunk.text, &chunk.source))
     });
 
-    if !fts_results.is_empty() {
-        let min_rank = fts_results
-            .iter()
-            .map(|r| r.rank)
-            .fold(f64::INFINITY, f64::min);
-        let max_rank = fts_results
-            .iter()
-            .map(|r| r.rank)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let range = (max_rank - min_rank).max(f64::EPSILON);
-        for r in &fts_results {
-            let normalized = 1.0 - (r.rank - min_rank) / range;
-            fts_scores.insert(r.chunk_id.clone(), normalized);
-        }
+    // 全文分 = 相对最好那条的 BM25 比值（FTS5 的 rank 是负的 bm25，越小越好）：最好的是 1，
+    // 和它差不多相关的也接近 1。以前按候选集 min-max 归一，最弱的一条恒为 0、被门槛砍掉，
+    // 两条命中只回一条。全文检索本来就要求每个词都出现（AND），门槛只用来去掉明显的尾巴。
+    let best_rank = fts_results
+        .iter()
+        .map(|r| r.rank)
+        .fold(f64::INFINITY, f64::min);
+    for r in &fts_results {
+        let relative = if best_rank < 0.0 {
+            (r.rank / best_rank).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        fts_scores.insert(r.chunk_id.clone(), relative);
     }
 
     const MAX_L2_DISTANCE: f64 = 2.0;
@@ -598,7 +587,7 @@ mod tests {
     /// Regression: a content-free scaffold chunk used to join the rank
     /// normalization before being filtered out. Being the best match, it took
     /// normalized 1.0, so the real note sharing the keyword was pushed to ~0.0
-    /// and dropped by `FTS_ONLY_MIN_SCORE` — the query returned nothing even
+    /// and dropped by the old FTS-only gate — the query returned nothing even
     /// though the note was indexed.
     #[test]
     fn scaffold_chunk_does_not_suppress_real_notes() {
@@ -781,6 +770,31 @@ mod tests {
         assert!(hit.text.contains("edited"), "{hits:?}");
         assert_eq!(hit.source, "workspace");
     }
+
+    /// 纯全文检索的召回：两篇都含查询词、相关度差不多时两篇都要回来。以前按候选集做
+    /// min-max 归一，最弱的一条恒为 0，被门槛砍掉——两条命中只回一条。
+    #[test]
+    fn fts_only_keeps_every_comparably_relevant_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/fts-recall"));
+        root.ensure_layout().unwrap();
+        std::fs::write(
+            root.workspace.topics.join("deploy.md"),
+            "## Deploy\n\nThe staging deploy uses the capybara pipeline.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.workspace.topics.join("rollback.md"),
+            "## Rollback\n\nRolling back staging also goes through the capybara pipeline.\n",
+        )
+        .unwrap();
+        let hits = search_memory(&root, "capybara pipeline", 5).unwrap();
+        let mut paths: Vec<_> = hits.iter().map(|h| h.path.clone()).collect();
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), 2, "两篇都该回来：{hits:?}");
+    }
+
     /// Dock 没开时被删掉的笔记（监听没看到）：本进程对过盘之后也不能一直被搜出来。
     #[test]
     fn a_note_deleted_behind_the_watchers_back_drops_out_of_results() {

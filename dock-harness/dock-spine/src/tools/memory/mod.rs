@@ -1318,4 +1318,239 @@ context_window = 1000
             "failed stream must not write observations; got {md_files:?}"
         );
     }
+
+    /// 记下最后一次请求、回一句固定文字的假模型。
+    struct Capture {
+        seen: Arc<std::sync::Mutex<Vec<PromptRequest>>>,
+        reply: String,
+    }
+    impl Sampler for Capture {
+        fn sample<'a>(
+            &'a self,
+            request: PromptRequest,
+            _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+        ) -> BoxFuture<'a, LlmOutput> {
+            self.seen.lock().unwrap().push(request);
+            let text = self.reply.clone();
+            Box::pin(async move {
+                LlmOutput {
+                    text,
+                    ..LlmOutput::default()
+                }
+            })
+        }
+    }
+
+    fn capture(root: &Context, reply: &str) -> Arc<std::sync::Mutex<Vec<PromptRequest>>> {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        root.provide(
+            LLM,
+            Llm::from_sampler(
+                root.clone(),
+                Arc::new(Capture {
+                    seen: seen.clone(),
+                    reply: reply.into(),
+                }),
+            ),
+        )
+        .unwrap();
+        seen
+    }
+
+    fn event_text(e: &LogEvent) -> String {
+        match e {
+            LogEvent::User(u) => u.to_string(),
+            LogEvent::LlmStream(o) => o.text.clone(),
+            LogEvent::ToolExecute { content, .. } => content.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// flush 要看得到已有的记忆索引（才能链过去、不重复记），对话要能回溯到 40 条以前，
+    /// 大段工具输出要截短（不然长会话压缩前一次 flush 就把窗口撑爆）。
+    #[tokio::test]
+    async fn flush_sees_the_memory_index_and_reaches_past_forty_events() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        let memory = Memory::new();
+        let mroot = memory.root();
+        mroot.ensure_layout().unwrap();
+        std::fs::write(
+            mroot.workspace.topics.join("slug-rules.md"),
+            "# 工作区 slug 规则\n\n用 blake3。\n",
+        )
+        .unwrap();
+        mroot.ensure_layout().unwrap();
+        root.provide(MEMORY, memory).unwrap();
+
+        let sessions = Sessions::new(root.clone());
+        sessions.append(LogEvent::User(
+            "EARLIEST-DECISION: 用 blake3 起 slug".into(),
+        ));
+        for i in 0..60 {
+            sessions.append(LogEvent::LlmStream(LlmOutput {
+                text: format!("第 {i} 步"),
+                ..LlmOutput::default()
+            }));
+        }
+        sessions.append(LogEvent::ToolExecute {
+            id: "big".into(),
+            name: "bash".into(),
+            arguments: "{}".into(),
+            content: "x".repeat(50_000),
+            images: Vec::new(),
+            is_error: false,
+        });
+        let _s = root.provide(SESSIONS, sessions).unwrap();
+        let seen = capture(&root, "NO_REPLY");
+
+        run_flush(&root, true).await.unwrap();
+        let request = seen.lock().unwrap().pop().expect("调了模型");
+        assert!(
+            request.system.contains("slug-rules.md"),
+            "flush 看不到已有记忆索引：{}",
+            request.system
+        );
+        assert!(
+            request
+                .history
+                .iter()
+                .any(|e| event_text(e).contains("EARLIEST-DECISION")),
+            "40 条以前的对话没进 flush"
+        );
+        let biggest = request
+            .history
+            .iter()
+            .map(|e| event_text(e).chars().count())
+            .max()
+            .unwrap_or(0);
+        assert!(biggest < 5_000, "大段工具输出没截短：{biggest} 字");
+    }
+
+    /// dream 只能覆盖它整篇看过的主题：已有主题放不下时，没给它看的那些不能被它按标题
+    /// 整篇重写（以前截成半截塞进去，模型据半截重写，后半截就丢了）。
+    #[tokio::test]
+    async fn dream_never_rewrites_a_topic_it_did_not_fully_see() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        let memory = Memory::new();
+        let mroot = memory.root();
+        mroot.ensure_layout().unwrap();
+        let body = "很长的主题正文。".repeat(700);
+        for name in ["a", "b", "c", "z"] {
+            std::fs::write(
+                mroot.workspace.topics.join(format!("{name}.md")),
+                format!("# 主题 {name}\n\n{body}\n结尾标记 {name}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            mroot.workspace.inbox.join("obs.md"),
+            "## 新观察\n\n主题 z 补一条\n",
+        )
+        .unwrap();
+        root.provide(MEMORY, memory).unwrap();
+        let _s = root.provide(SESSIONS, Sessions::new(root.clone())).unwrap();
+        let reply = ["a", "b", "c", "z"]
+            .iter()
+            .map(|n| format!("## 主题 {n}\n\n只剩一句\n"))
+            .collect::<String>();
+        let _seen = capture(&root, &reply);
+
+        run_dream(&root).await.unwrap();
+        // 每篇约 5600 字、主题最多占 16000 字：整篇给得下两篇，另两篇没给它看。
+        // 给了的两篇按标题更新；没给的两篇必须原样不动。
+        let mut kept = 0;
+        let mut rewritten = 0;
+        for name in ["a", "b", "c", "z"] {
+            let text =
+                std::fs::read_to_string(mroot.workspace.topics.join(format!("{name}.md"))).unwrap();
+            if text.contains(&format!("结尾标记 {name}")) {
+                kept += 1;
+            } else {
+                assert_eq!(text, format!("# 主题 {name}\n\n只剩一句\n"));
+                rewritten += 1;
+            }
+        }
+        assert_eq!((kept, rewritten), (2, 2), "没给模型看全的主题被重写了");
+    }
+
+    /// `/dream` 也整理全局收件箱（`/remember` 写在那里），不只工作区。
+    #[tokio::test]
+    async fn dream_also_consolidates_the_global_inbox() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        let memory = Memory::new();
+        let mroot = memory.root();
+        mroot.ensure_layout().unwrap();
+        std::fs::write(
+            mroot.global.inbox.join("remember-1.md"),
+            "## Remember\n\n回复用中文\n",
+        )
+        .unwrap();
+        root.provide(MEMORY, memory).unwrap();
+        let _s = root.provide(SESSIONS, Sessions::new(root.clone())).unwrap();
+        let _seen = capture(&root, "## 回复语言\n\n用中文\n");
+
+        run_dream(&root).await.unwrap();
+        assert!(
+            mroot.global.topics.join("回复语言.md").is_file(),
+            "全局收件箱没整理"
+        );
+        assert!(!mroot.global.inbox.join("remember-1.md").exists());
+    }
+
+    /// `[memory.flush] flush_model` 配了且模型目录里有才用它；没配、或目录里没有，用这一页的模型。
+    #[test]
+    fn distill_model_follows_flush_model_when_the_catalog_has_it() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        std::fs::write(
+            dock_base::config::dock_home().join("config.toml"),
+            "[model.\"cheap\"]\napi_base = \"https://example.invalid/v1\"\n",
+        )
+        .unwrap();
+        let mut cfg = dock_base::config::MemoryConfig::default();
+        assert_eq!(super::ops::distill_model(&cfg), None);
+        cfg.flush.flush_model = Some("cheap".into());
+        assert_eq!(super::ops::distill_model(&cfg).as_deref(), Some("cheap"));
+        cfg.flush.flush_model = Some("not-in-catalog".into());
+        assert_eq!(super::ops::distill_model(&cfg), None);
+    }
+
+    /// 单条用户消息、模型回复太长也要截：不然一条就能把 flush 的窗口撑爆。
+    /// 工具调用的参数太长换成合法 JSON 的占位（有的协议要把参数当 JSON 解析）。
+    #[test]
+    fn flush_history_clips_huge_messages_and_tool_arguments() {
+        let huge = "长".repeat(200_000);
+        let history = vec![
+            LogEvent::User(huge.clone().into()),
+            LogEvent::LlmStream(LlmOutput {
+                text: huge.clone(),
+                tool_calls: vec![ToolCall {
+                    id: "w".into(),
+                    name: "write_file".into(),
+                    arguments: serde_json::json!({ "target_file": "a", "contents": huge })
+                        .to_string(),
+                }],
+                ..LlmOutput::default()
+            }),
+        ];
+        let picked = super::ops::flush_history(&history);
+        assert_eq!(picked.len(), 2, "两条都留着，只是截短");
+        for event in &picked {
+            let size = match event {
+                LogEvent::User(u) => u.to_string().chars().count(),
+                LogEvent::LlmStream(o) => {
+                    let args = &o.tool_calls.first().unwrap().arguments;
+                    assert!(
+                        serde_json::from_str::<serde_json::Value>(args).is_ok(),
+                        "截过的参数要还是合法 JSON"
+                    );
+                    o.text.chars().count() + args.chars().count()
+                }
+                _ => 0,
+            };
+            assert!(size < 20_000, "没截：{size} 字");
+        }
+    }
 }

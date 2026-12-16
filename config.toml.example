@@ -248,6 +248,7 @@ prompt_cache = true
 # enabled = true
 # soft_threshold_tokens = 4000
 # max_flush_write_chars = 8000
+# flush_model = ""   # flush / dream 用的模型（模型目录里的 id）；空或目录里没有 = 用这一页的模型
 # [memory.dream]
 # enabled = true
 # min_hours = 24

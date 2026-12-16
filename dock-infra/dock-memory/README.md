@@ -53,7 +53,7 @@ memory/
 | `access.rs` | `forget` / 归档 / 路径分类（`PathClass`、`MemoryAccessPolicy`） |
 | `manifest.rs` | `MEMORY.md` 生成与刷新（`refresh_all` / `regenerate_scope`，有预算限制） |
 | `flush.rs` | flush 机制（`should_flush` / `process_flush_response`） |
-| `dream.rs` | 记忆整理（`auto_dream_eligibility` / `process_dream_response`）；`write_topics_from_dream` 按标题认主题、重名加序号、覆盖前存档 |
+| `dream.rs` | 记忆整理（`build_dream_message` / `process_dream_response`）；主题只整篇给，放不下的进 `unseen_topics` 受保护；`write_topics_from_dream` 按标题认主题、重名加序号、覆盖前存档 |
 | `watcher.rs` | `MemoryFileWatcher`：外部 `.md` 编辑后同步索引 |
 | `storage.rs` | `persist_observation` / `save_remember_note` / `write_flush_observation` |
 
