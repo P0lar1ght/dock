@@ -111,8 +111,15 @@ pub fn search_memory_with_config(
         &root.search_prefixes(),
     )
     .map_err(|e| e.to_string())?;
-    Ok(merge
+    // 文件已经不在了（Dock 没开时删的、监听漏了）：从库里删掉，不回给调用方。
+    let (results, gone): (Vec<_>, Vec<_>) = merge
         .results
+        .into_iter()
+        .partition(|r| std::path::Path::new(&r.path).is_file());
+    for r in gone {
+        let _ = index.delete_path(std::path::Path::new(&r.path));
+    }
+    Ok(results
         .into_iter()
         .map(|r| SearchHit {
             path: r.path,
@@ -773,5 +780,58 @@ mod tests {
         let hit = hits.first().unwrap();
         assert!(hit.text.contains("edited"), "{hits:?}");
         assert_eq!(hit.source, "workspace");
+    }
+    /// Dock 没开时被删掉的笔记（监听没看到）：本进程对过盘之后也不能一直被搜出来。
+    #[test]
+    fn a_note_deleted_behind_the_watchers_back_drops_out_of_results() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/deleted-behind"));
+        root.ensure_layout().unwrap();
+        let note = root.workspace.topics.join("gone.md");
+        std::fs::write(&note, "## Gone\n\nwalrus migration notes\n").unwrap();
+        assert!(!search_memory(&root, "walrus migration", 5)
+            .unwrap()
+            .is_empty());
+        std::fs::remove_file(&note).unwrap();
+        let hits = search_memory(&root, "walrus migration", 5).unwrap();
+        assert!(hits.is_empty(), "文件不在了还搜得到：{hits:?}");
+    }
+
+    /// 向量检索按范围筛之前多取的候选不够时要继续往后找：共用库里别的项目的块
+    /// 离查询更近、数量又多，不能把当前项目的结果挤没。
+    #[test]
+    fn vector_search_keeps_looking_past_other_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = MemoryRoot::open(tmp.path(), Path::new("/tmp/vec-scope-a"));
+        let b = MemoryRoot::open(tmp.path(), Path::new("/tmp/vec-scope-b"));
+        a.ensure_layout().unwrap();
+        b.ensure_layout().unwrap();
+        let mut idx = MemoryIndex::open_or_create_with_dimensions(&a.search_db(), 4).unwrap();
+        if !idx.vec_available() {
+            eprintln!("skipping: sqlite-vec not available");
+            return;
+        }
+        for i in 0..30 {
+            std::fs::write(
+                b.workspace.topics.join(format!("b{i}.md")),
+                format!("## B{i}\n\nother project {i}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            a.workspace.topics.join("mine.md"),
+            "## Mine\n\nthis project\n",
+        )
+        .unwrap();
+        idx.reindex_tree(&b).unwrap();
+        idx.reindex_tree(&a).unwrap();
+        for (id, _) in idx.chunks_without_embeddings().unwrap() {
+            let near = if id.contains("vec-scope-b") { 0.0 } else { 1.0 };
+            idx.upsert_embedding(&id, &[1.0, near, 0.0, 0.0]).unwrap();
+        }
+        let hits = idx
+            .vector_search_scoped(&[1.0, 0.0, 0.0, 0.0], 2, &a.search_prefixes())
+            .unwrap();
+        assert_eq!(hits.len(), 1, "当前项目那一块被别的项目挤没了：{hits:?}");
     }
 }

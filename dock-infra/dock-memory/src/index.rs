@@ -539,8 +539,8 @@ impl MemoryIndex {
 
     /// [`Self::vector_search`]，只留路径落在 `prefixes` 里的（空 = 不筛）。
     ///
-    /// KNN 没法在 vec0 里按路径筛，所以先多取几倍候选再筛；别的项目的条目特别多时
-    /// 结果可能少于 `limit`。
+    /// KNN 没法在 vec0 里按路径筛：先多取几倍候选再筛，不够就逐步放大重查
+    /// （最多 4096 个候选）。
     pub fn vector_search_scoped(
         &self,
         embedding: &[f32],
@@ -550,20 +550,28 @@ impl MemoryIndex {
         if prefixes.is_empty() {
             return self.vector_search(embedding, limit);
         }
-        const OVERFETCH: usize = 4;
-        let candidates = self.vector_search(embedding, limit.saturating_mul(OVERFETCH))?;
+        // 先多取 4 倍，筛完不够、又还没取到底就再放大 4 倍重查，最多取到 MAX_K。
+        const MAX_K: usize = 4096;
         let mut stmt = self.db.prepare("SELECT path FROM chunks WHERE id = ?1")?;
-        let mut out = Vec::with_capacity(limit);
-        for (id, distance) in candidates {
-            let path: Option<String> = stmt.query_row(params![id], |r| r.get(0)).optional()?;
-            if path.is_some_and(|p| prefixes.iter().any(|pre| p.starts_with(pre.as_str()))) {
-                out.push((id, distance));
-                if out.len() == limit {
-                    break;
+        let mut k = limit.saturating_mul(4).max(1);
+        loop {
+            let candidates = self.vector_search(embedding, k)?;
+            let exhausted = candidates.len() < k;
+            let mut out = Vec::with_capacity(limit);
+            for (id, distance) in candidates {
+                let path: Option<String> = stmt.query_row(params![id], |r| r.get(0)).optional()?;
+                if path.is_some_and(|p| prefixes.iter().any(|pre| p.starts_with(pre.as_str()))) {
+                    out.push((id, distance));
+                    if out.len() == limit {
+                        break;
+                    }
                 }
             }
+            if out.len() == limit || exhausted || k >= MAX_K {
+                return Ok(out);
+            }
+            k = k.saturating_mul(4).min(MAX_K);
         }
-        Ok(out)
     }
 
     /// 检索库里出现过的所有文件路径（清理用）。
