@@ -249,10 +249,11 @@ prompt_cache = true
 # soft_threshold_tokens = 4000
 # max_flush_write_chars = 8000
 # flush_model = ""   # flush / dream 用的模型（模型目录里的 id）；空或目录里没有 = 用这一页的模型
+#                    # 自动 flush / dream 也用它：建议配一个便宜模型
 # [memory.dream]
 # enabled = true
-# min_hours = 24
-# min_sessions = 5
+# min_hours = 24      # 两次自动整理至少隔多久（手动 /dream 不受限）
+# min_sessions = 5    # 收件箱攒够几篇观察才自动整理
 # Optional embeddings for hybrid search (missing → FTS-only).
 # [memory.embedding]
 # model = "text-embedding-3-small"

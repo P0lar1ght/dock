@@ -53,6 +53,20 @@ $DOCK_HOME/memory/
 
 压缩前若达到 flush 门槛会自动 `/flush`（失败不影响 compact）。compact 段仍写 `sessions/.../compaction/`。
 
+### 自动沉淀
+
+记忆开着时，一页（主代理）的一轮跑完后在后台：
+
+- **flush**：自上次 flush 以来新增的对话（按 flush 会看的算，工具输出截短后）够 2 万字，就 flush 一次，只送新增的那段。
+  - 手动 `/flush`、压缩前的 flush 也算 flush 过；同一段会话不叠着 flush。
+  - 恢复出来的会话第一次只从这一轮算（以前的部分可能早就 flush 过）。
+- **dream**：某个范围收件箱攒够 `[memory.dream] min_sessions` 篇（默认 5），且距上次整理过了 `min_hours` 小时（默认 24，从没整理过不看这条），就整理它。
+  - 时间和「谁在整理」的认领记在这个范围的 `memory_state.sqlite`：多个 Dock 进程共用记忆目录时只有一个去整理；认领 15 分钟过期。
+  - 手动 `/dream` 也记时间。
+- 都走 flush / dream 的同一条路：用 `flush_model`（建议配便宜模型；没配用这一页的模型），花费记进 `/usage`，不写进对话，失败只记日志。
+- 子代理不单独沉淀：它的结论回到父页的对话里，跟着父页沉淀。
+- `[memory.flush] enabled = false` / `[memory.dream] enabled = false` 分别关掉。
+
 ## 工具
 
 - `memory_search` — FTS5；若 `[memory.embedding]` 已配置则查询侧 embed + hybrid；搜索前若 file watcher dirty 则 `sync_dirty_paths`。写入后 soft-fail `embed_missing_chunks`
@@ -200,4 +214,4 @@ under `archive/`, tombstones in `memory_state.sqlite`, drops index rows).
 
 ## Deferred (not in this tip)
 
-auto-capture / auto-dream timer / drag_select.
+auto-capture from tool failures / drag_select.

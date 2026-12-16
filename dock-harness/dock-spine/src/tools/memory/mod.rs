@@ -7,6 +7,7 @@
 //!
 //! Default off (`[memory] enabled = false`); `DOCK_MEMORY=1/0` overrides.
 
+mod auto;
 mod ops;
 mod prompt;
 
@@ -23,9 +24,9 @@ use dock_memory::{
     ApiEmbeddingProvider, EmbeddingProvider, MemoryFileWatcher, MemorySearchConfig,
 };
 
-use crate::names::{MEMORY, SESSIONS, TOOLS, TOOLS_PRE_EXECUTE};
+use crate::names::{MEMORY, SESSIONS, SESSION_TURN_END, TOOLS, TOOLS_PRE_EXECUTE};
 use crate::prompt::project_instructions::neutralize_reminder_tags;
-use crate::session::log::Sessions;
+use crate::session::log::{PageTurnEnd, Sessions};
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use dock_base::types::{PreExecute, ToolCall, ToolResult, ToolSpec};
 use dock_memory::access::WriteTarget;
@@ -101,6 +102,8 @@ struct MemoryInner {
     tools: Mutex<Option<Tools>>,
     /// Live disposables while `memory_search` / `memory_get` are resident.
     tool_regs: Mutex<Vec<Disposable>>,
+    /// 每段会话自动 flush 的进度。
+    marks: auto::AutoMarks,
 }
 
 /// Named `"memory"` — live-looked by TUI / tools / compact flush hook.
@@ -118,6 +121,7 @@ impl Memory {
                 watcher: Mutex::new(None),
                 tools: Mutex::new(None),
                 tool_regs: Mutex::new(Vec::new()),
+                marks: auto::AutoMarks::default(),
             }),
         };
         if mem.enabled() {
@@ -128,6 +132,10 @@ impl Memory {
 
     pub fn config(&self) -> MemoryConfig {
         self.inner.config.lock().unwrap().clone()
+    }
+
+    pub(crate) fn marks(&self) -> &auto::AutoMarks {
+        &self.inner.marks
     }
 
     pub fn reload(&self) {
@@ -328,6 +336,30 @@ pub fn tool_memory() -> Plugin {
                 }
                 next
             })?;
+        // 一页的一轮跑完：攒够了就后台 flush、收件箱攒够了就整理（`auto`）。
+        let turn_end = {
+            let root = ctx.clone();
+            let memory = memory.clone();
+            ctx.on(SESSION_TURN_END, move |end: &PageTurnEnd| {
+                if !memory.enabled() {
+                    return;
+                }
+                let Some(page) = auto::page_of(&root, &end.page) else {
+                    return;
+                };
+                let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                    return;
+                };
+                let memory = memory.clone();
+                runtime.spawn(async move {
+                    crate::tools::registry::with_exec_ctx_async(
+                        page.clone(),
+                        auto::after_turn(&page, &memory),
+                    )
+                    .await;
+                });
+            })?
+        };
         own_registered(
             ctx,
             vec![
@@ -335,6 +367,7 @@ pub fn tool_memory() -> Plugin {
                     mem_dispose.clear_tool_registration();
                 }),
                 guard,
+                turn_end,
             ],
         )?;
         Ok(None)
@@ -1490,5 +1523,179 @@ context_window = 1000
         assert_eq!(super::ops::distill_model(&cfg).as_deref(), Some("cheap"));
         cfg.flush.flush_model = Some("not-in-catalog".into());
         assert_eq!(super::ops::distill_model(&cfg), None);
+    }
+
+    /// 一页的一轮跑完、自上次 flush 以来攒够了对话，就在后台自动 flush 一次（不用等压缩）；
+    /// 写进那一页所在工作区的收件箱。
+    #[tokio::test]
+    async fn a_finished_turn_with_enough_new_talk_is_flushed_in_the_background() {
+        use crate::host::tabs::{tabs, TabsConfig};
+        use crate::names::TABS;
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        root.plugin(crate::tools::registry::tools(), ())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        root.plugin(tool_memory(), ())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // 第一页就是根（会话由组合根给），建页工厂这里用不上。
+        root.provide(SESSIONS, Sessions::new(root.clone())).unwrap();
+        let seen = capture(&root, "## Decisions\n\n- 自动沉淀用轮末触发\n");
+        let mount: crate::host::tabs::TabMount = Arc::new(|_id, _kind| {
+            cordis::plugin("page", cordis::Inject::new(), |_ctx, _: &()| Ok(None))
+        });
+        root.plugin(tabs(), TabsConfig::headless(mount))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(root.get::<crate::Tabs>(TABS).unwrap().len(), 1);
+        let sessions = root.get::<Sessions>(SESSIONS).unwrap();
+        sessions.append(LogEvent::User(
+            "决定：自动沉淀在一轮结束时按新增字数触发".into(),
+        ));
+        sessions.append(LogEvent::LlmStream(LlmOutput {
+            text: "好的，记下了。".repeat(4_000),
+            ..LlmOutput::default()
+        }));
+        sessions.end_turn(dock_base::types::TurnEndStatus::Completed);
+
+        let inbox = MemoryRoot::open_default(&std::env::current_dir().unwrap())
+            .workspace
+            .inbox;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let written = loop {
+            let found = std::fs::read_dir(&inbox)
+                .map(|d| {
+                    d.flatten()
+                        .any(|e| e.file_name().to_string_lossy().starts_with("flush-"))
+                })
+                .unwrap_or(false);
+            if found || std::time::Instant::now() > deadline {
+                break found;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        assert!(written, "一轮结束、攒够了，没有自动 flush");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    fn page_with_memory(reply: &str) -> (Context, Arc<std::sync::Mutex<Vec<PromptRequest>>>) {
+        let root = Context::new();
+        root.provide(SESSIONS, Sessions::new(root.clone())).unwrap();
+        root.provide(MEMORY, Memory::new()).unwrap();
+        let seen = capture(&root, reply);
+        (root, seen)
+    }
+
+    fn talk(sessions: &Sessions, marker: &str, chars: usize) {
+        sessions.append(LogEvent::User(format!("{marker} 开始").into()));
+        sessions.append(LogEvent::LlmStream(LlmOutput {
+            text: format!("{marker} {}", "细节".repeat(chars / 2)),
+            ..LlmOutput::default()
+        }));
+        sessions.end_turn(dock_base::types::TurnEndStatus::Completed);
+    }
+
+    /// 自动 flush 只看上次 flush 之后新增的：不够不 flush；够了只送新的那段。
+    #[tokio::test]
+    async fn auto_flush_waits_for_enough_new_talk_and_only_sends_the_new_part() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let (root, seen) = page_with_memory("## Decisions\n\n- x\n");
+        let memory = (*root.get::<Memory>(MEMORY).unwrap()).clone();
+        let sessions = root.get::<Sessions>(SESSIONS).unwrap();
+
+        talk(&sessions, "FIRST", 1_000);
+        super::auto::after_turn(&root, &memory).await;
+        assert!(seen.lock().unwrap().is_empty(), "不够就不 flush");
+
+        talk(&sessions, "SECOND", 25_000);
+        super::auto::after_turn(&root, &memory).await;
+        assert_eq!(seen.lock().unwrap().len(), 1, "攒够了 flush 一次");
+
+        talk(&sessions, "THIRD", 500);
+        super::auto::after_turn(&root, &memory).await;
+        assert_eq!(seen.lock().unwrap().len(), 1, "flush 之后又不够");
+
+        talk(&sessions, "FOURTH", 25_000);
+        super::auto::after_turn(&root, &memory).await;
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let last: String = requests
+            .last()
+            .unwrap()
+            .history
+            .iter()
+            .map(event_text)
+            .collect();
+        assert!(
+            last.contains("FOURTH") && last.contains("THIRD"),
+            "新增的那段"
+        );
+        assert!(
+            !last.contains("SECOND") && !last.contains("FIRST"),
+            "flush 过的不再送"
+        );
+    }
+
+    /// 恢复出来的会话：以前的部分可能早就 flush 过，第一次只从这一轮算。
+    #[tokio::test]
+    async fn auto_flush_on_a_resumed_session_starts_from_the_current_turn() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let (root, seen) = page_with_memory("## Decisions\n\n- x\n");
+        let memory = (*root.get::<Memory>(MEMORY).unwrap()).clone();
+        let sessions = root.get::<Sessions>(SESSIONS).unwrap();
+        talk(&sessions, "OLD", 50_000);
+        talk(&sessions, "NEW", 200);
+        super::auto::after_turn(&root, &memory).await;
+        assert!(seen.lock().unwrap().is_empty(), "旧的那段不该算进来");
+    }
+
+    /// 收件箱攒够 `min_sessions` 篇、从没整理过（或过了 `min_hours`）就自动整理，记下时间；
+    /// 刚整理过、或别的进程正在整理，就不整理。
+    #[tokio::test]
+    async fn auto_dream_runs_when_the_inbox_is_full_and_it_is_due() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let (root, seen) = page_with_memory("## 自动整理的主题\n\n内容\n");
+        let memory = (*root.get::<Memory>(MEMORY).unwrap()).clone();
+        let mroot = memory.root();
+        mroot.ensure_layout().unwrap();
+        let fill = |n: usize| {
+            for i in 0..n {
+                std::fs::write(
+                    mroot.workspace.inbox.join(format!("obs-{i}.md")),
+                    format!("## 观察 {i}\n\n内容\n"),
+                )
+                .unwrap();
+            }
+        };
+
+        fill(2);
+        super::auto::after_turn(&root, &memory).await;
+        assert!(seen.lock().unwrap().is_empty(), "不到 5 篇不整理");
+
+        fill(5);
+        assert!(dock_memory::state::try_claim_dream(
+            &mroot.workspace,
+            chrono::Utc::now().timestamp(),
+            900
+        ));
+        super::auto::after_turn(&root, &memory).await;
+        assert!(seen.lock().unwrap().is_empty(), "别的进程在整理就让开");
+        dock_memory::state::release_dream_claim(&mroot.workspace);
+
+        super::auto::after_turn(&root, &memory).await;
+        assert_eq!(seen.lock().unwrap().len(), 1, "攒够了、到时间了，整理一次");
+        assert!(mroot.workspace.topics.join("自动整理的主题.md").is_file());
+        assert!(dock_memory::state::last_dream_at(&mroot.workspace).is_some());
+
+        fill(5);
+        super::auto::after_turn(&root, &memory).await;
+        assert_eq!(seen.lock().unwrap().len(), 1, "min_hours 之内不再整理");
     }
 }
