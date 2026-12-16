@@ -5,7 +5,7 @@ use dock_base::config::load_memory_config;
 use dock_base::stream_acc::StreamDelta;
 use dock_base::types::{LogEvent, PromptRequest};
 use dock_memory::dream::{
-    build_dream_user_message, process_dream_response, write_topics_from_dream, DreamStatus,
+    build_dream_message, process_dream_response, write_topics_from_dream, DreamStatus,
     DREAM_SYSTEM_PROMPT,
 };
 use dock_memory::flush::{
@@ -13,14 +13,15 @@ use dock_memory::flush::{
     FLUSH_SYSTEM_PROMPT,
 };
 use dock_memory::index::MemoryIndex;
-use dock_memory::layout::MemoryRoot;
+use dock_memory::layout::{MemoryRoot, MemoryScope, ScopePaths};
 use dock_memory::rewrite::{rewrite_user_message, REMEMBER_REWRITE_SYSTEM_PROMPT};
 use dock_memory::storage::{save_remember_note, write_flush_observation};
 
 use crate::error::{Error, Result};
+use crate::host::settings::AppSettings;
 use crate::llm::compact::DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT;
 use crate::llm::sampler::Llm;
-use crate::names::{LLM, MEMORY, SESSIONS, SYSTEM_PROMPT};
+use crate::names::{LLM, MEMORY, SESSIONS, SETTINGS, SYSTEM_PROMPT};
 use crate::prompt::assemble::SystemPrompt;
 use crate::session::log::Sessions;
 use crate::tools::memory::{embed_missing_after_write, spawn_embed_missing_after_write, Memory};
@@ -84,43 +85,29 @@ pub async fn run_flush(ctx: &Context, force: bool) -> Result<String> {
     let sessions = ctx.require::<Sessions>(SESSIONS)?;
     let llm = ctx.require::<Llm>(LLM)?;
 
-    let history = sessions.model_history();
-    let mut prompt_history: Vec<LogEvent> = history
-        .iter()
-        .filter(|e| {
-            matches!(
-                e,
-                LogEvent::User(_) | LogEvent::LlmStream(_) | LogEvent::ToolExecute { .. }
-            )
-        })
-        .cloned()
-        .collect();
-    // Keep a bounded window.
-    if prompt_history.len() > 40 {
-        prompt_history = prompt_history.split_off(prompt_history.len() - 40);
-    }
+    let mut prompt_history = flush_history(&sessions.model_history());
     prompt_history.push(LogEvent::User(
         "Now write the memory summary as described in the system prompt.".into(),
     ));
 
-    let system = if let Some(prev) = sessions.last_flush_content() {
+    let base = if let Some(prev) = sessions.last_flush_content() {
         format!("{FLUSH_DELTA_SYSTEM_PROMPT}{prev}")
     } else {
         FLUSH_SYSTEM_PROMPT.to_string()
     };
+    let system = format!("{base}{}", existing_index(&memory.root()));
 
-    let iso = ctx.isolate("sessions");
-    let output = llm
-        .stream_observed(
-            &iso,
-            PromptRequest {
-                system,
-                history: prompt_history,
-                tools: Vec::new(),
-            },
-            |_delta: &StreamDelta| {},
-        )
-        .await;
+    let output = distill(
+        ctx,
+        &llm,
+        &cfg,
+        PromptRequest {
+            system,
+            history: prompt_history,
+            tools: Vec::new(),
+        },
+    )
+    .await;
 
     if let Some(err) = output.error {
         return Err(Error::Compact(format!("记忆 flush 的 LLM 调用失败：{err}")));
@@ -142,7 +129,7 @@ pub async fn run_flush(ctx: &Context, force: bool) -> Result<String> {
     }
 }
 
-/// Manual `/dream` — consolidate workspace observations into topics.
+/// `/dream`：把工作区和全局收件箱里的观察整理成主题（各一次调用，没有观察的范围跳过）。
 pub async fn run_dream(ctx: &Context) -> Result<String> {
     let memory = ctx
         .get::<Memory>(MEMORY)
@@ -161,80 +148,228 @@ pub async fn run_dream(ctx: &Context) -> Result<String> {
     root.ensure_layout()
         .map_err(|e| Error::Compact(format!("记忆目录：{e}")))?;
 
-    let existing = {
-        let mut buf = String::new();
-        if let Ok(entries) = std::fs::read_dir(&root.workspace.topics) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("md") {
-                    if let Ok(t) = std::fs::read_to_string(&path) {
-                        if !buf.is_empty() {
-                            buf.push_str("\n\n");
-                        }
-                        buf.push_str(&t);
-                    }
-                }
-            }
-        }
-        if buf.is_empty() {
-            None
-        } else {
-            Some(buf)
-        }
+    let mut lines = Vec::new();
+    for (label, scope, which) in [
+        ("工作区", &root.workspace, MemoryScope::Workspace),
+        ("全局", &root.global, MemoryScope::Global),
+    ] {
+        lines.push(format!(
+            "{label}：{}",
+            dream_scope(ctx, &llm, &cfg, &root, scope, which).await?
+        ));
+    }
+    embed_missing_after_write(&cfg.embedding, &root).await;
+    Ok(format!("Dream：\n{}", lines.join("\n")))
+}
+
+/// 整理一个范围：没有观察就跳过；写回主题、重建索引、刷新这个范围的 `MEMORY.md`，
+/// 用过的观察移进归档。
+async fn dream_scope(
+    ctx: &Context,
+    llm: &Llm,
+    cfg: &dock_base::config::MemoryConfig,
+    root: &MemoryRoot,
+    scope: &ScopePaths,
+    which: MemoryScope,
+) -> Result<String> {
+    let Some(msg) = build_dream_message(scope) else {
+        return Ok("没有可整理的观察记录".into());
     };
-
-    let Some(msg) = build_dream_user_message(&root.workspace.inbox, existing.as_deref())
-        .or_else(|| build_dream_user_message(&root.workspace.observations, existing.as_deref()))
-    else {
-        return Ok("Dream：没有可整理的观察记录。".into());
-    };
-
-    let iso = ctx.isolate("sessions");
-    let output = llm
-        .stream_observed(
-            &iso,
-            PromptRequest {
-                system: DREAM_SYSTEM_PROMPT.to_string(),
-                history: vec![LogEvent::User(msg.content.into())],
-                tools: Vec::new(),
-            },
-            |_delta: &StreamDelta| {},
-        )
-        .await;
-
+    let output = distill(
+        ctx,
+        llm,
+        cfg,
+        PromptRequest {
+            system: DREAM_SYSTEM_PROMPT.to_string(),
+            history: vec![LogEvent::User(msg.content.clone().into())],
+            tools: Vec::new(),
+        },
+    )
+    .await;
     if let Some(err) = output.error {
         return Err(Error::Compact(format!("记忆 dream 的 LLM 调用失败：{err}")));
     }
-
     match process_dream_response(&output.text) {
-        DreamStatus::NothingToConsolidate => Ok("Dream：没有需要整理的内容。".into()),
-        DreamStatus::Failed(reason) => Ok(format!("Dream 失败：{reason}")),
+        DreamStatus::NothingToConsolidate => Ok("没有需要整理的内容".into()),
+        DreamStatus::Failed(reason) => Ok(format!("失败：{reason}")),
         DreamStatus::Completed { .. } => {
-            let n = write_topics_from_dream(&root.workspace, &output.text)
+            let n = write_topics_from_dream(scope, &output.text, &msg.unseen_topics)
                 .map_err(|e| Error::Compact(format!("dream 写入：{e}")))?;
             let mut index = MemoryIndex::open_or_create(&root.search_db())
                 .map_err(|e| Error::Compact(format!("记忆索引：{e}")))?;
-            let _ = index.reindex_tree(&root);
-            let _ = dock_memory::manifest::regenerate_scope(
-                &root.workspace,
-                dock_memory::MemoryScope::Workspace,
-            );
-            // Reindex + embed topics first; archive is not in the searchable tree
-            // (`reindex_tree` skips archive/), so drop old index rows after rename.
-            embed_missing_after_write(&cfg.embedding, &root).await;
-            let archive = root.workspace.archive.clone();
-            let _ = std::fs::create_dir_all(&archive);
+            let source = match which {
+                MemoryScope::Global => "global",
+                MemoryScope::Workspace => "workspace",
+            };
+            let _ = index.reindex_scope(scope, source);
+            // 用过的观察移进归档；归档不在检索范围里，删掉它们的检索条目。
+            let _ = std::fs::create_dir_all(&scope.archive);
             for path in msg.observation_paths {
                 if let Some(name) = path.file_name() {
-                    let dest = dock_memory::unique_archive_path(&archive, name);
+                    let dest = dock_memory::unique_archive_path(&scope.archive, name);
                     if std::fs::rename(&path, &dest).is_ok() {
                         let _ = index.delete_path(&path);
                     }
                 }
             }
-            Ok(format!("Dream 已写入 {n} 个主题文件。"))
+            let _ = dock_memory::manifest::regenerate_scope(scope, which);
+            Ok(format!("写入 {n} 个主题文件"))
         }
     }
+}
+
+/// flush 送给模型的那段对话：用户的话、模型的回复和工具调用，从最近往前取，
+/// 总量不超过 [`FLUSH_HISTORY_CHARS`]，每条工具输出截到 [`FLUSH_TOOL_OUTPUT_CHARS`]。
+///
+/// 以前只取最后 40 条事件：长会话压缩前，大部分内容进不了 flush；一条大工具输出又能
+/// 自己占满窗口。开头落在一条工具结果上时跳过它（它的调用没带上，配不成对）。
+pub(crate) fn flush_history(history: &[LogEvent]) -> Vec<LogEvent> {
+    let mut picked = Vec::new();
+    let mut used = 0usize;
+    for event in history.iter().rev() {
+        let event = match event {
+            LogEvent::User(_) | LogEvent::LlmStream(_) => event.clone(),
+            LogEvent::ToolExecute {
+                id,
+                name,
+                arguments,
+                content,
+                is_error,
+                ..
+            } => LogEvent::ToolExecute {
+                id: id.clone(),
+                name: name.clone(),
+                arguments: arguments.clone(),
+                content: clip_chars(content, FLUSH_TOOL_OUTPUT_CHARS),
+                images: Vec::new(),
+                is_error: *is_error,
+            },
+            _ => continue,
+        };
+        let size = event_chars(&event);
+        if used + size > FLUSH_HISTORY_CHARS && !picked.is_empty() {
+            break;
+        }
+        used += size;
+        picked.push(event);
+    }
+    picked.reverse();
+    let start = picked
+        .iter()
+        .position(|e| !matches!(e, LogEvent::ToolExecute { .. }))
+        .unwrap_or(picked.len());
+    picked.split_off(start)
+}
+
+/// flush 一次最多送多少字的对话。
+const FLUSH_HISTORY_CHARS: usize = 120_000;
+/// 每条工具输出最多留多少字。
+const FLUSH_TOOL_OUTPUT_CHARS: usize = 2_000;
+
+fn event_chars(event: &LogEvent) -> usize {
+    match event {
+        LogEvent::User(u) => u.to_string().chars().count(),
+        LogEvent::LlmStream(o) => {
+            o.text.chars().count()
+                + o.tool_calls
+                    .iter()
+                    .map(|c| c.arguments.chars().count())
+                    .sum::<usize>()
+        }
+        LogEvent::ToolExecute {
+            arguments, content, ..
+        } => arguments.chars().count() + content.chars().count(),
+        _ => 0,
+    }
+}
+
+fn clip_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(max).collect();
+    format!("{kept}\n…（输出太长，flush 只看前 {max} 字）")
+}
+
+/// 附在 flush 系统提示末尾的已有记忆索引（全局 + 当前工作区的 `MEMORY.md`）：
+/// 让它链得过去、不重复记已有的。
+fn existing_index(root: &MemoryRoot) -> String {
+    let mut out = String::from("\n\n--- Existing memory index ---\n");
+    for scope in [&root.global, &root.workspace] {
+        if let Some((body, truncated)) =
+            dock_memory::manifest::read_manifest_body(scope, super::prompt::MANIFEST_INJECT_CAP)
+        {
+            out.push_str(&body);
+            if truncated {
+                out.push_str("\n…\n");
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// 记忆蒸馏（flush / dream）用的模型：`[memory.flush] flush_model` 配了且模型目录里有就用它，
+/// 否则 `None`（用这一页的模型）。
+pub(crate) fn distill_model(cfg: &dock_base::config::MemoryConfig) -> Option<String> {
+    let id = cfg.flush.flush_model.as_deref()?;
+    if dock_base::config::lookup_model(id).is_some() {
+        return Some(id.to_string());
+    }
+    tracing::warn!(target: "dock_memory", model = id, "flush_model 不在模型目录里，改用这一页的模型");
+    None
+}
+
+/// flush / dream 的旁路采样：不写进对话、不占这一页的流；用 [`distill_model`]；
+/// 花的钱记进这一页的旁路账（`/usage` 看得见）。
+async fn distill(
+    ctx: &Context,
+    llm: &Llm,
+    cfg: &dock_base::config::MemoryConfig,
+    request: PromptRequest,
+) -> dock_base::types::LlmOutput {
+    let mut iso = ctx.isolate(SESSIONS);
+    let mut provided = None;
+    if let Some(model) = distill_model(cfg) {
+        iso = iso.isolate(SETTINGS);
+        match iso.provide(SETTINGS, AppSettings::new(model)) {
+            Ok(d) => provided = Some(d),
+            Err(e) => tracing::warn!(target: "dock_memory", error = %e, "flush_model 设置挂不上"),
+        }
+    }
+    let billed = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let started = std::time::Instant::now();
+    let output = llm
+        .stream_observed(&iso, request, {
+            let billed = billed.clone();
+            move |delta: &StreamDelta| {
+                if let StreamDelta::Usage {
+                    tokens,
+                    official: true,
+                    model,
+                    cost_usd_ticks,
+                } = delta
+                {
+                    *billed.lock().unwrap() =
+                        Some((tokens.clone(), model.clone(), *cost_usd_ticks));
+                }
+            }
+        })
+        .await;
+    if let Some(d) = provided {
+        let _ = d.dispose().await;
+    }
+    if let (Some((usage, model, cost)), Some(sessions)) =
+        (billed.lock().unwrap().take(), ctx.get::<Sessions>(SESSIONS))
+    {
+        sessions.record_side_call(
+            &model,
+            &usage,
+            Some(started.elapsed().as_millis() as u64),
+            cost,
+        );
+    }
+    output
 }
 
 /// `/remember <text>` — write a global observation (no LLM rewrite).

@@ -44,9 +44,10 @@ include an absolute workspace root only when it is operationally necessary and a
 Copy exact identifiers and numerical values only when they appear verbatim in the supplied conversation. \
 Never infer a missing value; omit the detail instead. \
 Memory notes link to each other with `[[file-name]]` (the file name without `.md`). \
-When something you write continues or depends on a memory note whose file name appears \
-verbatim in the conversation (for example in the injected memory index), link it that way; \
-never invent a file name.
+The existing memory index is appended at the end of these instructions. \
+When something you write continues or depends on a note listed there (or whose file name \
+appears verbatim in the conversation), link it that way; never invent a file name. \
+Do not repeat what an existing note already says; write only what is new or what corrects it.
 
 Omit any section where there is nothing substantive to report. \
 Do NOT include user preferences like OS, shell, or editor — these belong in global memory. \
@@ -69,8 +70,9 @@ Write a concise markdown summary with ## headers covering only NEW items in:
 - **Problems & solutions** — new bugs found and fixes
 
 Prioritize reusable mechanisms, rules, and root causes over a narration of the task. \
-Link to an existing memory note as `[[file-name]]` only when its file name appears \
-verbatim in the conversation. \
+Link to an existing memory note as `[[file-name]]` only when it is listed in the existing \
+memory index (appended after the previous flush content) or its file name appears verbatim \
+in the conversation. Do not repeat what an existing note already says. \
 Respond with NO_REPLY if nothing genuinely new and useful has happened since \
 the previous flush.
 
@@ -136,5 +138,11 @@ mod tests {
             process_flush_response("no structure here", &cfg),
             FlushResult::Rejected(_)
         ));
+    }
+
+    #[test]
+    fn prompts_point_at_the_appended_index() {
+        assert!(FLUSH_SYSTEM_PROMPT.contains("existing memory index is appended"));
+        assert!(FLUSH_DELTA_SYSTEM_PROMPT.contains("existing memory index"));
     }
 }

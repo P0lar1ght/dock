@@ -46,8 +46,8 @@ $DOCK_HOME/memory/
 
 | 命令 | 作用 |
 |---|---|
-| `/flush` | LLM 摘要当前会话 → workspace `observations/_inbox/` |
-| `/dream` | 手动 consolidate observations → `topics/`（写法见下「dream 怎么写主题」） |
+| `/flush` | LLM 摘要当前会话 → workspace `observations/_inbox/`（见下「flush 看什么」） |
+| `/dream` | 手动整理工作区和全局收件箱的观察 → 各自的 `topics/`（见下「dream 怎么写主题」） |
 | `/memory` | 双栏浏览器：左文件列表（global/workspace），右 markdown 预览（`dock_markdown`）。窄屏单栏；`↑↓`/`Enter` 选择；`/` 过滤文件名；`Esc` 关闭；可选 `t` 会话开关记忆 |
 | `/remember` | 无参数：输入框留下用法；有参数：写一条 global observation |
 
@@ -56,6 +56,7 @@ $DOCK_HOME/memory/
 ## 工具
 
 - `memory_search` — FTS5；若 `[memory.embedding]` 已配置则查询侧 embed + hybrid；搜索前若 file watcher dirty 则 `sync_dirty_paths`。写入后 soft-fail `embed_missing_chunks`
+  - 打分：全文分是相对最好那条的 BM25 比值（最好的是 1），门槛 0.35 只去掉明显的尾巴；全文本身要求每个词都出现。
   - 只搜全局 + 当前工作区。检索库是所有项目共用的，按路径前缀筛，别的项目的工作区笔记搜不到。
   - 每个进程第一次搜某个范围时先对一遍盘：补进没进过库的笔记（Dock 没开时写的、在别的项目里建的库），
     清掉不该在库里的条目（归档、`MEMORY.md`、文件已不在的）。之后靠文件监听增量同步。
@@ -76,7 +77,20 @@ agent 写记忆就用 `write_file` / `search_replace`，没有单独的写记忆
 - 局限：`bash` 重定向写进记忆目录管不到，照 `bash` 的权限门走。
 - 实现：`dock_memory::access::write_target`（分类）、spine `tools/memory` 的 `write_target` / `is_note_write` 与 `tool-memory` 插件里的写保护。
 
+### flush 看什么
+
+- 对话：用户的话、模型回复和工具调用，从最近往前取，总量不超过 12 万字；每条工具输出截到 2000 字。
+  开头落在一条工具结果上时跳过它（它的调用没带上）。
+- 已有记忆索引：全局 + 当前工作区的 `MEMORY.md` 附在系统提示末尾，用来链过去、不重复记。
+- 模型：`[memory.flush] flush_model` 配了且模型目录里有就用它；没配或目录里没有用这一页的模型。dream 也用它。
+- 旁路调用：不写进对话；花的钱记进这一页的旁路账（`/usage` 看得见）。
+
 ### dream 怎么写主题
+
+- 工作区、全局各整理一次；没有观察的范围跳过（只有主题时不送去重写）。
+- 已有主题按最近改过的先给，**只整篇给**，占输入的一半为限；放不下的不截半截，标题列给模型并标明「不要写同标题的节」。
+  写回时这些没看全的主题受保护：同标题的节另起文件名，不覆盖。
+- 用过的观察移进这个范围的 `archive/`；放不下的观察留到下一次。
 
 - 按标题认已有主题（文件第一行 `# 标题`，不分大小写）：认得出就更新那个文件，文件名不必是标题的 slug。
 - 认不出就按标题起文件名；和已有文件（别的标题）或同一批别的节重名时加序号（`chatgpt-2.md`），不覆盖。
@@ -104,7 +118,7 @@ Memory **启用**时两颗工具 `register` 进 sampler 工具表（模型可直
 谁会写链接：
 
 - agent：记忆提醒里写了这条约定，写笔记时和索引里已有的笔记有关就链过去。
-- `/flush`：只链对话里原样出现过文件名的笔记，不编文件名。
+- `/flush`：只链记忆索引里有、或对话里原样出现过文件名的笔记，不编文件名。
 - `/dream`：保留输入里已有的链接；主题之间用标题互相链接。
 - 用户：在 GUI 的「记忆」页里建链 / 断链，或者自己编辑文件。
 

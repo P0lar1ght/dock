@@ -52,7 +52,7 @@ pub use access::{
 };
 pub use config::{MemoryEmbeddingConfig, MemorySearchConfig, MmrConfig, SearchResult};
 pub use dream::{
-    auto_dream_eligibility, build_dream_user_message, process_dream_response, DreamEligibility,
+    auto_dream_eligibility, build_dream_message, process_dream_response, DreamEligibility,
     DreamMessage, DreamResult, DreamStatus, DREAM_SYSTEM_PROMPT,
 };
 pub use embedding::{

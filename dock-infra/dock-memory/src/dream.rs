@@ -69,6 +69,9 @@ const MAX_DREAM_INPUT_CHARS: usize = 32_000;
 pub struct DreamMessage {
     pub content: String,
     pub observation_paths: Vec<std::path::PathBuf>,
+    /// 已有、但这次放不下没给模型看的主题：写回时不能被它按标题整篇覆盖
+    /// （传给 [`write_topics_from_dream`] 的 `protected`）。
+    pub unseen_topics: Vec<std::path::PathBuf>,
 }
 
 #[derive(Debug)]
@@ -83,46 +86,92 @@ pub enum DreamStatus {
     Failed(String),
 }
 
-pub fn build_dream_user_message(
-    observation_dir: &Path,
-    existing_topics: Option<&str>,
-) -> Option<DreamMessage> {
-    let mut paths = list_md_files(observation_dir);
-    paths.sort();
-    if paths.is_empty() && existing_topics.map(str::trim).unwrap_or("").is_empty() {
+/// 已有主题最多占多少输入（字符）：只整篇给，放不下的整篇不给（列在 `unseen_topics`）。
+const MAX_DREAM_TOPIC_CHARS: usize = MAX_DREAM_INPUT_CHARS / 2;
+
+/// 一个范围的 dream 输入：收件箱（含旧版平铺）里的观察 + 已有主题。
+///
+/// - 没有观察就是 `None`：只有主题时没什么可整理的，不必花一次调用。
+/// - 已有主题按最近改过的先给，**只整篇给**，放不下的整篇不给，标题列给模型
+///   并记进 [`DreamMessage::unseen_topics`]：以前截成半截塞进去，模型据半截整篇重写，后半截就丢了。
+/// - 观察整篇给，攒到 [`MAX_DREAM_INPUT_CHARS`] 为止，剩下的留到下一次。
+pub fn build_dream_message(scope: &crate::layout::ScopePaths) -> Option<DreamMessage> {
+    let mut observations = list_md_files(&scope.inbox);
+    observations.sort();
+    let mut flat: Vec<_> = std::fs::read_dir(&scope.observations)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("md"))
+                .collect()
+        })
+        .unwrap_or_default();
+    flat.sort();
+    observations.extend(flat);
+    let observations: Vec<(std::path::PathBuf, String)> = observations
+        .into_iter()
+        .filter_map(|p| {
+            let text = std::fs::read_to_string(&p).ok()?;
+            (!text.trim().is_empty()).then_some((p, text))
+        })
+        .collect();
+    if observations.is_empty() {
         return None;
     }
 
+    let mut topics: Vec<(std::path::PathBuf, String, Option<std::time::SystemTime>)> =
+        std::fs::read_dir(&scope.topics)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("md"))
+                    .filter_map(|p| {
+                        let text = std::fs::read_to_string(&p).ok()?;
+                        let modified = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+                        Some((p, text, modified))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    topics.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+
     let mut buf = String::new();
-    if let Some(mem) = existing_topics {
-        let trimmed = mem.trim();
-        if !trimmed.is_empty() {
+    let mut shown = 0usize;
+    let mut unseen = Vec::new();
+    for (path, text, _) in topics {
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let size = text.chars().count();
+        if shown + size > MAX_DREAM_TOPIC_CHARS {
+            unseen.push((path, topic_title(text)));
+            continue;
+        }
+        if buf.is_empty() {
             buf.push_str("--- Existing Topics (merge) ---\n\n");
-            let cap = MAX_DREAM_INPUT_CHARS / 2;
-            if trimmed.len() <= cap {
-                buf.push_str(trimmed);
-            } else {
-                let mut end = cap;
-                while end > 0 && !trimmed.is_char_boundary(end) {
-                    end -= 1;
-                }
-                if let Some(prefix) = trimmed.get(..end) {
-                    buf.push_str(prefix);
-                }
-            }
+        } else {
+            buf.push_str("\n\n");
+        }
+        buf.push_str(text);
+        shown += size;
+    }
+    let unseen_titles: Vec<&str> = unseen.iter().filter_map(|(_, t)| t.as_deref()).collect();
+    if !unseen_titles.is_empty() {
+        buf.push_str(
+            "\n\n--- Existing topics not shown (too long to include; do NOT write sections with these titles) ---\n",
+        );
+        for title in unseen_titles {
+            buf.push_str(&format!("- {title}\n"));
         }
     }
 
     let mut used = Vec::new();
-    for path in &paths {
-        if buf.len() >= MAX_DREAM_INPUT_CHARS {
+    for (path, content) in observations {
+        if buf.chars().count() >= MAX_DREAM_INPUT_CHARS {
             break;
-        }
-        let Ok(content) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        if content.trim().is_empty() {
-            continue;
         }
         if !buf.is_empty() {
             buf.push_str("\n\n");
@@ -131,16 +180,21 @@ pub fn build_dream_user_message(
         buf.push_str(&path.display().to_string());
         buf.push_str(" ---\n\n");
         buf.push_str(&content);
-        used.push(path.clone());
-    }
-
-    if buf.trim().is_empty() {
-        return None;
+        used.push(path);
     }
     Some(DreamMessage {
         content: buf,
         observation_paths: used,
+        unseen_topics: unseen.into_iter().map(|(p, _)| p).collect(),
     })
+}
+
+/// 主题文件的标题：第一个非空行是 `# 标题` 才算。
+fn topic_title(text: &str) -> Option<String> {
+    text.lines()
+        .find(|l| !l.trim().is_empty())
+        .and_then(|l| l.strip_prefix("# "))
+        .map(|t| t.trim().to_string())
 }
 
 pub fn process_dream_response(response: &str) -> DreamStatus {
@@ -163,14 +217,18 @@ pub fn process_dream_response(response: &str) -> DreamStatus {
 /// - 认不出就用 slug 起新文件名；和已有文件（别的标题）或这一批里别的节重名时加序号，
 ///   不覆盖别人（「ChatGPT 订阅通道」「ChatGPT 额度」都会 slug 成 `chatgpt`）。
 /// - 覆盖已有主题之前，旧版存进 `scope.archive/`；内容没变不动。写入是原子替换。
+/// - `protected` 里的主题（模型这次没整篇看过的）不覆盖，同标题的节另起文件名。
 pub fn write_topics_from_dream(
     scope: &crate::layout::ScopePaths,
     content: &str,
+    protected: &[std::path::PathBuf],
 ) -> std::io::Result<usize> {
     let topics_dir = &scope.topics;
     std::fs::create_dir_all(topics_dir)?;
     let mut by_title = existing_topic_titles(topics_dir);
-    let mut claimed: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    // 模型没整篇看过的主题（[`DreamMessage::unseen_topics`]）当成已占用：同标题的节另起文件名。
+    let mut claimed: std::collections::HashSet<std::path::PathBuf> =
+        protected.iter().cloned().collect();
     let mut written = 0usize;
     for (title, body) in split_topics(content) {
         let key = title_key(&title);
@@ -321,12 +379,78 @@ mod tests {
     #[test]
     fn build_message_reads_observations() {
         let tmp = tempfile::tempdir().unwrap();
-        let obs = tmp.path().join("observations");
-        std::fs::create_dir_all(&obs).unwrap();
-        std::fs::write(obs.join("a.md"), "## Note\nhello dream").unwrap();
-        let msg = build_dream_user_message(&obs, None).unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.inbox).unwrap();
+        std::fs::write(scope.inbox.join("a.md"), "## Note\nhello dream").unwrap();
+        std::fs::write(scope.observations.join("flat.md"), "## Flat\nold layout").unwrap();
+        let msg = build_dream_message(&scope).unwrap();
         assert!(msg.content.contains("hello dream"));
-        assert_eq!(msg.observation_paths.len(), 1);
+        assert!(msg.content.contains("old layout"));
+        assert_eq!(msg.observation_paths.len(), 2);
+    }
+
+    /// 只有主题、没有观察时不整理（以前照样把主题整篇送去重写一遍）。
+    #[test]
+    fn no_observations_means_nothing_to_dream() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.topics).unwrap();
+        std::fs::write(scope.topics.join("t.md"), "# T\n\nbody\n").unwrap();
+        assert!(build_dream_message(&scope).is_none());
+    }
+
+    /// 已有主题只整篇给：放不下的不截半截，列成「没给你看的」并记进 `unseen_topics`；
+    /// 写回时它们受保护，同标题的节另起文件名。
+    #[test]
+    fn topics_that_do_not_fit_are_listed_and_protected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.topics).unwrap();
+        std::fs::create_dir_all(&scope.inbox).unwrap();
+        let body = "x".repeat(MAX_DREAM_TOPIC_CHARS - 100);
+        std::fs::write(
+            scope.topics.join("big.md"),
+            format!("# Big\n\n{body}\nEND-BIG\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            scope.topics.join("other.md"),
+            format!("# Other\n\n{body}\nEND-OTHER\n"),
+        )
+        .unwrap();
+        std::fs::write(scope.inbox.join("o.md"), "## Obs\nnew fact").unwrap();
+        let msg = build_dream_message(&scope).unwrap();
+        assert_eq!(msg.unseen_topics.len(), 1, "{:?}", msg.unseen_topics);
+        let unseen = msg.unseen_topics.first().unwrap().clone();
+        let unseen_end = if unseen.ends_with("big.md") {
+            "END-BIG"
+        } else {
+            "END-OTHER"
+        };
+        let seen_end = if unseen_end == "END-BIG" {
+            "END-OTHER"
+        } else {
+            "END-BIG"
+        };
+        assert!(msg.content.contains(seen_end), "看得到的那篇要整篇给");
+        assert!(!msg.content.contains(unseen_end));
+        assert!(msg
+            .content
+            .contains("do NOT write sections with these titles"));
+
+        let title = if unseen.ends_with("big.md") {
+            "Big"
+        } else {
+            "Other"
+        };
+        let before = std::fs::read_to_string(&unseen).unwrap();
+        write_topics_from_dream(&scope, &format!("## {title}\nshort\n"), &msg.unseen_topics)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&unseen).unwrap(),
+            before,
+            "受保护的主题被覆盖了"
+        );
     }
 
     #[test]
@@ -372,7 +496,7 @@ mod tests {
         );
     }
     fn dream(scope: &crate::layout::ScopePaths, text: &str) -> usize {
-        write_topics_from_dream(scope, text).unwrap()
+        write_topics_from_dream(scope, text, &[]).unwrap()
     }
 
     fn md_files(dir: &Path) -> Vec<String> {
