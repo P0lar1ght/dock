@@ -1,0 +1,687 @@
+//! 版面检查：改完之后量一量，能量出来的问题（部分重叠、文字互相盖住、挨得太近、标签放不下、
+//! 箭头穿过别的图形 / 穿过文字、箭头交叉、箭头上的字比箭头还长）回成提示，让模型自己修。
+//!
+//! 只查这次动过的图形（和连在它们上面的箭头），不翻旧账；提示不拦改动。
+//! 量得出改法的（重叠、太近、标签放不下）附一份可以直接交给 `canvas_edit` 的参数（[`Warning::fix`]）。
+//! 检查项参考 Drawcast 的 `src/format/check.ts`（MIT，Copyright (c) 2026 Jude Gao）。
+
+use std::collections::HashSet;
+
+use serde_json::{json, Value};
+
+use super::charts;
+use super::scene::{id_of, is_stamp_part, kind_of, num, opt_num, Scene};
+
+/// 一条版面提示；量得出改法的带 `fix`（`canvas_edit` 的参数，照抄就能修）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Warning {
+    pub text: String,
+    pub fix: Option<Value>,
+}
+
+impl Warning {
+    fn plain(text: String) -> Self {
+        Self { text, fix: None }
+    }
+
+    fn with(text: String, fix: Value) -> Self {
+        Self {
+            text,
+            fix: Some(fix),
+        }
+    }
+
+    /// 给模型看的一行：提示 + 改法。
+    pub fn line(&self) -> String {
+        match &self.fix {
+            Some(f) => format!("{}　修：canvas_edit {f}", self.text),
+            None => self.text.clone(),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        match &self.fix {
+            Some(f) => json!({ "text": self.text, "fix": f }),
+            None => json!({ "text": self.text }),
+        }
+    }
+}
+
+/// 把 `a` 挪出 `b`（再留 `gap`）：四个方向里挪得最少、挪完又不跟别的图形部分重叠的那个
+/// （整个放进 / 包住别的图形不算，比如背景区）。`(dx, dy)` 只有一个不为 0。
+fn push_out(a: &Rect, b: &Rect, gap: f64, others: &[Rect]) -> (f64, f64) {
+    let right = b.x + b.w + gap - a.x;
+    let left = b.x - gap - (a.x + a.w);
+    let down = b.y + b.h + gap - a.y;
+    let up = b.y - gap - (a.y + a.h);
+    let mut cands = [(right, 0.0), (left, 0.0), (0.0, down), (0.0, up)];
+    cands.sort_by(|p, q| (p.0.abs() + p.1.abs()).total_cmp(&(q.0.abs() + q.1.abs())));
+    let clear = |(dx, dy): (f64, f64)| {
+        let m = Rect {
+            x: a.x + dx,
+            y: a.y + dy,
+            ..*a
+        };
+        !others
+            .iter()
+            .any(|o| m.overlaps(o) && !(m.inside(o) || o.inside(&m)))
+    };
+    let best = cands
+        .iter()
+        .copied()
+        .find(|c| clear(*c))
+        .unwrap_or(cands[0]);
+    (best.0.round(), best.1.round())
+}
+
+fn move_fix(id: &str, (dx, dy): (f64, f64)) -> Value {
+    let mut u = json!({ "id": id });
+    if dx != 0.0 {
+        u["dx"] = json!(dx);
+    }
+    if dy != 0.0 {
+        u["dy"] = json!(dy);
+    }
+    json!({ "update": [u] })
+}
+
+/// 最多回几条（再多就只报个数）。
+const MAX_WARNINGS: usize = 10;
+/// 并排的两个图形至少隔这么多。
+const MIN_GAP: f64 = 16.0;
+
+#[derive(Clone, Copy, Debug)]
+struct Rect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl Rect {
+    fn overlaps(&self, o: &Rect) -> bool {
+        self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
+    }
+
+    fn inside(&self, o: &Rect) -> bool {
+        self.x >= o.x - 0.5
+            && self.y >= o.y - 0.5
+            && self.x + self.w <= o.x + o.w + 0.5
+            && self.y + self.h <= o.y + o.h + 0.5
+    }
+
+    fn span(&self) -> String {
+        format!(
+            "x {:.0}–{:.0}、y {:.0}–{:.0}",
+            self.x,
+            self.x + self.w,
+            self.y,
+            self.y + self.h
+        )
+    }
+
+    fn shrink(&self, d: f64) -> Rect {
+        Rect {
+            x: self.x + d,
+            y: self.y + d,
+            w: (self.w - 2.0 * d).max(0.0),
+            h: (self.h - 2.0 * d).max(0.0),
+        }
+    }
+
+    fn contains_pt(&self, p: (f64, f64)) -> bool {
+        p.0 >= self.x && p.0 <= self.x + self.w && p.1 >= self.y && p.1 <= self.y + self.h
+    }
+}
+
+struct Item {
+    id: String,
+    kind: String,
+    rect: Rect,
+    label: Option<(String, f64)>,
+    opacity: f64,
+    /// 线 / 箭头：画布坐标的点。
+    pts: Option<Vec<(f64, f64)>>,
+    ends: (Option<String>, Option<String>),
+    zone: bool,
+    chart: bool,
+    slice: Option<(f64, f64)>,
+}
+
+fn label_of(scene: &Scene, e: &Value, id: &str) -> Option<(String, f64)> {
+    if let Some(t) = e.pointer("/label/text").and_then(Value::as_str) {
+        let f = e
+            .pointer("/label/fontSize")
+            .and_then(Value::as_f64)
+            .unwrap_or(20.0);
+        return Some((t.to_string(), f));
+    }
+    scene
+        .live()
+        .find(|t| t.get("containerId").and_then(Value::as_str) == Some(id))
+        .and_then(|t| {
+            Some((
+                t.get("text")?.as_str()?.to_string(),
+                num(t, "fontSize").max(8.0),
+            ))
+        })
+}
+
+fn points_of(e: &Value) -> Option<Vec<(f64, f64)>> {
+    let pts = e.get("points")?.as_array()?;
+    let (x, y) = (num(e, "x"), num(e, "y"));
+    let out: Vec<(f64, f64)> = pts
+        .iter()
+        .filter_map(|p| {
+            let a = p.as_array()?;
+            Some((x + a.first()?.as_f64()?, y + a.get(1)?.as_f64()?))
+        })
+        .collect();
+    (out.len() >= 2).then_some(out)
+}
+
+fn items(scene: &Scene) -> Vec<Item> {
+    let mut out = Vec::new();
+    for e in scene.live().chain(scene.pending.iter()) {
+        if is_stamp_part(e) || e.get("containerId").and_then(Value::as_str).is_some() {
+            continue;
+        }
+        let Some(id) = id_of(e) else { continue };
+        let kind = kind_of(e).to_string();
+        let mut rect = Rect {
+            x: num(e, "x"),
+            y: num(e, "y"),
+            w: num(e, "width").abs(),
+            h: num(e, "height").abs(),
+        };
+        if kind == "text" {
+            let t = e.get("text").and_then(Value::as_str).unwrap_or("");
+            let f = opt_num(e, "fontSize").unwrap_or(20.0);
+            let (w, h) = charts::text_size(t, f);
+            // 骨架没有量过的尺寸：用估算；完整元素有就用它的。
+            if rect.w < 1.0 {
+                rect.w = w;
+            }
+            if rect.h < 1.0 {
+                rect.h = h;
+            }
+        }
+        let pts = if matches!(kind.as_str(), "arrow" | "line") {
+            points_of(e)
+        } else {
+            None
+        };
+        if let Some(p) = &pts {
+            let (x0, x1) = p
+                .iter()
+                .fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q.0), a.1.max(q.0)));
+            let (y0, y1) = p
+                .iter()
+                .fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q.1), a.1.max(q.1)));
+            rect = Rect {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            };
+        }
+        let ends = (
+            e.pointer("/start/id")
+                .or_else(|| e.pointer("/startBinding/elementId"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            e.pointer("/end/id")
+                .or_else(|| e.pointer("/endBinding/elementId"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        );
+        let opacity = opt_num(e, "opacity").unwrap_or(100.0);
+        let stamp = e.pointer("/customData/dockStamp").is_some();
+        let chart = charts::axes_meta(e).is_some() || charts::plot_meta(e).is_some();
+        // 半透明的大框是背景分区：本来就要盖住、包住别的图形。
+        let zone = !stamp
+            && !chart
+            && matches!(kind.as_str(), "rectangle" | "ellipse" | "diamond")
+            && opacity <= 40.0;
+        let slice = charts::slice_meta(e).map(|m| (num(m, "cx"), num(m, "cy")));
+        out.push(Item {
+            id: id.to_string(),
+            label: if matches!(kind.as_str(), "text" | "line") {
+                None
+            } else {
+                label_of(scene, e, id)
+            },
+            kind,
+            rect,
+            opacity,
+            pts,
+            ends,
+            zone,
+            chart,
+            slice,
+        });
+    }
+    out
+}
+
+/// 线段 a-b 在矩形里的长度（Liang-Barsky 裁剪）。
+fn inside_len(a: (f64, f64), b: (f64, f64), r: &Rect) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-dx, a.0 - r.x),
+        (dx, r.x + r.w - a.0),
+        (-dy, a.1 - r.y),
+        (dy, r.y + r.h - a.1),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return 0.0;
+            }
+            continue;
+        }
+        let t = q / p;
+        if p < 0.0 {
+            lo = lo.max(t);
+        } else {
+            hi = hi.min(t);
+        }
+    }
+    if hi > lo {
+        (hi - lo) * (dx * dx + dy * dy).sqrt()
+    } else {
+        0.0
+    }
+}
+
+/// 两条线段在中段相交（不算端点附近）。
+fn crossing(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> Option<(f64, f64)> {
+    let r = (b.0 - a.0, b.1 - a.1);
+    let s = (d.0 - c.0, d.1 - c.1);
+    let den = r.0 * s.1 - r.1 * s.0;
+    if den.abs() < 1e-9 {
+        return None;
+    }
+    let t = ((c.0 - a.0) * s.1 - (c.1 - a.1) * s.0) / den;
+    let u = ((c.0 - a.0) * r.1 - (c.1 - a.1) * r.0) / den;
+    let m = 0.04;
+    (t > m && t < 1.0 - m && u > m && u < 1.0 - m).then_some((a.0 + t * r.0, a.1 + t * r.1))
+}
+
+fn path_len(p: &[(f64, f64)]) -> f64 {
+    p.windows(2)
+        .map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt())
+        .sum()
+}
+
+fn clip(s: &str) -> String {
+    let one = s.replace('\n', " ");
+    let mut out: String = one.chars().take(16).collect();
+    if one.chars().count() > 16 {
+        out.push('…');
+    }
+    out
+}
+
+/// 标签在框里要几行（中文哪儿都能断，英文按词断）。
+fn label_lines(text: &str, font: f64, avail: f64) -> (usize, bool) {
+    let mut lines = 0usize;
+    let mut too_wide_word = false;
+    for raw in text.split('\n') {
+        let mut cur = 0.0f64;
+        let mut n = 1usize;
+        for word in raw.split_inclusive(' ') {
+            let w = charts::text_size(word, font).0;
+            let cjk = !word.is_ascii();
+            if !cjk && w > avail {
+                too_wide_word = true;
+            }
+            if cur + w > avail && cur > 0.0 {
+                if cjk {
+                    // 中文逐字断：多出来的部分算进新行。
+                    let total = cur + w;
+                    n += ((total - avail) / avail).ceil().max(1.0) as usize;
+                    cur = (total - avail) % avail;
+                } else {
+                    n += 1;
+                    cur = w;
+                }
+            } else if w > avail && cjk {
+                n += ((w - avail) / avail).ceil() as usize;
+                cur = w % avail;
+            } else {
+                cur += w;
+            }
+        }
+        lines += n;
+    }
+    (lines.max(1), too_wide_word)
+}
+
+/// 查这些图形（和连着它们的箭头）；回人话提示。
+pub fn check(scene: &Scene, touched: &[String]) -> Vec<Warning> {
+    let all = items(scene);
+    let mut focus: HashSet<&str> = touched.iter().map(String::as_str).collect();
+    // 动了图形，连在它上面的箭头也重新排了：一起查。
+    for it in &all {
+        let hit = [&it.ends.0, &it.ends.1]
+            .iter()
+            .any(|e| e.as_deref().is_some_and(|x| touched.iter().any(|t| t == x)));
+        if hit {
+            focus.insert(it.id.as_str());
+        }
+    }
+    let mut warns: Vec<Warning> = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut pair = |a: &str, b: &str| {
+        let k = if a < b {
+            (a.to_string(), b.to_string())
+        } else {
+            (b.to_string(), a.to_string())
+        };
+        seen.insert(k)
+    };
+    let solid = |it: &Item| !matches!(it.kind.as_str(), "arrow" | "line") && it.opacity > 0.0;
+    // 挪开某个图形时要避开的：别的实心图形。
+    let others_of = |id: &str| -> Vec<Rect> {
+        all.iter()
+            .filter(|o| o.id != id && solid(o))
+            .map(|o| o.rect)
+            .collect()
+    };
+
+    for a in all.iter().filter(|i| focus.contains(i.id.as_str())) {
+        // 1. 重叠 / 盖住 / 太近
+        if solid(a) {
+            for b in all.iter().filter(|b| b.id != a.id && solid(b)) {
+                if let (Some(ca), Some(cb)) = (a.slice, b.slice) {
+                    if (ca.0 - cb.0).abs() < 1e-6 && (ca.1 - cb.1).abs() < 1e-6 {
+                        continue;
+                    }
+                }
+                let texts = a.kind == "text" && b.kind == "text";
+                if a.rect.overlaps(&b.rect) {
+                    let contained = a.rect.inside(&b.rect) || b.rect.inside(&a.rect);
+                    if texts {
+                        if pair(&a.id, &b.id) {
+                            warns.push(Warning::with(
+                                format!(
+                                    "文字「{}」和「{}」互相盖住：挪开一个或缩短文字",
+                                    a.id, b.id
+                                ),
+                                move_fix(
+                                    &a.id,
+                                    push_out(&a.rect, &b.rect, 20.0, &others_of(&a.id)),
+                                ),
+                            ));
+                        }
+                    } else if !(contained || a.chart || b.chart) && pair(&a.id, &b.id) {
+                        warns.push(Warning::with(
+                            format!(
+                                "「{}」（{}）和「{}」（{}）部分重叠：挪开，或把一个完整放进另一个里",
+                                a.id,
+                                a.rect.span(),
+                                b.id,
+                                b.rect.span()
+                            ),
+                            move_fix(&a.id, push_out(&a.rect, &b.rect, 40.0, &others_of(&a.id))),
+                        ));
+                    }
+                    continue;
+                }
+                let peers = texts || (a.label.is_some() && b.label.is_some() && !a.zone && !b.zone);
+                if !peers {
+                    continue;
+                }
+                let xo = (a.rect.x + a.rect.w).min(b.rect.x + b.rect.w) - a.rect.x.max(b.rect.x);
+                let yo = (a.rect.y + a.rect.h).min(b.rect.y + b.rect.h) - a.rect.y.max(b.rect.y);
+                let gap = if yo >= a.rect.h.min(b.rect.h) / 2.0 && xo <= 0.0 {
+                    -xo
+                } else if xo >= a.rect.w.min(b.rect.w) / 2.0 && yo <= 0.0 {
+                    -yo
+                } else {
+                    f64::INFINITY
+                };
+                if gap < MIN_GAP && pair(&a.id, &b.id) {
+                    // 沿着隔开的方向把 a 推到隔 40。
+                    let more = (40.0 - gap).round();
+                    let shift = if yo >= a.rect.h.min(b.rect.h) / 2.0 && xo <= 0.0 {
+                        (if a.rect.x < b.rect.x { -more } else { more }, 0.0)
+                    } else {
+                        (0.0, if a.rect.y < b.rect.y { -more } else { more })
+                    };
+                    warns.push(Warning::with(
+                        format!(
+                            "「{}」和「{}」只隔 {:.0}：至少留 {MIN_GAP:.0}（建议 40 上下），看起来才是两样东西",
+                            a.id, b.id, gap
+                        ),
+                        move_fix(&a.id, shift),
+                    ));
+                }
+            }
+        }
+        // 2. 标签放不下
+        if let (Some((text, font)), true) = (
+            &a.label,
+            matches!(a.kind.as_str(), "rectangle" | "ellipse" | "diamond"),
+        ) {
+            let (wk, hk) = match a.kind.as_str() {
+                "ellipse" => (0.7, 0.7),
+                "diamond" => (0.5, 0.5),
+                _ => (1.0, 1.0),
+            };
+            let avail_w = (a.rect.w * wk - 10.0).max(8.0);
+            let avail_h = a.rect.h * hk;
+            let (lines, too_wide) = label_lines(text, *font, avail_w);
+            let need_h = lines as f64 * font * 1.25 + 8.0;
+            if too_wide || need_h > avail_h + 2.0 {
+                warns.push(Warning::with(
+                    format!(
+                        "「{}」的标签「{}」要约 {lines} 行、{need_h:.0} 高，框只有 {:.0}×{:.0}：加宽 / 加高，或缩短标签",
+                        a.id,
+                        clip(text),
+                        a.rect.w,
+                        a.rect.h
+                    ),
+                    json!({ "ops": [{ "op": "fit_text", "ids": [a.id] }] }),
+                ));
+            }
+        }
+        // 3. 线 / 箭头
+        if let Some(pts) = &a.pts {
+            let own_ends: Vec<&str> = [&a.ends.0, &a.ends.1]
+                .iter()
+                .filter_map(|e| e.as_deref())
+                .collect();
+            let end_rects: Vec<Rect> = all
+                .iter()
+                .filter(|i| own_ends.contains(&i.id.as_str()))
+                .map(|i| i.rect)
+                .collect();
+            let first = pts[0];
+            let last = *pts.last().unwrap_or(&first);
+            for b in all
+                .iter()
+                .filter(|b| b.id != a.id && solid(b) && !b.zone && !b.chart)
+            {
+                if own_ends.contains(&b.id.as_str()) {
+                    continue;
+                }
+                // 箭头的端点在这个图形里（容器、图章框）：穿过它的边是应该的。
+                if b.rect.contains_pt(first) || b.rect.contains_pt(last) {
+                    continue;
+                }
+                if end_rects.iter().any(|r| r.inside(&b.rect)) {
+                    continue;
+                }
+                let inner = b.rect.shrink(2.0);
+                let through: f64 = pts.windows(2).map(|w| inside_len(w[0], w[1], &inner)).sum();
+                // 普通线（时间轴、道路）上放标记是有意的：线只查有没有压字，箭头才查穿过图形。
+                if a.kind == "line" && b.kind != "text" {
+                    continue;
+                }
+                if through > 8.0 && pair(&a.id, &b.id) {
+                    if b.kind == "text" {
+                        warns.push(Warning::plain(format!(
+                            "「{}」从文字「{}」上穿过去：把文字挪到线旁边（隔 20 左右）",
+                            a.id, b.id
+                        )));
+                    } else {
+                        warns.push(Warning::plain(format!(
+                            "「{}」穿过了「{}」（不是它的两端）：挪开图形，或用 via 绕过去",
+                            a.id, b.id
+                        )));
+                    }
+                }
+            }
+            if a.kind == "arrow" {
+                for b in all.iter().filter(|b| b.id != a.id && b.kind == "arrow") {
+                    let Some(bp) = &b.pts else { continue };
+                    let shared = [&a.ends.0, &a.ends.1]
+                        .iter()
+                        .any(|e| e.is_some() && (*e == &b.ends.0 || *e == &b.ends.1));
+                    if shared {
+                        continue;
+                    }
+                    let hit = pts
+                        .windows(2)
+                        .find_map(|w| bp.windows(2).find_map(|v| crossing(w[0], w[1], v[0], v[1])));
+                    if let Some(at) = hit {
+                        if pair(&a.id, &b.id) {
+                            warns.push(Warning::plain(format!(
+                                "箭头「{}」和「{}」在 ({:.0}, {:.0}) 交叉：挪图形让它们不交叉，或用 via 绕开",
+                                a.id, b.id, at.0, at.1
+                            )));
+                        }
+                    }
+                }
+                if let Some((text, font)) = &a.label {
+                    let (lw, _) = charts::text_size(text, *font);
+                    let len = path_len(pts);
+                    if lw > len * 0.8 {
+                        warns.push(Warning::plain(format!(
+                            "箭头「{}」上的字「{}」约 {lw:.0} 宽，箭头才 {len:.0} 长，字会盖住箭头：把两端拉开，或把字放到箭头旁边",
+                            a.id,
+                            clip(text)
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    if warns.len() > MAX_WARNINGS {
+        let more = warns.len() - MAX_WARNINGS;
+        warns.truncate(MAX_WARNINGS);
+        warns.push(Warning::plain(format!("还有 {more} 条类似的版面提示")));
+    }
+    warns
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::scene::apply_edit;
+    use serde_json::json;
+
+    fn scene(adds: Value) -> Scene {
+        let mut s = Scene::default();
+        apply_edit(&mut s, &json!({ "add": adds })).unwrap();
+        s
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn partial_overlap_and_text_cover() {
+        let s = scene(json!([
+            { "type": "rectangle", "id": "a", "x": 0, "y": 0, "width": 200, "height": 100 },
+            { "type": "rectangle", "id": "b", "x": 150, "y": 50, "width": 200, "height": 100 },
+            { "type": "rectangle", "id": "zone", "x": -50, "y": -50, "width": 600, "height": 400, "opacity": 30 },
+            { "type": "text", "id": "t1", "x": 0, "y": 300, "text": "Hello world" },
+            { "type": "text", "id": "t2", "x": 10, "y": 305, "text": "Hello world" }
+        ]));
+        let w = check(&s, &ids(&["a", "t1"]));
+        assert!(
+            w.iter()
+                .any(|m| m.text.contains("「a」") && m.text.contains("部分重叠")),
+            "{w:?}"
+        );
+        assert!(w.iter().any(|m| m.text.contains("互相盖住")), "{w:?}");
+        // 量得出改法的带 fix：一份 canvas_edit 参数，挪开以后不再重叠。
+        let fix = w
+            .iter()
+            .find(|m| m.text.contains("部分重叠"))
+            .and_then(|m| m.fix.clone())
+            .expect("重叠带 fix");
+        let mut fixed = s.clone();
+        crate::canvas::scene::apply_edit(&mut fixed, &fix).unwrap();
+        assert!(
+            !check(&fixed, &ids(&["a"]))
+                .iter()
+                .any(|m| m.text.contains("「a」") && m.text.contains("部分重叠")),
+            "照 fix 改完不再重叠：{fix}"
+        );
+        assert!(
+            !w.iter().any(|m| m.text.contains("zone")),
+            "完整包住的背景区不算：{w:?}"
+        );
+        assert!(check(&s, &ids(&["zone"]))
+            .iter()
+            .all(|m| !m.text.contains("部分重叠")));
+    }
+
+    #[test]
+    fn label_too_long_and_gap_too_small() {
+        let s = scene(json!([
+            { "type": "rectangle", "id": "a", "x": 0, "y": 0, "width": 80, "height": 40, "text": "A very long label for a tiny box" },
+            { "type": "rectangle", "id": "b", "x": 85, "y": 0, "width": 200, "height": 40, "text": "B" },
+            { "type": "rectangle", "id": "c", "x": 400, "y": 0, "width": 200, "height": 80, "text": "fits" }
+        ]));
+        let w = check(&s, &ids(&["a", "c"]));
+        assert!(w.iter().any(|m| m.text.contains("「a」的标签")), "{w:?}");
+        assert!(w.iter().any(|m| m.text.contains("只隔 5")), "{w:?}");
+        let label = w.iter().find(|m| m.text.contains("「a」的标签")).unwrap();
+        assert_eq!(
+            label.fix.as_ref().unwrap()["ops"][0]["op"],
+            "fit_text",
+            "标签放不下的 fix 是 fit_text"
+        );
+        assert!(label.line().contains("修：canvas_edit"), "{}", label.line());
+        assert!(!w.iter().any(|m| m.text.contains("「c」的标签")), "{w:?}");
+    }
+
+    #[test]
+    fn arrows_through_shapes_text_and_each_other() {
+        let s = scene(json!([
+            { "type": "rectangle", "id": "a", "x": 0, "y": 0, "width": 100, "height": 60 },
+            { "type": "rectangle", "id": "b", "x": 500, "y": 0, "width": 100, "height": 60 },
+            { "type": "rectangle", "id": "mid", "x": 250, "y": 200, "width": 100, "height": 60 },
+            { "type": "text", "id": "note", "x": 280, "y": 20, "text": "note" },
+            { "type": "line", "id": "l", "points": [[50, 30], [550, 30]] },
+            { "type": "arrow", "id": "v", "points": [[300, -100], [300, 400]] },
+            { "type": "arrow", "id": "h", "points": [[0, 150], [600, 150]], "text": "a really long label on a line" }
+        ]));
+        let w = check(&s, &ids(&["l", "v", "h"]));
+        assert!(
+            w.iter()
+                .any(|m| m.text.contains("「l」从文字「note」上穿过去")),
+            "{w:?}"
+        );
+        assert!(
+            w.iter().any(|m| m.text.contains("「v」穿过了「mid」")),
+            "{w:?}"
+        );
+        assert!(w.iter().any(|m| m.text.contains("交叉")), "{w:?}");
+        // 连在两个图形之间、自动绕开障碍的箭头：不报
+        let s2 = scene(json!([
+            { "type": "rectangle", "id": "a", "x": 0, "y": 0, "width": 100, "height": 60 },
+            { "type": "rectangle", "id": "b", "x": 500, "y": 0, "width": 100, "height": 60 },
+            { "type": "rectangle", "id": "mid", "x": 250, "y": 0, "width": 100, "height": 60 },
+            { "type": "arrow", "id": "ab", "from": "a", "to": "b" }
+        ]));
+        let w2 = check(&s2, &ids(&["ab"]));
+        assert!(!w2.iter().any(|m| m.text.contains("穿过")), "{w2:?}");
+    }
+}

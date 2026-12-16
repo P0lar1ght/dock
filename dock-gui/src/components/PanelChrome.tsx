@@ -9,15 +9,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { Bot, Columns2, ExternalLink, Folder, Globe, GripVertical, LayoutDashboard, Monitor, type LucideIcon } from "lucide-react";
 import { IconButton } from "./chrome";
 import { Popover } from "./Popover";
-import type { BuiltinPanel, SidePanel } from "./ToolPanel";
+import { CANVAS_PANEL, type SidePanel } from "./ToolPanel";
 import { usePanelMenuItems, useSplitGroups } from "../features/registry";
 import { gatewayArg } from "../dock/store";
 
-export const PANELS: { kind: BuiltinPanel; label: string; icon: LucideIcon; shortcut: string }[] = [
+/** 头栏 / 分屏菜单里的固定几项。「画布」是内置画布 MCP App 的面板（CANVAS_PANEL）。 */
+export const PANELS: { kind: SidePanel; label: string; icon: LucideIcon; shortcut: string }[] = [
   { kind: "browser", label: "浏览器", icon: Globe, shortcut: "⌘T" },
   { kind: "files", label: "文件", icon: Folder, shortcut: "⌘P" },
   { kind: "desktop", label: "桌面", icon: Monitor, shortcut: "⌘⇧D" },
-  { kind: "canvas", label: "画布", icon: LayoutDashboard, shortcut: "⌘⇧C" },
+  { kind: CANVAS_PANEL, label: "画布", icon: LayoutDashboard, shortcut: "⌘⇧C" },
   { kind: "subagents", label: "子代理", icon: Bot, shortcut: "" },
 ];
 

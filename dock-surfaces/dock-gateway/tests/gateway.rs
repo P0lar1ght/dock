@@ -5986,109 +5986,90 @@ async fn tool_images_are_listed_and_fetched_by_item() {
     assert_eq!(from_disk["result"]["data"], want, "{from_disk}");
 }
 
-/// 画布：模型工具写进会话目录的 `canvas/<id>/`，`canvas/*` 列 / 读版本 / 改数据 / 回滚；
-/// 会话归档（关掉）之后从名册找到目录，照样读得到。
+/// 旧的内置画布（`canvas/*`）已经收口到画布 MCP App：能力不再声明、方法不认。
+/// `mcp/app/result` 按会话目录找模型那次调用的原始结果：开着的页用它正在写的会话，
+/// 关掉的会话从名册找目录。
 #[tokio::test]
-async fn canvas_methods_read_the_sessions_canvases() {
-    let h = Harness::boot().await;
-    let ticket = h.pair_ticket().await;
-    let mut rpc = Rpc::connect(h.addr, &ticket).await;
-    let init = rpc.call("initialize", json!({})).await;
-    assert_eq!(init["result"]["capabilities"]["canvas"], true, "{init}");
+async fn app_records_follow_the_session_dir_and_old_canvas_methods_are_gone() {
+    let root = harness_root_with(None).await;
+    root.plugin(agent_presets(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(
+        dock_spine::tabs(),
+        dock_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let init = gui.call("initialize", json!({})).await;
+    assert!(
+        init["result"]["capabilities"].get("canvas").is_none(),
+        "{init}"
+    );
+    let gone = gui.call("canvas/list", json!({})).await;
+    assert_eq!(gone["error"]["code"], -32601, "{gone}");
 
-    // 不落盘的会话、还没落过盘的新会话：空列表，不替它建目录。
-    let empty = rpc.call("canvas/list", json!({ "threadId": "live" })).await;
-    assert_eq!(empty["result"]["canvases"], json!([]), "{empty}");
-    let sessions = h.ctx.require::<Sessions>(SESSIONS).unwrap();
-    sessions.attach_disk();
-    let empty = rpc.call("canvas/list", json!({ "threadId": "live" })).await;
-    assert_eq!(empty["result"]["canvases"], json!([]), "{empty}");
-
-    sessions.append(LogEvent::User("画个图".into()));
-    let dir = sessions.disk_session_dir().expect("disk-backed session");
-    dock_base::canvas::create(&dir, "销售", "<h1>A</h1>", Some(&json!({ "n": 1 }))).unwrap();
-    dock_base::canvas::edit(
-        &dir,
-        "canvas-1",
-        dock_base::canvas::Edit::Rewrite { html: "<h1>B</h1>" },
-        "换标题",
-        None,
+    let dir = project_dir("app-records");
+    let started = gui
+        .call("thread/start", json!({ "cwd": dir.display().to_string() }))
+        .await;
+    let id = started["result"]["thread"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started}"))
+        .to_string();
+    // 聊一句：会话落盘、进名册（关掉之后要从名册找回目录）。
+    let _ = gui
+        .call("thread/subscribe", json!({ "threadId": id }))
+        .await;
+    let sent = gui
+        .call(
+            "turn/start",
+            json!({ "threadId": id, "message": "画个看板" }),
+        )
+        .await;
+    assert!(sent.get("error").is_none(), "{sent}");
+    gui.wait_notification("turn/completed", Duration::from_secs(5))
+        .await;
+    let records = dock_spine::sessions_cwd_dir(&dir)
+        .join(&id)
+        .join(dock_spine::APP_RECORD_DIR);
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(
+        records.join("call-1.json"),
+        json!({ "server": "canvas", "tool": "canvas_html", "resourceUri": "ui://canvas/board.html",
+                "arguments": {}, "result": { "content": [], "structuredContent": { "rev": 3 } } })
+        .to_string(),
     )
     .unwrap();
-
-    let list = rpc.call("canvas/list", json!({ "threadId": "live" })).await;
-    let first = &list["result"]["canvases"][0];
-    assert_eq!(first["id"], "canvas-1", "{list}");
-    assert_eq!(first["latest"], 2);
-    assert_eq!(first["versions"][1]["note"], "换标题");
-
-    let got = rpc
+    let open = gui
         .call(
-            "canvas/get",
-            json!({ "threadId": "live", "canvasId": "canvas-1" }),
-        )
-        .await;
-    assert_eq!(got["result"]["html"], "<h1>B</h1>", "{got}");
-    assert_eq!(got["result"]["data"], json!({ "n": 1 }));
-    let v1 = rpc
-        .call(
-            "canvas/get",
-            json!({ "threadId": "live", "canvasId": "canvas-1", "version": 1 }),
-        )
-        .await;
-    assert_eq!(v1["result"]["html"], "<h1>A</h1>", "{v1}");
-
-    let set = rpc
-        .call(
-            "canvas/setData",
-            json!({ "threadId": "live", "canvasId": "canvas-1", "data": [1, 2] }),
+            "mcp/app/result",
+            json!({ "threadId": id, "toolCallId": "call-1" }),
         )
         .await;
     assert_eq!(
-        set["result"]["canvas"]["latest"], 2,
-        "改数据不出新版：{set}"
+        open["result"]["call"]["result"]["structuredContent"]["rev"], 3,
+        "{open}"
     );
-    let back = rpc
-        .call(
-            "canvas/rollback",
-            json!({ "threadId": "live", "canvasId": "canvas-1", "version": 1 }),
-        )
-        .await;
-    assert_eq!(back["result"]["canvas"]["latest"], 3, "{back}");
 
-    let bad = rpc
+    let closed = gui.call("thread/close", json!({ "threadId": id })).await;
+    assert!(closed.get("error").is_none(), "{closed}");
+    let closed = gui
         .call(
-            "canvas/get",
-            json!({ "threadId": "live", "canvasId": "../canvas-1" }),
-        )
-        .await;
-    assert_eq!(bad["error"]["details"]["code"], "invalid", "{bad}");
-    let missing = rpc
-        .call(
-            "canvas/get",
-            json!({ "threadId": "live", "canvasId": "canvas-9" }),
+            "mcp/app/result",
+            json!({ "threadId": id, "toolCallId": "call-1" }),
         )
         .await;
     assert_eq!(
-        missing["error"]["details"]["code"], "not_found",
-        "{missing}"
+        closed["result"]["call"]["tool"], "canvas_html",
+        "关掉的会话从名册找目录：{closed}"
     );
-
-    let archived = rpc
-        .call("thread/archive", json!({ "threadId": "live" }))
-        .await;
-    let id = archived["result"]["thread"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{archived}"))
-        .to_string();
-    let closed = rpc
-        .call(
-            "canvas/get",
-            json!({ "threadId": id, "canvasId": "canvas-1" }),
-        )
-        .await;
-    assert_eq!(closed["result"]["html"], "<h1>A</h1>", "{closed}");
-    assert_eq!(closed["result"]["data"], json!([1, 2]));
 }
 
 /// 收推送直到 `done` 命中，回途中收到的全部推送（含命中那条）。

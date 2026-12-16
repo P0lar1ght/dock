@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn origin_keys_and_csp_are_checked() {
-        assert!(valid_origin("whiteboard-1a2b3c4d"));
+        assert!(valid_origin("canvas-1a2b3c4d"));
         assert!(!valid_origin(""));
         assert!(!valid_origin("Upper"));
         assert!(!valid_origin("a.b"));

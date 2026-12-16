@@ -11,7 +11,6 @@ import {
   currentStore,
   DockStore,
   type AppState,
-  type CanvasState,
 } from "./store";
 import type { ComposerSettings } from "../model";
 import type { JobsState, SubagentsState, ThreadState, TurnChangesState, WorkflowsState } from "dock-core";
@@ -364,11 +363,6 @@ export const useDockStore = useForegroundStore;
 /** 同上，取连接（不用模块级 `dock`）。 */
 export function useDockClient(): DockClient {
   return useForegroundStore().client;
-}
-
-export function useCanvas(): CanvasState {
-  const s = useForegroundStore();
-  return useSyncExternalStore(s.subscribe, s.getCanvas);
 }
 
 export function useApp(): AppState {

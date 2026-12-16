@@ -15,7 +15,7 @@ import { MCP_APP_PANEL, panelKind } from "./routing";
 
 // 界面在右侧面板，消息流里只留一行入口（见 InlineApp.tsx）。
 // 不登记 isArtifact / keepMounted：这两项会让工具卡在轮次结束后被挪到这一轮末尾——
-// 一轮里调多次白板就全堆在最后，看不出哪次调用发生在哪儿。留在原位（随过程折叠）更准。
+// 一轮里调多次画布就全堆在最后，看不出哪次调用发生在哪儿。留在原位（随过程折叠）更准。
 registerToolCard({
   Attachment: InlineApp,
 });

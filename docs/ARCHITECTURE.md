@@ -45,7 +45,7 @@ dock-orchestration/          Orchestrator + Triggers：多会话控制面（机�
   dock-orchestrator/         多会话原语（起会话、发消息、列 / 停会话树、并发排队）+ Rhai host.session_*；插件 crate，dock-cli 挂
 dock-integrations/           集成：独立进程的 MCP 服务（`dock mcp <名>` 拉起，按 MCP 接进来；spine 不链接）
   dock-browser/              浏览器 MCP 服务（chromiumoxide CDP）
-  dock-mcp-apps/             内置 MCP Apps（白板）
+  dock-mcp-apps/             内置 MCP Apps（画布：画板 + HTML 卡片）
 dock-surfaces/               接入
   dock-gateway/              回环 HTTP/WS 插件：配对、dock.1 JSON-RPC 投影、slash list|execute
   dock-tui/                  全屏终端 UI 插件：theme、scrollback、prompt、statusBar、shortcuts…；fuzzy-file-search crate
@@ -142,7 +142,7 @@ spine 跑插件时 live-lookup 扩展、注册进那个插件的引擎，不知�
 | 流程钩子插件 | `hooks-bridge`（跑 Dock / Claude Code / Codex 格式的 command hook，见 `docs/HOOKS.md`） | 挂 `tools/pre-execute` `tools/execute` `agent/pre-step` `agent/step-start` `agent/turn-end` |
 | 宿主契约 | `session_actor` 提供 `session` / `session.port`（`SessionRef`）；`tabs` 提供 `Tabs` | 同名 |
 | TUI | `theme` `tui.scrollback` `tui.prompt` `tui.statusBar` `tui.welcome` `tui.shortcuts` `tui.pairing`；`tui` 只跑事件循环，视图件由组合根挂（`dock_tui::views()`） | 同名 |
-| 回环网关 | `gateway`；功能插件 `gateway.settings` `gateway.presets` `gateway.fs` `gateway.canvas` `gateway.mcpApps` `gateway.vcs` `gateway.schedule` `gateway.surfaces` `gateway.status` `gateway.toolViews` `gateway.pluginSettings` `gateway.memory`（`dock_gateway::features()`，往 `"gateway.methods"` 登记 dock.1 方法） | `"gateway"`（`GatewayRef`）、`"gateway.methods"`，事件 `gateway/pairing` |
+| 回环网关 | `gateway`；功能插件 `gateway.settings` `gateway.presets` `gateway.fs` `gateway.mcpApps` `gateway.vcs` `gateway.schedule` `gateway.surfaces` `gateway.status` `gateway.toolViews` `gateway.pluginSettings` `gateway.memory`（`dock_gateway::features()`，往 `"gateway.methods"` 登记 dock.1 方法） | `"gateway"`（`GatewayRef`）、`"gateway.methods"`，事件 `gateway/pairing` |
 
 `settings` 持有模式、模型、权限开关；TUI 只把按键映射成 Action，再 live-lookup `settings`。会话落盘在 `$DOCK_HOME/sessions/<cwd-key>/<id>/`（`meta.json` + `chat_history.jsonl`），不是项目 `.dock/`。`<cwd-key>` 是会话**工作区的项目目录**（`Sessions::disk_home`），不是当前 cwd：cwd 只是工作区（`dock_sandbox::space::Space`，原地或工作树）里的当前目录，见 `docs/SANDBOX.md`「隔离：工作区」。子代理的对话落在父会话目录下 `subagents/<agent-id>/`（`chat_history.jsonl` + `subagent.json`），不是会话，不进名册和搜索。`meta.json` 记着这个会话的预设、模型、推理强度；恢复（`/resume`、`--resume`、开页）时 `Sessions::restore` live-lookup 这一页的 `settings` 把模型和强度切回去，模型已不在目录里就留着当前的。
 
@@ -251,7 +251,7 @@ completed / cancelled / failed（failed 带 `error`）；更早的会话没有�
 elicitation 盖了来源页，也只在那一页上显示。同一台 MCP 服务器两页可以同时调用：HTTP 上提问跟着那次 POST 的响应走，各页弹各页的框。标签上 `◆` 表示那一页有东西在等回答。
 浏览器、cua、后台任务表仍是全局单例，两页会抢。
 
-**子代理找回所在页**：`"page"`（`session::page`）按页挂、不随子代理隔离，画布、定时任务、
+**子代理找回所在页**：`"page"`（`session::page`）按页挂、不随子代理隔离，定时任务、
 MCP App、智能授权经 `page_sessions` 拿到调用者那一页的会话（以前借按页挂的 `"planMode"`，
 计划模式 2026-12 删了）。
 
@@ -372,5 +372,6 @@ agent/turn-end               有人要续跑 → 落 <system-reminder> 回到采
 - MCP Apps（`io.modelcontextprotocol/ui`）：MCP 客户端认工具 `_meta.ui`，网关 `mcp/app/*` 给桌面端读界面、转发界面的调用、
   交界面上下文（spine 插件 `mcp-app-context` 经 `agent/step-start` 交给模型）；界面自己的工具经 `mcp-app-views` 交给模型、
   调用推回桌面端。内联（Gen UI）还是常驻面板（UI Plugin）由桌面端按
-  标准信号（`ui/request-display-mode`）和用户动作定，不要服务器声明。内置白板是 `dock mcp whiteboard`（crate `dock-mcp-apps`），
-  场景按项目存在 `$DOCK_HOME/apps/whiteboard/`。
+  标准信号（`ui/request-display-mode`）和用户动作定，不要服务器声明。界面要存文件（`ui/download-file`，比如画布导出的视频）
+  由桌面端弹「存储为」对话框写盘。内置画布是 `dock mcp canvas`（crate `dock-mcp-apps`），
+  场景与 HTML 卡片按项目存在 `$DOCK_HOME/apps/canvas/`；卡片页面是画布界面里只开 `allow-scripts` 的子 iframe，碰不到 AppBridge。

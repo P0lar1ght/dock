@@ -34,7 +34,7 @@ import {
 import type { ThreadState, Turn, TurnItem } from "dock-core";
 import { turnHasActivity } from "dock-core";
 import { prefs, usePrefs } from "../dock/prefs";
-import { sameItems, useApp, useDockStore } from "../dock/store";
+import { useApp, useDockStore } from "../dock/store";
 import { forksByTurn } from "../dock/lineage";
 import type { SessionSummary } from "../model";
 import { stripImageChips } from "../dock/chips";
@@ -47,12 +47,10 @@ import { Reasoning } from "./Reasoning";
 import { permissionParts } from "../dock/permission";
 import { ToolCard, formatSeconds } from "./ToolCard";
 import { toolCardFeatures, useToolCardRevision, useTurnFooters } from "../features/registry";
-import { CanvasChip, CanvasIndexContext } from "./CanvasChip";
 import { CompactionCard } from "./CompactionCard";
 import { SideNoteCard } from "./SideNoteCard";
 import { AgentBubble, AgentTurnEnd, handleOf, MAIN_HANDLE, SystemReminderRow } from "./AgentMessage";
 import { useSubagents } from "../dock/store";
-import { canvasEventOf, canvasEvents, canvasIndex } from "./canvasDoc";
 import { isSubagentCall, SubagentCard, SubagentGroup } from "./SubagentCard";
 import { RewindConfirm } from "./SessionMenu";
 import { PathLinkContext } from "./markdown/pathLink";
@@ -247,14 +245,6 @@ export function Transcript({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionKey, hasTurns, start]);
 
-  // 画布卡要知道每块画布的标题（edit / data 的参数里没有）和谁是最新一条。
-  // canvasEvents 按条目缓存：画布事件没变就沿用上一次的索引，卡片不跟着流式增量重画。
-  const canvasList = canvasEvents(thread);
-  const canvasMemo = useRef<{ events: ReturnType<typeof canvasEvents>; index: ReturnType<typeof canvasIndex> } | null>(null);
-  if (!canvasMemo.current || !sameItems(canvasMemo.current.events, canvasList)) {
-    canvasMemo.current = { events: canvasList, index: canvasIndex(canvasList) };
-  }
-  const canvases = canvasMemo.current.index;
   const nav = useMemo(() => navEntries(thread.turns), [thread.turns]);
   // 分叉点：从这个会话分出去的会话，挂在它们分出的那一轮下面（按用户消息序号对到轮次）。
   const sessions = useApp().sessions;
@@ -395,8 +385,7 @@ export function Transcript({
           )}
           <ThreadIdContext.Provider value={sessionKey}>
             <PathLinkContext.Provider value={linker}>
-              <CanvasIndexContext.Provider value={canvases}>
-                {thread.turns.slice(start).map((turn, k) => {
+              {thread.turns.slice(start).map((turn, k) => {
                   const i = start + k;
                   const at = firstUser(turn)?.at;
                   const showDate = !!at && (prevAt === undefined || at - prevAt > DATE_GAP_MS);
@@ -415,10 +404,9 @@ export function Transcript({
                     />
                   );
                 })}
-                {thread.compaction && thread.compaction.status !== "completed" && (
-                  <CompactionCard progress={thread.compaction} onRetry={() => store.compact(sessionKey)} />
-                )}
-              </CanvasIndexContext.Provider>
+              {thread.compaction && thread.compaction.status !== "completed" && (
+                <CompactionCard progress={thread.compaction} onRetry={() => store.compact(sessionKey)} />
+              )}
             </PathLinkContext.Provider>
           </ThreadIdContext.Provider>
         </div>
@@ -508,8 +496,8 @@ const TurnView = memo(function TurnView({
   // 过程 = 到最后一条非文字为止；之后的助手文字是这轮的回复，始终露出来。
   let cut = work.length;
   while (cut > 0 && work[cut - 1].kind === "text") cut--;
-  // 画布卡是这一轮的产物、压缩标记是上下文的分界、子代理可能还在后台跑，都不随过程折起来：
-  // 轮次结束后挪到折叠区外面。功能也能认领自己的产物（MCP App 的界面）。
+  // 产物（功能认领的，比如 MCP App 的界面）、压缩标记是上下文的分界、子代理可能还在后台跑，
+  // 都不随过程折起来：轮次结束后挪到折叠区外面。
   // 别的产物（工作流卡、预设草稿卡）跑着时留在调用发生的位置，结束后才挪出折叠区。
   // 只有声明了 keepMounted 的（MCP App 的界面，里面是 iframe）跑着的时候也在折叠区外面：
   // 一轮结束时从折叠区挪出来会换一棵 React 子树，iframe 卸了重挂——界面状态全丢，加载时
@@ -518,15 +506,14 @@ const TurnView = memo(function TurnView({
     i.kind === "tool" && toolCardFeatures().some((f) => f.isArtifact?.(i.name, i.arguments));
   const isPinned = (i: TurnItem) =>
     i.kind === "tool" && toolCardFeatures().some((f) => f.keepMounted && f.isArtifact?.(i.name, i.arguments));
-  const isCanvas = (i: TurnItem) =>
-    (i.kind === "tool" && canvasEventOf(i) !== null) ||
+  const isOutcome = (i: TurnItem) =>
     isFeatureArtifact(i) ||
     i.kind === "compaction" ||
     isSubagentCall(i) ||
     // 主代理发给子代理的话是对话，不是过程：一轮结束后也露在外面。
     isAgentSend(i);
-  const process = work.slice(0, cut).filter((i) => !isPinned(i) && (!done || !isCanvas(i)));
-  const artifacts = work.slice(0, cut).filter((i) => (done ? isCanvas(i) : isPinned(i)));
+  const process = work.slice(0, cut).filter((i) => !isPinned(i) && (!done || !isOutcome(i)));
+  const artifacts = work.slice(0, cut).filter((i) => (done ? isOutcome(i) : isPinned(i)));
   // 空闲时手动压缩单独成一轮，里面只有压缩标记（或一张侧边聊天笔记）：不配「用时」行。
   const onlyCompaction = users.length === 0 && all.length > 0 && work.every((i) => i.kind === "compaction");
   const reply = work.slice(cut);
@@ -962,8 +949,6 @@ const Item = memo(function Item({ item }: { item: TurnItem }) {
     case "reasoning":
       return <Reasoning item={item} />;
     case "tool": {
-      const ev = canvasEventOf(item);
-      if (ev) return <CanvasItem ev={ev} />;
       if (isAgentSend(item)) return <SendMessageItem item={item} />;
       return (
         <ToolCard
@@ -1059,11 +1044,6 @@ function AgentMessageItem({ item }: { item: Extract<TurnItem, { kind: "agentMess
     );
   }
   return <AgentBubble from={from} to={MAIN_HANDLE} text={item.text} outgoing={false} onOpen={onOpen} />;
-}
-
-function CanvasItem({ ev }: { ev: NonNullable<ReturnType<typeof canvasEventOf>> }) {
-  const threadId = useContext(ThreadIdContext);
-  return <CanvasChip ev={ev} threadId={threadId} />;
 }
 
 function Note({ icon: Icon, children }: { icon: typeof CircleCheck; children: ReactNode }) {

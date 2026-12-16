@@ -359,8 +359,8 @@ fn with_gateway(url: String, gateway: &Option<String>) -> String {
     format!("{url}{join}gateway={}", url_component(id))
 }
 
-/// 导出一段文本（画布的 HTML / 数据）：弹「存储为」对话框，用户选了位置才写。
-/// 写到哪儿只由对话框决定，前端给不了路径——画布内容出自模型，不开任意写盘的口子。
+/// 导出一段文本（MCP App 要下载的文本文件，比如画布卡片导出的 HTML）：弹「存储为」对话框，用户选了位置才写。
+/// 写到哪儿只由对话框决定，前端给不了路径——内容出自模型 / 界面，不开任意写盘的口子。
 /// 回写下的路径；用户取消回 `None`。
 #[tauri::command]
 async fn save_text_file(
@@ -387,6 +387,78 @@ async fn save_text_file(
     Ok(Some(path.display().to_string()))
 }
 
+/// 标准 Base64 解码（MCP Apps 的 `ui/download-file` 把文件内容放在 base64 里）。
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a') as u32 + 26),
+            b'0'..=b'9' => Some((c - b'0') as u32 + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = input
+        .bytes()
+        .filter(|c| !c.is_ascii_whitespace() && *c != b'=')
+        .collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut acc = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            acc |= val(c).ok_or("文件内容不是合法的 base64")? << (18 - 6 * i);
+        }
+        let n = chunk.len();
+        if n < 2 {
+            return Err("文件内容不是合法的 base64".into());
+        }
+        out.push((acc >> 16) as u8);
+        if n > 2 {
+            out.push((acc >> 8) as u8);
+        }
+        if n > 3 {
+            out.push(acc as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// MCP App 要下载的文件（`ui/download-file`，比如画布导出的视频）：弹「存储为」对话框，
+/// 用户选了位置才写；写到哪儿只由对话框决定。回写下的路径；用户取消回 `None`。
+#[tauri::command]
+async fn save_base64_file(
+    app: tauri::AppHandle,
+    name: String,
+    data: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let bytes = decode_base64(&data)?;
+    // 只取文件名那一段：界面给的名字不能带路径。
+    let name = std::path::Path::new(&name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("download")
+        .to_string();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = app.dialog().file().set_file_name(&name);
+        if let Some(ext) = std::path::Path::new(&name)
+            .extension()
+            .and_then(|e| e.to_str())
+        {
+            dialog = dialog.add_filter(ext.to_uppercase(), &[ext]);
+        }
+        dialog.blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked else { return Ok(None) };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| format!("写文件失败：{e}"))?;
+    Ok(Some(path.display().to_string()))
+}
+
 /// 工作台把一格拖出窗口：给这个会话开一扇独立的聊天窗。
 ///
 /// 新窗口是另一个 WebView，自己调 `dock_connection` 连一份 WS（ticket 一次性，
@@ -409,7 +481,7 @@ async fn open_chat_window(
     open_detached(&app, &label, url, (760.0, 840.0), x, y)
 }
 
-/// 右侧面板（浏览器 / 文件 / 桌面 / 画布 / 子代理）拖出主窗口：开一扇只画这个面板的窗，跟着这个会话。
+/// 右侧面板（浏览器 / 文件 / 桌面 / 子代理，以及画布等功能面板）拖出主窗口：开一扇只画这个面板的窗，跟着这个会话。
 /// label 形如 `panel-<种类>-<会话 id>`：同一会话同一种面板只开一扇，已经开着就只是聚焦。
 ///
 /// 插件面板（`plugin:<面板 id>`）不属于哪个会话：label 是 `panel-plugin-<面板 id>`，
@@ -476,10 +548,8 @@ fn session_panel_window(
     session_id: &str,
     gateway: &Option<String>,
 ) -> Result<(String, String), String> {
-    if !matches!(
-        panel,
-        "browser" | "files" | "desktop" | "canvas" | "subagents"
-    ) && !SESSION_FEATURE_PANELS.contains(&panel)
+    if !matches!(panel, "browser" | "files" | "desktop" | "subagents")
+        && !SESSION_FEATURE_PANELS.contains(&panel)
     {
         return Err(format!("未知面板：{panel}"));
     }
@@ -843,6 +913,7 @@ pub fn run() {
             focus_panel_window,
             pop_out_drag,
             save_text_file,
+            save_base64_file,
             pty_spawn,
             pty_write,
             pty_resize,
@@ -891,10 +962,10 @@ mod tests {
 
     #[test]
     fn app_panel_kinds_are_checked_and_encoded() {
-        // 前端 panelKind("whiteboard", "ui://whiteboard/board.html")。
-        let kind = "mcp-app:whiteboard:ui%3A%2F%2Fwhiteboard%2Fboard.html";
+        // 前端 panelKind("canvas", "ui://canvas/board.html")。
+        let kind = "mcp-app:canvas:ui%3A%2F%2Fcanvas%2Fboard.html";
         assert!(valid_app_panel(kind));
-        assert!(!valid_app_panel("mcp-app:whiteboard"), "少一段");
+        assert!(!valid_app_panel("mcp-app:canvas"), "少一段");
         assert!(!valid_app_panel("mcp-app:a:b:c"), "多一段");
         assert!(!valid_app_panel("mcp-app::b"), "空段");
         assert!(!valid_app_panel("mcp-app:a:ui://x"), "没编码的 / 不认");
@@ -903,8 +974,28 @@ mod tests {
         // 再编码一层：前端 query.get("panel") 解一层，拿回原样的 kind。
         assert_eq!(
             url_component(kind),
-            "mcp-app%3Awhiteboard%3Aui%253A%252F%252Fwhiteboard%252Fboard.html"
+            "mcp-app%3Acanvas%3Aui%253A%252F%252Fcanvas%252Fboard.html"
         );
-        assert_ne!(fnv32(kind), fnv32("mcp-app:whiteboard:ui%3A%2F%2Fother"));
+        assert_ne!(fnv32(kind), fnv32("mcp-app:canvas:ui%3A%2F%2Fother"));
+    }
+}
+
+#[cfg(test)]
+mod base64_tests {
+    use super::decode_base64;
+
+    #[test]
+    fn decodes_standard_and_url_safe_base64() {
+        assert_eq!(decode_base64("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(decode_base64("aGVsbG8h").unwrap(), b"hello!");
+        assert_eq!(decode_base64("aGk").unwrap(), b"hi");
+        assert_eq!(decode_base64("/+8=").unwrap(), vec![0xff, 0xef]);
+        assert_eq!(decode_base64("_-8=").unwrap(), vec![0xff, 0xef]);
+        assert_eq!(decode_base64("aGVs\nbG8=").unwrap(), b"hello");
+        assert!(decode_base64("a*b=").is_err());
+        assert!(
+            decode_base64("aGVsb").is_err(),
+            "单个多余字符不是合法 base64"
+        );
     }
 }

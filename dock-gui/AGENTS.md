@@ -212,16 +212,15 @@
 - 同一页左栏的工作流来自 `workflow/catalog`。流程图和插件「作用」只画 `rhai/outline` 的结果（Rhai 语法树，界面不扫脚本）。编译深度和跑工作流、跑插件的引擎取更宽的那一档。无头检查的流程图是内置 deep-research 编出来的节点（`builtin_workflows_outline` 写到 public/real-outline.json），工具卡那一页仍是写好的节点。
 - vite dev 第一次用到新依赖会整页重载：无头测之前先预热一遍。
 - 无头测的 addInitScript 也在 iframe 里跑：碰 localStorage 前先判 window.top。
-- 浏览器 / 文件 / 桌面 / 画布在右侧排成一排（App 的 panes），每种最多一个；开着时不画快捷面板。
+- 浏览器 / 文件 / 桌面 / 画布（MCP App 面板）在右侧排成一排（App 的 panes），每种最多一个；开着时不画快捷面板。
 - 面板一排是兄弟节点、按种类做 key：别改成嵌套，否则加一栏会重挂别的面板（画布 iframe 重载）。
 - 面板头栏控件在 PanelChrome.tsx（拖手 / 分屏 / 新窗口）；面板只留 lead / controls 插槽。
 - 拖出的面板窗：`index.html?session=<id>&panel=<种类>`（PanelWindow），label `panel-*` 要在 capabilities 里。
 - 关窗用 `getCurrentWindow().close()`（要 core:window:allow-close）：WKWebView 里 `window.close()` 关不掉 Tauri 开的窗。
-- 画布 iframe 只开 allow-scripts：别加 allow-same-origin（同源就能碰到 Tauri invoke）。
-- 画布报错行号靠桥脚本不换行：改 canvasDoc.ts 的桥别加换行，库别内联。
-- 画布刷新看对话流 canvas_* 工具项（网关不推 canvas 通知）；工具输出格式见 canvasDoc.ts 的正则。
+- 「画布」（⌘⇧C、顶栏）就是内置画布 MCP App 的面板（`CANVAS_PANEL` = `mcp-app:canvas:<ui://canvas/board.html>`）：画板和 HTML 卡片的代码在 `dock-integrations/dock-mcp-apps/web/canvas/`，GUI 只当 MCP Apps 宿主，别在这里另写画布。
+- 卡片页面跑在画布界面里的子 iframe（只开 allow-scripts）：宿主 AppBridge 按 `event.source` 只认界面那层 iframe，别放宽；MCP App 的 iframe 也别加 allow-same-origin 去碰 Tauri。
 - 认工具项要用 toolCall.ts 的 calledTool：MCP 工具平时经 use_tool 调，本名在 tool_name 里。
-- 写文件的命令只有 save_text_file（Rust 侧弹存储对话框）：别加让前端指定路径的写盘命令。
+- 写文件的命令只有 save_text_file / save_base64_file（Rust 侧弹存储对话框）：别加让前端指定路径的写盘命令。
 - 真机测试：cua-driver 后台点击走 AX，不产生 pointer 事件；点浏览器画面要 delivery_mode foreground。
 - 桌面面板实时画面走 desktop/view/*（网关经 cua-driver 只截图）；老网关只有 agent 截的图。
 - 实时画面看 agent 最近操作的窗口，没有就看最前面的窗口；点击圈按 agent 截图的 size= 换算。

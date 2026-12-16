@@ -279,7 +279,7 @@ pub fn with_session(mut params: Value, session: Option<&str>) -> Value {
     params
 }
 
-/// 调用方会话的工作目录（项目）。按项目存数据的服务（内置白板）按它分；
+/// 调用方会话的工作目录（项目）。按项目存数据的服务（内置画布）按它分；
 /// 其它服务器照规范忽略。
 pub const META_CWD: &str = "dock/cwd";
 

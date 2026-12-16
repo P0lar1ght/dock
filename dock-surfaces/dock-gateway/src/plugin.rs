@@ -127,7 +127,6 @@ pub fn features() -> Vec<Plugin> {
         crate::handlers::settings::gateway_settings(),
         crate::handlers::preset::gateway_presets(),
         crate::handlers::fs::gateway_fs(),
-        crate::handlers::canvas::gateway_canvas(),
         crate::handlers::mcp_app::gateway_mcp_apps(),
         crate::handlers::vcs::gateway_vcs(),
         crate::handlers::sandbox::gateway_sandbox(),

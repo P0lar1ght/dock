@@ -670,7 +670,6 @@ fn catalog_group(tools: &Tools, name: &str) -> String {
     }
     match name {
         n if n.starts_with("cordis_") => "cordis".into(),
-        n if n.starts_with("canvas_") => "canvas".into(),
         "list_agents" | "interrupt_agent" => "subagents".into(),
         "kill_task" => "jobs".into(),
         n if n.starts_with("scheduler_") => "scheduler".into(),
@@ -1148,11 +1147,11 @@ mod tests {
                 ],
             ),
             server(
-                "whiteboard",
+                "canvas",
                 &[
-                    "mcp_whiteboard__whiteboard_read",
-                    "mcp_whiteboard__whiteboard_graph",
-                    "mcp_whiteboard__whiteboard_edit",
+                    "mcp_canvas__canvas_read",
+                    "mcp_canvas__canvas_graph",
+                    "mcp_canvas__canvas_edit",
                 ],
             ),
         ];
@@ -1166,11 +1165,11 @@ Available tools:\n\
 - mcp_browser__browser_close\n\
 - mcp_browser__browser_open\n\
 - mcp_browser__browser_fill_form\n\n\
-## whiteboard (3 tools)\n\n\
+## canvas (3 tools)\n\n\
 Available tools:\n\
-- mcp_whiteboard__whiteboard_read\n\
-- mcp_whiteboard__whiteboard_graph\n\
-- mcp_whiteboard__whiteboard_edit\n\n\
+- mcp_canvas__canvas_read\n\
+- mcp_canvas__canvas_graph\n\
+- mcp_canvas__canvas_edit\n\n\
 </mcp_servers>"
         );
         assert!(!text.contains("MCP 工具"), "{text}");
@@ -1194,7 +1193,7 @@ Available tools:\n\
         assert!(delta.contains("## browser (2 tools)"), "{delta}");
         assert!(delta.contains("## probe (1 tools)"), "{delta}");
         assert!(delta.contains("- mcp_probe__ping"), "{delta}");
-        assert!(!delta.contains("whiteboard"), "{delta}");
+        assert!(!delta.contains("canvas"), "{delta}");
         assert!(!delta.contains("MCP 工具"), "{delta}");
 
         // 全部断开：不发空的 <mcp_servers>。

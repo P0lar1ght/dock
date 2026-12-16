@@ -18,7 +18,7 @@
 
   ```yaml
   on_demand_tools:
-    - canvas_*                # 以 * 结尾 = 前缀
+    - scheduler_*             # 以 * 结尾 = 前缀
     - workflow                # 全名
   ```
 
@@ -36,7 +36,7 @@
   - `search_tool` / `use_tool` 不能写进来（`search_*`、`use_*` 这种会盖住它们的前缀也不行）。
   - 这一页的工具表上没有 `use_tool`（只读档子代理、`minimal`、`/btw`）时名单不生效：藏起来就等于拿走。
   - 坏掉的预设不藏任何东西。
-- 内置：`code` / `cordis` 写了低频工具（canvas_* / workflow / kill_task / list_agents / interrupt_agent /
+- 内置：`code` / `cordis` 写了低频工具（workflow / kill_task / list_agents / interrupt_agent /
   monitor / update_goal / lsp；`cordis` 另有 cordis_*）；`warden` 不写，它的调度工具全部常驻。
 - 判断标准：低频，而且不是只读子代理离不开的（`web_*`、`memory_*`、`send_message` 留常驻）。
 - 核对：`cargo test -p dock-spine --test round -- search_tool_names_every_builtin_on_demand_tool`。

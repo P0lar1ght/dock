@@ -10,7 +10,7 @@ import { AppWindow, X } from "lucide-react";
 import { appKey, type McpAppTool } from "dock-core";
 import { IconButton } from "../../components/chrome";
 import { PanelHeader } from "../../components/PanelHeader";
-import { ToolRow } from "../../components/ToolPanel";
+import { CANVAS_PANEL, ToolRow } from "../../components/ToolPanel";
 import { useDockStore, useGatewayId } from "../../dock/store";
 import type { PanelProps, PanelEntryGroupProps, SplitGroupProps } from "../registry";
 import { useAppTools, useFrameCall } from "./InlineApp";
@@ -24,6 +24,8 @@ export function AppPanel({ kind, sessionId, onClose, lead, controls, detached }:
   const target = parsePanelKind(kind);
   const cwd = sessionId ? store.sessionCwd(sessionId) : null;
   if (!target) return null;
+  // 内置画布叫「画布」（同顶栏入口），别的 MCP 应用叫服务器名。
+  const title = kind === CANVAS_PANEL ? "画布" : target.server;
   // 独立窗刚开、会话列表还没到：项目未知，先别挂界面（不然先按「没有项目」登记一份）。
   const waiting = detached && !!sessionId && !cwd;
   return (
@@ -31,12 +33,12 @@ export function AppPanel({ kind, sessionId, onClose, lead, controls, detached }:
       <PanelHeader className="flex h-11 shrink-0 items-center gap-2 border-b border-[#ececf0] px-3">
         {lead}
         <AppWindow data-fold="title" size={16} className="shrink-0 text-ink-3" />
-        <span data-fold="title" className="shrink-0 text-[13px] font-semibold text-ink">{target.server}</span>
+        <span data-fold="title" className="shrink-0 text-[13px] font-semibold text-ink">{title}</span>
         <span data-fold="shrink" data-min="32" className="min-w-0 truncate text-[11px] text-ink-4">{cwd ? cwd.split("/").pop() : ""}</span>
         <div className="min-w-2 flex-1" data-tauri-drag-region />
         {controls}
         <span data-fold="end" className="mx-0.5 h-4 w-px bg-line" />
-        <IconButton icon={X} label={`关闭${target.server}`} fold="end" size={14} onClick={onClose} className="size-7 text-ink-4" />
+        <IconButton icon={X} label={`关闭${title}`} fold="end" size={14} onClick={onClose} className="size-7 text-ink-4" />
       </PanelHeader>
       {/* 换项目 = 换一份界面。 */}
       {waiting ? (
@@ -101,7 +103,8 @@ function useMcpApps(): { server: string; uri: string }[] {
   return useMemo(() => {
     const seen = new Map<string, { server: string; uri: string }>();
     for (const t of tools) if (t.resourceUri && !seen.has(appKey(t.server, t.resourceUri))) seen.set(appKey(t.server, t.resourceUri), { server: t.server, uri: t.resourceUri });
-    return [...seen.values()];
+    // 内置画布有固定入口（「画布」、⌘⇧C），这组里不再列一遍。
+    return [...seen.values()].filter((a) => panelKind(a.server, a.uri) !== CANVAS_PANEL);
   }, [tools]);
 }
 

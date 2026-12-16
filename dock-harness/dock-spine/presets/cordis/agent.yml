@@ -22,10 +22,6 @@ tools:
   - monitor
   - ask_user_question
   - todo_write
-  - canvas_create
-  - canvas_edit
-  - canvas_data
-  - canvas_read
   - web_fetch
   - web_search
   - lsp
@@ -52,7 +48,6 @@ tools:
 on_demand_tools:
   - kill_task
   - monitor
-  - canvas_*
   - lsp
   - update_goal
   - list_agents

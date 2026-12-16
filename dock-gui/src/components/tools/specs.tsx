@@ -21,7 +21,6 @@ import {
   Hand,
   Goal,
   Keyboard,
-  LayoutGrid,
   ListChecks,
   ListTree,
   MessageCircleQuestion,
@@ -282,19 +281,6 @@ const SIMPLE: Record<string, (args: Record<string, unknown>, out: string) => Spe
     note: out ? <Badge tone={out.startsWith("用户说已经") ? "green" : "amber"}>{out.startsWith("用户说已经") ? "已完成" : "没完成"}</Badge> : undefined,
     body: (o) => <Plain lines={o.split("\n")} tone="ink" />,
   }),
-  // 写画布的三颗走 CanvasChip；读的这颗：`id「标题」最新 vN，版本：v1 说明；…` +
-  // `--- vN HTML ---` + `--- data ---`。不给 id 是列表，一块画布一行。
-  canvas_read: (a, out) => {
-    const head = out.match(/^(\S+?)「(.*?)」最新 v(\d+)/);
-    const read = out.match(/^([^\n]*)\n\n--- v(\d+) HTML ---\n([\s\S]*?)(?:\n\n--- data ---\n([\s\S]*))?$/);
-    return {
-      icon: LayoutGrid,
-      verb: "Canvas",
-      detail: str(a.id) || "全部画布",
-      note: read && head ? `「${head[2]}」v${read[2]}${Number(read[2]) !== Number(head[3]) ? ` / 最新 v${head[3]}` : ""}` : undefined,
-      body: (o) => (read ? <CanvasRead header={read[1]} html={read[3]} data={read[4] ?? ""} /> : <Plain lines={o.split("\n")} />),
-    };
-  },
   // 「已进入计划模式\n\n把计划写到 <路径>…」：只露计划文件在哪，后面给模型的守则不要。
   enter_plan_mode: (_, out) => ({
     icon: NotebookPen,
@@ -1414,40 +1400,6 @@ function ScriptBody({ code, output }: { code: string; output: string }) {
       )}
     </div>
   );
-}
-
-function CanvasRead({ header, html, data }: { header: string; html: string; data: string }) {
-  // 版本说明：`v1 初版；v2 …`，新的在后面——倒过来，最新的在上。
-  const versions = (header.split("，版本：")[1] ?? "").split("；").filter(Boolean).reverse();
-  const { shown, bar } = usePeek(versions, 3);
-  const hasData = data.trim() && !["null", "{}", "[]"].includes(data.trim());
-  return (
-    <div className="flex flex-col gap-1.5">
-      {versions.length > 0 && (
-        <Panel tone="muted">
-          <div className="flex flex-col py-1">
-            {shown.map((v, i) => {
-              const m = v.match(/^v(\d+)\s*(.*)$/);
-              return (
-                <div key={i} className="flex min-w-0 items-baseline gap-2 px-3 py-0.5 text-[11.5px]">
-                  <span className="w-8 shrink-0 font-mono text-ink-4">v{m?.[1] ?? "?"}</span>
-                  <span className="min-w-0 text-ink-2">{m?.[2] || "—"}</span>
-                </div>
-              );
-            })}
-          </div>
-          {bar}
-        </Panel>
-      )}
-      <CodeView code={html} lang="html" />
-      {hasData && <CodeView code={prettyJson(data)} lang="json" />}
-    </div>
-  );
-}
-
-function prettyJson(s: string): string {
-  const v = parseJson(s);
-  return v === undefined ? s : JSON.stringify(v, null, 2);
 }
 
 function MessageBody({ text, output }: { text: string; output: string }) {

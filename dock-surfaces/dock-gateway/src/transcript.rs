@@ -2124,7 +2124,7 @@ mod tests {
         let input = |chunk: u32, delta: &str| PageToolInput {
             page: std::sync::Arc::from(ROOT_IDENTITY),
             call_id: "c1".into(),
-            name: "mcp_whiteboard__whiteboard_edit".into(),
+            name: "mcp_canvas__canvas_edit".into(),
             chunk,
             delta: delta.into(),
         };
@@ -2138,7 +2138,7 @@ mod tests {
         let params = &pushed[0].as_notification()["params"];
         assert_eq!(params["seq"], 0);
         assert_eq!(params["toolCallId"], "c1");
-        assert_eq!(params["toolName"], "mcp_whiteboard__whiteboard_edit");
+        assert_eq!(params["toolName"], "mcp_canvas__canvas_edit");
         assert_eq!(params["chunk"], 0);
         assert_eq!(params["delta"], r#"{"add":["#);
         assert_eq!(params["turnId"], "t1");
@@ -2146,7 +2146,7 @@ mod tests {
         t.ingest_log(LogEvent::LlmStream(LlmOutput {
             tool_calls: vec![dock_spine::ToolCall {
                 id: "c1".into(),
-                name: "mcp_whiteboard__whiteboard_edit".into(),
+                name: "mcp_canvas__canvas_edit".into(),
                 arguments: r#"{"add":[]}"#.into(),
             }],
             ..LlmOutput::default()

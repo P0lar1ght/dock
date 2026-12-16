@@ -10,6 +10,29 @@
 
 ### 新增
 
+- **画布 = 画板 + HTML 卡片**：原来的白板 MCP App 改名为画布（`dock mcp canvas`，工具 `canvas_*`），把原内置画布的交互网页
+  做成画板上的一等元素——`canvas_html` 建 / 改 HTML 卡片（看板、图表、表格、报告、小工具、界面原型；`old_string` → `new_string`
+  局部改或整页重写，每次一个版本；`{ id, data }` 只换数据，页面经 `dock.onData` 就地重绘；`{ id, open }` 只打开看），`canvas_read { card }` 读回页面、数据和版本。
+  卡片和架构图混排、能连箭头、一起排版；选中卡片出操作栏：版本下拉 / 回滚、一键铺满面板当看板 / 原型看（页面 / 源码 / 数据三页签）、
+  导出自包含 HTML。卡片的报错、被沙箱拦下的资源、用户在页面里改的数据会进模型下一步的上下文（不替用户发消息）；`snapshot` 截图和导出的视频里
+  卡片画成页面的样子（页面给自己画一张近似图）。卡片页面跑在画布界面里只开 `allow-scripts` 的子 iframe，碰不到外层握着的 AppBridge；保留 `window.dock` 数据桥
+  （`setData` 存回、`send` 要用户点「发送」）、报错条（点「让 Agent 修复」才发）、`dock:lib/chart.js` 离线内联。HTML 与数据按版本存在
+  项目目录的 `cards/<id>/`，不进 `scene.json`。桌面端「画布」入口（⌘⇧C、顶栏）打开的就是这个面板。
+- **画布工具收成 8 颗**：`canvas_read`（`find` 代替原来的查找工具）、`canvas_edit`（`ops` 代替原来九颗排版工具，和增删改在同一次调用里原子生效）、
+  `canvas_graph`、`canvas_run_steps`、`canvas_html`、`canvas_pages`、`canvas_library`、`canvas_guide`；`add` / `update` 的参数格式列出常用字段。
+  版面提示带现成改法（`structuredContent.warnings[].fix`，原样交给 `canvas_edit`）；`run_steps` 的 `at` 在字幕里找不到时不再整次拒绝，
+  接在上一个动作后面并提示一句；分步讲解里能用 `html` 动作让卡片按字幕出现、换数据。
+- **画布讲解回放**：`canvas_run_steps` 像短片一样放——每步 `say` 是字幕，动作用 `at`（say 里的一个词）对上说到它的时刻，
+  框从角上拖出、箭头沿路径长出、文字逐字打出、东西沿路径移动（`move`）、镜头跟着走（`camera`）；
+  面板里能拖进度、点步骤跳转、倍速、朗读字幕、导出 MP4（本机编码，桌面端弹「存储为」）。新提示 `camera` / `move`，`send` 可多条同时跑、`reverse` 表示回复。
+- **画布新元素**：内联 SVG 图片（`image` + `svg`）、LaTeX 公式（`math`，界面用 MathJax 排版）、函数图像（`line` + `fn`，参数 `p` 能动）、
+  饼图扇区（`slice`）、坐标轴（`axes`），以及坐标引用（`on`、`["曲线", x]`、`["坐标轴", x, y]`）；`fontFamily`、`textAlign`、`roughness`、`fillStyle`、`angle`、
+  框和箭头的标签字号、`update` 的 `dx` / `dy` 与一组 id。
+- **画布版面提示**：改完量一量这次动过的图形，部分重叠、标签放不下、箭头穿过别的图形或压字、箭头交叉等回给模型修（`structuredContent.warnings`）。
+- **画布技能**：`canvas_guide { topics }` 按主题给用法（卡片、分步、元素、讲解法、10 个示例、版面、配色、素材），技能正文改成仓库文件
+  `dock-integrations/dock-mcp-apps/skills/canvas-mcp/`，示例由单测跑过。写法参考 Drawcast（MIT）。
+- **GUI 宿主支持 MCP Apps 的 `ui/download-file`**：App 要存的文件弹「存储为」对话框写盘。
+
 - **智能授权四维评估**：规则拿不准的操作，先由 Canonicalizer 抽出确定性信号（碰项目外、编码执行、
   注入标记、丢未提交改动……），判断模型给四个维度（操作风险、影响范围、授权匹配、判断可靠性）和风险归因，
   最后由策略引擎按阈值裁；注入、编码执行、没让丢却丢改动直接问人。「继续」「提交吧」这类短指令会补上
@@ -26,12 +49,25 @@
   改 shell 启动文件、`git config --global` 写、解码或下载后直接交给 shell 进硬清单。
   - 升级注意：判断模型的提示词换成了四维 JSON；旧的 `{"decision"}` 回答仍认，但会先过硬熔断。
 
+### 破坏性变更（升级注意）
+
+- **内置画布 `tool-canvas` 下线，收口到画布 MCP App**：删了 `canvas_create` / `canvas_edit` / `canvas_data` / `canvas_read` 四颗内置工具、
+  会话目录里的 `canvas/` 落盘、桌面端独立的画布面板和对话流里的画布卡。旧会话的画布不迁移（文件还在会话目录里，界面不再读）。
+  - **协议（破坏性）**：`dock.1` 删了 `canvas/list`、`canvas/get`、`canvas/setData`、`canvas/rollback`（调用回 method not found），
+    `initialize` 不再声明 `canvas` 能力。
+  - 卡片页面只能从 `cdn.jsdelivr.net` / `unpkg.com` / `cdnjs.cloudflare.com` / `esm.sh` 取库和 `fetch`（原来能连任意站点）。
+- **白板改名画布**：服务器键名 `whiteboard` → `canvas`（公名前缀 `mcp_canvas__`、界面 `ui://canvas/board.html`、技能 `skill://canvas-mcp/`、
+  界面工具 `app_canvas__*`），子命令 `dock mcp canvas`、独立二进制 `dock-canvas-mcp`，环境变量 `DOCK_CANVAS_MCP` / `CANVAS_DATA_DIR` / `CANVAS_CWD`，
+  数据目录 `$DOCK_HOME/apps/canvas/`。旧的 `apps/whiteboard/` 不迁移；配置里写过 `[mcp_servers.whiteboard]` 的要改名。
+
 ### 变更
+
+- 画布回放记录（`scene.trace`）换成新格式：施工前场景 + 每个动作改了什么；只留最新一次施工。旧记录照样能放。
 
 - **crate 改名、按架构分组**（不改行为）：`cordis-*` 改成 `dock-*`（`cordis-app` → `dock-cli`、
   `cordis-apps` → `dock-mcp-apps`），按 agent 平台的分层放进 `dock-bus/`（插件钩子与协议）、
   `dock-infra/`（隔离、记忆、鉴权）、`dock-harness/`（agent 循环与工具包）、`dock-orchestration/`
-  （编排与触发）、`dock-integrations/`（独立进程的 MCP 服务：浏览器、白板）、`dock-surfaces/`（接入）；插件树内核仍叫 `cordis`。又从 `dock-spine` 拆出
+  （编排与触发）、`dock-integrations/`（独立进程的 MCP 服务：浏览器、画布）、`dock-surfaces/`（接入）；插件树内核仍叫 `cordis`。又从 `dock-spine` 拆出
   `dock-scripting`、`dock-lsp`、`dock-triggers`、`dock-auth`、`dock-mcp`、`dock-guardrail`、`dock-llm` 七个库。工作流引擎从 `vendor/xai/workflow` 收回成第一方 crate `dock-workflow`
   （仍是 Apache-2.0，来源见它的 README）。CI 新增依赖方向检查（`scripts/check-layers.py`）。
   - 升级注意：日志的模块名跟着变了，写过 `RUST_LOG=cordis_spine=debug` 这类的要改成 `dock_spine`；
@@ -45,6 +81,14 @@
 
 ### 修复
 
+- **分步讲解边写边画的草稿不出来**：`"add": { ... }`（单个对象，技能示例就这么写）服务端收、界面的草稿解析却只认数组，
+  模型写参数时画布一直是空的。现在单个对象、单个 id 字符串都认。
+- **画布交给模型的上下文停在打开时的旧数**（比如一直说「0 个图形」）：Agent 每次改完画布都重新交一次。
+- **画布里卡片截图**：不在视野里的卡片在屏幕外临时开一份页面截；页面里有零宽元素时整张截图失败的问题修了；选中卡片时
+  上下文里写成 `html <id>「标题」`（不再是 Excalidraw 的 embeddable）。
+- **画布超过 20 步的施工重播时丢了开头几步**：一次最多 40 步，回放记录却只留最近 20 条。
+- **`canvas_read { overview }` 其实回了整板**：现在只给总数与范围（大板子靠它省上下文）。
+- **画布里还没画出来的图片文件会被回收**：存盘回收文件时只看已画好的元素，漏了骨架里引用的。
 - **智能授权判断模型常「没判成」**：判断模型的输出上限只有 300，推理模型关了思考也会想，想完就没额度写答案，
   正文为空、一律交给人。上限改成 2048。
 - **几个浏览器画面同时开着时页面来回跳**：每个画面按自己的面板改页面尺寸、隔 1.5 秒改回自己的；同一窗口里
