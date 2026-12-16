@@ -159,15 +159,15 @@ fn class_of(tool: &str) -> Class {
         // 请用户在浏览器面板里接手：就是一道提问，和 ask_user_question 同类。
         "handoff_to_user" => Class::Meta,
 
-        "read_file" | "memory_get" | "memory_search" | "canvas_read" | "list_resources"
-        | "read_resource" => Class::Read,
+        "read_file" | "memory_get" | "memory_search" | "list_resources" | "read_resource" => {
+            Class::Read
+        }
 
         "grep" | "web_search" | "web_fetch" => Class::Search,
 
         "lsp" | "list_agents" | "cordis_inspect" => Class::Inspect,
 
-        "search_replace" | "write_file" | "memory_write" | "canvas_create" | "canvas_edit"
-        | "canvas_data" => Class::Edit,
+        "search_replace" | "write_file" | "memory_write" => Class::Edit,
 
         "bash" | "monitor" | "task" | "interrupt_agent" | "kill_task" | "workflow"
         | "scheduler_create" | "scheduler_delete" | "scheduler_list" => Class::Execute,

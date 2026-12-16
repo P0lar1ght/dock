@@ -768,8 +768,8 @@ mod tests {
     #[test]
     fn public_names_are_sanitized_and_capped() {
         assert_eq!(
-            public_name("whiteboard", "get_selection"),
-            "app_whiteboard__get_selection"
+            public_name("canvas", "get_selection"),
+            "app_canvas__get_selection"
         );
         assert_eq!(public_name("my board", "a.b/c"), "app_my_board__a_b_c");
         assert_eq!(public_name("s", &"x".repeat(100)).chars().count(), 64);

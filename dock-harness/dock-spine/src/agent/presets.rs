@@ -4489,7 +4489,7 @@ mod tests {
     fn on_demand_tools_come_from_the_preset_yaml() {
         let home = tempfile::tempdir().unwrap();
         let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
-        assert!(presets.is_on_demand("canvas_create"));
+        assert!(presets.is_on_demand("workflow"));
         assert!(!presets.is_on_demand("web_search"));
         assert!(!presets.is_on_demand("search_tool"));
         // `code` 不准调度 / cordis_*，按需名单也不列。`cordis` 是写插件的预设：
@@ -4499,7 +4499,7 @@ mod tests {
         presets.pin(CORDIS_PRESET_ID).unwrap();
         assert!(!presets.is_on_demand("cordis_plugin"));
         assert!(!presets.is_on_demand("cordis_inspect"));
-        assert!(presets.is_on_demand("canvas_create"));
+        assert!(presets.is_on_demand("workflow"));
         presets.pin(WARDEN_PRESET_ID).unwrap();
         assert!(!presets.is_on_demand("list_agents"));
     }
@@ -4513,12 +4513,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join(AGENT_FILE),
-            "name: 编码\npersona: 旧覆盖\ntools:\n  - read_file\n  - canvas_create\n",
+            "name: 编码\npersona: 旧覆盖\ntools:\n  - read_file\n  - workflow\n",
         )
         .unwrap();
         let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
         assert_eq!(presets.current().persona.trim(), "旧覆盖");
-        assert!(presets.is_on_demand("canvas_create"), "沿用内置名单");
+        assert!(presets.is_on_demand("workflow"), "沿用内置名单");
 
         std::fs::write(
             dir.join(AGENT_FILE),
@@ -4526,7 +4526,7 @@ mod tests {
         )
         .unwrap();
         let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
-        assert!(!presets.is_on_demand("canvas_create"), "[] = 全部常驻");
+        assert!(!presets.is_on_demand("workflow"), "[] = 全部常驻");
     }
 
     /// 内置守望声明的分组 / 共享状态本身要过得了校验（写盘前那一关），协作段讲给主代理
@@ -4638,7 +4638,7 @@ shared_state: []
     /// 按需名单的写法同常驻名单，另外不收会盖住发现口的条目。
     #[test]
     fn on_demand_entries_are_validated() {
-        assert!(check_on_demand(vec!["canvas_*".into(), "workflow".into()]).is_ok());
+        assert!(check_on_demand(vec!["scheduler_*".into(), "workflow".into()]).is_ok());
         for bad in ["*", "can*vas", "search_tool", "use_*", "s*"] {
             assert!(check_on_demand(vec![bad.into()]).is_err(), "{bad}");
         }

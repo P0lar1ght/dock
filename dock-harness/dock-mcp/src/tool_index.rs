@@ -75,7 +75,7 @@ pub enum Ranking {
 /// 分数不到头名这个比例的命中不发。
 ///
 /// 那多半是只沾上查询里一个常见词的工具：实测一次搜 `job`，头名 `kill_task`
-/// 48 分，后面跟着十几颗 cua-driver / Wonder / 白板工具（12–27 分），整段描述
+/// 48 分，后面跟着十几颗 cua-driver / Wonder / 画布工具（12–27 分），整段描述
 /// 加 schema 进了历史、之后每轮重发，模型却一颗也用不上。
 const MIN_SCORE_OF_TOP: f32 = 0.5;
 

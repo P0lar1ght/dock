@@ -9,9 +9,16 @@ import { COMING_SOON } from "./chrome";
 import { useApp } from "../dock/store";
 import { usePanelEntryGroups } from "../features/registry";
 
-export type BuiltinPanel = "browser" | "files" | "desktop" | "canvas" | "subagents";
+export type BuiltinPanel = "browser" | "files" | "desktop" | "subagents";
 /** 右侧面板的种类：内置的，或功能登记的 `前缀:参数`（插件面板 `plugin:<id>`，见 features/registry.ts）。 */
 export type SidePanel = BuiltinPanel | `${string}:${string}`;
+
+/**
+ * 「画布」：Dock 内置画布 MCP App（`dock mcp canvas`）的常驻面板，画板 + HTML 卡片都在里面。
+ * 就是 features/mcp-apps 的 `panelKind("canvas", "ui://canvas/board.html")`（宿主不 import 那个目录，
+ * 这里照写一份；`src-tauri` 的 `valid_app_panel` 单测里也是这一串）。
+ */
+export const CANVAS_PANEL: SidePanel = `mcp-app:canvas:${encodeURIComponent("ui://canvas/board.html")}`;
 
 interface Tool {
   icon: LucideIcon;

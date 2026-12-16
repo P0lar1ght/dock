@@ -219,6 +219,7 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
       HOST_INFO,
       {
         openLinks: {},
+        downloadFile: {},
         serverTools: {},
         serverResources: {},
         logging: {},
@@ -262,6 +263,34 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
     b.onopenlink = async (params) => {
       if (!/^https?:\/\//i.test(params.url)) return { isError: true };
       await openUrl(params.url).catch(() => window.open(params.url, "_blank", "noopener"));
+      return {};
+    };
+    // 界面要存文件（比如画布导出的视频）：桌面端弹「存储为」对话框；浏览器预览里走普通下载。
+    b.ondownloadfile = async ({ contents }) => {
+      for (const c of contents) {
+        if (c.type === "resource_link") {
+          if (!/^https?:\/\//i.test(c.uri)) return { isError: true };
+          await openUrl(c.uri).catch(() => window.open(c.uri, "_blank", "noopener"));
+          continue;
+        }
+        const r = c.resource as { uri: string; mimeType?: string; blob?: string; text?: string };
+        const name = decodeURIComponent(r.uri.split(/[\\/]/).pop() || "download");
+        if (IN_TAURI) {
+          const path =
+            typeof r.blob === "string"
+              ? await invoke<string | null>("save_base64_file", { name, data: r.blob })
+              : await invoke<string | null>("save_text_file", { name, contents: r.text ?? "" });
+          if (!path) return { isError: true };
+        } else {
+          const body = typeof r.blob === "string" ? Uint8Array.from(atob(r.blob), (ch) => ch.charCodeAt(0)) : (r.text ?? "");
+          const url = URL.createObjectURL(new Blob([body], { type: r.mimeType ?? "application/octet-stream" }));
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = name;
+          a.click();
+          window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        }
+      }
       return {};
     };
     b.onupdatemodelcontext = async (params) => {
@@ -350,7 +379,7 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
     if (ready) void bridge.current?.sendHostContextChange({ displayMode, containerDimensions: containerOf(frame.current, displayMode) });
   }, [ready, displayMode]);
 
-  // 换了主题（设置里切、跟随系统时系统切了）告诉界面：白板之类的界面跟着换深浅。
+  // 换了主题（设置里切、跟随系统时系统切了）告诉界面：画布之类的界面跟着换深浅。
   useEffect(() => {
     if (ready) void bridge.current?.sendHostContextChange(themeContext(dark));
   }, [ready, dark]);

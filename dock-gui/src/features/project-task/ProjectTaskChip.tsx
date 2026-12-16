@@ -1,5 +1,5 @@
 // `project_task` 派出去的那个项目会话：项目名、会话标题、它现在在干嘛，点「打开」切过去。
-// 样子照对话流里的画布卡（CanvasChip，34px 基底）。状态要订阅那个会话才跟得上：开着就 watch。
+// 样子是对话流里 34px 基底的小卡。状态要订阅那个会话才跟得上：开着就 watch。
 
 import { useEffect } from "react";
 import { CircleCheck, FolderGit2, Hand, type LucideIcon } from "lucide-react";

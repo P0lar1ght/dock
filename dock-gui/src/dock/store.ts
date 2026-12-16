@@ -439,11 +439,9 @@ export class DockStore {
   private fills = new Map<string, Set<ComposerFill>>();
   /** 输入框还没挂上时送来的填充（见 fillComposer）。 */
   private pendingFills = new Map<string, { text: string; mode: "replace" | "append"; images?: ImageInput[]; at: number }>();
-  private canvasOpeners = new Set<(threadId: string, canvasId: string | null) => void>();
   /** 要切到某个会话（分叉出来的新会话）：App 在听。 */
   private threadOpeners = new Set<(threadId: string) => void>();
   private fileOpeners = new Set<(threadId: string, target: PathTarget) => void>();
-  private canvas: CanvasState = { shown: null, errors: new Map() };
   /** 每个会话派出的子代理（只在 Dock 内存里，会话开着才有）。 */
   private subagents = new Map<string, SubagentsState>();
   /** 用户在子代理面板里发出去的话（按 agent id）：子代理的对话里区分「你说」和「主代理说」。 */
@@ -529,38 +527,6 @@ export class DockStore {
 
   /** 会话的工作目录（名册里的）；不认识的线程（侧边聊天的旁问线程等）是 `null`。 */
   sessionCwd = (id: string): string | null => this.app.sessions.find((s) => s.id === id)?.cwd ?? null;
-
-  // ---- 画布 ----
-
-  /** 对话流里的画布卡要打开画布面板：App 在听。`canvasId` 为空就开面板看最新的。 */
-  openCanvas = (threadId: string, canvasId: string | null) => this.canvasOpeners.forEach((fn) => fn(threadId, canvasId));
-
-  onOpenCanvas = (fn: (threadId: string, canvasId: string | null) => void) => {
-    this.canvasOpeners.add(fn);
-    return () => {
-      this.canvasOpeners.delete(fn);
-    };
-  };
-
-  getCanvas = () => this.canvas;
-
-  /** 画布面板正在显示哪块（`线程#画布 id`），卡片据此标「右侧已展开」。 */
-  setCanvasShown = (key: string | null) => {
-    if (this.canvas.shown === key) return;
-    this.canvas = { ...this.canvas, shown: key };
-    this.emit();
-  };
-
-  /** 画布页面跑出来的报错（只在面板里看得到），卡片和面板共用。`null` 清掉。 */
-  setCanvasError = (key: string, error: CanvasRuntimeError | null) => {
-    const prev = this.canvas.errors.get(key) ?? null;
-    if (prev === error || (prev && error && prev.version === error.version && prev.message === error.message)) return;
-    const errors = new Map(this.canvas.errors);
-    if (error) errors.set(key, error);
-    else errors.delete(key);
-    this.canvas = { ...this.canvas, errors };
-    this.emit();
-  };
 
   /** 给 store 外的动作（开窗之类）报错用：显示在侧栏状态行。 */
   reportError = (e: unknown) => this.fail(e);
@@ -1955,18 +1921,6 @@ export class DockStore {
   }
 }
 
-/** 画布页面的运行时报错。`line` 是 vN.html 的行号。 */
-export interface CanvasRuntimeError {
-  version: number;
-  message: string;
-  line: number | null;
-}
-
-export interface CanvasState {
-  shown: string | null;
-  errors: ReadonlyMap<string, CanvasRuntimeError>;
-}
-
 let bound: DockStore | null = null;
 
 /** 主界面当前这份 store。切换网关时由 host 换上。 */
@@ -1989,7 +1943,6 @@ export const store: DockStore = new Proxy({} as DockStore, {
 });
 
 export {
-  useCanvas,
   useApp,
   useThread,
   useThreadSelector,

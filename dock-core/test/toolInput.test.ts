@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { EMPTY_THREAD, feedToolInput, liveToolCall, parseEvent, partialJson, reduceThread, type ToolInputDelta, type ToolInputStream } from '../src/index.ts';
 
-function delta(chunk: number, text: string, toolName = 'mcp_whiteboard__whiteboard_edit'): ToolInputDelta {
+function delta(chunk: number, text: string, toolName = 'mcp_canvas__canvas_edit'): ToolInputDelta {
   const e = parseEvent('item/tool_input_delta', { threadId: 't', turnId: 'u', toolCallId: 'c1', toolName, chunk, delta: text, seq: 0 });
   assert.ok(e && e.method === 'item/tool_input_delta');
   return e;
@@ -18,7 +18,7 @@ function feedAll(pieces: string[], toolName?: string): ToolInputStream {
 test('parseEvent: item/tool_input_delta 的字段', () => {
   const e = delta(3, '{"a"');
   assert.equal(e.toolCallId, 'c1');
-  assert.equal(e.toolName, 'mcp_whiteboard__whiteboard_edit');
+  assert.equal(e.toolName, 'mcp_canvas__canvas_edit');
   assert.equal(e.chunk, 3);
   assert.equal(e.delta, '{"a"');
   assert.equal(e.seq, 0);
@@ -88,14 +88,14 @@ test('partialJson: 字符串里直接写的换行（不合法）也认', () => {
 
 test('liveToolCall: 普通工具直接给补全的参数', () => {
   const s = feedAll(['{"add":[{"type":"ellipse",', '"x":1}', ',{"ty']);
-  assert.deepEqual(liveToolCall(s), { name: 'mcp_whiteboard__whiteboard_edit', args: { add: [{ type: 'ellipse', x: 1 }, {}] } });
+  assert.deepEqual(liveToolCall(s), { name: 'mcp_canvas__canvas_edit', args: { add: [{ type: 'ellipse', x: 1 }, {}] } });
 });
 
 test('liveToolCall: use_tool 等 tool_name 写完才认，参数取 tool_input', () => {
-  const pending = feedAll(['{"tool_name":"mcp_whiteboard__whiteboard_ed'], 'use_tool');
+  const pending = feedAll(['{"tool_name":"mcp_canvas__canvas_ed'], 'use_tool');
   assert.equal(liveToolCall(pending), null);
-  const named = feedAll(['{"tool_name":"mcp_whiteboard__whiteboard_edit",', '"tool_input":{"add":[{"type":"text","text":"Hi'], 'use_tool');
-  assert.deepEqual(liveToolCall(named), { name: 'mcp_whiteboard__whiteboard_edit', args: { add: [{ type: 'text', text: 'Hi' }] } });
+  const named = feedAll(['{"tool_name":"mcp_canvas__canvas_edit",', '"tool_input":{"add":[{"type":"text","text":"Hi'], 'use_tool');
+  assert.deepEqual(liveToolCall(named), { name: 'mcp_canvas__canvas_edit', args: { add: [{ type: 'text', text: 'Hi' }] } });
   // tool_input 是 JSON 字符串（Dock 也认）：一样按残缺 JSON 补全。
   const asString = feedAll(['{"tool_name":"mcp_a","tool_input":"{\\"x\\":[1,'], 'use_tool');
   assert.deepEqual(liveToolCall(asString), { name: 'mcp_a', args: { x: [1] } });

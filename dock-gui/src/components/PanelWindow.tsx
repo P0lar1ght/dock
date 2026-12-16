@@ -12,7 +12,6 @@ import { IconButton } from "./chrome";
 import { store, useApp } from "../dock/store";
 import type { SidePanel } from "./ToolPanel";
 import { BrowserPanel } from "./BrowserPanel";
-import { CanvasPanel } from "./CanvasPanel";
 import { DesktopPanel } from "./DesktopPanel";
 import { FilesPanel } from "./FilesPanel";
 import { SubagentPanel } from "./SubagentPanel";
@@ -132,8 +131,6 @@ function SessionPanelWindow({ kind, sessionId }: { kind: SidePanel; sessionId: s
         <BrowserPanel sessionId={sessionId} onClose={onClose} lead={lead} controls={controls} />
       ) : kind === "desktop" ? (
         <DesktopPanel sessionId={sessionId} onClose={onClose} lead={lead} controls={controls} />
-      ) : kind === "canvas" ? (
-        <CanvasPanel sessionId={sessionId} target={null} onClose={onClose} lead={lead} controls={controls} />
       ) : kind === "subagents" ? (
         <SubagentPanel sessionId={sessionId} target={null} onClose={onClose} lead={lead} controls={controls} />
       ) : (

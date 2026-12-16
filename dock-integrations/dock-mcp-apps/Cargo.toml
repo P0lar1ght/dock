@@ -3,12 +3,12 @@ name = "dock-mcp-apps"
 version.workspace = true
 edition = "2021"
 rust-version.workspace = true
-description = "Standalone & built-in MCP Apps servers (Excalidraw whiteboard over MCP Apps / stdio)"
+description = "Standalone & built-in MCP Apps servers (Excalidraw canvas over MCP Apps / stdio)"
 license = "Apache-2.0"
 
 [[bin]]
-name = "dock-whiteboard-mcp"
-path = "src/bin/whiteboard_mcp.rs"
+name = "dock-canvas-mcp"
+path = "src/bin/canvas_mcp.rs"
 
 [dependencies]
 serde_json = "1"

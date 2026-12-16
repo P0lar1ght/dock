@@ -92,7 +92,7 @@ ticket 由 `PairingStore::issue_trusted` 签出：不要求绑定、不经 TUI �
 - `features()` 是本 crate 自带的那几颗：
   - `gateway.settings`（设置页，全部 `trusted_only`）
   - `gateway.presets`（`preset/*`、`tool/catalog`）
-  - `gateway.fs`（`fs/*`）、`gateway.canvas`（`canvas/*`）、`gateway.mcpApps`（`mcp/app/*`）
+  - `gateway.fs`（`fs/*`）、`gateway.mcpApps`（`mcp/app/*`）
   - `gateway.vcs`（`vcs/pr/*`）、`gateway.schedule`（`schedule/*`）
   - `gateway.surfaces`（`surface/*`）、`gateway.status`（`status/list`）
   - `gateway.toolViews`（`tool/views`、`tool/view`）、`gateway.pluginSettings`（`plugin/settings/*`）
@@ -594,23 +594,6 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 - 目录存在但读不了（没权限）回 `read_failed`；路径不对回 `invalid_params`。
 - 不限在会话 cwd 里，所以 `trusted_only`：配对来的网页 `forbidden`。
 
-### 画布（能力 `canvas`，`handlers/canvas.rs`）
-
-模型用 `canvas_*` 工具写的 HTML（见 `docs/tools/canvas.md`），GUI 的画布面板读它。
-
-| 方法 | 作用 |
-|---|---|
-| `canvas/list { threadId? }` | 本会话的画布，最近改过的在前：`canvases[Meta]` |
-| `canvas/get { threadId?, canvasId, version? }` | 一版 HTML + 数据：`{ canvas, version, html, data, path }` |
-| `canvas/setData { threadId?, canvasId, data }` | 用户在画布里改的数据，不出新版 |
-| `canvas/rollback { threadId?, canvasId, version }` | 把那一版拷成新的最新版 |
-
-- `Meta`：`{ id, title, createdMs, updatedMs, dataUpdatedMs, latest, versions[{ n, note, createdMs, bytes }] }`。
-- 默认最新版；`data` 没有就是 `null`；`path` 是画布目录（本机才有意义）。
-- 关着的会话从名册找目录，历史会话的画布也读得到；还没落过盘的新会话回空列表。
-- `canvasId` 只认 `canvas-<n>`（`invalid`）；没有这个画布 / 这一版回 `not_found`。
-- 不推通知：客户端看 `canvas_*` 的工具项刷新。不占连接锁，读盘在阻塞线程里。
-
 ### MCP Apps（能力 `mcpApps`，`handlers/mcp_app.rs`）
 
 MCP 服务器给工具挂的 `ui://` 界面（见 `docs/tools/mcp.md`「MCP Apps」）。
@@ -633,7 +616,8 @@ MCP 服务器给工具挂的 `ui://` 界面（见 `docs/tools/mcp.md`「MCP Apps
 - 交给界面的工具输入（`tool-input`）是那颗工具自己的参数：经 `use_tool` 调的要拆掉外层
   （dock-core `appToolArgs`）。
 - 宿主要按界面实例定死 `server`，不能用 iframe 传来的。
-- `call` / `context` 要线程开着（`not_open`）；`result` 关着的会话也能读（从名册找目录）。
+- `call` / `context` 要线程开着（`not_open`）；`result` 关着的会话也能读（从名册找目录），
+  还没落过盘的新会话回 `{ call: null }`（会话目录由 `handlers/thread.rs` 的 `session_dir` 统一解析）。
 - MCP 服务那边出错一律 `mcp`，消息是服务给的原文。
 - 不推通知：带界面的工具变了（服务器重连、`tools/list_changed`），客户端遇到不认识的
   `mcp_*` 工具时重拉 `mcp/app/tools`。

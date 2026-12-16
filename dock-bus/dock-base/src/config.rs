@@ -925,7 +925,7 @@ pub fn load_mcp_servers() -> Vec<McpServer> {
 ///
 /// - `browser`：Dock 自己的浏览器 MCP（`<dock> mcp browser`），**只有 `dock` 二进制
 ///   登记过自己**（[`register_builtin_browser_mcp`]）才注入。
-/// - `whiteboard`：Dock 自己的白板 MCP App（`<dock> mcp whiteboard`），同浏览器只在登记过时注入。
+/// - `canvas`：Dock 自己的画布 MCP App（`<dock> mcp canvas`），同浏览器只在登记过时注入。
 /// - `cua-driver`：**发现得到二进制才注入** —— 没装就当没有这条，`/mcps` 不会多出
 ///   一条永远连不上的死行（computer 驾驶舱自己会说「未安装」）。
 pub fn builtin_mcp_servers() -> Vec<McpServer> {
@@ -946,30 +946,30 @@ pub fn builtin_mcp_servers() -> Vec<McpServer> {
         enabled: true,
         oauth: McpOAuthConfig::default(),
     });
-    let whiteboard = builtin_whiteboard_mcp_with(
+    let canvas = builtin_canvas_mcp_with(
         BROWSER_MCP_COMMAND.get().map(PathBuf::as_path),
-        std::env::var(WHITEBOARD_MCP_ENV).ok().as_deref(),
+        std::env::var(CANVAS_MCP_ENV).ok().as_deref(),
     );
-    browser.into_iter().chain(whiteboard).chain(cua).collect()
+    browser.into_iter().chain(canvas).chain(cua).collect()
 }
 
-/// 内置白板 MCP App 的服务器键名：公名前缀 `mcp_whiteboard__`，必须与 TOOLS.md 一致。
-pub const WHITEBOARD_MCP_SERVER: &str = "whiteboard";
-/// 设成 `off` / `0` / `false` / `none` 则不注入内置白板行。
-pub const WHITEBOARD_MCP_ENV: &str = "DOCK_WHITEBOARD_MCP";
+/// 内置画布 MCP App 的服务器键名：公名前缀 `mcp_canvas__`，必须与 TOOLS.md 一致。
+pub const CANVAS_MCP_SERVER: &str = "canvas";
+/// 设成 `off` / `0` / `false` / `none` 则不注入内置画布行。
+pub const CANVAS_MCP_ENV: &str = "DOCK_CANVAS_MCP";
 
-/// [`builtin_mcp_servers`] 里白板那条：同浏览器，`dock` 二进制登记过自己才有
-/// （`<dock> mcp whiteboard`）。
-pub fn builtin_whiteboard_mcp_with(command: Option<&Path>, env: Option<&str>) -> Option<McpServer> {
+/// [`builtin_mcp_servers`] 里画布那条：同浏览器，`dock` 二进制登记过自己才有
+/// （`<dock> mcp canvas`）。
+pub fn builtin_canvas_mcp_with(command: Option<&Path>, env: Option<&str>) -> Option<McpServer> {
     if env.is_some_and(crate::cua::is_off) {
         return None;
     }
     let command = command?;
     Some(McpServer {
-        name: WHITEBOARD_MCP_SERVER.to_string(),
+        name: CANVAS_MCP_SERVER.to_string(),
         transport: McpTransport::Stdio {
             command: command.to_string_lossy().into_owned(),
-            args: vec!["mcp".to_string(), "whiteboard".to_string()],
+            args: vec!["mcp".to_string(), "canvas".to_string()],
             env: BTreeMap::new(),
             framing: McpStdioFraming::Ndjson,
         },
@@ -986,8 +986,8 @@ pub const BROWSER_MCP_ENV: &str = "DOCK_BROWSER_MCP";
 
 static BROWSER_MCP_COMMAND: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// `dock` 二进制启动时登记自己的路径：内置浏览器行 = `<dock> mcp browser`，白板行 =
-/// `<dock> mcp whiteboard`。
+/// `dock` 二进制启动时登记自己的路径：内置浏览器行 = `<dock> mcp browser`，画布行 =
+/// `<dock> mcp canvas`。
 ///
 /// 只有登记过才注入 —— 测试进程、把 spine 嵌进别的宿主时不会凭空拉起一个子进程
 /// （`current_exe` 在测试里是测试二进制，拿它跑 `mcp browser` 只会跑一遍测试）。
@@ -3716,18 +3716,18 @@ command = "npx"
         assert!(builtin_browser_mcp_with(Some(dock), Some("")).is_some());
     }
 
-    /// 白板行同浏览器：登记过 `dock` 才有，`DOCK_WHITEBOARD_MCP=off` 关掉；跑的是 `dock mcp whiteboard`。
+    /// 画布行同浏览器：登记过 `dock` 才有，`DOCK_CANVAS_MCP=off` 关掉；跑的是 `dock mcp canvas`。
     #[test]
-    fn builtin_whiteboard_row_needs_registration_and_respects_off() {
-        assert!(builtin_whiteboard_mcp_with(None, None).is_none());
+    fn builtin_canvas_row_needs_registration_and_respects_off() {
+        assert!(builtin_canvas_mcp_with(None, None).is_none());
         let dock = Path::new("/opt/dock/bin/dock");
-        let row = builtin_whiteboard_mcp_with(Some(dock), None).unwrap();
-        assert_eq!(row.name, WHITEBOARD_MCP_SERVER);
+        let row = builtin_canvas_mcp_with(Some(dock), None).unwrap();
+        assert_eq!(row.name, CANVAS_MCP_SERVER);
         let McpTransport::Stdio { args, .. } = &row.transport else {
             panic!("stdio");
         };
-        assert_eq!(args, &["mcp", "whiteboard"]);
-        assert!(builtin_whiteboard_mcp_with(Some(dock), Some("off")).is_none());
+        assert_eq!(args, &["mcp", "canvas"]);
+        assert!(builtin_canvas_mcp_with(Some(dock), Some("off")).is_none());
     }
 
     #[test]

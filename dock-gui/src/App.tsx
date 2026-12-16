@@ -42,11 +42,10 @@ import { SessionInput, SessionPane } from "./components/SessionPane";
 import { Workbench } from "./components/Workbench";
 import { NewChat } from "./components/NewChat";
 import { NotificationMenu } from "./components/NotificationMenu";
-import { ToolPanel, type SidePanel } from "./components/ToolPanel";
+import { CANVAS_PANEL, ToolPanel, type SidePanel } from "./components/ToolPanel";
 import { BrowserPanel } from "./components/BrowserPanel";
 import { FilesPanel } from "./components/FilesPanel";
 import { DesktopPanel } from "./components/DesktopPanel";
-import { CanvasPanel } from "./components/CanvasPanel";
 import { SubagentPanel } from "./components/SubagentPanel";
 import { TerminalDock } from "./components/TerminalDock";
 import { PANELS, PanelControls, PanelGrip, openPanelWindow } from "./components/PanelChrome";
@@ -85,7 +84,6 @@ interface WorkspaceSnap {
   panes: Panes;
   panelOpen: boolean;
   finding: boolean;
-  canvasTarget: { canvasId: string | null; seq: number } | null;
   fileTarget: (PathTarget & { threadId: string; seq: number }) | null;
   subagentTarget: { agentId: string | null; seq: number } | null;
   newChatSeed: NewChatSeed | null;
@@ -114,7 +112,6 @@ function freshWorkspace(gw: string): WorkspaceSnap {
     panes: NO_PANES,
     panelOpen: true,
     finding: false,
-    canvasTarget: null,
     fileTarget: null,
     subagentTarget: null,
     newChatSeed: null,
@@ -204,8 +201,6 @@ export default function App() {
   const [hoveredPanel, setHoveredPanel] = useState<SidePanel | null>(null);
   /** 正在拖出窗口的那一栏（描蓝 + 提示）。 */
   const [poppingPanel, setPoppingPanel] = useState<SidePanel | null>(null);
-  /** 对话流里的画布卡点进来要看哪块。 */
-  const [canvasTarget, setCanvasTarget] = useState<{ canvasId: string | null; seq: number } | null>(null);
   /** 对话流里点了文件路径：文件面板要打开的文件（`seq` 变了就开）。 */
   const [fileTarget, setFileTarget] = useState<(PathTarget & { threadId: string; seq: number }) | null>(null);
   /** 子代理卡点进来要看的子代理（`seq` 变了面板就切过去）。 */
@@ -246,7 +241,6 @@ export default function App() {
       panes,
       panelOpen,
       finding,
-      canvasTarget,
       fileTarget,
       subagentTarget,
       newChatSeed,
@@ -264,7 +258,6 @@ export default function App() {
     setPanes(next.panes);
     setPanelOpen(next.panelOpen);
     setFinding(next.finding);
-    setCanvasTarget(next.canvasTarget);
     setFileTarget(next.fileTarget);
     setSubagentTarget(next.subagentTarget);
     setNewChatSeed(next.newChatSeed);
@@ -384,18 +377,6 @@ export default function App() {
   // 分叉出来的新会话（侧栏右键、对话里「从这里分叉」）：切过去。
   useEffect(() => store.onOpenThread(navigate), [navigate, gw]);
 
-  // 对话流里的画布卡「打开」：开画布面板，切到那个会话（卡片在分屏里时）和那块画布。
-  useEffect(
-    () =>
-      store.onOpenCanvas((threadId, canvasId) => {
-        navigate(threadId);
-        showSide();
-        setPanes((p) => frontPane(p, "canvas"));
-        setCanvasTarget((t) => ({ canvasId, seq: (t?.seq ?? 0) + 1 }));
-      }),
-    [navigate, showSide, gw],
-  );
-
   // 对话流里点了行内代码里的文件路径：开文件面板，切到那个会话，打开那个文件。
   useEffect(
     () =>
@@ -453,7 +434,6 @@ export default function App() {
       };
       offs.push(
         s.onOpenThread((threadId) => later(() => s.openThread(threadId))),
-        s.onOpenCanvas((threadId, canvasId) => later(() => s.openCanvas(threadId, canvasId))),
         s.onOpenFile((threadId, target) => later(() => s.openFile(threadId, target))),
         s.onOpenSession((sessionId) => later(() => s.openSession(sessionId, s.peekJump(sessionId)))),
         s.onOpenSubagent((threadId, agentId) => later(() => s.openSubagent(threadId, agentId))),
@@ -529,9 +509,10 @@ export default function App() {
     showSide();
     setPanes((p) => togglePane(p, "desktop"));
   }, [showSide]);
+  // 画布 = 内置画布 MCP App 的面板（画板 + HTML 卡片），跟着当前会话的项目。
   const toggleCanvas = useCallback(() => {
     showSide();
-    setPanes((p) => togglePane(p, "canvas"));
+    setPanes((p) => togglePane(p, CANVAS_PANEL));
   }, [showSide]);
   const toggleSubagents = useCallback(() => {
     showSide();
@@ -718,8 +699,6 @@ export default function App() {
       return <BrowserPanel sessionId={sessionId} onClose={onClose} lead={lead} controls={controls} />;
     if (kind === "desktop")
       return <DesktopPanel sessionId={sessionId} onClose={onClose} lead={lead} controls={controls} />;
-    if (kind === "canvas")
-      return <CanvasPanel sessionId={sessionId} target={canvasTarget} onClose={onClose} lead={lead} controls={controls} />;
     if (kind === "subagents")
       return <SubagentPanel sessionId={sessionId} target={subagentTarget} onClose={onClose} lead={lead} controls={controls} />;
     // 功能登记的面板（插件面板 `plugin:<id>`）。拖出 / 新窗口要 Rust 侧认这种 kind，没认的就不给。

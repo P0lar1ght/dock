@@ -62,8 +62,6 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     ("directoryPicker", true),
     // `item/tool_completed.attachments` + `item/image`：工具结果里的截图等。
     ("toolImages", true),
-    // `canvas/list` / `get` / `setData` / `rollback`：模型写的画布（HTML 分版 + 数据）。
-    ("canvas", true),
     // `context/compacted`（压缩进展推送）+ `item/compaction`（压缩完成标记）+
     // `thread/environment/get` 的 `context.lastCompaction`。
     ("compactionProgress", true),
@@ -431,12 +429,6 @@ pub const FS_MKDIR: &str = "fs/mkdir";
 pub const FS_RENAME: &str = "fs/rename";
 pub const FS_TRASH: &str = "fs/trash";
 pub const FS_UPLOAD: &str = "fs/upload";
-
-/// 会话的画布：列 / 读一版 / 改数据 / 回滚。
-pub const CANVAS_LIST: &str = "canvas/list";
-pub const CANVAS_GET: &str = "canvas/get";
-pub const CANVAS_SET_DATA: &str = "canvas/setData";
-pub const CANVAS_ROLLBACK: &str = "canvas/rollback";
 
 /// MCP Apps 宿主接口：带界面的工具 / 读界面资源 / 界面发起的调用 / 模型调用的原始结果 /
 /// 界面交给模型的上下文。

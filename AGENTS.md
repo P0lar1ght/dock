@@ -39,7 +39,7 @@ dock-orchestration/  Orchestrator + Triggers：多会话控制面（外部派单
   dock-orchestrator/ 多会话原语（起会话、发消息、列 / 停会话树、并发排队）+ Rhai `host.session_*`（经 spine 的 `"rhaiExtensions"` 扩展点）；插件 crate，依赖 spine，由 dock-cli 挂
 dock-integrations/ 集成：独立进程的 MCP 服务，任何 MCP 宿主都能接；Dock 经 `dock mcp <名>` 拉起、按 MCP 接进来（spine 不链接它们）
   dock-browser/    浏览器 MCP 服务（chromiumoxide CDP，按会话分标签页）；不含插件
-  dock-mcp-apps/   内置 MCP Apps 服务（白板：`dock mcp whiteboard`，Excalidraw 界面在 web/ 构建进 assets/）；不含插件
+  dock-mcp-apps/   内置 MCP Apps 服务（画布：`dock mcp canvas`，Excalidraw 画板 + HTML 卡片，界面在 web/ 构建进 assets/）；不含插件
 dock-surfaces/     接入：人和外部系统从这里进来
   dock-gateway/    回环 HTTP/WS 插件：Origin 配对、dock.1 投影、slash list|execute
   dock-tui/        全屏终端 UI 插件（theme / scrollback / prompt / overlay / 快捷键）

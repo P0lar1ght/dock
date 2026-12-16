@@ -110,11 +110,11 @@
 ### 常驻 / 按需
 
 - 按需的工具不进工具表（省上下文），模型用 `search_tool` 找到再经 `use_tool` 调。
-- 写全名，或以 `*` 结尾的前缀（`canvas_*`）；不收单独的 `*`。
+- 写全名，或以 `*` 结尾的前缀（`scheduler_*`）；不收单独的 `*`。
 - `search_tool`、`use_tool` 不能设成按需。
 - 两边都命中时常驻优先。
 - 只写 `tools` 里有的工具：允许名单外的写进按需名单也叫不动，白占地方。
-- 低频的设按需：`canvas_*`、`workflow`、`lsp`、`monitor`、`kill_task`、`scheduler_*`。
+- 低频的设按需：`workflow`、`lsp`、`monitor`、`kill_task`、`scheduler_*`。
 - 只读子代理用的 `web_*`、`memory_*`、`send_message` 留常驻（它们没有 `use_tool`）。
 - 让某个 MCP 服务的工具常驻：`resident_tools: [mcp_<服务名>__*]`。
 

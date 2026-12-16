@@ -106,7 +106,7 @@
 
 - 工作区五件套：`read_file` `grep` `search_replace` `bash` `write_file`（看目录用只读 bash，免确认）
 - MCP：stdio 与 Streamable HTTP 都接。工具登记进同一张 `"tools"` 表，但经 `search_tool` / `use_tool` 渐进披露，**不进**模型采样工具表
-- 内置浏览器 MCP（chromiumoxide CDP，按会话分标签页，22 颗工具）与内置白板 MCP App（Excalidraw，你和 Agent 同画一张图）
+- 内置浏览器 MCP（chromiumoxide CDP，按会话分标签页，22 颗工具）与内置画布 MCP App（Excalidraw 画板 + 交互式 HTML 卡片，你和 Agent 同画一张图）
 - MCP Apps：`io.modelcontextprotocol/ui` —— 服务器可以带自己的界面；服务器还能反过来向用户提问（elicitation），表单与链接模式都走 Dock 的弹窗
 - 桌面驾驶：cua-driver 接管本机键鼠，与 `bash` 同级权限门
 - 另有：待办、提问、画布、后台任务、调度、子代理、目标、记忆、LSP、工作流、压缩
@@ -312,7 +312,7 @@ npm run build          # tsc + vite
 开发构建默认用 `../target/debug/dock`，可用 `DOCK_BIN` 指定别的可执行文件、`DOCK_GUI_CWD` 指定启动目录。
 `npm run bundle` 打出的 `Dock.app` 内置 dock，拖进「应用程序」就能用（见 [dock-gui/README.md](dock-gui/README.md)）。
 
-界面能力：侧栏会话树（跨项目）、子代理独立页与逐条对话、每轮改动卡（文件清单 + 逐行 diff + 撤销）、审查面板（工作区 git diff 或单轮改动，批注落行）、浏览器面板（页面渲染 + 截图）、白板（MCP App）、预设编辑器、模型与密钥设置、排程页。设计稿在 `dock-gui/wonder-ui/`（只读），进度在 `dock-gui/docs/PROGRESS.md`。
+界面能力：侧栏会话树（跨项目）、子代理独立页与逐条对话、每轮改动卡（文件清单 + 逐行 diff + 撤销）、审查面板（工作区 git diff 或单轮改动，批注落行）、浏览器面板（页面渲染 + 截图）、画布（MCP App：画板 + HTML 卡片）、预设编辑器、模型与密钥设置、排程页。设计稿在 `dock-gui/wonder-ui/`（只读），进度在 `dock-gui/docs/PROGRESS.md`。
 
 > 桌面端目前**从源码构建**，发布产物暂不含 GUI 二进制。
 
@@ -355,7 +355,7 @@ dock/
 ├── dock-bus/             # 插件钩子与协议：cordis（插件树内核）、dock-base（线上类型与配置）、dock-guardrail（权限门、智能授权、hooks）
 ├── dock-infra/           # 基础设施：dock-sandbox（隔离与审计）、dock-memory（记忆）、dock-auth（订阅鉴权）、dock-llm（模型网关）
 ├── dock-harness/         # agent 循环与工具包：dock-spine（Agent 循环、工具、MCP、会话、预设）、dock-scripting（Rhai 脚本分析）、dock-mcp（MCP 客户端）、dock-lsp
-├── dock-integrations/    # 集成：独立进程的 MCP 服务——dock-browser（浏览器）、dock-mcp-apps（白板等 MCP Apps）
+├── dock-integrations/    # 集成：独立进程的 MCP 服务——dock-browser（浏览器）、dock-mcp-apps（画布等 MCP Apps）
 ├── dock-orchestration/   # 多会话控制面与触发：dock-workflow（Rhai 工作流引擎）、dock-triggers（定时任务与触发器）
 ├── dock-surfaces/        # 接入：dock-gateway（回环 HTTP/WS）、dock-tui（终端界面）、dock-render（Markdown / Mermaid）、dock-cli（二进制 dock）
 ├── dock-core/            # dock.1 协议核心（TS）：类型化线程事件 + reducer，无 DOM

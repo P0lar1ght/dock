@@ -40,7 +40,7 @@ use dock_spine::{
 };
 
 use crate::handle::GatewayHandle;
-use crate::handlers::canvas::session_dir;
+use crate::handlers::thread::session_dir;
 use crate::methods::{method, register_methods, GatewayMethods, MethodPolicy, GATEWAY_METHODS};
 use crate::protocol::{self, RpcError};
 use crate::threads;

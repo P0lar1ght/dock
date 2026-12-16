@@ -74,7 +74,7 @@ export function withTier(
     if (!listMatches(o, name)) o.push(name);
   } else {
     o = o.filter((e) => e !== name);
-    // 还被按需前缀（`canvas_*`）命中：写进常驻，常驻优先。
+    // 还被按需前缀（`scheduler_*`）命中：写进常驻，常驻优先。
     if (listMatches(o, name) && !listMatches(r, name)) r.push(name);
   }
   return { residentTools: r, onDemandTools: o };

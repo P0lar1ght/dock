@@ -835,6 +835,30 @@ pub(crate) fn roster_entries(gateway: &GatewayHandle) -> Vec<RosterEntry> {
     fresh_roster(gateway).list()
 }
 
+/// 线程的会话目录（模型那次 MCP App 调用的原始结果存在这里）。开着的页用它正在写的会话，
+/// 还没落过盘的是 `None`（不替它新建目录）；关着的会话从名册找目录。
+pub(crate) fn session_dir(
+    gateway: &GatewayHandle,
+    params: &Value,
+) -> Result<Option<PathBuf>, RpcError> {
+    let id = threads::thread_param(params);
+    if let Ok(page) = threads::resolve(gateway, &id) {
+        let sessions = page.sessions()?;
+        if sessions.live_session_id().is_empty() {
+            return Ok(None);
+        }
+        return Ok(sessions.disk_session_dir());
+    }
+    let entry = fresh_roster(gateway)
+        .list()
+        .into_iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| RpcError::app("not_found", format!("thread {id} not found")))?;
+    Ok(Some(
+        dock_spine::sessions_cwd_dir(&entry.cwd).join(&entry.id),
+    ))
+}
+
 /// 名册服务（先丢掉备忘）；没挂载（精简装配）就临时扫一遍磁盘——名册只是读
 /// `$DOCK_HOME/sessions`，没挂服务不等于没有会话。
 pub(crate) fn fresh_roster(gateway: &GatewayHandle) -> std::sync::Arc<Roster> {

@@ -281,10 +281,6 @@ async fn install_fakes_echo_has_no_capability_tools() {
     for banned in [
         "web_fetch",
         "todo_write",
-        "canvas_create",
-        "canvas_edit",
-        "canvas_data",
-        "canvas_read",
         "ask_user_question",
         "job",
         "scheduler_create",
@@ -392,7 +388,7 @@ async fn search_tool_names_every_builtin_on_demand_tool() {
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|w| !w.is_empty())
         .collect();
-    for name in ["canvas_create", "workflow", "kill_task", "list_agents"] {
+    for name in ["workflow", "kill_task", "list_agents", "lsp"] {
         assert!(listed.contains(name), "{name} missing: {line}");
     }
     for spec in tools.specs() {
@@ -563,10 +559,6 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         "update_goal",
         "lsp",
         "cordis_inspect",
-        "canvas_create",
-        "canvas_edit",
-        "canvas_data",
-        "canvas_read",
         "workflow",
         "kill_task",
         "list_agents",
@@ -577,18 +569,18 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
             "sampler must hide deferred {hidden}: {model:?}"
         );
     }
-    let canvas_search = tools
+    let lsp_search = tools
         .execute(dock_spine::ToolCall {
-            id: "st-canvas".into(),
+            id: "st-lsp".into(),
             name: "search_tool".into(),
-            arguments: r#"{"query":"canvas","limit":5}"#.into(),
+            arguments: r#"{"query":"lsp","limit":5}"#.into(),
         })
         .await;
     // 已有的 `search_tool` 结果也要能搜到预设名单里的按需工具。
     assert!(
-        canvas_search.content.contains("canvas_create"),
+        lsp_search.content.contains("lsp"),
         "search_tool should surface deferred locals: {}",
-        canvas_search.content
+        lsp_search.content
     );
     // 默认预设不准调度工具：藏着，但搜不出来——搜到了 `use_tool` 也会拒绝。
     let sched_search = tools

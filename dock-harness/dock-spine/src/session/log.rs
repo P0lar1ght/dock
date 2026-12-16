@@ -3208,7 +3208,7 @@ mod tests {
         let input = |id: &str, delta: &str| StreamDelta::ToolInput {
             index: 0,
             id: id.into(),
-            name: "mcp_whiteboard__whiteboard_edit".into(),
+            name: "mcp_canvas__canvas_edit".into(),
             delta: delta.into(),
         };
         sessions.begin_llm();
@@ -3226,7 +3226,7 @@ mod tests {
         // 下一次采样：同一个 id 从 0 重新数（各家缺 id 时都叫 call-N）。
         sessions.begin_llm();
         sessions.apply_llm_delta(&input("c1", "{}"));
-        let tool = "mcp_whiteboard__whiteboard_edit".to_string();
+        let tool = "mcp_canvas__canvas_edit".to_string();
         assert_eq!(
             *seen.lock().unwrap(),
             [
