@@ -1100,6 +1100,9 @@ mod tests {
     /// 会以为界面坏了。
     #[test]
     fn header_count_follows_the_filter() {
+        // 过滤会查跨会话全文索引（`$DOCK_HOME/sessions/session_search.sqlite`）：不隔离就打开
+        // 本机真实的索引（版本对不上时还会整个重建），结果也跟着本机的会话变。
+        let _env = dock_base::test_env::scoped().home();
         let rows = vec![
             archived("a1", "查询天气", true, 30),
             archived("a2", "重构解析器", true, 20),
@@ -1112,6 +1115,9 @@ mod tests {
     /// 过滤也认副行与 cwd，不只认标题。
     #[test]
     fn filter_also_matches_the_summary_and_cwd() {
+        // 过滤会查跨会话全文索引（`$DOCK_HOME/sessions/session_search.sqlite`）：不隔离就打开
+        // 本机真实的索引（版本对不上时还会整个重建），结果也跟着本机的会话变。
+        let _env = dock_base::test_env::scoped().home();
         let rows = vec![archived("a1", "无关标题", false, 10)];
         assert_eq!(shape(rows.clone(), "elsewhere", &HashSet::new()).len(), 2);
         assert_eq!(shape(rows.clone(), "上一句", &HashSet::new()).len(), 2);

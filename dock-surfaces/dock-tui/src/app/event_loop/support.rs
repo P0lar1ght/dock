@@ -1983,6 +1983,8 @@ mod tests {
     /// 任务条带耗时计时器，只要还有活着的后台任务就必须继续 80ms 重绘。
     #[tokio::test]
     async fn live_redraw_follows_background_jobs() {
+        // 后台任务停下时把输出落到 `$DOCK_HOME/tool-output/`：不隔离就写进本机真实的目录。
+        let _env = dock_base::test_env::scoped().home();
         let root = Context::new();
         let jobs = Jobs::new();
         let _hold = root.provide(JOBS, jobs).unwrap();
@@ -2249,6 +2251,8 @@ mod tests {
     /// 任务条的行要能读到最新一行输出 —— 这是它比旧头像方块有用的唯一理由。
     #[tokio::test]
     async fn task_dock_row_carries_the_latest_output_line() {
+        // 后台任务停下时把输出落到 `$DOCK_HOME/tool-output/`：不隔离就写进本机真实的目录。
+        let _env = dock_base::test_env::scoped().home();
         let root = Context::new();
         let _hold = root.provide(JOBS, Jobs::new()).unwrap();
         let jobs = root.get::<Jobs>(JOBS).unwrap();

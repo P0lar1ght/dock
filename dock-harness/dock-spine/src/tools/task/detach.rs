@@ -472,6 +472,9 @@ mod tests {
     /// 逐字节一致（docs/SUBAGENT-FORK.md 第 5 节不变式 1）。以前只带历史，新会话自己重拼请求头。
     #[tokio::test]
     async fn a_forked_independent_session_freezes_the_sources_request_head() {
+        // 新会话会落盘：`DOCK_HOME` 不隔离就写进本机真实的 ~/.dock/sessions（以前每跑一次
+        // 留一条标题 branch、目录 .tmpXXXX 的会话）。
+        let _env = dock_base::test_env::scoped().home();
         let dir = tempfile::tempdir().unwrap();
         let (source, seed) = sampled_source(dir.path()).await;
         let mut open = detach_open(seed.clone(), "branch", "去查一下 README", None);
@@ -493,11 +496,18 @@ mod tests {
             "{history:?}"
         );
         assert_eq!(history[..seed.history.len()], seed.history[..]);
+        let saved = new.existing_session_dir().expect("独立会话落盘");
+        assert!(
+            saved.starts_with(dock_base::config::dock_home()),
+            "落在隔离的 DOCK_HOME 里，不碰本机的：{}",
+            saved.display()
+        );
     }
 
     /// 空白起步没有可沿用的前缀：照常自己拼请求头。
     #[tokio::test]
     async fn a_blank_independent_session_assembles_its_own_head() {
+        let _env = dock_base::test_env::scoped().home();
         let dir = tempfile::tempdir().unwrap();
         let (source, mut seed) = sampled_source(dir.path()).await;
         seed.context = Seed::Empty;

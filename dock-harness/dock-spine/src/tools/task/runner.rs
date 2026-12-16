@@ -258,6 +258,42 @@ fn isolate_child(
     }
 }
 
+/// 孩子在自己隔离的 ctx 上 provide 的那几份服务（会话、turn、预设、能力档位、模型覆写）。
+///
+/// 跟着孩子的整个生命走：交给 [`drive_child`] 那个任务，它退出（孩子真正结束：停掉、收掉、
+/// 闲置超时）时 drop，这时才注销；起不来提前返回时在 [`run_dock_child`] 里就 drop 了。
+/// 不在 [`ChildStore::dispose`] 里注销：那里可能是别处发起的停止，孩子的循环还在收尾，
+/// 半路服务没了它会报「找不到会话」而不是「已取消」。
+///
+/// `Disposable` 丢掉不会注销，`provide` 的清理又是异步的（`dispose_sync` 会跳过），
+/// 所以 drop 时起一个任务 `dispose().await`。不这样的话每个跑完的子代理都在运行时的服务表
+/// 里留着一份（连带装着整段历史的 Sessions），直到整棵树卸下。
+#[derive(Default)]
+struct ChildServices(Vec<cordis::Disposable>);
+
+impl ChildServices {
+    fn push(&mut self, d: cordis::Disposable) {
+        self.0.push(d);
+    }
+}
+
+impl Drop for ChildServices {
+    fn drop(&mut self) {
+        let held = std::mem::take(&mut self.0);
+        if held.is_empty() {
+            return;
+        }
+        // 后 provide 的先撤。不在 tokio 里（进程正在退出）就算了：整棵树也在卸。
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                for d in held.into_iter().rev() {
+                    let _ = d.dispose().await;
+                }
+            });
+        }
+    }
+}
+
 async fn run_dock_child(
     parent: Context,
     store: ChildStore,
@@ -422,7 +458,7 @@ async fn run_dock_child(
             );
         }
     }
-    let mut hold = Vec::new();
+    let mut hold = ChildServices::default();
     match child.provide(SESSIONS, sessions.clone()) {
         Ok(d) => hold.push(d),
         Err(e) => {
@@ -591,7 +627,6 @@ async fn run_dock_child(
         return failed(&id, &store, wall, "child turn missing".into(), false);
     };
     store.set_turn(&id, turn.clone());
-    store.set_hold(&id, hold);
     store.set_sessions(&id, sessions.clone());
 
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -619,6 +654,8 @@ async fn run_dock_child(
     let coord_cancel = run.cancellation.clone();
     let surface_completion = run.request.surface_completion;
     tokio::spawn(async move {
+        // 孩子提供的服务跟着这个任务走：drive_child 退出（孩子真正结束）才注销。
+        let _services = hold;
         drive_child(
             parent_w,
             child_w,
@@ -1237,6 +1274,137 @@ mod parent_tests {
     use crate::session::log::Sessions;
     use crate::tools::todo_write::Todos;
     use std::sync::Arc;
+
+    struct Echo;
+
+    impl crate::Sampler for Echo {
+        fn sample<'a>(
+            &'a self,
+            request: crate::PromptRequest,
+            mut on_delta: Box<dyn FnMut(crate::StreamDelta) + Send + 'a>,
+        ) -> crate::BoxFuture<'a, crate::LlmOutput> {
+            Box::pin(async move {
+                let text = request
+                    .history
+                    .iter()
+                    .rev()
+                    .find_map(|e| match e {
+                        dock_base::types::LogEvent::User(m) => Some(m.text.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                on_delta(crate::StreamDelta::Text(text.clone()));
+                crate::LlmOutput {
+                    text,
+                    ..Default::default()
+                }
+            })
+        }
+    }
+
+    /// 回归：孩子在自己隔离的 ctx 上 provide 的服务（会话、turn、预设……）以前只把句柄存进
+    /// 槽位，收尾时 `clear()` 丢掉——`Disposable` 丢掉不会注销，每个跑完的子代理都在运行时的
+    /// 服务表里留着一份（连带装着整段历史的 Sessions），直到整棵树卸下。现在孩子真正结束
+    /// （`drive_child` 退出）时注销；闲着等下一句的时候还在。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_finished_child_releases_the_services_it_provided() {
+        let _env = dock_base::test_env::scoped().home();
+        let root = Context::new();
+        crate::install_without_llm(&root).await.unwrap();
+        root.plugin(crate::turn(), ())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        root.provide(
+            AGENT_PRESETS,
+            AgentPresets::load(dock_base::config::dock_home()),
+        )
+        .unwrap();
+        root.plugin(crate::tool_task(), crate::TaskConfig::default())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        root.provide(
+            crate::names::LLM,
+            crate::Llm::from_sampler(root.clone(), Arc::new(Echo)),
+        )
+        .unwrap();
+        root.plugin(crate::agent_loop(), ())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let tools = root.require::<crate::Tools>(crate::names::TOOLS).unwrap();
+        let sub = root
+            .require::<crate::Subagents>(crate::names::SUBAGENTS)
+            .unwrap();
+        // 起一个后台孩子，等它跑完第一轮闲下来，回它隔离的 ctx。
+        let spawn = |n: u32| {
+            let tools = tools.clone();
+            let sub = sub.clone();
+            async move {
+                let started = tools
+                    .execute(dock_base::types::ToolCall {
+                        id: format!("t{n}"),
+                        name: "task".into(),
+                        arguments: serde_json::json!({
+                            "prompt": format!("hello {n}"),
+                            "description": "release test",
+                            "subagent_type": "general-purpose",
+                            "run_in_background": true,
+                        })
+                        .to_string(),
+                    })
+                    .await;
+                let id = started
+                    .content
+                    .lines()
+                    .find_map(|l| l.trim().strip_prefix("agent_id:"))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|| panic!("no agent_id in {}", started.content));
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                while sub.snapshot(&id).is_none_or(|s| s.running()) {
+                    assert!(tokio::time::Instant::now() < deadline, "{id} 没跑完第一轮");
+                    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                }
+                let child = sub.child_sessions(&id).unwrap().ctx_for_tests();
+                assert!(
+                    child.get::<Sessions>(SESSIONS).is_some()
+                        && child.get::<TurnControl>(TURN).is_some(),
+                    "闲着等下一句时服务还在"
+                );
+                (id, child)
+            }
+        };
+        let released = |child: Context, how: &'static str| async move {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let gone = child.get::<Sessions>(SESSIONS).is_none()
+                    && child.get::<TurnControl>(TURN).is_none()
+                    && child.get::<AgentPresets>(AGENT_PRESETS).is_none();
+                if gone {
+                    return;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "{how}之后它 provide 的服务还挂着"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        };
+
+        // 停掉一个（界面上的停止 / kill_task）。
+        let (killed, killed_ctx) = spawn(1).await;
+        sub.kill(&killed);
+        released(killed_ctx, "停掉").await;
+
+        // 闲置超时被收掉一个。
+        let (idle, idle_ctx) = spawn(2).await;
+        assert_eq!(sub.sweep_idle(std::time::Duration::ZERO), [idle]);
+        released(idle_ctx, "闲置收掉").await;
+    }
 
     /// 第 2 页记下的父 ctx 才是孩子的隔离根。从根隔离的话，没再隔离的
     /// `todos` 会落到第 1 页。

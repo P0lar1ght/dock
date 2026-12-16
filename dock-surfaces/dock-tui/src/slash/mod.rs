@@ -1162,21 +1162,49 @@ mod tests {
         assert!(args.iter().all(|a| !a.insert_text.is_empty()));
     }
 
-    /// 目录只来自 config（内置假条目已删），所以这里断言的是「与 live 目录
-    /// 逐条对应」，而不是「非空」——没有 config.toml 时给的是写配置的指引。
+    /// 目录只来自 config（内置假条目已删），所以这里断言的是「与 live 目录里能对话的模型
+    /// 逐条对应」，而不是「非空」——没有 config.toml 时给的是写配置的指引；判断模型
+    /// （`api_backends` 写了 systemone，智能授权用）不列。
+    ///
+    /// 回归：以前直接读本机真实的 ~/.dock/config.toml、拿没过滤的目录比，配了判断模型的
+    /// 机器上必挂。现在 `DOCK_HOME` 和 cwd 都指向空临时目录，配置由用例自己写。
     #[test]
     fn model_args_mirror_the_live_catalog() {
-        let catalog = load_catalog();
+        // cwd 也换掉：项目级配置读的是进程 cwd 下的 `.dock/config.toml`。临时的 DOCK_HOME
+        // 里没有 `.dock/`，拿它当 cwd 就够了。
+        let env = dock_base::test_env::scoped().home();
+        let _env = env.cwd(&dock_base::config::dock_home());
         let args = model_args(None);
-        if catalog.is_empty() {
-            assert_eq!(args.len(), 1);
-            assert!(args[0].description.contains("config.toml"), "{args:?}");
-            return;
-        }
-        assert_eq!(args.len(), catalog.len());
-        let ids: Vec<&str> = args.iter().map(|a| a.display.as_str()).collect();
-        let want: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(args.len(), 1, "{args:?}");
+        assert!(args[0].description.contains("config.toml"), "{args:?}");
+
+        std::fs::write(
+            dock_base::config::dock_home().join("config.toml"),
+            r#"
+[model."chat-a"]
+api_base_url = "https://example.invalid/v1"
+api_backends = ["chat_completions"]
+
+[model."judge"]
+api_base_url = "https://example.invalid/v1"
+api_backends = ["systemone"]
+"#,
+        )
+        .unwrap();
+        let catalog = load_catalog();
+        assert!(
+            catalog.iter().any(|m| m.id == "judge" && m.decision),
+            "判断模型在目录里：{:?}",
+            catalog.iter().map(|m| &m.id).collect::<Vec<_>>()
+        );
+        let ids: Vec<String> = model_args(None).into_iter().map(|a| a.display).collect();
+        let want: Vec<String> = catalog
+            .iter()
+            .filter(|m| !m.decision)
+            .map(|m| m.id.clone())
+            .collect();
         assert_eq!(ids, want);
+        assert_eq!(ids, ["chat-a"], "判断模型不进 /model 的候选");
     }
 
     /// 没有 settings 时（浏览器 companion 走这条）列通用三条，插入的是 config
