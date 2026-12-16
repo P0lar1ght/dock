@@ -245,6 +245,17 @@ impl Tabs {
             .collect()
     }
 
+    /// 每一页的 ctx 和种类（常驻页 / 旁问页），同一把锁里取，两者对得上。
+    pub fn pages(&self) -> Vec<(Context, TabKind)> {
+        self.inner
+            .tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| (t.ctx.clone(), t.kind))
+            .collect()
+    }
+
     pub fn list(&self) -> Vec<TabInfo> {
         let tabs = self.inner.tabs.lock().unwrap();
         let active = self.active_index();

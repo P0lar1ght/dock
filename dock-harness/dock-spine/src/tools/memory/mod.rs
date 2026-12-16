@@ -344,6 +344,7 @@ pub fn tool_memory() -> Plugin {
                 if !memory.enabled() {
                     return;
                 }
+                memory.marks().retain(&auto::live_sessions(&root));
                 let Some(page) = auto::page_of(&root, &end.page) else {
                     return;
                 };
@@ -1711,14 +1712,15 @@ context_window = 1000
         assert!(seen.lock().unwrap().is_empty(), "不到 5 篇不整理");
 
         fill(5);
-        assert!(dock_memory::state::try_claim_dream(
+        let other = dock_memory::state::try_claim_dream(
             &mroot.workspace,
             chrono::Utc::now().timestamp(),
-            900
-        ));
+            900,
+        )
+        .expect("以别的进程的身份抢住认领");
         super::auto::after_turn(&root, &memory).await;
         assert!(seen.lock().unwrap().is_empty(), "别的进程在整理就让开");
-        dock_memory::state::release_dream_claim(&mroot.workspace);
+        dock_memory::state::release_dream_claim(&mroot.workspace, &other);
 
         super::auto::after_turn(&root, &memory).await;
         assert_eq!(seen.lock().unwrap().len(), 1, "攒够了、到时间了，整理一次");
@@ -1765,5 +1767,178 @@ context_window = 1000
             };
             assert!(size < 20_000, "没截：{size} 字");
         }
+    }
+
+    /// 撤回会截短日志（会话 id 不变）：进度下标对不上了要从这一轮重新算，不能一直停着。
+    #[tokio::test]
+    async fn auto_flush_recovers_after_a_rewind_truncates_the_log() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let (root, seen) = page_with_memory("## Decisions\n\n- x\n");
+        let memory = (*root.get::<Memory>(MEMORY).unwrap()).clone();
+        let sessions = root.get::<Sessions>(SESSIONS).unwrap();
+        talk(&sessions, "A", 25_000);
+        super::auto::after_turn(&root, &memory).await;
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        sessions.rewind_to_user(0).expect("撤回第一条");
+        talk(&sessions, "B", 25_000);
+        super::auto::after_turn(&root, &memory).await;
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2, "撤回之后又攒够了，该 flush");
+        let last: String = requests
+            .last()
+            .unwrap()
+            .history
+            .iter()
+            .map(event_text)
+            .collect();
+        assert!(
+            last.contains("B ") && !last.contains("A "),
+            "只送撤回之后的"
+        );
+    }
+
+    /// 被撤回的那一轮不记 `TurnEnd`：第一次见到这段会话时，从最近一条用户消息所在的
+    /// 那一轮算，不能把上一轮也算进来。
+    #[tokio::test]
+    async fn auto_flush_first_sight_starts_at_the_latest_user_turn() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let (root, seen) = page_with_memory("## Decisions\n\n- x\n");
+        let memory = (*root.get::<Memory>(MEMORY).unwrap()).clone();
+        let sessions = root.get::<Sessions>(SESSIONS).unwrap();
+        talk(&sessions, "OLD", 40_000);
+        sessions.append(LogEvent::User("新的一轮".into()));
+        sessions.append(LogEvent::LlmStream(LlmOutput {
+            text: "短".into(),
+            ..LlmOutput::default()
+        }));
+        super::auto::after_turn(&root, &memory).await;
+        assert!(seen.lock().unwrap().is_empty(), "上一轮被算进来了");
+    }
+
+    /// 自动 flush 失败（上游一直出错）后有冷却，不是每轮结束都再调一次模型。
+    #[tokio::test]
+    async fn a_failed_auto_flush_cools_down() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        root.provide(SESSIONS, Sessions::new(root.clone())).unwrap();
+        root.provide(MEMORY, Memory::new()).unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        struct Failing(Arc<std::sync::atomic::AtomicUsize>);
+        impl Sampler for Failing {
+            fn sample<'a>(
+                &'a self,
+                _request: PromptRequest,
+                _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+            ) -> BoxFuture<'a, LlmOutput> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    LlmOutput {
+                        error: Some("503".into()),
+                        ..LlmOutput::default()
+                    }
+                })
+            }
+        }
+        root.provide(
+            LLM,
+            Llm::from_sampler(root.clone(), Arc::new(Failing(calls.clone()))),
+        )
+        .unwrap();
+        let memory = (*root.get::<Memory>(MEMORY).unwrap()).clone();
+        let sessions = root.get::<Sessions>(SESSIONS).unwrap();
+        talk(&sessions, "A", 25_000);
+        super::auto::after_turn(&root, &memory).await;
+        talk(&sessions, "B", 25_000);
+        super::auto::after_turn(&root, &memory).await;
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "冷却期内又调了"
+        );
+    }
+
+    /// 手动 `/dream` 也要拿认领：别的进程正在整理这个范围时跳过它，不两边同时写主题。
+    #[tokio::test]
+    async fn manual_dream_skips_a_scope_another_process_is_dreaming() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let (root, seen) = page_with_memory("## 主题\n\n内容\n");
+        let memory = (*root.get::<Memory>(MEMORY).unwrap()).clone();
+        let mroot = memory.root();
+        mroot.ensure_layout().unwrap();
+        std::fs::write(mroot.workspace.inbox.join("o.md"), "## 观察\n\n内容\n").unwrap();
+        assert!(held(&mroot.workspace));
+        let msg = run_dream(&root).await.unwrap();
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "别的进程在整理，不该调模型"
+        );
+        assert!(msg.contains("正在整理"), "{msg}");
+        assert!(mroot.workspace.inbox.join("o.md").exists());
+    }
+
+    /// 以「另一个进程」的身份抢住整理认领。
+    fn held(scope: &dock_memory::layout::ScopePaths) -> bool {
+        dock_memory::state::try_claim_dream(scope, chrono::Utc::now().timestamp(), 900).is_some()
+    }
+
+    /// flush 的进度推到「实际送出的那段」的末尾：快照之后才追加的（flush 跑着时开始的
+    /// 下一轮）没送过，下次自动 flush 还要送。
+    #[tokio::test]
+    async fn flush_progress_stops_at_what_was_actually_sent() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let (root, seen) = page_with_memory("## Decisions\n\n- x\n");
+        let memory = (*root.get::<Memory>(MEMORY).unwrap()).clone();
+        let sessions = root.get::<Sessions>(SESSIONS).unwrap();
+        talk(&sessions, "A", 25_000);
+        let snapshot = sessions.events();
+        talk(&sessions, "B", 25_000);
+        super::ops::flush_from(&root, false, Some(&snapshot), Some(snapshot.len()))
+            .await
+            .unwrap();
+        super::auto::after_turn(&root, &memory).await;
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2, "快照之后追加的没送过，该再 flush");
+        let last: String = requests
+            .last()
+            .unwrap()
+            .history
+            .iter()
+            .map(event_text)
+            .collect();
+        assert!(last.contains("B ") && !last.contains("A "));
+    }
+
+    /// `/btw` 旁问页种的是父页的快照，不单独沉淀：轮末按身份找页时只找常驻页。
+    #[tokio::test]
+    async fn aside_pages_are_not_deposited_on_their_own() {
+        use crate::host::tabs::{tabs, TabsConfig};
+        use crate::names::TABS;
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        let main = Sessions::new(root.clone());
+        main.assign_ephemeral_id();
+        root.provide(SESSIONS, main.clone()).unwrap();
+        // 和组合根一样：第 N 页的会话身份是 `main#N`。
+        let mount: crate::host::tabs::TabMount = Arc::new(|id, _kind| {
+            cordis::plugin("page", cordis::Inject::new(), move |ctx, _: &()| {
+                ctx.provide(SESSIONS, Sessions::tab(ctx.clone(), id))?;
+                Ok(None)
+            })
+        });
+        root.plugin(tabs(), TabsConfig::headless(mount))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let tabs = root.get::<crate::Tabs>(TABS).unwrap();
+        let (aside, _) = tabs.open_aside_for(&main.live_session_id()).await.unwrap();
+        let aside_identity = aside
+            .get::<Sessions>(SESSIONS)
+            .unwrap()
+            .identity()
+            .to_string();
+        assert_ne!(aside_identity, main.identity());
+        assert!(super::auto::page_of(&root, main.identity()).is_some());
+        assert!(super::auto::page_of(&root, &aside_identity).is_none());
     }
 }
