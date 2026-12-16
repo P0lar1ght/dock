@@ -495,6 +495,18 @@ mod tests {
         assert_eq!(write_target(&root, "", &cwd), None);
     }
 
+    /// 写文件工具不展开 `~`（当成相对当前目录的路径），判定也不能展开：两边要看同一个文件。
+    #[test]
+    fn a_tilde_path_is_taken_relative_like_the_tools_do() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/write-target-tilde"));
+        root.ensure_layout().unwrap();
+        assert_eq!(
+            crate::layout::locate_under(&root.home, "~/global/topics/x.md", &root.home),
+            Some(root.home.join("~/global/topics/x.md"))
+        );
+    }
+
     /// 记忆目录里指向外面的符号链接不算记忆路径（不能借它绕过权限门写到外面）。
     #[cfg(unix)]
     #[test]

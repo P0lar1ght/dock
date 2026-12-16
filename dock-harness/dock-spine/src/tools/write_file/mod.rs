@@ -3,6 +3,10 @@
 use crate::tools::fs_common::{parse_args, resolve, str_field};
 use dock_base::types::ToolSpec;
 
+/// 目标路径认哪几个参数（按顺序取第一个非空的）。记忆的写入判定（`tools::memory`）用同一份，
+/// 两边看到的必须是同一个文件。
+pub(crate) const PATH_KEYS: &[&str] = &["target_file", "file_path", "path"];
+
 const WRITE_FILE_PARAMS: &str = r#"{"type":"object","properties":{"target_file":{"type":"string","description":"Path to write, relative to cwd or absolute. Parent directories are created."},"contents":{"type":"string","description":"Full text content to write. Existing files are overwritten in full."}},"required":["target_file","contents"]}"#;
 
 const WRITE_FILE_DESC: &str = "Write contents to a file, creating it or replacing it in full.\n\
@@ -19,7 +23,7 @@ pub fn spec() -> ToolSpec {
 
 pub(crate) fn run(args: &str) -> String {
     let v = parse_args(args);
-    let Some(target) = str_field(&v, &["target_file", "file_path", "path"]) else {
+    let Some(target) = str_field(&v, PATH_KEYS) else {
         return "Error: target_file is required".into();
     };
     let contents = v.get("contents").and_then(|x| x.as_str()).unwrap_or("");

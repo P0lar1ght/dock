@@ -3,6 +3,9 @@
 use crate::tools::fs_common::{bool_field, parse_args, resolve, str_field};
 use dock_base::types::ToolSpec;
 
+/// 目标路径认哪几个参数（按顺序取第一个非空的）。记忆的写入判定（`tools::memory`）用同一份。
+pub(crate) const PATH_KEYS: &[&str] = &["file_path", "path"];
+
 const SEARCH_REPLACE_PARAMS: &str = r#"{"type":"object","properties":{"file_path":{"type":"string","description":"Path of the file to modify, relative to cwd or absolute."},"old_string":{"type":"string","description":"Exact text to replace. Must match exactly one place in the file unless replace_all is true. Set to an empty string to create a new file."},"new_string":{"type":"string","description":"Replacement text. Must differ from old_string."},"replace_all":{"type":"boolean","description":"Replace every occurrence instead of requiring old_string to be unique. Use when renaming an identifier."}},"required":["file_path","old_string","new_string"]}"#;
 
 const SEARCH_REPLACE_DESC: &str = "Replace an exact string in a file.\n\
@@ -21,7 +24,7 @@ pub fn spec() -> ToolSpec {
 
 pub(crate) fn run(args: &str) -> String {
     let v = parse_args(args);
-    let Some(file_path) = str_field(&v, &["file_path", "path"]) else {
+    let Some(file_path) = str_field(&v, PATH_KEYS) else {
         return "Error: file_path is required".into();
     };
     let Some(old) = str_field(&v, &["old_string"]) else {
