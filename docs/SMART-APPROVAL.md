@@ -14,6 +14,8 @@ Dock 当前的「智能授权」（`PermissionMode::Smart`）分三层递进：
 
 1. **L1 静态规则（[rules.rs](../dock-bus/dock-guardrail/src/approval/rules.rs)、[risky_shell.rs](../dock-bus/dock-base/src/risky_shell.rs)、[read_only_shell.rs](../dock-bus/dock-base/src/read_only_shell.rs)）**：
    - `Rule::Allow`：只读 Shell 命令白名单、项目 `cwd` 真实路径内（非 `.git` / `.dock`）的 `write_file` / `search_replace`。
+   - 记忆开着时，写全局 / 当前工作区记忆笔记（`topics/`、`observations/_inbox/` 下的 `.md`）也直接放行（「记忆笔记」）。
+     静态规则不知道记忆布局，这条在 spine 的 `host::approval::classify_on` 里先判，见 [memory](tools/memory.md)「写笔记的权限」。
    - `Rule::Hard`：硬清单强制问人（`sudo`、`rm -rf`、碰 `~/.ssh`/`.env`、`git push --force`、文件外传、`cua-driver`、`project_task`、`cordis_plugin` 等），判断模型不可推翻。
    - `Rule::Unsure`：其余所有操作进入第二层。
 2. **L2 判断模型（[judge.rs](../dock-bus/dock-guardrail/src/approval/judge.rs)、宿主实现 [host/approval/judge.rs](../dock-harness/dock-spine/src/host/approval/judge.rs)）**：

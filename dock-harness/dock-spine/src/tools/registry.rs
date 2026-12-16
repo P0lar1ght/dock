@@ -855,9 +855,8 @@ async fn gate(
         // 用户当时是看着点的，没人看着时 sudo、rm -rf 这几样还是要人点头（等不到就按
         // 超时拒绝）；别的照旧直接跑，不去问判断模型。
         if perms.run_approval().is_some() {
-            let cwd = crate::session::cwd::session_cwd(exec);
             if let approval::Rule::Hard(why) =
-                approval::classify(&call.name, key, &call.arguments, &cwd)
+                approval::classify_on(exec, &call.name, key, &call.arguments)
             {
                 let summary = format!("{summary}\n智能授权：高风险（{why}），没人看着时需要你确认");
                 return perms.decide_strict(key, &summary, agent).await;

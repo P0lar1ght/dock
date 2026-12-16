@@ -64,6 +64,18 @@ $DOCK_HOME/memory/
   - 别的项目的工作区笔记不给读。旧版平铺在记忆根目录下的笔记、项目内 `.dock/memory` 照旧只读兼容。
   - `path` 除了 `memory_search` 给的绝对路径，也认笔记引用，见下「笔记之间的链接」。
 
+### 写笔记的权限
+
+agent 写记忆就用 `write_file` / `search_replace`，没有单独的写记忆工具。
+
+- 智能授权档：记忆开着时，写全局 / 当前工作区直接放在 `topics/`、`observations/_inbox/` 下的 `.md` 直接放行（「记忆笔记」）。
+  - 按真实路径判断：相对路径按这一页的工作目录解，`~/`、`..`、符号链接都解开；记忆目录里指向外面的链接不算。
+  - 别的项目的记忆目录、嵌套目录、非 `.md` 不放行，照普通写文件问人（智能档里是「写项目目录外」）。
+- 询问档照旧每次问；始终允许档照旧不问。
+- `MEMORY.md`、`archive/`、数据库和记忆根目录下的文件由 Dock 维护：写它们在 `tools/pre-execute` 直接拒（中文说明，不弹窗），记忆关着也拒。
+- 局限：`bash` 重定向写进记忆目录管不到，照 `bash` 的权限门走。
+- 实现：`dock_memory::access::write_target`（分类）、spine `tools/memory` 的 `write_target` / `is_note_write` 与 `tool-memory` 插件里的写保护。
+
 ### dream 怎么写主题
 
 - 按标题认已有主题（文件第一行 `# 标题`，不分大小写）：认得出就更新那个文件，文件名不必是标题的 slug。

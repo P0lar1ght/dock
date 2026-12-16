@@ -121,6 +121,36 @@ impl MemoryAccessPolicy {
     }
 }
 
+/// 一次写文件落在记忆目录的哪里（[`write_target`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteTarget {
+    /// 全局 / 当前工作区直接放在 `topics/`、`observations/_inbox/` 下的 `.md`：记忆笔记。
+    Note,
+    /// Dock 维护的东西：生成的 `MEMORY.md`、`archive/`、数据库，以及记忆根目录下
+    /// 不属于任何范围的文件（检索库、旧版平铺笔记）。
+    Protected,
+    /// 记忆目录里的其他路径（别的项目的笔记、嵌套目录、非 `.md`）：按普通写文件处理。
+    Other,
+}
+
+/// 写文件工具的目标路径（`raw` 原样取自参数，相对 `cwd`）落在记忆目录的哪里；
+/// 不在记忆根目录下是 `None`。
+pub fn write_target(root: &MemoryRoot, raw: &str, cwd: &Path) -> Option<WriteTarget> {
+    let path = root.locate(raw, cwd)?;
+    if MemoryAccessPolicy::new(root).assert_writable(&path).is_ok() {
+        return Some(WriteTarget::Note);
+    }
+    Some(match classify_under_home(&root.home, &path) {
+        PathClass::Manifest(_)
+        | PathClass::Archive(_)
+        | PathClass::Protected(_)
+        | PathClass::Outside => WriteTarget::Protected,
+        PathClass::Topic(_) | PathClass::Observation(_) | PathClass::Nested(_) => {
+            WriteTarget::Other
+        }
+    })
+}
+
 /// 记忆根目录 `home` 下任意一个范围里的路径属于哪一类：`global/` 是全局，`workspace-*/`
 /// 是某个工作区（不管是不是当前这个）。不在任何范围目录下（含 `home` 本身下的文件）是
 /// [`PathClass::Outside`]。
@@ -405,5 +435,81 @@ mod tests {
             other => panic!("expected TooLarge, got {other}"),
         }
         assert!(path.exists(), "oversize forget must refuse delete");
+    }
+
+    /// 智能授权的「记忆笔记」放行和写保护都按它分：当前范围的笔记、Dock 维护的文件、其他。
+    #[test]
+    fn write_target_sorts_notes_protected_files_and_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/write-target-a"));
+        let other = MemoryRoot::open(tmp.path(), Path::new("/tmp/write-target-b"));
+        root.ensure_layout().unwrap();
+        other.ensure_layout().unwrap();
+        let cwd = tmp.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let at = |p: &Path| write_target(&root, &p.to_string_lossy(), &cwd);
+
+        assert_eq!(
+            at(&root.workspace.topics.join("new.md")),
+            Some(WriteTarget::Note)
+        );
+        assert_eq!(
+            at(&root.global.inbox.join("obs.md")),
+            Some(WriteTarget::Note)
+        );
+        // 相对路径按 cwd 解，`..` 按文件系统的意思走。
+        let rel = format!(
+            "../memory/{}/topics/rel.md",
+            root.global.root.file_name().unwrap().to_string_lossy()
+        );
+        assert_eq!(write_target(&root, &rel, &cwd), Some(WriteTarget::Note));
+
+        for protected in [
+            root.workspace.root.join("MEMORY.md"),
+            root.workspace.archive.join("old.md"),
+            root.global.root.join("memory_state.sqlite"),
+            root.search_db(),
+            root.home.join("legacy.md"),
+            root.workspace.topics.join("../MEMORY.md"),
+        ] {
+            assert_eq!(
+                at(&protected),
+                Some(WriteTarget::Protected),
+                "{protected:?}"
+            );
+        }
+
+        assert_eq!(
+            at(&other.workspace.topics.join("x.md")),
+            Some(WriteTarget::Other)
+        );
+        assert_eq!(
+            at(&root.workspace.topics.join("sub/x.md")),
+            Some(WriteTarget::Other)
+        );
+        assert_eq!(
+            at(&root.workspace.topics.join("x.txt")),
+            Some(WriteTarget::Other)
+        );
+        assert_eq!(at(&cwd.join("src/lib.rs")), None);
+        assert_eq!(write_target(&root, "", &cwd), None);
+    }
+
+    /// 记忆目录里指向外面的符号链接不算记忆路径（不能借它绕过权限门写到外面）。
+    #[cfg(unix)]
+    #[test]
+    fn write_target_does_not_follow_a_link_out_of_the_memory_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/write-target-link"));
+        root.ensure_layout().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.md"), "x").unwrap();
+        let link = root.workspace.topics.join("link.md");
+        std::os::unix::fs::symlink(outside.join("secret.md"), &link).unwrap();
+        assert_eq!(
+            write_target(&root, &link.to_string_lossy(), tmp.path()),
+            None
+        );
     }
 }
