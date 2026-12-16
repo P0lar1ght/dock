@@ -1433,6 +1433,23 @@ mod parent_tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+
+        // 复审 #377：后登记的先撤（和 provide 的次序反过来，后挂的可能依赖先挂的）。
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut hold = ChildServices::default();
+        for name in ["first", "second", "third"] {
+            let order = order.clone();
+            hold.push(cordis::Disposable::from_fn(move || {
+                order.lock().unwrap().push(name)
+            }));
+        }
+        drop(hold);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while order.lock().unwrap().len() < 3 {
+            assert!(tokio::time::Instant::now() < deadline, "没撤完：{order:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(*order.lock().unwrap(), ["third", "second", "first"]);
     }
 
     /// 第 2 页记下的父 ctx 才是孩子的隔离根。从根隔离的话，没再隔离的

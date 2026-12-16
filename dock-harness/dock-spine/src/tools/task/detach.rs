@@ -498,8 +498,10 @@ mod tests {
         assert_eq!(history[..seed.history.len()], seed.history[..]);
         let saved = new.existing_session_dir().expect("独立会话落盘");
         assert!(
-            saved.starts_with(dock_base::config::dock_home()),
-            "落在隔离的 DOCK_HOME 里，不碰本机的：{}",
+            // 路径本来就是按 dock_home() 拼的，比它没意义；比系统临时目录：隔离一没了，
+            // 这里就是本机的 ~/.dock，不在临时目录下。
+            saved.starts_with(std::env::temp_dir()),
+            "要落在临时目录里的 DOCK_HOME，不碰本机的：{}",
             saved.display()
         );
     }
@@ -522,8 +524,10 @@ mod tests {
         // 和 fork 那条一样：这页落盘也只落在隔离的 DOCK_HOME 里。
         let saved = new.disk_session_dir().expect("独立会话挂了盘");
         assert!(
-            saved.starts_with(dock_base::config::dock_home()),
-            "落在隔离的 DOCK_HOME 里，不碰本机的：{}",
+            // 路径本来就是按 dock_home() 拼的，比它没意义；比系统临时目录：隔离一没了，
+            // 这里就是本机的 ~/.dock，不在临时目录下。
+            saved.starts_with(std::env::temp_dir()),
+            "要落在临时目录里的 DOCK_HOME，不碰本机的：{}",
             saved.display()
         );
     }

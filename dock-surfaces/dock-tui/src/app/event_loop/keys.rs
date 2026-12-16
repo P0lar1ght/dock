@@ -2805,11 +2805,10 @@ mod tests {
         Overlay::Computer { scroll: 0, pending }
     }
 
-    /// 本测试二进制共用一个隔离的 `DOCK_HOME`，并显式关掉内置 cua-driver：
-    /// 否则挂上 `mcp-client` 会去连本机真实配置里的 MCP 服务器。
-    /// 桌面那组插件挂在隔离的 `DOCK_HOME` 上、不去找本机的 cua-driver。环境走
-    /// `test_env::scoped()`：和别的用例共用一把锁，用例结束（guard drop）还原。以前在这里
-    /// 直接 `set_var` 一次、不还原，`cargo test` 多线程跑时会改掉别的用例正在用的 `DOCK_HOME`。
+    /// 桌面那组插件挂在隔离的 `DOCK_HOME` 上、显式关掉内置 cua-driver：否则挂上 `mcp-client`
+    /// 会去连本机真实配置里的 MCP 服务器。环境走 `test_env::scoped()`：和别的用例共用一把锁，
+    /// 用例结束（guard drop）还原。以前在这里直接 `set_var` 一次、不还原，`cargo test` 多线程
+    /// 跑时会改掉别的用例正在用的 `DOCK_HOME`。
     async fn boot_computer() -> (dock_base::test_env::EnvScope, Context) {
         let env = dock_base::test_env::scoped()
             .home()
