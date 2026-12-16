@@ -177,7 +177,9 @@ pub async fn run_dream(ctx: &Context) -> Result<String> {
     ] {
         // 和自动整理抢同一个认领：别的 Dock 正在整理这个范围就跳过，不两边同时写主题。
         let now = chrono::Utc::now().timestamp();
-        let Some(claim) = dock_memory::state::try_claim_dream(scope, now, 15 * 60) else {
+        let Some(claim) =
+            dock_memory::state::try_claim_dream(scope, now, super::auto::DREAM_CLAIM_TTL_SECS)
+        else {
             lines.push(format!("{label}：另一个 Dock 正在整理，跳过"));
             continue;
         };
