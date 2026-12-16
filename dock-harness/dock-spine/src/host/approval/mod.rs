@@ -35,6 +35,21 @@ pub fn approval_judge() -> Plugin {
     })
 }
 
+/// 第一层规则，先认 Dock 自己的「记忆笔记」：记忆开着时写全局 / 当前工作区的笔记直接放行。
+/// 记忆目录在项目外，`dock-guardrail` 的静态规则不知道记忆的布局，一律算「写项目目录外」。
+/// 其余照静态规则（[`classify`]，按这一页的工作目录）。
+pub fn classify_on(exec: &Context, tool: &str, key: &str, arguments: &str) -> Rule {
+    if crate::tools::memory::is_note_write(exec, tool, arguments) {
+        return Rule::Allow("记忆笔记");
+    }
+    classify(
+        tool,
+        key,
+        arguments,
+        &crate::session::cwd::session_cwd(exec),
+    )
+}
+
 /// 智能授权档下这次调用怎么办。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Smart {
@@ -48,7 +63,7 @@ pub enum Smart {
 /// 它自己的），`key` 是权限键。
 pub async fn smart_verdict(exec: &Context, tool: &str, key: &str, arguments: &str) -> Smart {
     let cwd = crate::session::cwd::session_cwd(exec);
-    match classify(tool, key, arguments, &cwd) {
+    match classify_on(exec, tool, key, arguments) {
         Rule::Allow(_) => Smart::Allow { note: None },
         Rule::Hard(why) => Smart::Ask(format!("高风险（{why}）")),
         Rule::Unsure => {
@@ -143,5 +158,70 @@ mod tests {
         assert_eq!(req.request, "提交吧");
         assert_eq!(req.earlier, vec!["先看看登录页", "把登录页的 bug 修了"]);
         assert_eq!(req.goal.as_deref(), Some("修好登录页"));
+    }
+
+    /// 记忆目录在项目外，静态规则一律算「写项目目录外」要问人；记忆开着时，写全局 / 当前
+    /// 工作区的笔记是 Dock 自己的数据区，智能授权直接放行。别的项目的笔记、记忆关着时照旧问。
+    #[tokio::test]
+    async fn smart_mode_lets_memory_notes_through() {
+        use crate::names::MEMORY;
+        use crate::tools::memory::Memory;
+
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let ctx = Context::new();
+        let _sessions = ctx.provide(SESSIONS, Sessions::new(ctx.clone())).unwrap();
+        let memory = Memory::new();
+        let _memory = ctx.provide(MEMORY, memory.clone()).unwrap();
+        let root = memory.root();
+        root.ensure_layout().unwrap();
+        let write = |path: &std::path::Path| {
+            serde_json::json!({ "target_file": path, "contents": "# 笔记\n" }).to_string()
+        };
+
+        let note = write(&root.workspace.topics.join("note.md"));
+        assert_eq!(
+            smart_verdict(&ctx, "write_file", "write_file", &note).await,
+            Smart::Allow { note: None }
+        );
+        assert_eq!(
+            classify_on(&ctx, "write_file", "write_file", &note),
+            Rule::Allow("记忆笔记")
+        );
+        let alias = serde_json::json!({
+            "path": root.workspace.topics.join("alias.md"),
+            "contents": "x",
+        })
+        .to_string();
+        assert_eq!(
+            classify_on(&ctx, "write_file", "write_file", &alias),
+            Rule::Allow("记忆笔记"),
+            "别名 path 也要认"
+        );
+        let edit = serde_json::json!({
+            "file_path": root.global.inbox.join("obs.md"),
+            "old_string": "",
+            "new_string": "x",
+        })
+        .to_string();
+        assert_eq!(
+            smart_verdict(&ctx, "search_replace", "search_replace", &edit).await,
+            Smart::Allow { note: None }
+        );
+
+        let elsewhere = dock_memory::layout::MemoryRoot::open(
+            &dock_base::config::dock_home(),
+            std::path::Path::new("/tmp/another-project"),
+        );
+        let theirs = write(&elsewhere.workspace.topics.join("x.md"));
+        assert!(matches!(
+            smart_verdict(&ctx, "write_file", "write_file", &theirs).await,
+            Smart::Ask(_)
+        ));
+
+        memory.toggle_session().unwrap();
+        assert!(matches!(
+            smart_verdict(&ctx, "write_file", "write_file", &note).await,
+            Smart::Ask(_)
+        ));
     }
 }

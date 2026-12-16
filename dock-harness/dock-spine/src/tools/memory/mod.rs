@@ -23,11 +23,12 @@ use dock_memory::{
     ApiEmbeddingProvider, EmbeddingProvider, MemoryFileWatcher, MemorySearchConfig,
 };
 
-use crate::names::{MEMORY, SESSIONS, TOOLS};
+use crate::names::{MEMORY, SESSIONS, TOOLS, TOOLS_PRE_EXECUTE};
 use crate::prompt::project_instructions::neutralize_reminder_tags;
 use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
-use dock_base::types::{ToolCall, ToolResult, ToolSpec};
+use dock_base::types::{PreExecute, ToolCall, ToolResult, ToolSpec};
+use dock_memory::access::WriteTarget;
 
 pub use ops::{run_dream, run_flush, run_remember, run_remember_async};
 
@@ -310,14 +311,63 @@ pub fn tool_memory() -> Plugin {
         let tools = ctx.require::<Tools>(TOOLS)?;
         memory.bind_tools((*tools).clone());
         let mem_dispose = memory.clone();
+        // 写 Dock 维护的记忆文件（`MEMORY.md`、归档、数据库）在工具跑之前就拒：不弹窗问，
+        // 点了「允许」也只会写坏。记忆关着也拒，文件照样在盘上。
+        let guard = ctx
+            .clone()
+            .on_waterfall(TOOLS_PRE_EXECUTE, |pre: PreExecute, args| {
+                let mut next = args.next::<PreExecute>().unwrap_or(pre);
+                if next.denial().is_none() {
+                    let protected = crate::tools::registry::exec_ctx().is_some_and(|exec| {
+                        write_target(&exec, next.name(), next.arguments())
+                            == Some(WriteTarget::Protected)
+                    });
+                    if protected {
+                        next.deny(PROTECTED_WRITE);
+                    }
+                }
+                next
+            })?;
         own_registered(
             ctx,
-            vec![Disposable::from_fn(move || {
-                mem_dispose.clear_tool_registration();
-            })],
+            vec![
+                Disposable::from_fn(move || {
+                    mem_dispose.clear_tool_registration();
+                }),
+                guard,
+            ],
         )?;
         Ok(None)
     })
+}
+
+/// 写 Dock 维护的记忆文件时回给模型的话。
+const PROTECTED_WRITE: &str = "记忆目录里的 `MEMORY.md`、`archive/`、数据库和记忆根目录下的文件由 Dock 维护，不能直接写。笔记写成全局或当前工作区 `topics/`、`observations/_inbox/` 下的 `.md`。";
+
+/// 写文件工具（`write_file` / `search_replace`）这次写的是记忆目录里的哪一类；别的工具、
+/// 或路径不在记忆目录下是 `None`。相对路径按发起调用那一页的工作目录解。
+pub(crate) fn write_target(exec: &Context, tool: &str, arguments: &str) -> Option<WriteTarget> {
+    // 和工具取同一个路径：同样的参数名、同样的先后、同样跳过空串（别名不能绕过判定）。
+    let keys = match tool {
+        "write_file" => crate::tools::write_file::PATH_KEYS,
+        "search_replace" => crate::tools::search_replace::PATH_KEYS,
+        _ => return None,
+    };
+    let args: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    let raw = crate::tools::fs_common::str_field(&args, keys)?;
+    let raw = raw.as_str();
+    let cwd = crate::session::cwd::session_cwd(exec);
+    // 先只看碰没碰记忆目录：绝大多数写的是项目文件，不必再算工作区（要跑 `git`）。
+    let home = dock_memory::layout::memory_home(&dock_base::config::dock_home());
+    dock_memory::layout::locate_under(&home, raw, &cwd)?;
+    dock_memory::access::write_target(&MemoryRoot::open_default(&cwd), raw, &cwd)
+}
+
+/// 智能授权里的「记忆笔记」：记忆开着，写的是全局 / 当前工作区直接放在 `topics/`、
+/// `observations/_inbox/` 下的 `.md`。
+pub(crate) fn is_note_write(exec: &Context, tool: &str, arguments: &str) -> bool {
+    exec.get::<Memory>(MEMORY).is_some_and(|m| m.enabled())
+        && write_target(exec, tool, arguments) == Some(WriteTarget::Note)
 }
 
 async fn memory_search(memory: &Memory, call: ToolCall) -> ToolResult {
@@ -717,6 +767,89 @@ mod tests {
         .content;
         assert!(out.contains("记忆里的那篇"), "{out}");
         assert!(out.contains(&note.display().to_string()), "{out}");
+    }
+
+    /// `MEMORY.md`、归档、数据库是 Dock 维护的：写文件工具写它们在 `tools/pre-execute` 就被拒
+    /// （中文说明，不弹窗问），文件不动；记忆关着也一样。
+    #[tokio::test]
+    async fn writing_generated_memory_files_is_refused_before_the_tool_runs() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        crate::install_without_llm(&root).await.unwrap();
+        root.plugin(tool_memory(), ())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let tools = (*root.get::<Tools>(TOOLS).unwrap()).clone();
+        let mem = (*root.get::<Memory>(MEMORY).unwrap()).clone();
+        let mroot = mem.root();
+        mroot.ensure_layout().unwrap();
+        let manifest = mroot.workspace.root.join("MEMORY.md");
+        let before = std::fs::read_to_string(&manifest).unwrap();
+
+        let attempts = [
+            (
+                "write_file",
+                serde_json::json!({ "target_file": manifest, "contents": "hacked" }),
+            ),
+            // 工具认的别名、空串跳过：判定要和工具取同一个路径。
+            (
+                "write_file",
+                serde_json::json!({ "path": manifest, "contents": "hacked" }),
+            ),
+            (
+                "write_file",
+                serde_json::json!({ "target_file": "", "file_path": manifest, "contents": "hacked" }),
+            ),
+            (
+                "search_replace",
+                serde_json::json!({
+                    "path": mroot.workspace.root.join("MEMORY.md"),
+                    "old_string": "",
+                    "new_string": "x",
+                }),
+            ),
+            (
+                "search_replace",
+                serde_json::json!({
+                    "file_path": mroot.global.archive.join("old.md"),
+                    "old_string": "",
+                    "new_string": "x",
+                }),
+            ),
+            (
+                "write_file",
+                serde_json::json!({ "target_file": mroot.search_db(), "contents": "x" }),
+            ),
+        ];
+        for (name, args) in attempts {
+            let out = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                tools.execute(ToolCall {
+                    id: "protected".into(),
+                    name: name.into(),
+                    arguments: args.to_string(),
+                }),
+            )
+            .await
+            .expect("该在执行前就被拒，不该等审批");
+            assert!(out.is_error, "{name} {args}: {}", out.content);
+            assert!(out.content.contains("Dock 维护"), "{}", out.content);
+        }
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+        assert!(!mroot.global.archive.join("old.md").exists());
+
+        mem.toggle_session().unwrap();
+        let out = tools
+            .execute(ToolCall {
+                id: "protected-off".into(),
+                name: "write_file".into(),
+                arguments: serde_json::json!({ "target_file": manifest, "contents": "x" })
+                    .to_string(),
+            })
+            .await;
+        assert!(out.content.contains("Dock 维护"), "{}", out.content);
     }
 
     #[test]
