@@ -171,7 +171,8 @@ fn label_of(scene: &Scene, e: &Value, id: &str) -> Option<(String, f64)> {
 }
 
 /// 文字元素的原文；图形 / 箭头是它的标签原文（骨架的 `label.text`，或绑着的那段文字的
-/// `originalText`——`text` 里有折行插进去的换行）。线没有标签。
+/// `originalText`——`text` 里有折行插进去的换行）；图章是它的说明（`customData.dockStampLabel`，
+/// 骨架是 `text`）。线没有标签；公式（`math`）的 LaTeX 不是要画的文字，不查。
 fn source_text(scene: &Scene, e: &Value, id: &str, kind: &str) -> Option<String> {
     let original = |t: &Value| {
         t.get("originalText")
@@ -179,9 +180,20 @@ fn source_text(scene: &Scene, e: &Value, id: &str, kind: &str) -> Option<String>
             .and_then(Value::as_str)
             .map(str::to_string)
     };
+    if kind == "line" || kind == "math" || charts::math_meta(e).is_some() {
+        return None;
+    }
+    if let Some(caption) = e
+        .pointer("/customData/dockStampLabel")
+        .and_then(Value::as_str)
+    {
+        return Some(caption.to_string());
+    }
+    if kind == "stamp" || e.pointer("/customData/dockStamp").is_some() {
+        return e.get("text").and_then(Value::as_str).map(str::to_string);
+    }
     match kind {
         "text" => original(e),
-        "line" => None,
         _ => e
             .pointer("/label/text")
             .and_then(Value::as_str)
@@ -195,13 +207,120 @@ fn source_text(scene: &Scene, e: &Value, id: &str, kind: &str) -> Option<String>
     }
 }
 
-/// 文字里多转义一层的换行 / 制表（反斜杠加 n / t，原样画出来是两个字符）换成真的；
-/// 没有就是 `None`。
-fn unescape_literal(text: &str) -> Option<String> {
-    if !text.contains("\\n") && !text.contains("\\t") {
-        return None;
+/// 反斜杠后面紧跟 n / t 的 LaTeX 命令：普通文字里写它们是要画出这几个字符（文字不排版），
+/// 不当成多转义的换行。按反斜杠后面整段 ASCII 字母比，`\nUser` 这种照样算换行。
+const TEX_WORDS: &[&str] = &[
+    "newline",
+    "nabla",
+    "ne",
+    "neq",
+    "neg",
+    "nu",
+    "not",
+    "notin",
+    "ni",
+    "nmid",
+    "nexists",
+    "nearrow",
+    "nwarrow",
+    "theta",
+    "tau",
+    "times",
+    "text",
+    "textbf",
+    "textit",
+    "texttt",
+    "textrm",
+    "textsf",
+    "textcolor",
+    "tilde",
+    "to",
+    "top",
+    "triangle",
+    "tan",
+    "tanh",
+    "tfrac",
+    "therefore",
+];
+
+/// 文字里多转义了一层的换行 / 制表。
+struct Escapes {
+    /// 换成真换行 / 制表之后的文字。
+    fixed: String,
+    newline: bool,
+    tab: bool,
+    /// 第一处在原文里的位置（字符下标），提示截取它附近的一段。
+    first: usize,
+}
+
+/// 找多转义一层的 `\n` / `\t`：一串**奇数**个反斜杠后面紧跟 n / t（偶数个是转义过的反斜杠
+/// 本身，比如要画出 `\\n`），而且不是 LaTeX 命令。改法只退这一层：最后一个反斜杠和字母换成
+/// 真换行 / 制表，前面成对的各留一个。改完不会再命中。没有就是 `None`。
+fn literal_escapes(text: &str) -> Option<Escapes> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut fixed = String::with_capacity(text.len());
+    let (mut newline, mut tab, mut first) = (false, false, None);
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '\\' {
+            fixed.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && chars[i] == '\\' {
+            i += 1;
+        }
+        let run = i - start;
+        let letter = chars.get(i).copied();
+        let word: String = chars[i..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect();
+        let escape = run % 2 == 1
+            && matches!(letter, Some('n') | Some('t'))
+            && !TEX_WORDS.contains(&word.as_str());
+        if !escape {
+            fixed.extend(std::iter::repeat_n('\\', run));
+            continue;
+        }
+        fixed.extend(std::iter::repeat_n('\\', run / 2));
+        if letter == Some('n') {
+            fixed.push('\n');
+            newline = true;
+        } else {
+            fixed.push('\t');
+            tab = true;
+        }
+        first.get_or_insert(start + run - 1);
+        i += 1;
     }
-    Some(text.replace("\\n", "\n").replace("\\t", "\t"))
+    first.map(|first| Escapes {
+        fixed,
+        newline,
+        tab,
+        first,
+    })
+}
+
+/// 第一处多转义附近的一小段；真换行画成 ↵，和字面的 `\n` 分得开。
+fn escape_snippet(text: &str, at: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let from = at.saturating_sub(10);
+    let to = (at + 12).min(chars.len());
+    let mut out = String::new();
+    if from > 0 {
+        out.push('…');
+    }
+    out.extend(chars[from..to].iter().map(|&c| match c {
+        '\n' => '↵',
+        '\t' => '⇥',
+        c => c,
+    }));
+    if to < chars.len() {
+        out.push('…');
+    }
+    out
 }
 
 fn points_of(e: &Value) -> Option<Vec<(f64, f64)>> {
@@ -401,6 +520,16 @@ fn label_lines(text: &str, font: f64, avail: f64) -> (usize, bool) {
 pub fn check(scene: &Scene, touched: &[String]) -> Vec<Warning> {
     let all = items(scene);
     let mut focus: HashSet<&str> = touched.iter().map(String::as_str).collect();
+    // 用绑着的那段文字自己的 id 改了标签：算到它的容器头上（标签的检查都挂在容器上）。
+    for t in scene.live() {
+        if let (Some(id), Some(container)) =
+            (id_of(t), t.get("containerId").and_then(Value::as_str))
+        {
+            if touched.iter().any(|x| x == id) {
+                focus.insert(container);
+            }
+        }
+    }
     // 动了图形，连在它上面的箭头也重新排了：一起查。
     for it in &all {
         let hit = [&it.ends.0, &it.ends.1]
@@ -432,15 +561,25 @@ pub fn check(scene: &Scene, touched: &[String]) -> Vec<Warning> {
     for a in all.iter().filter(|i| focus.contains(i.id.as_str())) {
         // 0. 多转义一层的换行：模型在 JSON 里写成了 `\\n`，收到的是反斜杠加 n，原样画成两个
         //    字符。不替它换（画代码片段时就是要这两个字符），提示 + 给一份换成真换行的改法。
-        if let Some(fixed) = a.source.as_deref().and_then(unescape_literal) {
-            warns.push(Warning::with(
-                format!(
-                    "「{}」的文字「{}」里有字面的反斜杠转义（\\n / \\t），会照原样画成两个字符：要换行就在参数里放真正的换行（JSON 字符串里只转义一层）",
-                    a.id,
-                    clip(a.source.as_deref().unwrap_or_default())
-                ),
-                json!({ "update": [{ "id": a.id, "text": fixed }] }),
-            ));
+        if let Some(src) = a.source.as_deref() {
+            if let Some(found) = literal_escapes(src) {
+                let (what, want) = match (found.newline, found.tab) {
+                    (true, true) => (
+                        "反斜杠加 n / t",
+                        "要换行 / 制表就在参数里放真正的换行 / 制表符",
+                    ),
+                    (false, true) => ("反斜杠加 t", "要制表就在参数里放真正的制表符"),
+                    _ => ("反斜杠加 n", "要换行就在参数里放真正的换行"),
+                };
+                warns.push(Warning::with(
+                    format!(
+                        "「{}」的文字「{}」里有字面的{what}，会照原样画成两个字符：{want}（JSON 字符串里只转义一层）",
+                        a.id,
+                        escape_snippet(src, found.first)
+                    ),
+                    json!({ "update": [{ "id": a.id, "text": found.fixed }] }),
+                ));
+            }
         }
         // 1. 重叠 / 盖住 / 太近
         if solid(a) {
@@ -730,6 +869,161 @@ mod tests {
                 .iter()
                 .any(|m| m.text.contains("反斜杠")),
             "照 fix 改完不再提示"
+        );
+    }
+
+    fn escape_hits(w: &[Warning]) -> Vec<&Warning> {
+        w.iter().filter(|m| m.text.contains("反斜杠")).collect()
+    }
+
+    /// 审阅 #378：反斜杠的个数要算——偶数个是转义过的反斜杠本身（要画出 `\\n`），不提示；
+    /// 奇数个时最后一个和 n 是多出来的那层转义，前面成对的各留一个。fix 是完整的一份
+    /// `update`（只带 id 和 text），照改完位置、尺寸、颜色都不变，也不再提示。
+    #[test]
+    fn literal_escape_counts_backslashes_and_the_fix_is_exact() {
+        let s = scene(json!([
+            { "type": "rectangle", "id": "even", "x": 0, "y": 0, "width": 300, "height": 100,
+              "text": "printf(\"a\\\\n\")" },
+            { "type": "rectangle", "id": "odd", "x": 0, "y": 200, "width": 300, "height": 100,
+              "color": "green", "text": "x\\\\\\ny" },
+            { "type": "rectangle", "id": "plain", "x": 0, "y": 400, "width": 300, "height": 100,
+              "color": "blue", "text": "Step 1\\nLoad data" }
+        ]));
+        let w = check(&s, &ids(&["even", "odd", "plain"]));
+        let hits = escape_hits(&w);
+        let named = |id: &str| hits.iter().find(|m| m.text.contains(&format!("「{id}」")));
+        assert!(named("even").is_none(), "偶数个反斜杠是要画出来的：{w:?}");
+        assert_eq!(
+            named("odd").and_then(|m| m.fix.clone()),
+            Some(json!({ "update": [{ "id": "odd", "text": "x\\\ny" }] })),
+            "三个反斜杠：前面一对留一个，最后一个和 n 换成真换行"
+        );
+        assert_eq!(
+            named("plain").and_then(|m| m.fix.clone()),
+            Some(json!({ "update": [{ "id": "plain", "text": "Step 1\nLoad data" }] })),
+            "后面跟英文单词照样是换行"
+        );
+
+        let before = s.clone();
+        let mut fixed = s.clone();
+        for id in ["odd", "plain"] {
+            apply_edit(&mut fixed, named(id).unwrap().fix.as_ref().unwrap()).unwrap();
+        }
+        for id in ["odd", "plain"] {
+            let pick = |sc: &Scene| {
+                let e = sc
+                    .live()
+                    .chain(sc.pending.iter())
+                    .find(|e| id_of(e) == Some(id))
+                    .unwrap()
+                    .clone();
+                [
+                    "x",
+                    "y",
+                    "width",
+                    "height",
+                    "strokeColor",
+                    "backgroundColor",
+                    "color",
+                ]
+                .map(|k| e.get(k).cloned())
+            };
+            assert_eq!(
+                pick(&before),
+                pick(&fixed),
+                "「{id}」照 fix 改完别的字段不变"
+            );
+        }
+        assert!(
+            escape_hits(&check(&fixed, &ids(&["odd", "plain"]))).is_empty(),
+            "照 fix 改完不再提示"
+        );
+    }
+
+    /// 审阅 #378：LaTeX 命令（`\nabla`、`\theta`、`\textbf`……）开头的不算多转义的换行；
+    /// 公式元素（`math`）的 LaTeX 不查。
+    #[test]
+    fn latex_commands_are_not_escapes() {
+        let s = scene(json!([
+            { "type": "rectangle", "id": "tex", "x": 0, "y": 0, "width": 400, "height": 100,
+              "text": "\\nabla f = \\theta \\times \\textbf{x}\\newline" },
+            { "type": "math", "id": "eq", "x": 0, "y": 200, "tex": "\\nabla \\cdot \\theta" }
+        ]));
+        let w = check(&s, &ids(&["tex", "eq"]));
+        assert!(escape_hits(&w).is_empty(), "{w:?}");
+    }
+
+    /// 审阅 #378：这次没碰到的不翻旧账；图章说明也查（存在 `customData.dockStampLabel`，
+    /// 改法照样是 `update` 它的 text）；用绑着的那段文字自己的 id 改标签，算到容器头上。
+    #[test]
+    fn literal_escape_scope_stamps_and_bound_labels() {
+        let s = scene(json!([
+            { "type": "rectangle", "id": "old", "x": 0, "y": 0, "width": 300, "height": 100,
+              "text": "旧的\\n没动过" },
+            { "type": "stamp", "id": "db", "stamp": "sys/relational-db", "x": 0, "y": 300,
+              "text": "订单库\\n主从" }
+        ]));
+        let w = check(&s, &ids(&["db"]));
+        let hits = escape_hits(&w);
+        assert!(
+            !hits.iter().any(|m| m.text.contains("「old」")),
+            "没碰到的不提示：{w:?}"
+        );
+        let stamp = hits
+            .iter()
+            .find(|m| m.text.contains("「db」"))
+            .unwrap_or_else(|| panic!("图章说明要查：{w:?}"));
+        let mut fixed = s.clone();
+        apply_edit(&mut fixed, stamp.fix.as_ref().unwrap()).unwrap();
+        let caption = fixed
+            .live()
+            .chain(fixed.pending.iter())
+            .find(|e| id_of(e) == Some("db"))
+            .and_then(|e| source_text(&fixed, e, "db", kind_of(e)))
+            .unwrap_or_default();
+        assert_eq!(caption, "订单库\n主从");
+
+        // 界面画出来以后，标签是一段绑着的文字、有自己的 id：用它改，提示算到容器 old 上。
+        let drawn = Scene {
+            elements: vec![
+                json!({ "type": "rectangle", "id": "old", "x": 0, "y": 0, "width": 300, "height": 100,
+                    "isDeleted": false }),
+                json!({ "type": "text", "id": "old-label", "containerId": "old", "x": 10, "y": 30,
+                    "width": 200, "height": 25, "fontSize": 20, "isDeleted": false,
+                    "text": "旧的\\n没动过", "originalText": "旧的\\n没动过" }),
+            ],
+            ..Scene::default()
+        };
+        let w = check(&drawn, &ids(&["old-label"]));
+        let hit = escape_hits(&w)
+            .into_iter()
+            .find(|m| m.text.contains("「old」"))
+            .unwrap_or_else(|| panic!("{w:?}"));
+        assert_eq!(
+            hit.fix,
+            Some(json!({ "update": [{ "id": "old", "text": "旧的\n没动过" }] }))
+        );
+    }
+
+    /// 只有 `\t` 时提示说「制表」，不说「换行」；片段里真换行画成 ↵，和字面的 `\n` 分得开。
+    #[test]
+    fn literal_escape_hint_names_what_it_found() {
+        let s = scene(json!([
+            { "type": "text", "id": "tab", "x": 0, "y": 0, "text": "名字\\t值" },
+            { "type": "text", "id": "mix", "x": 0, "y": 200, "text": "第一行\n第二行\\n第三行" }
+        ]));
+        let w = check(&s, &ids(&["tab", "mix"]));
+        let tab = w.iter().find(|m| m.text.contains("「tab」")).unwrap();
+        assert!(
+            tab.text.contains("制表") && !tab.text.contains("换行"),
+            "{}",
+            tab.text
+        );
+        let mix = w.iter().find(|m| m.text.contains("「mix」")).unwrap();
+        assert!(
+            mix.text.contains("↵") && mix.text.contains("\\n"),
+            "{}",
+            mix.text
         );
     }
 
