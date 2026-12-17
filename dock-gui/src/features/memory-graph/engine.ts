@@ -94,6 +94,10 @@ const LIGHT = {
   SUGGEST: "#8e8e93",
   MUTED: "#a1a1a6",
   SURFACE: "rgba(255,255,255,0.94)",
+  /** 负向笔记外面那一圈。 */
+  NEGATIVE: "#d92d20",
+  /** 认领笔记外面那一圈（虚线）。 */
+  CLAIM: "#b7791f",
 };
 const DARK: typeof LIGHT = {
   INK: "#f2f2f5",
@@ -104,6 +108,8 @@ const DARK: typeof LIGHT = {
   SUGGEST: "#85858c",
   MUTED: "#6e6e75",
   SURFACE: "rgba(32,32,34,0.94)",
+  NEGATIVE: "#ff6961",
+  CLAIM: "#e8b04a",
 };
 let C = LIGHT;
 const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif';
@@ -805,10 +811,12 @@ export class GraphEngine {
     const nodeAlpha = (n: SimNode) => {
       // 拖线时起点和落点都得看得清。
       if (n === this.hover || n.id === this.selected || n === linking) return 1;
-      if (focus?.strong) return focus.ids.has(n.id) ? 1 : 0.16;
-      if (this.highlight) return this.highlight.has(n.id) ? 1 : 0.16;
-      if (focus) return focus.ids.has(n.id) ? 1 : 0.5;
-      return 1;
+      // 被推翻 / 被替代的笔记画淡一些。
+      const base = n.view.faded ? 0.45 : 1;
+      if (focus?.strong) return focus.ids.has(n.id) ? base : 0.16;
+      if (this.highlight) return this.highlight.has(n.id) ? base : 0.16;
+      if (focus) return focus.ids.has(n.id) ? base : 0.5 * base;
+      return base;
     };
 
     ctx.save();
@@ -894,13 +902,23 @@ export class GraphEngine {
         ctx.fillStyle = color;
         ctx.fill();
       }
+      if (n.view.ring) {
+        // 笔记类型：负向红圈、认领琥珀虚线圈，描在底色圈外面，不占填充色。
+        ctx.strokeStyle = n.view.ring === "negative" ? C.NEGATIVE : C.CLAIM;
+        ctx.lineWidth = 1.5 * px;
+        if (n.view.ring === "claim") ctx.setLineDash([2.5 * px, 2 * px]);
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, r + 2.5 * px, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
       if (lifted) {
-        // 悬停 / 选中：外面再套一圈深色，不改它本来的颜色。
+        // 悬停 / 选中：外面再套一圈深色，不改它本来的颜色；有类型圈的再往外让一点。
         ctx.globalAlpha = n.id === this.selected ? 1 : 0.55;
         ctx.strokeStyle = C.INK;
         ctx.lineWidth = 2 * px;
         ctx.beginPath();
-        ctx.arc(n.x, n.y, r + 4 * px, 0, Math.PI * 2);
+        ctx.arc(n.x, n.y, r + (n.view.ring ? 5.5 : 4) * px, 0, Math.PI * 2);
         ctx.stroke();
       }
     }

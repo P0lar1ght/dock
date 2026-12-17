@@ -170,8 +170,8 @@ pub use session::log::{
 };
 pub use session::page::{page_service, page_sessions, Page};
 pub use session::persist::{
-    count_subagents, first_user_title, load_subagent, load_subagents, sessions_cwd_dir,
-    subagent_dir, RosterEntry, SubagentMeta,
+    count_subagents, find_session, first_user_title, load_subagent, load_subagents,
+    sessions_cwd_dir, subagent_dir, RosterEntry, SubagentMeta,
 };
 pub use session::resume_preset::{apply_restored_preset, ApplyRestoredPreset};
 pub use session::roster::{roster, Roster};

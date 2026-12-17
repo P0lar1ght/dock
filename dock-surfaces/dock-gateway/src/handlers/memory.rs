@@ -482,6 +482,7 @@ async fn note_get(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcEr
         let links = note_links(&loaded, &id);
         Ok(json!({
             "note": content_json(&note),
+            "sources": sources_json(&note.text),
             "links": {
                 "outgoing": links.outgoing.iter().map(linked_json).collect::<Vec<_>>(),
                 "backlinks": links.backlinks.iter().map(linked_json).collect::<Vec<_>>(),
@@ -607,9 +608,45 @@ fn entry_json(entry: &NoteEntry, title: &str, summary: &str) -> Value {
     })
 }
 
+/// 笔记 frontmatter 里 Dock 认的字段（`dock_memory::record::parse_note` 解析的，GUI 不再自己猜）：
+/// 类型、状态、锚点、一句话说明、替代了谁、标签、来源会话、最后写盘时间。
+fn meta_json(text: &str) -> Value {
+    let meta = dock_memory::record::parse_note(text).meta;
+    json!({
+        "kind": meta.kind.as_str(),
+        "status": meta.status.as_str(),
+        "anchor": meta.anchor,
+        "description": meta.description,
+        "supersedes": meta.supersedes,
+        "tags": meta.tags,
+        "sessions": meta.sessions,
+        "modified": meta.modified,
+    })
+}
+
+/// 笔记记的来源会话各是哪个会话：标题、会话 id、子代理 id；会话不在了 `exists: false`。
+fn sources_json(text: &str) -> Value {
+    let refs = dock_memory::record::parse_note(text).meta.sessions;
+    Value::Array(
+        refs.into_iter()
+            .map(|reference| match dock_spine::find_session(&reference) {
+                Some((entry, agent)) => json!({
+                    "ref": reference,
+                    "exists": true,
+                    "sessionId": entry.id,
+                    "agentId": agent,
+                    "title": entry.title,
+                }),
+                None => json!({ "ref": reference, "exists": false }),
+            })
+            .collect(),
+    )
+}
+
 /// 图上的一个点（不带正文）。
 fn loaded_json(note: &LoadedNote) -> Value {
     let mut value = entry_json(&note.entry, &note.title, &note.summary);
+    value["meta"] = meta_json(&note.text);
     if note.truncated {
         value["truncated"] = json!(true);
     }
@@ -619,6 +656,7 @@ fn loaded_json(note: &LoadedNote) -> Value {
 /// 一篇笔记的全文：点的那些字段 + `text` + `hash`。
 fn content_json(note: &NoteContent) -> Value {
     let mut value = entry_json(&note.entry, &note.title, &note.summary);
+    value["meta"] = meta_json(&note.text);
     value["text"] = json!(note.text);
     value["hash"] = json!(note.hash);
     value

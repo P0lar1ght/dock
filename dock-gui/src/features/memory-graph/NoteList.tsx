@@ -3,7 +3,9 @@
 import { useMemo } from "react";
 import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { ago, fullTime } from "../../components/navPage";
+import { Pill } from "../../components/settings/ui";
 import { scopeName, type MemoryGraph, type MemoryNote } from "./api";
+import { labelTone, metaLabels, supersededBy } from "./noteMeta";
 import { GROUP_COLOR, groupOf, linkCounts } from "./view";
 
 export function NoteList({
@@ -25,6 +27,7 @@ export function NoteList({
   onSelect: (id: string) => void;
 }) {
   const counts = useMemo(() => linkCounts(graph), [graph]);
+  const superseded = useMemo(() => supersededBy(graph.notes), [graph]);
   const groups = useMemo(() => {
     const byScope = new Map<string, MemoryNote[]>();
     for (const n of notes) byScope.set(n.scope, [...(byScope.get(n.scope) ?? []), n]);
@@ -59,13 +62,17 @@ export function NoteList({
             const c = counts.get(n.id);
             const color = GROUP_COLOR[groupOf(graph, n.scope)];
             const sub = snippets?.get(n.id) ?? (n.summary !== n.title ? n.summary : "");
+            const labels = metaLabels(n.meta);
+            const by = superseded.get(n.id);
+            // 被推翻、被替代的淡一些（和图上一致）。
+            const faded = n.meta?.status === "refuted" || !!by;
             return (
               <button
                 key={n.id}
                 type="button"
                 onClick={() => onSelect(n.id)}
                 aria-current={n.id === selectedId ? "true" : undefined}
-                className={`motion-colors flex min-h-11 items-center gap-3 rounded-lg px-2 py-1.5 text-left ${n.id === selectedId ? "bg-[#0a84ff14]" : "hover:bg-hover"}`}
+                className={`motion-colors flex min-h-11 items-center gap-3 rounded-lg px-2 py-1.5 text-left ${n.id === selectedId ? "bg-[#0a84ff14]" : "hover:bg-hover"} ${faded ? "opacity-60" : ""}`}
               >
                 <span
                   title={n.kind === "topic" ? "主题" : "观察"}
@@ -73,7 +80,17 @@ export function NoteList({
                   style={n.kind === "observation" ? { borderColor: color } : { background: color }}
                 />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="truncate text-[13px] font-medium text-ink">{n.title}</span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-[13px] font-medium text-ink">{n.title}</span>
+                    {labels.map((l) => (
+                      <Pill key={l} kind={labelTone(l)}>
+                        {l}
+                      </Pill>
+                    ))}
+                    {by && (
+                      <Pill title={`已被「${by.title}」替代`}>已被替代</Pill>
+                    )}
+                  </span>
                   {sub && <span className="truncate text-xs text-ink-4">{sub}</span>}
                 </span>
                 <span className="w-10 shrink-0 text-xs text-ink-4">{n.kind === "topic" ? "主题" : "观察"}</span>

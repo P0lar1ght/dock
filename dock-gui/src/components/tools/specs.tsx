@@ -45,6 +45,9 @@ import { fileType } from "../fileType";
 import { programLabel } from "../../dock/programLabel";
 import { Badge, CodeView, FileRow, KeyValues, MoreBar, Panel, stripAnsi, usePeek, type BadgeTone } from "./parts";
 import { memoryLabelTone, parseMemoryHits } from "./memorySearch";
+import { memoryWriteFeedback, splitMemoryGet, unnumbered, type MemorySource, type MemoryWriteFeedback } from "./memoryNotes";
+import { splitFrontmatter } from "../../features/memory-graph/frontmatter";
+import { useDockStore } from "../../dock/store";
 
 export interface Spec {
   icon: LucideIcon;
@@ -127,8 +130,13 @@ export function specFor(tool: string, args: Record<string, unknown>, output: str
         iconColor: t.color,
         verb: "Edit",
         detail: path,
-        note: <DiffStat oldText={str(args.old_string)} newText={str(args.new_string)} />,
-        body: (_, a) => <DiffView oldText={str(a.old_string)} newText={str(a.new_string)} />,
+        note: withMemoryNote(<DiffStat oldText={str(args.old_string)} newText={str(args.new_string)} />, memoryWriteFeedback(out)),
+        body: (o, a) => (
+          <div className="flex flex-col gap-1.5">
+            <DiffView oldText={str(a.old_string)} newText={str(a.new_string)} />
+            <MemoryWriteNotes feedback={memoryWriteFeedback(o)} />
+          </div>
+        ),
         bodyWithoutOutput: true,
       };
     }
@@ -141,8 +149,16 @@ export function specFor(tool: string, args: Record<string, unknown>, output: str
         iconColor: t.color,
         verb: "Write",
         detail: path,
-        note: text ? <span className="font-mono text-[11px] text-[#15803d]">+{text.replace(/\n$/, "").split("\n").length}</span> : undefined,
-        body: () => <CodeView code={text.replace(/\n$/, "")} lang={t.lang} />,
+        note: withMemoryNote(
+          text ? <span className="font-mono text-[11px] text-[#15803d]">+{text.replace(/\n$/, "").split("\n").length}</span> : undefined,
+          memoryWriteFeedback(out),
+        ),
+        body: (o) => (
+          <div className="flex flex-col gap-1.5">
+            <CodeView code={text.replace(/\n$/, "")} lang={t.lang} />
+            <MemoryWriteNotes feedback={memoryWriteFeedback(o)} />
+          </div>
+        ),
         bodyWithoutOutput: true,
       };
     }
@@ -418,15 +434,31 @@ const SIMPLE: Record<string, (args: Record<string, unknown>, out: string) => Spe
         ),
     };
   },
-  // 「**File:** <路径>\n**Lines:** …」+ 带 `N→` 行号的正文。
+  // 「**File:** <路径>\n**Lines:** …」+ 带 `N→` 行号的正文；记了来源会话的末尾多一段 `**Sessions:**`
+  // （见 memoryNotes.ts）：拆出来单列成可点的来源会话，不当正文、不编行号。
   memory_get: (a, out) => {
     const file = out.match(/^\*\*File:\*\* (.+)$/m)?.[1] ?? str(a.path);
-    const body = out.replace(/^\*\*File:\*\*.*\n\*\*Lines:\*\*.*\n\n?/, "");
+    const { body: content, sources } = splitMemoryGet(out);
+    const body = content.replace(/^\*\*File:\*\*.*\n\*\*Lines:\*\*.*\n\n?/, "");
+    // 笔记开头的 frontmatter 里的类型 / 状态（只读了后面一截时没有）。
+    const labels = splitFrontmatter(unnumbered(body))?.labels ?? [];
     return {
       icon: Eye,
       verb: "Memory",
       detail: tildeTail(file),
-      body: () => <ReadBody output={body} start={1} lang="markdown" />,
+      note: labels.length ? (
+        <span className="flex items-center gap-1">
+          {labels.map((l) => (
+            <Badge key={l} tone={memoryLabelTone(l)}>{l}</Badge>
+          ))}
+        </span>
+      ) : undefined,
+      body: () => (
+        <div className="flex flex-col gap-1.5">
+          <ReadBody output={body} start={1} lang="markdown" />
+          {sources.length > 0 && <MemorySources sources={sources} />}
+        </div>
+      ),
     };
   },
   // documentSymbol 一类：「Kind name (路径:行)」一行一个；别的操作原样。
@@ -1094,6 +1126,79 @@ function parseJobs(out: string): { id: string; status: string; command: string; 
     else if (jobs.length) jobs[jobs.length - 1].output.push(line.replace(/^ {4}/, ""));
   }
   return jobs.map((j) => ({ ...j, output: j.output.join("\n") }));
+}
+
+/** 写的是记忆笔记、frontmatter 写错了：标题行上加一枚红色徽标（建议不加）。 */
+function withMemoryNote(note: ReactNode, feedback: MemoryWriteFeedback): ReactNode {
+  if (!feedback.problems.length) return note;
+  return (
+    <span className="flex items-center gap-1.5">
+      {note}
+      <Badge tone="red">frontmatter 有问题</Badge>
+    </span>
+  );
+}
+
+/** 写记忆笔记时 Dock 回给模型的 frontmatter 说明：写错了的（模型会改了再写）、只是建议的。 */
+function MemoryWriteNotes({ feedback }: { feedback: MemoryWriteFeedback }) {
+  if (!feedback.problems.length && !feedback.hints.length) return null;
+  return (
+    <div className="flex flex-col gap-1 text-[11.5px] leading-snug">
+      {feedback.problems.length > 0 && (
+        <div className="flex flex-col gap-0.5 rounded-md bg-[#ff3b301a] px-2.5 py-1.5 text-[#c4271b]">
+          <span className="font-medium">记忆笔记的 frontmatter 有问题，模型会改了再写：</span>
+          {feedback.problems.map((p) => (
+            <span key={p}>· {p}</span>
+          ))}
+        </div>
+      )}
+      {feedback.hints.length > 0 && (
+        <div className="flex flex-col gap-0.5 px-1 text-ink-4">
+          {feedback.hints.map((h) => (
+            <span key={h}>建议：{h}</span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * memory_get 读到的笔记记着的来源会话：点了打开当时那个会话（子代理的打开它所在的会话）。
+ * 这里只显示会话 id 的前 8 位：工具输出里只有会话的写法和日志路径，没有标题（那是给模型看的，
+ * 不为界面多查一次）。记忆页抽屉走 `memory/note/get` 的 `sources`，那边显示会话标题。
+ */
+function MemorySources({ sources }: { sources: MemorySource[] }) {
+  const store = useDockStore();
+  return (
+    <Panel>
+      <div className="flex flex-col gap-0.5 px-3 py-1.5">
+        <span className="text-[11px] text-ink-4">来源会话</span>
+        {sources.map((s, i) => {
+          const tags = [s.agentId ? "子代理" : null, i === 0 && sources.length > 1 ? "最初" : null].filter(Boolean).join(" · ");
+          return s.exists ? (
+            <button
+              key={s.ref}
+              type="button"
+              onClick={() => store.openSession(s.sessionId)}
+              title={`打开这个会话（${s.ref}）`}
+              className="flex min-w-0 items-center gap-1.5 text-left text-[12px] text-accent hover:underline"
+            >
+              <MessageSquare size={12} className="shrink-0" />
+              <span className="font-mono">{s.sessionId.slice(0, 8)}</span>
+              {tags && <span className="text-[11px] text-ink-4">{tags}</span>}
+            </button>
+          ) : (
+            <span key={s.ref} className="flex min-w-0 items-center gap-1.5 text-[12px] text-ink-4" title={s.ref}>
+              <MessageSquare size={12} className="shrink-0" />
+              <span className="font-mono">{s.sessionId.slice(0, 8)}</span>
+              <span className="text-[11px]">会话已不在</span>
+            </span>
+          );
+        })}
+      </div>
+    </Panel>
+  );
 }
 
 function ReadBody({ output, start, lang }: { output: string; start: number; lang: string }) {

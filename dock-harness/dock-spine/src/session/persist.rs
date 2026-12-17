@@ -328,6 +328,25 @@ pub fn find_transcript(reference: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// 记忆笔记里记的来源会话（[`find_transcript`] 的写法）是哪个会话：`(会话, 子代理 id)`。
+/// 子代理的写法是 `<会话 id>/subagents/<agent id>`，回的是它所在的那个会话。会话目录不在了
+/// （删了、在别的机器上记的）、写法不对是 `None`。
+pub fn find_session(reference: &str) -> Option<(RosterEntry, Option<String>)> {
+    let transcript = find_transcript(reference)?;
+    let mut parts = reference.trim().split('/');
+    let id = parts.next()?;
+    let agent = match (parts.next(), parts.next(), parts.next()) {
+        (None, ..) => None,
+        (Some(SUBAGENTS), Some(agent), None) => Some(agent.to_string()),
+        _ => return None,
+    };
+    // 日志在 `<cwd 目录>/<会话 id>/[subagents/<agent>/]chat_history.jsonl`：往上找到会话那一层。
+    let dir = transcript
+        .ancestors()
+        .find(|d| d.file_name().is_some_and(|n| n == id))?;
+    Some((roster_entry(dir)?, agent))
+}
+
 /// `<会话目录>/subagents/<agent-id>/`。
 pub fn subagent_dir(session_dir: &Path, agent_id: &str) -> PathBuf {
     session_dir.join(SUBAGENTS).join(agent_id)
@@ -1132,6 +1151,34 @@ mod tests {
 
     /// 记忆笔记里的会话引用来自 frontmatter（谁都能写）：只认普通路径段，`..`、绝对路径、
     /// `.` 都不认，读不到 `sessions/` 外面去；主会话和子代理的写法都找得到。
+    /// 来源会话的写法找回会话本身（标题、id）；子代理的写法回它所在的会话和 agent id。
+    #[test]
+    fn find_session_resolves_main_and_subagent_refs() {
+        let _home = dock_base::test_env::scoped().home();
+        let main = dock_home().join("sessions").join("proj").join("abc");
+        let child = main.join(SUBAGENTS).join("agent-1");
+        for dir in [&main, &child] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(history_path(dir), "{}\n").unwrap();
+        }
+        fs::write(
+            main.join(META),
+            r#"{"id":"abc","title":"登录排查","cwd":"/tmp/p","updated_unix":1}"#,
+        )
+        .unwrap();
+        let (entry, agent) = find_session("abc").unwrap();
+        assert_eq!(
+            (entry.id.as_str(), entry.title.as_str(), agent),
+            ("abc", "登录排查", None)
+        );
+        let (entry, agent) = find_session("abc/subagents/agent-1").unwrap();
+        assert_eq!(entry.id, "abc");
+        assert_eq!(agent.as_deref(), Some("agent-1"));
+        assert!(find_session("gone").is_none());
+        assert!(find_session("abc/elsewhere/x").is_none());
+        assert!(find_session("../abc").is_none());
+    }
+
     #[test]
     fn find_transcript_stays_under_the_sessions_dir() {
         let _home = dock_base::test_env::scoped().home();

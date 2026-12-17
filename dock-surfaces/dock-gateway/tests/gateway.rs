@@ -9351,6 +9351,101 @@ fn memory_scope(dir: &std::path::Path) -> String {
     format!("workspace-{}", dock_memory::workspace_slug(dir))
 }
 
+/// 记忆页拿到 Dock 解析好的 frontmatter（`meta`）：图上每个点都带，界面不再自己猜类型；
+/// 打开一篇时来源会话解析成会话（标题、id，子代理的回它所在的会话），会话不在了标出来。
+#[tokio::test]
+async fn memory_notes_carry_parsed_meta_and_resolved_sources() {
+    let root = harness_root().await;
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let _ = gui.call("initialize", json!({})).await;
+    let dir = project_dir("mem-meta");
+    let scope = memory_scope(&dir);
+
+    // 一个落了盘的会话（带一个子代理），一个不在了的。
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    let session_id = format!("memmeta{}", std::process::id());
+    let session = home
+        .join("sessions")
+        .join("mem-meta-proj")
+        .join(&session_id);
+    let child = session.join("subagents").join("agent-7");
+    for d in [&session, &child] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("chat_history.jsonl"), "{}\n").unwrap();
+    }
+    std::fs::write(
+        session.join("meta.json"),
+        json!({ "id": session_id, "title": "登录排查", "cwd": dir.display().to_string(), "updated_unix": 1 })
+            .to_string(),
+    )
+    .unwrap();
+    write_memory(
+        &format!("{scope}/topics/sqli.md"),
+        &format!(
+            "---\ndescription: 登录接口注入试过不成立\nkind: negative\nstatus: confirmed\nanchor: /api/login\n\
+             supersedes: old-login\ntags: [web]\nsessions: [{session_id}, {session_id}/subagents/agent-7, gone-xyz]\n\
+             modified: 2026-12-17T08:30:00Z\n---\n# 登录注入不成立\n\n参数化了。\n"
+        ),
+    );
+    write_memory(
+        &format!("{scope}/topics/plain.md"),
+        "# 普通\n\n没有 frontmatter。\n",
+    );
+
+    let graph = gui
+        .call(
+            "memory/graph",
+            json!({ "cwd": dir.display().to_string(), "scopes": [scope] }),
+        )
+        .await;
+    let notes = graph["result"]["notes"].as_array().unwrap().clone();
+    let find = |name: &str| {
+        notes
+            .iter()
+            .find(|n| n["name"] == name)
+            .unwrap_or_else(|| panic!("没有 {name}：{graph}"))
+            .clone()
+    };
+    let sqli = find("sqli");
+    assert_eq!(
+        sqli["meta"],
+        json!({
+            "kind": "negative",
+            "status": "confirmed",
+            "anchor": "/api/login",
+            "description": "登录接口注入试过不成立",
+            "supersedes": ["old-login"],
+            "tags": ["web"],
+            "sessions": [session_id, format!("{session_id}/subagents/agent-7"), "gone-xyz"],
+            "modified": "2026-12-17T08:30:00Z",
+        }),
+        "{sqli}"
+    );
+    assert_eq!(
+        sqli["summary"], "登录接口注入试过不成立",
+        "摘要用 description"
+    );
+    let plain = find("plain");
+    assert_eq!(plain["meta"]["kind"], "fact");
+    assert_eq!(plain["meta"]["status"], "open");
+    assert!(plain["meta"]["sessions"].as_array().unwrap().is_empty());
+
+    let got = gui
+        .call("memory/note/get", json!({ "id": sqli["id"] }))
+        .await;
+    assert_eq!(got["result"]["note"]["meta"]["kind"], "negative", "{got}");
+    assert_eq!(
+        got["result"]["sources"],
+        json!([
+            { "ref": session_id, "exists": true, "sessionId": session_id, "agentId": null, "title": "登录排查" },
+            { "ref": format!("{session_id}/subagents/agent-7"), "exists": true, "sessionId": session_id, "agentId": "agent-7", "title": "登录排查" },
+            { "ref": "gone-xyz", "exists": false },
+        ]),
+        "{got}"
+    );
+}
+
 /// 记忆页：笔记投成图。`[[链接]]` 是有方向的边，指向不存在的笔记的单列出来，内容相近
 /// 又没链上的是建议边；默认范围是「全局 + 当前项目」，别的项目的笔记要点名或 `all` 才有。
 #[tokio::test]
