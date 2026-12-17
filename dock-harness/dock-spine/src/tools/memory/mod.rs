@@ -320,9 +320,9 @@ pub fn tool_memory() -> Plugin {
         let tools = ctx.require::<Tools>(TOOLS)?;
         memory.bind_tools((*tools).clone());
         let mem_dispose = memory.clone();
-        // 写笔记之前那份文件里记着的来源会话（按笔记路径）：模型整篇重写时可能没把
-        // `sessions` 抄过来，写完盖章时从这里接回去。
-        let carried: Arc<Mutex<HashMap<PathBuf, Vec<String>>>> = Arc::default();
+        // 写笔记之前那份文件里记着的来源会话（按哪一页、哪次调用、哪篇笔记）：模型整篇重写时可能
+        // 没把 `sessions` 抄过来，写完盖章时从这里接回去。
+        let carried: Arc<Mutex<Carried>> = Arc::default();
         // 写 Dock 维护的记忆文件（`MEMORY.md`、归档、数据库）在工具跑之前就拒：不弹窗问，
         // 点了「允许」也只会写坏。记忆关着也拒，文件照样在盘上。
         let guard = {
@@ -335,7 +335,8 @@ pub fn tool_memory() -> Plugin {
                             match locate_write(&exec, next.name(), next.arguments()) {
                                 Some((_, WriteTarget::Protected)) => next.deny(PROTECTED_WRITE),
                                 Some((path, WriteTarget::Note)) => {
-                                    remember_sessions(&exec, &carried, path)
+                                    let call = crate::tools::registry::current_call_id();
+                                    remember_sessions(&exec, &carried, call, path)
                                 }
                                 _ => {}
                             }
@@ -361,7 +362,8 @@ pub fn tool_memory() -> Plugin {
                             .flatten()
                             .filter(|(_, target)| *target == WriteTarget::Note);
                         if let Some((path, _)) = written {
-                            let before = carried.lock().unwrap().remove(&path).unwrap_or_default();
+                            let key = (page_key(&exec), next.call_id.clone(), path.clone());
+                            let before = carried.lock().unwrap().remove(&key).unwrap_or_default();
                             if !next.is_error {
                                 stamp_note(&exec, &path, &before);
                                 if let Some(note) = frontmatter_feedback(&path) {
@@ -412,10 +414,22 @@ pub fn tool_memory() -> Plugin {
     })
 }
 
+/// 写之前那份笔记里的来源会话，按（哪一页、哪次调用、哪篇笔记）记：同一进程里两页同时
+/// 改同一篇，各取各的，不串（调用 id 有的供应商按轮从 `call_0` 编，所以还带上页）。
+type Carried = HashMap<(String, String, PathBuf), Vec<String>>;
+
+/// 发起调用的是哪一页：会话身份 + 这一页的会话 id（分页的身份都是 `main`，id 不同）。
+fn page_key(exec: &Context) -> String {
+    exec.get::<Sessions>(SESSIONS)
+        .map(|s| format!("{}#{}", s.identity(), s.live_session_id()))
+        .unwrap_or_default()
+}
+
 /// 写记忆笔记之前记下那份文件里的来源会话（记忆关着、文件还不在就不记）。
 fn remember_sessions(
     exec: &Context,
-    carried: &Mutex<HashMap<PathBuf, Vec<String>>>,
+    carried: &Mutex<Carried>,
+    call: Option<String>,
     path: PathBuf,
 ) {
     if !exec.get::<Memory>(MEMORY).is_some_and(|m| m.enabled()) {
@@ -425,25 +439,21 @@ fn remember_sessions(
         return;
     };
     let sessions = dock_memory::record::parse_note(&text).meta.sessions;
-    carried.lock().unwrap().insert(path, sessions);
+    carried
+        .lock()
+        .unwrap()
+        .insert((page_key(exec), call.unwrap_or_default(), path), sessions);
 }
 
 /// 刚写进的记忆笔记盖上来源会话（这一页的、加上写之前那份里的 `before`）和修改时间
 /// （[`dock_memory::record::stamp`]）。读不出来、frontmatter 写坏了不动。
 fn stamp_note(exec: &Context, path: &std::path::Path, before: &[String]) {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
-    };
     let session = exec
         .get::<Sessions>(SESSIONS)
         .and_then(|s| s.transcript_ref());
     let now = dock_memory::record::now_stamp();
-    if let Some(stamped) = dock_memory::record::stamp(&text, before, session.as_deref(), &now) {
-        if stamped != text {
-            if let Err(e) = std::fs::write(path, stamped) {
-                tracing::warn!(target: "dock_memory", error = %e, path = %path.display(), "stamp note failed");
-            }
-        }
+    if let Err(e) = dock_memory::record::stamp_file(path, before, session.as_deref(), &now) {
+        tracing::warn!(target: "dock_memory", error = %e, path = %path.display(), "stamp note failed");
     }
 }
 
@@ -1147,6 +1157,71 @@ mod tests {
                 .contains(&format!("`{reference}` → {}", transcript.display())),
             "{}",
             got.content
+        );
+    }
+
+    /// 两页同时改同一篇笔记（调用 id 还撞了，都是 `call_0`），前后钩子交错：
+    /// A 写之前、B 写之前、A 写完、B 写完。各自接回自己写之前那份里的会话，原来的来源
+    /// 不丢。以前按笔记路径记，B 的会被 A 取走，B 写完那份只剩 B。
+    #[tokio::test]
+    async fn two_pages_rewriting_one_note_keep_their_own_carried_sessions() {
+        use crate::host::settings::{AppSettings, PermissionMode};
+        use crate::tools::registry::{finish_for_test, pre_execute_for_test};
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        let settings = AppSettings::new("x");
+        settings.set_permission_mode(PermissionMode::Allow);
+        let _settings = root.provide(crate::names::SETTINGS, settings).unwrap();
+        let _tools = root.provide(TOOLS, Tools::workspace(root.clone())).unwrap();
+        root.plugin(tool_memory(), ())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mroot = root.get::<Memory>(MEMORY).unwrap().root();
+        mroot.ensure_layout().unwrap();
+        let note = mroot.workspace.topics.join("shared.md");
+        std::fs::write(&note, "---\nsessions: [orig]\n---\n# 共用\n").unwrap();
+
+        let mut keep = Vec::new();
+        let page = |keep: &mut Vec<_>| {
+            let page = root.isolate(SESSIONS);
+            let sessions = Sessions::new(page.clone());
+            keep.push(page.provide(SESSIONS, sessions.clone()).unwrap());
+            sessions.attach_disk();
+            sessions.append(dock_base::types::LogEvent::User("改共用那篇".into()));
+            let id = sessions.transcript_ref().unwrap();
+            (page, id)
+        };
+        let (a, id_a) = page(&mut keep);
+        let (b, id_b) = page(&mut keep);
+        let args =
+            |body: &str| serde_json::json!({ "target_file": note, "contents": body }).to_string();
+        let (args_a, args_b) = (args("# 共用 A\n"), args("# 共用 B\n"));
+        let result = || ToolResult {
+            call_id: "call_0".into(),
+            name: "write_file".into(),
+            content: "ok".into(),
+            ..Default::default()
+        };
+
+        pre_execute_for_test(&a, "call_0", "write_file", &args_a);
+        pre_execute_for_test(&b, "call_0", "write_file", &args_b);
+        std::fs::write(&note, "# 共用 A\n").unwrap();
+        finish_for_test(&a, &args_a, result());
+        let after_a = dock_memory::record::parse_note(&std::fs::read_to_string(&note).unwrap())
+            .meta
+            .sessions;
+        assert_eq!(after_a, vec!["orig".to_string(), id_a.clone()]);
+        std::fs::write(&note, "# 共用 B\n").unwrap();
+        finish_for_test(&b, &args_b, result());
+        let after_b = dock_memory::record::parse_note(&std::fs::read_to_string(&note).unwrap())
+            .meta
+            .sessions;
+        assert_eq!(
+            after_b,
+            vec!["orig".to_string(), id_b],
+            "B 写之前那份里的来源丢了"
         );
     }
 

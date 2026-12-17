@@ -85,9 +85,11 @@ pub fn save_remember_note(
     Ok(path)
 }
 
-/// 盖上来源会话和写盘时间（[`crate::record::stamp`]）；内容自带的 frontmatter 写坏了就原样。
+/// 盖上来源会话和写盘时间（[`crate::record::stamp`]）；内容自带的 frontmatter 写坏了就原样
+/// （两种情况都去掉首尾空白，和落盘时一致）。
 fn stamped(content: &str, session: Option<&str>) -> String {
-    crate::record::stamp(content.trim(), &[], session, &crate::record::now_stamp())
+    let content = content.trim();
+    crate::record::stamp(content, &[], session, &crate::record::now_stamp())
         .unwrap_or_else(|| content.to_string())
 }
 

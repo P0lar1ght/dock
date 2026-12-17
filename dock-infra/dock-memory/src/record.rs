@@ -274,17 +274,38 @@ pub fn stamp(
         stamped.push_str(&format!("sessions: [{}]\n", items.join(", ")));
     }
     stamped.push_str(&format!("modified: {}\n", yaml_scalar(modified)));
-    match fence(text) {
+    let out = match fence(text) {
         Fence::Closed { front, body } => {
             let kept = drop_keys(text.get(front.0..front.1)?, &["sessions", "modified"]);
             let open = text.get(..front.0)?;
-            Some(format!("{open}{kept}{stamped}---\n{}", text.get(body..)?))
+            format!("{open}{kept}{stamped}---\n{}", text.get(body..)?)
         }
-        Fence::None => Some(format!(
-            "---\n{stamped}---\n{}",
-            text.trim_start_matches('\u{feff}')
-        )),
-        Fence::Unclosed => None,
+        Fence::None => format!("---\n{stamped}---\n{}", text.trim_start_matches('\u{feff}')),
+        Fence::Unclosed => return None,
+    };
+    // 按行换键认不全 YAML 的写法（锚点被别处引用、`? key` 这种复杂键……）：换完读回来
+    // 不是映射、或读出的不是要盖的值，就不盖，不把好好的 frontmatter 写坏。
+    let (front, _) = split_frontmatter(&out);
+    serde_yaml::from_str::<serde_yaml::Mapping>(front?).ok()?;
+    let back = parse_note(&out).meta;
+    (back.sessions == sessions && back.modified.as_deref() == Some(modified)).then_some(out)
+}
+
+/// 给盘上的笔记盖章（[`stamp`]），原子替换（临时文件 + 改名）：盖章夹在别人刚写完之后，
+/// 中途退出不能把笔记截断。返回改没改；不用盖、frontmatter 写坏了是 `Ok(false)`。
+pub fn stamp_file(
+    path: &std::path::Path,
+    carried: &[String],
+    session: Option<&str>,
+    modified: &str,
+) -> std::io::Result<bool> {
+    let text = std::fs::read_to_string(path)?;
+    match stamp(&text, carried, session, modified) {
+        Some(stamped) if stamped != text => {
+            crate::notes::write_atomic(path, &stamped)?;
+            Ok(true)
+        }
+        _ => Ok(false),
     }
 }
 
@@ -297,10 +318,7 @@ fn drop_keys(front: &str, keys: &[&str]) -> String {
         if skipping && continuation {
             continue;
         }
-        skipping = keys.iter().any(|key| {
-            line.strip_prefix(key)
-                .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with(':'))
-        });
+        skipping = keys.iter().any(|key| is_key_line(line, key));
         if skipping {
             continue;
         }
@@ -310,6 +328,17 @@ fn drop_keys(front: &str, keys: &[&str]) -> String {
         }
     }
     out
+}
+
+/// 这一行是不是顶层的 `key:`（键名可以用 `"` / `'` 包起来）。
+fn is_key_line(line: &str, key: &str) -> bool {
+    let name = ['"', '\''].iter().find_map(|q| {
+        line.strip_prefix(*q)
+            .and_then(|rest| rest.strip_prefix(key))
+            .and_then(|rest| rest.strip_prefix(*q))
+    });
+    name.or_else(|| line.strip_prefix(key))
+        .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with(':'))
 }
 
 /// 能原样写就原样写（读回来还是这个字符串、放进 `[...]` 也不出岔子），不然写成带引号的。
@@ -628,6 +657,51 @@ mod tests {
         assert_eq!(
             stamp("---\n- a\n- b\n---\n# x\n", &[], Some("a"), "T"),
             None
+        );
+    }
+    /// 键名带引号（`"sessions":`、`'modified':`）也认得出、换掉，不留下重复的键
+    /// （以前按行首 `sessions` 认，留下一份带引号的、再追加一份，YAML 重复键，整段读不出来）。
+    #[test]
+    fn stamp_replaces_quoted_keys() {
+        let text = "---\n\"sessions\": [a]\n'modified': old\nkind: claim\n---\n# x\n";
+        let out = stamp(text, &[], Some("new"), "T").unwrap();
+        let parsed = parse_note(&out);
+        assert!(parsed.problems.is_empty(), "{:?}\n{out}", parsed.problems);
+        assert_eq!(parsed.meta.sessions, vec!["a", "new"]);
+        assert_eq!(parsed.meta.modified.as_deref(), Some("T"));
+        assert_eq!(parsed.meta.kind, Kind::Claim);
+    }
+
+    /// 换掉之后读不回预期的样子（比如锚点被别的键引用，删了定义只剩别名）：不盖，原样留着，
+    /// 不把好好的 frontmatter 写坏。
+    #[test]
+    fn stamp_never_turns_a_valid_frontmatter_into_a_broken_one() {
+        let text = "---\nsessions: &s [a]\ncopy: *s\n---\n# x\n";
+        assert_eq!(stamp(text, &[], Some("new"), "T"), None);
+        let nested = "---\nmeta:\n  sessions: [a]\n? sessions\n: [b]\n---\n# x\n";
+        if let Some(out) = stamp(nested, &[], Some("new"), "T") {
+            assert!(parse_note(&out).problems.is_empty(), "{out}");
+        }
+    }
+
+    /// 盖章写回是原子的：目录里不留临时文件，内容是盖好的；不用盖时不动文件。
+    #[test]
+    fn stamp_file_replaces_the_note_atomically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("n.md");
+        std::fs::write(&path, "# n\n").unwrap();
+        assert!(stamp_file(&path, &[], Some("s1"), "T").unwrap());
+        let meta = parse_note(&std::fs::read_to_string(&path).unwrap()).meta;
+        assert_eq!(meta.sessions, vec!["s1"]);
+        let names: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["n.md"], "留下了临时文件");
+        assert!(
+            !stamp_file(&path, &[], Some("s1"), "T").unwrap(),
+            "已经盖好的不再写"
         );
     }
 }

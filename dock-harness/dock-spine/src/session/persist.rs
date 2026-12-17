@@ -1130,6 +1130,41 @@ mod tests {
     use crate::session::log::ArchivedSession;
     use dock_base::types::LogEvent;
 
+    /// 记忆笔记里的会话引用来自 frontmatter（谁都能写）：只认普通路径段，`..`、绝对路径、
+    /// `.` 都不认，读不到 `sessions/` 外面去；主会话和子代理的写法都找得到。
+    #[test]
+    fn find_transcript_stays_under_the_sessions_dir() {
+        let _home = dock_base::test_env::scoped().home();
+        let sessions = dock_home().join("sessions");
+        let main = sessions.join("proj").join("abc");
+        let child = main.join(SUBAGENTS).join("agent-1");
+        for dir in [&main, &child] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(history_path(dir), "{}\n").unwrap();
+        }
+        // sessions/ 旁边放一份，看 `..` 能不能摸过去。
+        let outside = dock_home().join("leak");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(history_path(&outside), "{}\n").unwrap();
+
+        assert_eq!(find_transcript("abc"), Some(history_path(&main)));
+        assert_eq!(
+            find_transcript("abc/subagents/agent-1"),
+            Some(history_path(&child))
+        );
+        for bad in [
+            "../leak",
+            "abc/../../leak",
+            "./abc",
+            "",
+            "  ",
+            &outside.display().to_string(),
+            &main.display().to_string(),
+        ] {
+            assert_eq!(find_transcript(bad), None, "{bad:?} 不该认");
+        }
+    }
+
     #[test]
     fn subagent_transcripts_round_trip_under_the_session_dir() {
         let dir = tempfile::tempdir().unwrap();

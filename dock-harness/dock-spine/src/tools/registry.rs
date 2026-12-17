@@ -98,6 +98,30 @@ pub fn simulate_pre_execute(ctx: &Context, name: &str, arguments: &str) -> PreEx
     PreExecuteVerdict::Allowed
 }
 
+/// 测试用：在 `exec` 这一页上、以 `call_id` 跑一次 `tools/pre-execute`（和真调用同样的
+/// task-local），不跑工具体。和 [`finish_for_test`] 配着用，拼出两页交错的调用。
+#[cfg(test)]
+pub(crate) fn pre_execute_for_test(
+    exec: &Context,
+    call_id: &str,
+    name: &str,
+    arguments: &str,
+) -> PreExecute {
+    let seed = PreExecute::new(name, arguments, dock_base::types::ROOT_IDENTITY);
+    let fallback = seed.clone();
+    with_exec_ctx(exec, || {
+        CALL_ID.sync_scope(call_id.to_string(), || {
+            exec.waterfall(TOOLS_PRE_EXECUTE, seed, move || fallback)
+        })
+    })
+}
+
+/// 测试用：在 `exec` 这一页上把 `result` 走一遍 `tools/execute`（同 [`finish`]）。
+#[cfg(test)]
+pub(crate) fn finish_for_test(exec: &Context, arguments: &str, result: ToolResult) -> ToolResult {
+    finish(exec, arguments, result)
+}
+
 pub(crate) fn with_exec_ctx<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
     EXEC_CTX.sync_scope(ctx.clone(), f)
 }
