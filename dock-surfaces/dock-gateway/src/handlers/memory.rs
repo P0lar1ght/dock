@@ -41,6 +41,7 @@
 //! `conflict`（期间被改过）、`too_large`、`write_failed`。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -169,6 +170,8 @@ pub fn gateway_memory() -> Plugin {
 struct ChangeFeed {
     running: Mutex<Option<Running>>,
     start: StartWatcher,
+    /// 第几次起监听：停了又起时，上一次还没收尾的启动认得出自己过时了，不覆盖新的。
+    generation: AtomicU64,
 }
 
 /// 推一次 `memory/changed`。
@@ -189,7 +192,11 @@ impl Default for ChangeFeed {
 
 enum Running {
     /// 正在起监听：记忆目录还没建（还没用过记忆）就先等它出现，然后在阻塞线程上起。
-    Starting(tokio::task::JoinHandle<()>),
+    /// `generation` 是这次启动的代次（[`ChangeFeed::generation`]）。
+    Starting {
+        generation: u64,
+        task: tokio::task::JoinHandle<()>,
+    },
     Watching {
         _watcher: Box<dyn Send>,
         pump: tokio::task::JoinHandle<()>,
@@ -201,6 +208,7 @@ impl ChangeFeed {
         Self {
             running: Mutex::default(),
             start,
+            generation: AtomicU64::new(0),
         }
     }
 
@@ -209,8 +217,8 @@ impl ChangeFeed {
     ///
     /// 目录还不存在就在后台等它出现：空的记忆页一直开着、agent 随后写出第一批笔记，
     /// 界面也要能就地更新，不能等下一次看图。监听起好之后推一次：这次看图读完笔记到
-    /// 监听生效之间改的，界面靠这一次重拉补上。起不来（比如监听数到了上限）就作罢，
-    /// 下一次看图再试。
+    /// 监听生效之间改的，界面靠这一次重拉补上；目录是等出来的也推一次（里面可能已经有
+    /// 笔记了）。起不来（比如监听数到了上限）就作罢，下一次看图再试。
     fn ensure_running(self: &Arc<Self>, home: &Path, notify: Notify) {
         let mut running = self.running.lock().unwrap();
         if running.is_some() {
@@ -219,7 +227,9 @@ impl ChangeFeed {
         let feed: Weak<Self> = Arc::downgrade(self);
         let start = self.start.clone();
         let home = home.to_path_buf();
-        *running = Some(Running::Starting(tokio::spawn(async move {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let task = tokio::spawn(async move {
+            let waited = !home.is_dir();
             while !home.is_dir() {
                 tokio::time::sleep(DIR_POLL).await;
             }
@@ -235,23 +245,32 @@ impl ChangeFeed {
                 return;
             };
             let mut running = feed.running.lock().unwrap();
-            // 期间被停了（插件卸载）：不再起，监听随 `watcher` 一起丢掉。
-            if !matches!(*running, Some(Running::Starting(_))) {
+            // 期间被停了（插件卸载），或停了之后又起了一次：这次启动过时了，不装上，
+            // 监听随 `watcher` 一起丢掉。
+            let current = matches!(
+                *running,
+                Some(Running::Starting { generation: g, .. }) if g == generation
+            );
+            if !current {
                 return;
             }
+            let started = watcher.is_some();
             *running = watcher.map(|watcher| Running::Watching {
                 _watcher: watcher,
                 pump: tokio::spawn(pump(signal, notify.clone())),
             });
             drop(running);
-            notify();
-        })));
+            if started || waited {
+                notify();
+            }
+        });
+        *running = Some(Running::Starting { generation, task });
     }
 
     fn stop(&self) {
         match self.running.lock().unwrap().take() {
             Some(Running::Watching { pump, .. }) => pump.abort(),
-            Some(Running::Starting(task)) => task.abort(),
+            Some(Running::Starting { task, .. }) => task.abort(),
             None => {}
         }
     }
@@ -669,31 +688,119 @@ mod tests {
         true
     }
 
-    /// 起监听很慢（macOS 上等 `fseventsd`，机器忙时好几秒）也不拖看图：`ensure_running`
-    /// 马上返回，监听在后台起好后推一次（补上看图到监听生效之间的改动）。以前它在请求里
-    /// 同步起监听，`memory/graph` 跟着慢，网关测试在机器忙时 5 秒超时。
+    /// 测试控制的闸：起监听卡在这里，直到测试放行（最多等 10 秒，防止改坏时挂死）。
+    #[derive(Default)]
+    struct Gate {
+        open: Mutex<bool>,
+        cv: std::sync::Condvar,
+    }
+
+    impl Gate {
+        fn wait(&self) {
+            let open = self.open.lock().unwrap();
+            let _ = self
+                .cv
+                .wait_timeout_while(open, Duration::from_secs(10), |open| !*open)
+                .unwrap();
+        }
+
+        fn release(&self) {
+            *self.open.lock().unwrap() = true;
+            self.cv.notify_all();
+        }
+    }
+
+    fn counter() -> (Arc<AtomicUsize>, Notify) {
+        let fired = Arc::new(AtomicUsize::new(0));
+        let count = fired.clone();
+        (
+            fired,
+            Arc::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+    }
+
+    /// 起监听很慢（macOS 上等 `fseventsd`，机器忙时好几秒）也不拖看图：起监听还卡着，
+    /// `ensure_running` 就已经返回；放行后监听装上、推一次（补上看图到监听生效之间的改动）。
+    /// 以前它在请求里同步起监听，`memory/graph` 跟着慢，网关测试在机器忙时 5 秒超时。
     #[tokio::test]
     async fn a_slow_watcher_start_does_not_hold_up_the_graph() {
         let tmp = tempfile::tempdir().unwrap();
-        let feed = Arc::new(ChangeFeed::with_starter(Arc::new(|_, _| {
-            std::thread::sleep(Duration::from_secs(2));
-            Some(Box::new(()) as Box<dyn Send>)
-        })));
-        let fired = Arc::new(AtomicUsize::new(0));
-        let counter = fired.clone();
-        let began = std::time::Instant::now();
-        feed.ensure_running(
-            tmp.path(),
-            Arc::new(move || {
-                counter.fetch_add(1, Ordering::SeqCst);
-            }),
-        );
+        let gate = Arc::new(Gate::default());
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let feed = {
+            let (gate, finished) = (gate.clone(), finished.clone());
+            Arc::new(ChangeFeed::with_starter(Arc::new(move |_, _| {
+                gate.wait();
+                finished.store(true, Ordering::SeqCst);
+                Some(Box::new(()) as Box<dyn Send>)
+            })))
+        };
+        let (fired, notify) = counter();
+        feed.ensure_running(tmp.path(), notify);
         assert!(
-            began.elapsed() < Duration::from_millis(500),
-            "看图等了起监听：{:?}",
-            began.elapsed()
+            !finished.load(Ordering::SeqCst),
+            "看图等了起监听（起监听卡着时 ensure_running 没返回）"
         );
+        gate.release();
         assert!(wait_for(&fired, 1).await, "监听起好之后没推那一次");
+        assert!(matches!(
+            *feed.running.lock().unwrap(),
+            Some(Running::Watching { .. })
+        ));
+        feed.stop();
+    }
+
+    /// 目录本来就在、监听起不来：不推（没有监听，也没有新目录可看）。
+    #[tokio::test]
+    async fn a_failed_watcher_start_pushes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counted = attempts.clone();
+        let feed = Arc::new(ChangeFeed::with_starter(Arc::new(move |_, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            None
+        })));
+        let (fired, notify) = counter();
+        feed.ensure_running(tmp.path(), notify);
+        assert!(wait_for(&attempts, 1).await);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while feed.running.lock().unwrap().is_some() {
+            assert!(tokio::time::Instant::now() < deadline, "起不来还占着状态");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(fired.load(Ordering::SeqCst), 0, "起不来也推了");
+    }
+
+    /// 停了又起：上一次的启动已经越过了中止点（这里直接把它的状态拿走、不中止来模拟），
+    /// 它收尾时认得出自己过时了，不覆盖新的那次；装上的是新的，推的也是新的。
+    #[tokio::test]
+    async fn a_stale_start_does_not_replace_a_newer_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gates = [Arc::new(Gate::default()), Arc::new(Gate::default())];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let feed = {
+            let (gates, calls) = (gates.clone(), calls.clone());
+            Arc::new(ChangeFeed::with_starter(Arc::new(move |_, _| {
+                let n = calls.fetch_add(1, Ordering::SeqCst).min(1);
+                gates[n].wait();
+                Some(Box::new(()) as Box<dyn Send>)
+            })))
+        };
+        let (old_fired, old_notify) = counter();
+        let (new_fired, new_notify) = counter();
+        feed.ensure_running(tmp.path(), old_notify);
+        let stale = feed.running.lock().unwrap().take();
+        feed.ensure_running(tmp.path(), new_notify);
+
+        gates[0].release();
+        if let Some(Running::Starting { task, .. }) = stale {
+            task.await.unwrap();
+        }
+        gates[1].release();
+        assert!(wait_for(&new_fired, 1).await, "新的那次没装上 / 没推");
+        assert_eq!(old_fired.load(Ordering::SeqCst), 0, "过时的启动装上了自己");
         assert!(matches!(
             *feed.running.lock().unwrap(),
             Some(Running::Watching { .. })

@@ -13,7 +13,6 @@ mod prompt;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cordis::{plugin, Context, Disposable, Inject, Plugin};
@@ -99,13 +98,9 @@ struct MemoryInner {
     /// `DOCK_MEMORY=0` (`force_disabled`) still wins process-wide.
     session_override: Mutex<Option<bool>>,
     /// Started when memory is enabled; watches `$DOCK_HOME/memory/` for external `.md` edits.
-    watcher: Mutex<WatcherSlot>,
-    /// 起监听（会阻塞，见 [`Memory::ensure_watcher`]）。测试换成慢的。
+    watcher: Mutex<WatcherState>,
+    /// 起监听（会阻塞，见 [`Memory::ensure_watcher`]）。测试换成卡住的。
     start_watcher: fn(&std::path::Path) -> Option<MemoryFileWatcher>,
-    /// 监听还在起的时候检索对过盘：那之后、监听生效之前的改动监听看不到。
-    synced_while_starting: AtomicBool,
-    /// 监听起好了，而起的期间检索对过盘：下一次检索前把全局和当前工作区再对一遍。
-    rescan: AtomicBool,
     /// Tools table used to (un)register resident memory_* sampler tools.
     tools: Mutex<Option<Tools>>,
     /// Live disposables while `memory_search` / `memory_get` are resident.
@@ -115,10 +110,32 @@ struct MemoryInner {
 }
 
 /// 记忆目录的文件监听：没起 / 正在后台起 / 在监听。
+#[derive(Default)]
 enum WatcherSlot {
+    #[default]
     Idle,
     Starting,
     Running(MemoryFileWatcher),
+}
+
+/// 监听的状态，连同起监听期间要补的对盘（同一把锁，和状态切换串行）。
+#[derive(Default)]
+struct WatcherState {
+    slot: WatcherSlot,
+    /// 监听还在起的时候检索对过盘的记忆根：那之后、监听生效之前的改动监听看不到。
+    synced_while_starting: Vec<MemoryRoot>,
+    /// 监听起好了要补对盘的记忆根（就是上面那些），下一次检索前对一遍。
+    rescan: Vec<MemoryRoot>,
+}
+
+/// 记下一个要补对盘的记忆根（按工作区去重；全局大家共用）。
+fn note_root(roots: &mut Vec<MemoryRoot>, root: &MemoryRoot) {
+    if !roots
+        .iter()
+        .any(|r| r.workspace.root == root.workspace.root)
+    {
+        roots.push(root.clone());
+    }
 }
 
 /// Named `"memory"` — live-looked by TUI / tools / compact flush hook.
@@ -140,10 +157,8 @@ impl Memory {
             inner: Arc::new(MemoryInner {
                 config: Mutex::new(load_memory_config()),
                 session_override: Mutex::new(None),
-                watcher: Mutex::new(WatcherSlot::Idle),
+                watcher: Mutex::default(),
                 start_watcher,
-                synced_while_starting: AtomicBool::new(false),
-                rescan: AtomicBool::new(false),
                 tools: Mutex::new(None),
                 tool_regs: Mutex::new(Vec::new()),
                 marks: auto::AutoMarks::default(),
@@ -219,22 +234,22 @@ impl Memory {
     ///
     /// 马上返回，监听在单独的线程上起：macOS 上起监听要等 `fseventsd` 登记好监听流，平时
     /// 约半秒，机器忙时好几秒，以前插件加载、`/memory` 打开记忆都同步等它。起不来（比如
-    /// 监听数到了上限）回到没起的状态，下一次检索再试。
+    /// 监听数到了上限、起监听 panic 了）回到没起的状态，下一次检索再试。
     pub fn ensure_watcher(&self) {
         if !self.enabled() {
             return;
         }
-        if !matches!(*self.inner.watcher.lock().unwrap(), WatcherSlot::Idle) {
+        if !matches!(self.inner.watcher.lock().unwrap().slot, WatcherSlot::Idle) {
             return;
         }
         let root = self.root();
         let _ = root.ensure_layout();
         {
-            let mut slot = self.inner.watcher.lock().unwrap();
-            if !matches!(*slot, WatcherSlot::Idle) {
+            let mut state = self.inner.watcher.lock().unwrap();
+            if !matches!(state.slot, WatcherSlot::Idle) {
                 return;
             }
-            *slot = WatcherSlot::Starting;
+            state.slot = WatcherSlot::Starting;
         }
         let inner = Arc::downgrade(&self.inner);
         let start = self.inner.start_watcher;
@@ -242,16 +257,21 @@ impl Memory {
         let spawned = std::thread::Builder::new()
             .name("dock-memory-watch".into())
             .spawn(move || {
-                let watcher = start(&home);
+                // panic 了也要回到没起：不然一直停在「正在起」，再也不试。
+                let watcher =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start(&home)))
+                        .ok()
+                        .flatten();
                 // 期间 Memory 没了：监听随 `watcher` 丢掉。
                 let Some(inner) = inner.upgrade() else {
                     return;
                 };
-                let mut slot = inner.watcher.lock().unwrap();
-                *slot = match watcher {
+                let mut state = inner.watcher.lock().unwrap();
+                state.slot = match watcher {
                     Some(watcher) => {
-                        if inner.synced_while_starting.swap(false, Ordering::SeqCst) {
-                            inner.rescan.store(true, Ordering::SeqCst);
+                        let roots = std::mem::take(&mut state.synced_while_starting);
+                        for root in &roots {
+                            note_root(&mut state.rescan, root);
                         }
                         WatcherSlot::Running(watcher)
                     }
@@ -259,29 +279,29 @@ impl Memory {
                 };
             });
         if spawned.is_err() {
-            *self.inner.watcher.lock().unwrap() = WatcherSlot::Idle;
+            self.inner.watcher.lock().unwrap().slot = WatcherSlot::Idle;
         }
     }
 
     /// If the watcher reports dirty paths, reindex/delete them before search.
     ///
-    /// 监听还在起：记下这次对过盘，起好之后的第一次再把全局和当前工作区对一遍（检索
-    /// 每个进程只在第一次对盘，那之后到监听生效之间的改动没人看见）。
+    /// 监听还在起：记下这个记忆根对过盘；起好之后的第一次检索把这些根（全局 + 当时的
+    /// 工作区，切过项目的每个都算）再对一遍，删掉的、归档的也清出库（检索每个进程只在
+    /// 第一次对盘，那之后到监听生效之间的改动没人看见）。
     pub fn sync_dirty_if_needed(&self, root: &MemoryRoot) {
         self.ensure_watcher();
         let (dirty, rescan) = {
-            let guard = self.inner.watcher.lock().unwrap();
-            match &*guard {
+            let mut state = self.inner.watcher.lock().unwrap();
+            let state = &mut *state;
+            match &state.slot {
                 WatcherSlot::Idle => return,
                 WatcherSlot::Starting => {
-                    self.inner
-                        .synced_while_starting
-                        .store(true, Ordering::SeqCst);
+                    note_root(&mut state.synced_while_starting, root);
                     return;
                 }
                 WatcherSlot::Running(watcher) => {
-                    let rescan = self.inner.rescan.swap(false, Ordering::SeqCst);
-                    if !rescan && !watcher.is_dirty() {
+                    let rescan = std::mem::take(&mut state.rescan);
+                    if rescan.is_empty() && !watcher.is_dirty() {
                         return;
                     }
                     (watcher.take_dirty(), rescan)
@@ -291,9 +311,10 @@ impl Memory {
         let Ok(mut index) = MemoryIndex::open_or_create(&root.search_db()) else {
             return;
         };
-        if rescan {
-            let _ = index.reindex_scope(&root.global, "global");
-            let _ = index.reindex_scope(&root.workspace, "workspace");
+        for missed in &rescan {
+            let _ = dock_memory::search::prune_index(missed, &mut index);
+            let _ = index.reindex_scope(&missed.global, "global");
+            let _ = index.reindex_scope(&missed.workspace, "workspace");
         }
         if !dirty.is_empty() {
             sync_dirty_paths(root, &mut index, &dirty);
@@ -303,7 +324,10 @@ impl Memory {
     /// True when a watcher is running (tests / diagnostics).
     #[cfg(test)]
     fn has_watcher(&self) -> bool {
-        matches!(*self.inner.watcher.lock().unwrap(), WatcherSlot::Running(_))
+        matches!(
+            self.inner.watcher.lock().unwrap().slot,
+            WatcherSlot::Running(_)
+        )
     }
 
     /// Bind the live [`Tools`] table and sync resident memory tools to [`Self::enabled`].
@@ -1302,11 +1326,44 @@ mod tests {
         let _ = mem.has_watcher();
     }
 
-    /// 起监听慢（macOS 上等 `fseventsd`，平时半秒、忙时好几秒）：建记忆服务不等它，
-    /// 监听在后台起好。以前插件加载时同步等。
-    fn slow_start(home: &std::path::Path) -> Option<MemoryFileWatcher> {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        MemoryFileWatcher::start(home)
+    /// 测试控制的闸：起监听卡在这里，直到测试放行（最多等 10 秒，防止改坏时挂死）。
+    /// 起监听是 `fn` 指针、捕获不了东西，所以每个用例一个静态的闸。
+    struct Gate {
+        open: Mutex<bool>,
+        cv: std::sync::Condvar,
+        finished: std::sync::atomic::AtomicBool,
+    }
+
+    impl Gate {
+        const fn new() -> Self {
+            Self {
+                open: Mutex::new(false),
+                cv: std::sync::Condvar::new(),
+                finished: std::sync::atomic::AtomicBool::new(false),
+            }
+        }
+
+        /// 等放行，然后真的起监听。
+        fn start(&self, home: &std::path::Path) -> Option<MemoryFileWatcher> {
+            let open = self.open.lock().unwrap();
+            let _ = self
+                .cv
+                .wait_timeout_while(open, std::time::Duration::from_secs(10), |open| !*open)
+                .unwrap();
+            let watcher = MemoryFileWatcher::start(home);
+            self.finished
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            watcher
+        }
+
+        fn release(&self) {
+            *self.open.lock().unwrap() = true;
+            self.cv.notify_all();
+        }
+
+        fn finished(&self) -> bool {
+            self.finished.load(std::sync::atomic::Ordering::SeqCst)
+        }
     }
 
     fn wait_for_watcher(mem: &Memory) -> bool {
@@ -1320,45 +1377,96 @@ mod tests {
         true
     }
 
+    /// 起监听慢（macOS 上等 `fseventsd`，平时半秒、忙时好几秒）：建记忆服务不等它。
+    /// 起监听还卡着，`Memory::new` 就已经返回；放行后监听在后台起好。以前插件加载时同步等。
     #[test]
     fn a_slow_watcher_start_does_not_hold_up_the_memory_service() {
+        static GATE: Gate = Gate::new();
         let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
-        let began = std::time::Instant::now();
-        let mem = Memory::with_watcher_start(slow_start);
+        let mem = Memory::with_watcher_start(|home| GATE.start(home));
         assert!(
-            began.elapsed() < std::time::Duration::from_millis(500),
-            "建记忆服务等了起监听：{:?}",
-            began.elapsed()
+            !GATE.finished(),
+            "建记忆服务等了起监听（起监听卡着时 Memory::new 没返回）"
         );
         assert!(!mem.has_watcher());
+        GATE.release();
         assert!(wait_for_watcher(&mem), "监听没在后台起好");
     }
 
     /// 检索在监听起好之前对过盘、随后笔记被改了（监听还没生效，看不到）：起好之后的第一次
-    /// 检索要把这次改动补进索引。
+    /// 检索要把这次改动补进索引。监听期间切过项目的，每个项目都补；删掉的笔记也清出库。
     #[test]
     fn edits_between_the_first_search_and_the_watcher_are_not_lost() {
+        static GATE: Gate = Gate::new();
         let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
-        let mem = Memory::with_watcher_start(slow_start);
-        let root = mem.root();
-        root.ensure_layout().unwrap();
-        let path = root.workspace.topics.join("gap.md");
-        std::fs::write(&path, "## Gap\n\nalpha topic about otters\n").unwrap();
-        mem.sync_dirty_if_needed(&root);
-        let first = search_memory(&root, "otters", 5).unwrap();
-        assert!(!first.is_empty(), "第一次检索对盘时就该进库");
+        let mem = Memory::with_watcher_start(|home| GATE.start(home));
+        let (proj_a, proj_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, b) = (
+            mem.root_for_cwd(proj_a.path()),
+            mem.root_for_cwd(proj_b.path()),
+        );
+        assert_ne!(a.workspace.root, b.workspace.root);
+        for root in [&a, &b] {
+            root.ensure_layout().unwrap();
+        }
+        let note_a = a.workspace.topics.join("gap.md");
+        let note_b = b.workspace.topics.join("gone.md");
+        std::fs::write(&note_a, "## Gap\n\nalpha topic about otters\n").unwrap();
+        std::fs::write(&note_b, "## Gone\n\nwalrus notes\n").unwrap();
+        // 监听起好之前，先在 A、再在 B 检索（切了项目）。
+        for (root, word) in [(&a, "otters"), (&b, "walrus")] {
+            mem.sync_dirty_if_needed(root);
+            assert!(!search_memory(root, word, 5).unwrap().is_empty());
+        }
 
-        assert!(!mem.has_watcher(), "这个用例要在监听起好之前改");
-        std::fs::write(&path, "## Gap\n\nbeta topic about narwhals\n").unwrap();
+        // 监听还卡着：A 的笔记改了，B 的笔记删了。
+        assert!(!mem.has_watcher());
+        std::fs::write(&note_a, "## Gap\n\nbeta topic about narwhals\n").unwrap();
+        std::fs::remove_file(&note_b).unwrap();
+        GATE.release();
         assert!(wait_for_watcher(&mem), "监听没在后台起好");
 
-        mem.sync_dirty_if_needed(&root);
-        let hits = search_memory(&root, "narwhals", 5).unwrap();
+        // 起好之后的第一次检索在 B（当前项目）。
+        mem.sync_dirty_if_needed(&b);
+        let indexed = MemoryIndex::open_or_create(&b.search_db())
+            .unwrap()
+            .indexed_paths()
+            .unwrap();
+        assert!(
+            !indexed.iter().any(|p| p.ends_with("gone.md")),
+            "监听起好之前删掉的笔记还在库里：{indexed:?}"
+        );
+        let hits = search_memory(&a, "narwhals", 5).unwrap();
         assert!(
             hits.iter()
                 .any(|h| h.text.to_lowercase().contains("narwhals")),
-            "监听起好之前的改动丢了：{hits:?}"
+            "监听起好之前、在别的项目里的改动丢了：{hits:?}"
         );
+    }
+
+    /// 起监听 panic 了：回到没起，下一次再试（以前一直停在「正在起」，再也不试）。
+    #[test]
+    fn a_panicking_watcher_start_is_retried() {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn flaky(home: &std::path::Path) -> Option<MemoryFileWatcher> {
+            if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                panic!("起监听出了意外（测试故意的）");
+            }
+            MemoryFileWatcher::start(home)
+        }
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let mem = Memory::with_watcher_start(flaky);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !matches!(mem.inner.watcher.lock().unwrap().slot, WatcherSlot::Idle) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "panic 之后一直停在正在起"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        mem.ensure_watcher();
+        assert!(wait_for_watcher(&mem), "panic 之后没再试");
+        assert_eq!(CALLS.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test]
