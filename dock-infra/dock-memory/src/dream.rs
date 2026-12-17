@@ -72,6 +72,9 @@ pub struct DreamMessage {
     /// 已有、但这次放不下没给模型看的主题：写回时不能被它按标题整篇覆盖
     /// （传给 [`write_topics_from_dream`] 的 `protected`）。
     pub unseen_topics: Vec<std::path::PathBuf>,
+    /// 这次给了的观察是哪些会话记下的（frontmatter 的 `sessions`，去重保序）：dream 分不清
+    /// 哪一节出自哪篇观察，写出的主题都记这一批的（传给 [`write_topics_from_dream`]）。
+    pub observation_sessions: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -179,6 +182,7 @@ pub fn build_dream_message(scope: &crate::layout::ScopePaths) -> Option<DreamMes
     }
 
     let mut used = Vec::new();
+    let mut sessions: Vec<String> = Vec::new();
     for (path, content) in observations {
         if buf.chars().count() >= MAX_DREAM_INPUT_CHARS {
             break;
@@ -190,12 +194,18 @@ pub fn build_dream_message(scope: &crate::layout::ScopePaths) -> Option<DreamMes
         buf.push_str(&path.display().to_string());
         buf.push_str(" ---\n\n");
         buf.push_str(&content);
+        for id in crate::record::parse_note(&content).meta.sessions {
+            if !sessions.contains(&id) {
+                sessions.push(id);
+            }
+        }
         used.push(path);
     }
     Some(DreamMessage {
         content: buf,
         observation_paths: used,
         unseen_topics: unseen.into_iter().map(|(p, _)| p).collect(),
+        observation_sessions: sessions,
     })
 }
 
@@ -224,8 +234,14 @@ pub fn write_topics_from_dream(
     scope: &crate::layout::ScopePaths,
     content: &str,
     protected: &[std::path::PathBuf],
+    sessions: &[String],
 ) -> std::io::Result<usize> {
     let topics_dir = &scope.topics;
+    let now = crate::record::now_stamp();
+    // 盖上这一批观察的来源会话和写盘时间；frontmatter 写坏了的就不盖（原样写）。
+    let stamp = |text: &str| {
+        crate::record::stamp(text, sessions, None, &now).unwrap_or_else(|| text.to_string())
+    };
     std::fs::create_dir_all(topics_dir)?;
     let mut by_title = existing_topic_titles(topics_dir);
     // 模型没整篇看过的主题（[`DreamMessage::unseen_topics`]）当成已占用：同标题的节另起文件名。
@@ -256,7 +272,7 @@ pub fn write_topics_from_dream(
             Ok(old) if keep_frontmatter(&old, &fresh) == old => {}
             Ok(old) => {
                 // 只换正文：原来的 frontmatter（类型、状态、锚点……）dream 不知道，留着。
-                let file = keep_frontmatter(&old, &fresh);
+                let file = stamp(&keep_frontmatter(&old, &fresh));
                 std::fs::create_dir_all(&scope.archive)?;
                 let name = path.file_name().unwrap_or_default();
                 let backup = crate::access::unique_archive_path(&scope.archive, name);
@@ -265,7 +281,7 @@ pub fn write_topics_from_dream(
                 written += 1;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                write_atomic(&path, &fresh)?;
+                write_atomic(&path, &stamp(&fresh))?;
                 written += 1;
             }
             // 读不出来（不是 UTF-8、没权限）就不碰它：存不了档，覆盖了就找不回来。
@@ -484,8 +500,13 @@ mod tests {
             "Other"
         };
         let before = std::fs::read_to_string(&unseen).unwrap();
-        write_topics_from_dream(&scope, &format!("## {title}\nshort\n"), &msg.unseen_topics)
-            .unwrap();
+        write_topics_from_dream(
+            &scope,
+            &format!("## {title}\nshort\n"),
+            &msg.unseen_topics,
+            &[],
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read_to_string(&unseen).unwrap(),
             before,
@@ -531,12 +552,60 @@ mod tests {
             vec!["auth.md", "chatgpt.md", "审计日志.md"]
         );
         assert_eq!(
-            std::fs::read_to_string(scope.topics.join("审计日志.md")).unwrap(),
+            body_of(&scope.topics.join("审计日志.md")),
             "# 审计日志\n\n降噪与结构化\n"
         );
     }
+    /// 去掉 frontmatter 的正文；顺带断言写盘时盖了 `modified`。
+    fn body_of(path: &Path) -> String {
+        let text = std::fs::read_to_string(path).unwrap();
+        let parsed = crate::record::parse_note(&text);
+        assert!(parsed.meta.modified.is_some(), "没盖 modified：{text}");
+        parsed.body.to_string()
+    }
+
+    /// 观察里记着的来源会话进 `observation_sessions`，dream 写出的主题（新的、更新的）都记上；
+    /// 主题原来的会话排在前面不丢。
+    #[test]
+    fn dream_topics_carry_the_sessions_of_their_observations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.inbox).unwrap();
+        std::fs::create_dir_all(&scope.topics).unwrap();
+        std::fs::write(
+            scope.inbox.join("flush-1.md"),
+            "---\nsessions: [s1]\n---\n## Auth\nuse JWT\n",
+        )
+        .unwrap();
+        std::fs::write(
+            scope.inbox.join("flush-2.md"),
+            "---\nsessions: [s2, s1]\n---\n## Db\npostgres\n",
+        )
+        .unwrap();
+        std::fs::write(
+            scope.topics.join("db.md"),
+            "---\nsessions: [s0]\n---\n# Db\n\nmysql\n",
+        )
+        .unwrap();
+        let msg = build_dream_message(&scope).unwrap();
+        assert_eq!(msg.observation_sessions, vec!["s1", "s2"]);
+        write_topics_from_dream(
+            &scope,
+            "## Auth\nuse JWT\n\n## Db\npostgres\n",
+            &msg.unseen_topics,
+            &msg.observation_sessions,
+        )
+        .unwrap();
+        let sessions = |name: &str| {
+            let text = std::fs::read_to_string(scope.topics.join(name)).unwrap();
+            crate::record::parse_note(&text).meta.sessions
+        };
+        assert_eq!(sessions("auth.md"), vec!["s1", "s2"]);
+        assert_eq!(sessions("db.md"), vec!["s0", "s1", "s2"]);
+    }
+
     fn dream(scope: &crate::layout::ScopePaths, text: &str) -> usize {
-        write_topics_from_dream(scope, text, &[]).unwrap()
+        write_topics_from_dream(scope, text, &[], &[]).unwrap()
     }
 
     fn md_files(dir: &Path) -> Vec<String> {
@@ -586,7 +655,7 @@ mod tests {
         dream(&scope, "## 用户偏好\n新的偏好\n");
         assert_eq!(md_files(&scope.topics), vec!["prefs.md"]);
         assert_eq!(
-            std::fs::read_to_string(scope.topics.join("prefs.md")).unwrap(),
+            body_of(&scope.topics.join("prefs.md")),
             "# 用户偏好\n\n新的偏好\n"
         );
         let archived: Vec<String> = md_files(&scope.archive)
@@ -683,7 +752,7 @@ mod tests {
         dream(&scope, "## 登录注入\n新的结论\n");
         let text = std::fs::read_to_string(scope.topics.join("login.md")).unwrap();
         assert!(
-            text.starts_with("---\nkind: negative\nanchor: /api/login\n---\n"),
+            text.starts_with("---\nkind: negative\nanchor: /api/login\nmodified: "),
             "{text}"
         );
         assert!(

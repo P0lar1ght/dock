@@ -309,6 +309,25 @@ pub fn history_path(session_dir: &Path) -> PathBuf {
     session_dir.join(HISTORY)
 }
 
+/// 记忆笔记里记的来源会话（[`crate::session::log::Sessions::transcript_ref`] 的写法）的
+/// `chat_history.jsonl`：各工作目录下找 `<ref>/chat_history.jsonl`。只认普通路径段
+/// （`..`、绝对路径不认）；找不到（会话删了、在别的机器上记的）是 `None`。
+pub fn find_transcript(reference: &str) -> Option<PathBuf> {
+    let reference = reference.trim();
+    let rel = Path::new(reference);
+    let plain = rel
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if reference.is_empty() || !plain {
+        return None;
+    }
+    fs::read_dir(dock_home().join("sessions"))
+        .ok()?
+        .flatten()
+        .map(|e| history_path(&e.path().join(rel)))
+        .find(|p| p.is_file())
+}
+
 /// `<会话目录>/subagents/<agent-id>/`。
 pub fn subagent_dir(session_dir: &Path, agent_id: &str) -> PathBuf {
     session_dir.join(SUBAGENTS).join(agent_id)

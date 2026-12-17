@@ -445,8 +445,9 @@ const MAX_SUMMARY_CHARS: usize = 160;
 /// 有一级标题用一级标题。`/flush` 写的摘要没有一级标题，开头是模板里的
 /// `## Decisions & rationale`，每篇都一样、当标题没法认，所以退而取第一行正文。
 ///
-/// 开头的 frontmatter（`kind:` 之类）不算正文。
+/// 开头的 frontmatter（`kind:` 之类）不算正文；frontmatter 写了 `description` 就用它当说明。
 pub fn describe(text: &str, stem: &str) -> (String, String) {
+    let described = crate::record::parse_note(text).meta.description;
     let text = crate::record::split_frontmatter(text).1;
     let mut first_heading: Option<String> = None;
     let mut h1: Option<String> = None;
@@ -485,8 +486,9 @@ pub fn describe(text: &str, stem: &str) -> (String, String) {
             break;
         }
     }
-    let summary = first_body
+    let summary = described
         .as_deref()
+        .or(first_body.as_deref())
         .map(|s| truncate_chars(s, MAX_SUMMARY_CHARS))
         .unwrap_or_default();
     let title = h1
@@ -933,6 +935,14 @@ mod tests {
         assert_eq!(
             describe("---\nkind: claim\n---\n", "claim-a"),
             ("claim-a".to_string(), String::new())
+        );
+        // 写了 description：说明用它，不用正文第一行。
+        assert_eq!(
+            describe(
+                "---\ndescription: 登录接口不能注入\n---\n# 登录死路\n\n别再试明文密码\n",
+                "login"
+            ),
+            ("登录死路".to_string(), "登录接口不能注入".to_string())
         );
     }
 
