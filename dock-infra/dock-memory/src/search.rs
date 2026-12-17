@@ -61,7 +61,8 @@ fn reconcile(root: &MemoryRoot, index: &mut MemoryIndex) {
     }
 }
 
-fn prune_index(root: &MemoryRoot, index: &mut MemoryIndex) -> Result<(), rusqlite::Error> {
+/// 清掉检索库里不该在的条目：归档、`MEMORY.md`、记忆根目录外、文件已不在的。
+pub fn prune_index(root: &MemoryRoot, index: &mut MemoryIndex) -> Result<(), rusqlite::Error> {
     for stored in index.indexed_paths()? {
         let path = std::path::PathBuf::from(&stored);
         let keep = path.starts_with(&root.home) && path.is_file() && root.is_indexed_note(&path);
