@@ -7,7 +7,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { IN_TAURI, IconButton } from "./components/chrome";
 import { ModeSwitch } from "./components/ModeSwitch";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { FeatureHostContext, navPageFor, panelFor, workspaceModeFor, workspaceTakesPanel, type FeatureHost } from "./features/registry";
+import {
+  appWatcherEntries,
+  FeatureHostContext,
+  navPageFor,
+  panelFor,
+  workspaceModeFor,
+  workspaceTakesPanel,
+  type FeatureHost,
+} from "./features/registry";
 import {
   focusGateway,
   gatewayArg,
@@ -612,6 +620,12 @@ export default function App() {
     const r = el?.getBoundingClientRect();
     modeOrigin.current = r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : { x: window.innerWidth - 90, y: 22 };
     prefs.set("workspaceMode", id);
+  }, []);
+
+  // 主窗口后台功能（registry 的 registerAppWatcher，如 CUA 画中画）：挂上就跑，卸下收掉。
+  useEffect(() => {
+    const stops = appWatcherEntries().map((start) => start());
+    return () => stops.forEach((stop) => stop());
   }, []);
   /** 挂着的模式层：收回动画放完才卸。 */
   const [modeLayer, setModeLayer] = useState(WorkspaceMode);

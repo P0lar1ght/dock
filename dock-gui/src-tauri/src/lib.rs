@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod app_icon;
+mod cua_pip;
 mod dictation;
 mod dock;
 mod mcp_app;
@@ -941,6 +942,7 @@ pub fn run() {
             open_chat_window,
             open_panel_window,
             focus_panel_window,
+            cua_pip::cua_pip_show,
             pop_out_drag,
             save_text_file,
             save_base64_file,

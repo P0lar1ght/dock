@@ -68,6 +68,8 @@ export interface Prefs {
   sidebarCollapsed: boolean;
   /** 桌面面板画 agent 光标。 */
   agentCursor: boolean;
+  /** agent 操作桌面时，屏幕一角浮出画中画（CuaPip）。 */
+  cuaPip: boolean;
   /** 接不接新的网页配对请求（Dock 不落盘，GUI 每次连上再设一次）。 */
   acceptPairing: boolean;
   /** 改过的快捷键：动作 id → 键位（见 shortcuts.ts）。没改过的不在里面。 */
@@ -103,6 +105,7 @@ export const DEFAULT_PREFS: Prefs = {
   expandTools: false,
   sidebarCollapsed: false,
   agentCursor: true,
+  cuaPip: true,
   acceptPairing: true,
   shortcuts: {},
   profileName: "",
@@ -216,7 +219,7 @@ export function applyAppearance(p: Prefs = current) {
 let nativeKey: string | null = null;
 async function syncNativeWindow(material: Material, style: GlassStyle, theme: Theme) {
   const key = `${material === "glass" ? `glass:${style}` : "flat"}|${theme}`;
-  if (!("__TAURI_INTERNALS__" in window) || nativeKey === key) return;
+  if (!("__TAURI_INTERNALS__" in window) || nativeKey === key || isOverlayWindow()) return;
   nativeKey = key;
   const { getCurrentWindow, Effect, EffectState } = await import("@tauri-apps/api/window");
   const win = getCurrentWindow();
@@ -257,6 +260,8 @@ function windowFocused() {
  * 浏览器预览里走 Web Notification。没授权就先问一次。
  */
 export async function notify(kind: "done" | "input", title: string, body: string) {
+  // 浮窗（画中画）也订着那个会话：通知交给主窗口发，不重复。
+  if (isOverlayWindow()) return;
   const p = current;
   if (kind === "done" && !p.notifyTurnDone) return;
   if (kind === "input" && !p.notifyNeedsInput) return;
@@ -275,4 +280,9 @@ export async function notify(kind: "done" | "input", title: string, body: string
   } catch {
     // 通知失败不影响主流程。
   }
+}
+
+/** 这一页是整窗透明的浮窗（registry 的 WindowRoute.overlay，main.tsx 挂 <html data-overlay>）。 */
+export function isOverlayWindow(): boolean {
+  return "overlay" in document.documentElement.dataset;
 }

@@ -123,6 +123,14 @@ function getHostSnap() {
   return snap;
 }
 
+/** 开着的每台网关（`"local"` 或远程连接 id）和它的 store、连接。 */
+export function openStores(): { id: string; store: DockStore; client: DockClient }[] {
+  return order.flatMap((id) => {
+    const e = entries.get(id);
+    return e ? [{ id: e.id, store: e.store, client: e.client }] : [];
+  });
+}
+
 export function foregroundStore(): DockStore {
   return currentStore();
 }

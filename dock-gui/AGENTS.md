@@ -74,6 +74,10 @@
 - 轮次脚注插槽（registerTurnFooter）：一轮结束后、回复操作行上面；每轮改动卡用它（features/turn-changes）。
 - 会话后台插槽（registerThreadWatcher）：跟着当前会话、不画东西；MCP App 面板跟着流式参数走用它（features/mcp-apps/LiveInputs.tsx）。
 - 侧栏整页插槽（registerNavPage）：导航里多一项，key 是 `feature:<id>`；记忆页用它（features/memory-graph）。
+- 独立窗口插槽（registerWindowRoute）：按 URL 查询参数认领一扇窗；CUA 画中画用它（features/cua-pip）。
+- `overlay` = 整窗透明的浮窗：不套原生玻璃、不发系统通知。
+- 主窗口后台插槽（registerAppWatcher）：主窗口挂上时跑、看所有网关；回一个清理函数。
+- 桌面画面的订阅和操作在 components/desktopFeed.ts、desktopInput.ts：桌面面板和画中画共用，别各写一份。
 - 工作区模式插槽（registerWorkspaceMode）：窗口右上角的模式开关（components/ModeSwitch）多一项，选中的模式存在偏好 `workspaceMode`。
 - 模式开关在经典界面跟着 sideToggle 走（挨在「侧边面板」按钮左边），模式里画在同一个位置；切换时盖层从开关圆形展开 / 收回（App 的 revealFrom）。
 - 模式画面盖住整个窗口（含侧栏），经典界面照旧挂着、设成 inert，切回来什么都不丢。

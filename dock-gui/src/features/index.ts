@@ -13,3 +13,4 @@ import "./memory-graph";
 import "./sandbox-trace";
 import "./spatial-workspace";
 import "./voice-input";
+import "./cua-pip";

@@ -165,7 +165,16 @@ export function CuaPane({ onStatus, onOpenGeneral }: { onStatus: (s: CuaStatus) 
               >
                 <span className="text-[12px] text-ink-4">{s.driverEnv ? "指定路径" : "自动发现"}</span>
               </Row>
-              <Row label="在画面上显示 agent 光标" desc="桌面面板的实时画面上画出 agent 正在点哪">
+              <Row label="悬浮画中画" desc="agent 操作桌面时，在屏幕一角浮出它正在操作的窗口；这一轮结束后自己收起">
+                <Toggle
+                  on={p.cuaPip}
+                  onChange={(v) => {
+                    prefs.set("cuaPip", v);
+                    flashSaved();
+                  }}
+                />
+              </Row>
+              <Row label="在画面上显示 agent 光标" desc="桌面面板和画中画的实时画面上画出 agent 正在点哪">
                 <Toggle
                   on={p.agentCursor}
                   onChange={(v) => {
