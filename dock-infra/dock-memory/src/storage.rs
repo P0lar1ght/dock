@@ -78,13 +78,11 @@ pub fn write_flush_observation(
 ) -> Result<Vec<PathBuf>, MemoryWriteError> {
     root.ensure_layout()?;
     let (rest, noted) = crate::record::split_noted_sections(content);
-    let mut paths = Vec::new();
+    // 先把要写的几篇都备好、量过大小再写：中途有一篇写不了（太大）就一篇都不写，
+    // 不留半截（这次 flush 算失败，进度不推，下次重来也不会重复写前面那几篇）。
+    let mut pieces: Vec<(String, String)> = Vec::new();
     if !crate::record::split_frontmatter(&rest).1.trim().is_empty() {
-        paths.push(persist_observation(
-            &root.workspace,
-            &stamped(&rest, session),
-            "flush",
-        )?);
+        pieces.push((stamped(&rest, session), "flush".to_string()));
     }
     for note in noted {
         let text = format!(
@@ -100,11 +98,21 @@ pub fn write_flush_observation(
         } else {
             format!("flush-{slug}")
         };
-        paths.push(persist_observation(
-            &root.workspace,
-            &stamped(&text, session),
-            &prefix,
-        )?);
+        pieces.push((stamped(&text, session), prefix));
+    }
+    if let Some(big) = pieces
+        .iter()
+        .map(|(text, _)| text.trim().len())
+        .find(|len| *len > MAX_OBSERVATION_BYTES)
+    {
+        return Err(MemoryWriteError::TooLarge {
+            actual: big,
+            limit: MAX_OBSERVATION_BYTES,
+        });
+    }
+    let mut paths = Vec::new();
+    for (text, prefix) in &pieces {
+        paths.push(persist_observation(&root.workspace, text, prefix)?);
     }
     for path in &paths {
         index.reindex_file(path, "workspace")?;
@@ -328,6 +336,24 @@ mod tests {
             manifest.contains("`负向` — SQL injection on /api/login was tried and failed"),
             "{manifest}"
         );
+    }
+
+    /// 拆出来的某一篇太大：一篇都不写（以前前面的先写进收件箱，再报错，留下半截）。
+    #[test]
+    fn a_flush_with_one_oversized_note_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/flush-too-big"));
+        let mut idx = MemoryIndex::open_or_create(&root.search_db()).unwrap();
+        let huge = "x".repeat(MAX_OBSERVATION_BYTES + 1);
+        let out = format!(
+            "## Decisions\n- small\n\n## Dead end\n---\nkind: negative\nanchor: /a\n---\n{huge}\n"
+        );
+        let err = write_flush_observation(&root, &out, Some("s1"), &mut idx).unwrap_err();
+        assert!(matches!(err, MemoryWriteError::TooLarge { .. }), "{err}");
+        let left: Vec<_> = std::fs::read_dir(&root.workspace.inbox)
+            .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "留下了半截：{left:?}");
     }
 
     /// 同一秒里写两篇同前缀的观察：第二篇加序号，不覆盖第一篇（以前直接覆盖）。

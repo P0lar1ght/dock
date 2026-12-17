@@ -79,7 +79,10 @@ anchor: /api/login
 username goes through a parameterized query; worth retrying only if the query builder changes.
 
 - `description` — one sentence saying what the topic is about; always write it.
-- `kind` — leave it out for an ordinary fact; `negative` for a dead end; `claim` for who is doing what.
+- `kind` — leave it out for a new ordinary fact; `negative` for a dead end; `claim` for who is doing what. \
+Keys you leave out of an existing topic keep their values, so to turn an existing dead end or \
+claim into an ordinary fact (it turned out to work, the work is done) write `kind: fact`, and \
+`status: open` to drop a status.
 - `anchor` — the path, path:line, URL, command prefix or error signature the topic is about; \
 always write it for `kind: negative`.
 - `status` — `confirmed` or `refuted`, when the observations settle it; not for claims.
@@ -661,6 +664,8 @@ mod tests {
             "never fold it into a positive topic",
             "One topic has one kind",
             "Claims have no status",
+            "write `kind: fact`",
+            "`status: open`",
             "Never write `sessions` or `modified`",
         ] {
             assert!(DREAM_SYSTEM_PROMPT.contains(needle), "缺 {needle}");
@@ -726,6 +731,30 @@ mod tests {
         assert_eq!(deploy.description.as_deref(), Some("已改走流水线"));
         assert_eq!(deploy.sessions, vec!["s0", "s1"]);
         assert_eq!(body, "# 手动部署\n\n现在走流水线。\n");
+    }
+
+    /// 死路后来走通了：dream 照提示词写 `kind: fact` / `status: open`，已有主题就变回普通事实、
+    /// 去掉状态（只换写了的键：不写的话旧的 negative 会留着）；锚点等没写的键留着。
+    #[test]
+    fn dream_can_turn_a_dead_end_back_into_a_fact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.topics).unwrap();
+        std::fs::write(
+            scope.topics.join("cache.md"),
+            "---\nkind: negative\nstatus: confirmed\nanchor: redis\n---\n# 缓存\n\n不行\n",
+        )
+        .unwrap();
+        dream(
+            &scope,
+            "## 缓存\n---\ndescription: 换了驱动之后行了\nkind: fact\nstatus: open\n---\n现在行了。\n",
+        );
+        let text = std::fs::read_to_string(scope.topics.join("cache.md")).unwrap();
+        let meta = crate::record::parse_note(&text).meta;
+        assert_eq!(meta.kind, crate::record::Kind::Fact, "{text}");
+        assert_eq!(meta.status, crate::record::Status::Open, "{text}");
+        assert_eq!(meta.anchor.as_deref(), Some("redis"));
+        assert_eq!(meta.labels(), None, "索引不该再标负向：{text}");
     }
 
     /// 节开头那段不合格（值写错了）：不当 frontmatter，原样留在正文里，不丢字。

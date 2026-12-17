@@ -339,6 +339,17 @@ pub fn merge_frontmatter(old: Option<&str>, new: &str) -> Option<String> {
     Some(merged)
 }
 
+/// 代码块围栏行：`(字符, 个数, 后面的字)`；不是围栏是 `None`（至少三个 ` 或 ~，最多缩进三格）。
+fn fence_marker(line: &str) -> Option<(char, usize, &str)> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let ch = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let len = trimmed.chars().take_while(|c| *c == ch).count();
+    (len >= 3).then(|| (ch, len, trimmed.get(len..).unwrap_or("")))
+}
+
 /// 一段模型输出（flush）里带 frontmatter 的一节：标题、整理好的 frontmatter、正文。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotedSection {
@@ -352,13 +363,19 @@ pub struct NotedSection {
 /// Dock 维护的键。
 pub fn split_noted_sections(text: &str) -> (String, Vec<NotedSection>) {
     let mut chunks: Vec<String> = vec![String::new()];
-    let mut in_fence = false;
+    // 正在哪种代码块里：开头的围栏字符和长度。只有同一种字符、不短于开头、后面没别的字的
+    // 围栏才收尾（```` 里的 ``` 、~~~ 里的 ``` 都不算），和 CommonMark 一样。
+    let mut fence: Option<(char, usize)> = None;
     for line in text.split_inclusive('\n') {
-        let bare = line.trim_start();
-        if bare.starts_with("```") || bare.starts_with("~~~") {
-            in_fence = !in_fence;
-        }
-        if !in_fence && line.starts_with("## ") {
+        if let Some((ch, len, rest)) = fence_marker(line) {
+            match fence {
+                None => fence = Some((ch, len)),
+                Some((open, need)) if ch == open && len >= need && rest.trim().is_empty() => {
+                    fence = None
+                }
+                Some(_) => {}
+            }
+        } else if fence.is_none() && line.starts_with("## ") {
             chunks.push(String::new());
         }
         if let Some(last) = chunks.last_mut() {
@@ -879,5 +896,21 @@ mod tests {
         let (rest, noted) = split_noted_sections("---\nsessions: [x]\n---\n## A\nb\n");
         assert!(noted.is_empty());
         assert_eq!(rest, "## A\nb\n");
+    }
+
+    /// 代码块收尾要同一种字符、不短于开头：```` 里的 ```、~~~ 里的 ``` 不收尾，里面的 `## `
+    /// 不当标题（以前遇到 ``` 或 ~~~ 就翻转，会把代码块里的 `## ` 当成新的一节）。
+    #[test]
+    fn split_noted_sections_respects_fence_kind_and_length() {
+        let text = "## Notes\n````md\n```\n## inside four\n```\n````\n\
+                    ~~~\n```\n## inside tilde\n~~~\n\
+                    ## Real\n---\nkind: claim\n---\nbody\n";
+        let (rest, noted) = split_noted_sections(text);
+        assert_eq!(noted.len(), 1, "{noted:?}");
+        assert_eq!(noted.first().unwrap().title, "Real");
+        assert!(
+            rest.contains("## inside four") && rest.contains("## inside tilde"),
+            "{rest}"
+        );
     }
 }
