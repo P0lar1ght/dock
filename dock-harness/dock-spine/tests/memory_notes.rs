@@ -4,6 +4,9 @@
 //! 会话和修改时间，索引里显示 `description`。会话 B（另一棵树，像另一个进程）里模型
 //! `memory_get` 读这篇，拿到 A 的原始日志路径；再整篇重写（没抄 frontmatter），A 的会话
 //! 接回来、B 的追加在后面。
+//!
+//! 另一个用例走自动沉淀：flush 照提示词把试过不行的路单独写一节（带 frontmatter），Dock 把它
+//! 拆成一篇负向观察；dream 整理时看得到这个类型，写出的主题还是负向、带锚点。
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -18,20 +21,39 @@ use dock_spine::{
 };
 
 /// 按顺序回 `steps`，用完了回一句话收尾；flush 的旁路调用（系统提示词是记忆助手）回
-/// `FLUSH`。每次请求（系统提示词 + 历史）都记下来。
+/// `flush`，dream 的回 `dream`。每次请求（系统提示词 + 历史）都记下来。
 struct Script {
     steps: Mutex<VecDeque<LlmOutput>>,
     seen: Mutex<Vec<String>>,
+    flush: &'static str,
+    dream: &'static str,
 }
 
 const FLUSH: &str = "## Decisions\n\n- 登录注入查过了，不成立\n";
 
 impl Script {
     fn new(steps: Vec<LlmOutput>) -> Arc<Self> {
+        Self::depositing(steps, FLUSH, "NO_REPLY")
+    }
+
+    fn depositing(steps: Vec<LlmOutput>, flush: &'static str, dream: &'static str) -> Arc<Self> {
         Arc::new(Self {
             steps: Mutex::new(steps.into()),
             seen: Mutex::default(),
+            flush,
+            dream,
         })
+    }
+
+    /// 系统提示词含 `needle` 的那次请求。
+    fn request(&self, needle: &str) -> String {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.contains(needle))
+            .cloned()
+            .unwrap_or_else(|| panic!("没有含 {needle} 的请求"))
     }
 }
 
@@ -42,14 +64,20 @@ impl Sampler for Script {
         _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
     ) -> BoxFuture<'a, LlmOutput> {
         Box::pin(async move {
-            let flush = request.system.contains("memory assistant");
+            let deposit = if request.system.contains("memory assistant") {
+                Some(self.flush)
+            } else if request.system.contains("performing a dream") {
+                Some(self.dream)
+            } else {
+                None
+            };
             self.seen
                 .lock()
                 .unwrap()
                 .push(format!("{}\n{:?}", request.system, request.history));
-            if flush {
+            if let Some(text) = deposit {
                 return LlmOutput {
-                    text: FLUSH.into(),
+                    text: text.into(),
                     ..LlmOutput::default()
                 };
             }
@@ -251,4 +279,96 @@ async fn memory_notes_record_the_sessions_they_came_from() {
         "{rewritten}"
     );
     assert!(!rewritten.contains("改了再写"), "{rewritten}");
+}
+
+/// flush 照提示词写的：一节普通的决定 + 一节试过不行的路（带 frontmatter，还顺手编了个会话）。
+const FLUSH_TYPED: &str = "## Decisions\n\n- 登录接口的查询都走参数化\n\n\
+## 登录注入不成立\n---\ndescription: /api/login 的 SQL 注入试过，不成立\nkind: negative\n\
+anchor: /api/login\nsessions: [made-up]\n---\n试了 ' OR 1=1 和堆叠查询，都被参数化挡住；换了查询构造器再试。\n";
+
+/// dream 照提示词写的：负向那篇还是负向、带锚点；普通的那篇只写说明。
+const DREAM_TYPED: &str = "## 登录注入不成立\n---\ndescription: /api/login 的 SQL 注入试过，不成立\n\
+kind: negative\nanchor: /api/login\n---\n参数化查询挡住了；换了查询构造器再试。\n\n\
+## 登录查询参数化\n---\ndescription: 登录接口的查询都走参数化\n---\nusername、password 都参数化。\n";
+
+#[tokio::test]
+async fn deposits_keep_dead_ends_typed_from_flush_to_dream() {
+    let _env = dock_base::test_env::scoped()
+        .home()
+        .set("DOCK_MEMORY", "1")
+        .set("DOCK_CUA_DRIVER", "off");
+    let script = Script::depositing(vec![], FLUSH_TYPED, DREAM_TYPED);
+    let a = page(script.clone()).await;
+    run(&a, "登录那个注入试过了，不成立").await;
+    let id_a = a.require::<Sessions>(SESSIONS).unwrap().live_session_id();
+    assert!(!id_a.is_empty());
+
+    // flush：提示词教了怎么单独记死路；Dock 拆成两篇，死路那篇是负向观察。
+    let flushed = dock_spine::run_flush(&a, true).await.unwrap();
+    let taught = script.request("memory assistant");
+    assert!(
+        taught.contains("kind: negative")
+            && taught.contains("Never write `sessions` or `modified`"),
+        "flush 提示词没教类型"
+    );
+    let paths: Vec<PathBuf> = flushed
+        .lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .map(PathBuf::from)
+        .collect();
+    assert_eq!(paths.len(), 2, "{flushed}");
+    let dead_end = paths
+        .iter()
+        .map(|p| meta(p))
+        .find(|m| m.kind == dock_memory::record::Kind::Negative)
+        .unwrap_or_else(|| panic!("没拆出负向观察：{flushed}"));
+    assert_eq!(dead_end.anchor.as_deref(), Some("/api/login"));
+    assert_eq!(
+        dead_end.description.as_deref(),
+        Some("/api/login 的 SQL 注入试过，不成立")
+    );
+    assert_eq!(
+        dead_end.sessions,
+        vec![id_a.clone()],
+        "模型编的会话不该留下"
+    );
+
+    // dream：看得到观察的类型，写出的主题还是负向、带锚点，来源是 A。
+    let dreamed = dock_spine::run_dream(&a).await.unwrap();
+    let asked = script.request("performing a dream");
+    assert!(
+        asked.contains("kind: negative") && asked.contains("never fold it into a positive topic"),
+        "dream 没看到 / 没被教类型"
+    );
+    let memory = a.require::<Memory>(MEMORY).unwrap();
+    let topics = memory.root().workspace.topics;
+    let topic = std::fs::read_dir(&topics)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            std::fs::read_to_string(p)
+                .unwrap()
+                .contains("# 登录注入不成立")
+        })
+        .unwrap_or_else(|| panic!("dream 没写出这篇：{dreamed}"));
+    let topic = meta(&topic);
+    assert_eq!(topic.kind, dock_memory::record::Kind::Negative);
+    assert_eq!(topic.anchor.as_deref(), Some("/api/login"));
+    assert_eq!(topic.sessions, vec![id_a.clone()]);
+
+    // 索引：负向主题标出来、说明是写的那句；普通主题不标。
+    let index = std::fs::read_to_string(memory.root().workspace.root.join("MEMORY.md")).unwrap();
+    let line = |needle: &str| {
+        index
+            .lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("索引里没有 {needle}：{index}"))
+            .to_string()
+    };
+    assert!(
+        line("**登录注入不成立**").contains("`负向` — /api/login 的 SQL 注入试过，不成立"),
+        "{index}"
+    );
+    assert!(!line("**登录查询参数化**").contains("负向"), "{index}");
 }

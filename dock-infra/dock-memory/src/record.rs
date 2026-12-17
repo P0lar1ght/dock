@@ -276,7 +276,7 @@ pub fn stamp(
     stamped.push_str(&format!("modified: {}\n", yaml_scalar(modified)));
     let out = match fence(text) {
         Fence::Closed { front, body } => {
-            let kept = drop_keys(text.get(front.0..front.1)?, &["sessions", "modified"]);
+            let kept = drop_keys(text.get(front.0..front.1)?, DOCK_KEYS);
             let open = text.get(..front.0)?;
             format!("{open}{kept}{stamped}---\n{}", text.get(body..)?)
         }
@@ -289,6 +289,129 @@ pub fn stamp(
     serde_yaml::from_str::<serde_yaml::Mapping>(front?).ok()?;
     let back = parse_note(&out).meta;
     (back.sessions == sessions && back.modified.as_deref() == Some(modified)).then_some(out)
+}
+
+/// Dock 写盘时自己盖的键（[`stamp`]），模型写的不算。
+const DOCK_KEYS: &[&str] = &["sessions", "modified"];
+
+/// 模型（flush / dream）在一节开头写的 frontmatter，整理成能直接用的：去掉 Dock 维护的键
+/// （`sessions` / `modified`，模型写了也不算），剩下的要是 YAML 映射、认的键都写对。
+/// 不合格（或去掉之后什么都不剩）是 `None`。
+pub fn model_frontmatter(front: &str) -> Option<String> {
+    let kept = drop_keys(front, DOCK_KEYS);
+    if kept.trim().is_empty() {
+        return None;
+    }
+    serde_yaml::from_str::<serde_yaml::Mapping>(&kept).ok()?;
+    parse_note(&format!("---\n{kept}---\n"))
+        .problems
+        .is_empty()
+        .then_some(kept)
+}
+
+/// 一节正文（`## 标题` 下面那些）开头模型写的 frontmatter：`(整理好的 frontmatter, 正文)`。
+/// 开头的那段不合格就不当 frontmatter，正文原样（含那段）返回，什么都不丢。
+pub fn section_frontmatter(body: &str) -> (Option<String>, &str) {
+    match split_frontmatter(body) {
+        (Some(front), rest) => match model_frontmatter(front) {
+            Some(front) => (Some(front), rest),
+            None => (None, body),
+        },
+        (None, _) => (None, body),
+    }
+}
+
+/// 旧 frontmatter 上叠模型新写的：新写了的键换掉旧的，没写的（`tags`、`sessions`……）留着。
+/// 叠完读不回映射（比如旧的里有被引用的锚点）是 `None`。
+pub fn merge_frontmatter(old: Option<&str>, new: &str) -> Option<String> {
+    let keys: Vec<String> = serde_yaml::from_str::<serde_yaml::Mapping>(new)
+        .ok()?
+        .keys()
+        .filter_map(|k| k.as_str().map(str::to_string))
+        .collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let base = old.map(|old| drop_keys(old, &keys)).unwrap_or_default();
+    let mut merged = format!("{base}{new}");
+    if !merged.ends_with('\n') {
+        merged.push('\n');
+    }
+    serde_yaml::from_str::<serde_yaml::Mapping>(&merged).ok()?;
+    Some(merged)
+}
+
+/// 代码块围栏行：`(字符, 个数, 后面的字)`；不是围栏是 `None`（至少三个 ` 或 ~，最多缩进三格）。
+fn fence_marker(line: &str) -> Option<(char, usize, &str)> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let ch = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let len = trimmed.chars().take_while(|c| *c == ch).count();
+    (len >= 3).then(|| (ch, len, trimmed.get(len..).unwrap_or("")))
+}
+
+/// 一段模型输出（flush）里带 frontmatter 的一节：标题、整理好的 frontmatter、正文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotedSection {
+    pub title: String,
+    pub front: String,
+    pub body: String,
+}
+
+/// 把 flush 的输出拆开：开头带 frontmatter 的 `## 标题` 节各自拿出来（各写成一篇观察），
+/// 剩下的原样拼回去（照旧一篇）。代码块里的 `## ` 不算标题；整段开头的 frontmatter 也整理掉
+/// Dock 维护的键。
+pub fn split_noted_sections(text: &str) -> (String, Vec<NotedSection>) {
+    let mut chunks: Vec<String> = vec![String::new()];
+    // 正在哪种代码块里：开头的围栏字符和长度。只有同一种字符、不短于开头、后面没别的字的
+    // 围栏才收尾（```` 里的 ``` 、~~~ 里的 ``` 都不算），和 CommonMark 一样。
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.split_inclusive('\n') {
+        if let Some((ch, len, rest)) = fence_marker(line) {
+            match fence {
+                None => fence = Some((ch, len)),
+                Some((open, need)) if ch == open && len >= need && rest.trim().is_empty() => {
+                    fence = None
+                }
+                Some(_) => {}
+            }
+        } else if fence.is_none() && line.starts_with("## ") {
+            chunks.push(String::new());
+        }
+        if let Some(last) = chunks.last_mut() {
+            last.push_str(line);
+        }
+    }
+    let mut rest = String::new();
+    let mut noted = Vec::new();
+    for (i, chunk) in chunks.into_iter().enumerate() {
+        if i == 0 {
+            // 第一节之前：整段的开头，可能带一段整篇的 frontmatter。
+            match split_frontmatter(&chunk) {
+                // 只写了 Dock 维护的键（或空的）：整段去掉。
+                (Some(front), body) if drop_keys(front, DOCK_KEYS).trim().is_empty() => {
+                    rest.push_str(body)
+                }
+                (Some(front), body) => match model_frontmatter(front) {
+                    Some(front) => rest.push_str(&format!("---\n{front}---\n{body}")),
+                    None => rest.push_str(&chunk),
+                },
+                (None, _) => rest.push_str(&chunk),
+            }
+            continue;
+        }
+        let (heading, body) = chunk.split_once('\n').unwrap_or((chunk.as_str(), ""));
+        let title = heading.trim_start_matches('#').trim().to_string();
+        match section_frontmatter(body) {
+            (Some(front), body) if !title.is_empty() => noted.push(NotedSection {
+                title,
+                front,
+                body: body.trim().to_string(),
+            }),
+            _ => rest.push_str(&chunk),
+        }
+    }
+    (rest, noted)
 }
 
 /// 给盘上的笔记盖章（[`stamp`]），原子替换（临时文件 + 改名）：盖章夹在别人刚写完之后，
@@ -702,6 +825,92 @@ mod tests {
         assert!(
             !stamp_file(&path, &[], Some("s1"), "T").unwrap(),
             "已经盖好的不再写"
+        );
+    }
+
+    /// 模型写的 frontmatter：Dock 维护的键去掉；写错的值、不是映射的不收。
+    #[test]
+    fn model_frontmatter_drops_dock_keys_and_rejects_bad_values() {
+        assert_eq!(
+            model_frontmatter("kind: negative\nsessions: [made-up]\nmodified: x\nanchor: /a\n")
+                .as_deref(),
+            Some("kind: negative\nanchor: /a\n")
+        );
+        assert_eq!(model_frontmatter("kind: nagative\n"), None);
+        assert_eq!(model_frontmatter("- a\n- b\n"), None);
+        assert_eq!(model_frontmatter("sessions: [a]\n"), None, "只剩 Dock 的键");
+    }
+
+    /// 一节开头的 frontmatter 不合格：不当 frontmatter，正文原样返回（那几行也在），不丢东西。
+    #[test]
+    fn a_bad_section_frontmatter_keeps_the_whole_body() {
+        let body = "---\nsome text\n---\nmore\n";
+        assert_eq!(section_frontmatter(body), (None, body));
+        let (front, rest) = section_frontmatter("---\nkind: claim\n---\n谁在做\n");
+        assert_eq!(front.as_deref(), Some("kind: claim\n"));
+        assert_eq!(rest, "谁在做\n");
+    }
+
+    /// 叠 frontmatter：新写的键换掉旧的，没写的留着。
+    #[test]
+    fn merge_frontmatter_overrides_only_the_keys_written() {
+        let merged = merge_frontmatter(
+            Some("kind: negative\nanchor: /a\ntags: [x]\nsessions: [s1]\n"),
+            "status: refuted\nanchor: /b\n",
+        )
+        .unwrap();
+        let meta = parse_note(&format!("---\n{merged}---\n")).meta;
+        assert_eq!(meta.kind, Kind::Negative);
+        assert_eq!(meta.status, Status::Refuted);
+        assert_eq!(meta.anchor.as_deref(), Some("/b"));
+        assert_eq!(meta.tags, vec!["x"]);
+        assert_eq!(meta.sessions, vec!["s1"]);
+        assert!(!merged.contains("/a"), "{merged}");
+    }
+
+    /// flush 的输出：带 frontmatter 的节各自拿出来，别的原样拼回去；代码块里的 `## ` 不算；
+    /// 不合格的 frontmatter 那节留在原处、一字不少。
+    #[test]
+    fn split_noted_sections_pulls_out_fronted_sections() {
+        let text = "## Decisions\n- use blake3\n\n\
+                    ## Login injection does not work\n---\ndescription: tried, failed\nkind: negative\nanchor: /api/login\nsessions: [fake]\n---\nusername is parameterized.\n\n\
+                    ## Snippet\n```md\n## not a heading\n---\nkind: negative\n---\n```\n\n\
+                    ## Bad\n---\nkind: nagative\n---\nbody\n";
+        let (rest, noted) = split_noted_sections(text);
+        assert_eq!(noted.len(), 1, "{noted:?}");
+        let n = noted.first().unwrap();
+        assert_eq!(n.title, "Login injection does not work");
+        assert_eq!(
+            n.front,
+            "description: tried, failed\nkind: negative\nanchor: /api/login\n"
+        );
+        assert_eq!(n.body, "username is parameterized.");
+        assert!(rest.contains("## Decisions\n- use blake3"), "{rest}");
+        assert!(rest.contains("## not a heading"), "{rest}");
+        assert!(
+            rest.contains("## Bad\n---\nkind: nagative\n---\nbody"),
+            "{rest}"
+        );
+        assert!(!rest.contains("Login injection"), "{rest}");
+        // 整段开头只写了 Dock 的键：去掉。
+        let (rest, noted) = split_noted_sections("---\nsessions: [x]\n---\n## A\nb\n");
+        assert!(noted.is_empty());
+        assert_eq!(rest, "## A\nb\n");
+    }
+
+    /// 代码块收尾要同一种字符、不短于开头：```` 里的 ```、~~~ 里的 ``` 不收尾，里面的 `## `
+    /// 不当标题（以前遇到 ``` 或 ~~~ 就翻转，会把代码块里的 `## ` 当成新的一节）。
+    #[test]
+    fn split_noted_sections_respects_fence_kind_and_length() {
+        let text = "## Notes\n````md\n```\n## inside four\n```\n````\n\
+                    ~~~\n```\n## inside tilde\n~~~\n\
+                    ## Real\n---\nkind: claim\n---\nbody\n";
+        let (rest, noted) = split_noted_sections(text);
+        assert_eq!(noted.len(), 1, "{noted:?}");
+        assert_eq!(noted.first().unwrap().title, "Real");
+        assert!(
+            rest.contains("## inside four") && rest.contains("## inside tilde"),
+            "{rest}"
         );
     }
 }

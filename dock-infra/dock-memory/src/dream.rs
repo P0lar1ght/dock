@@ -57,9 +57,38 @@ You will receive observation files (and optionally existing topics). Your job:
 6. **Link** related topics — notes reference each other with `[[name]]` wikilinks. \
 Keep every `[[...]]` link that appears in the input exactly as written, and where one \
 of your topics depends on another, link to it as `[[the other topic's exact header text]]`
+7. **Keep note types** — topics and observations may start with a frontmatter block \
+(`---` … `---`). Carry it over: a dead end (`kind: negative`) stays a dead end with its \
+`anchor`, its conditions and when to retry; never fold it into a positive topic. A claim \
+(`kind: claim`, someone in the middle of a piece of work) stays a claim. One topic has one kind: \
+rules, decisions and techniques go in ordinary topics, never inside a dead end or a claim — a \
+claim is dropped once the work is done and would take them with it. If an observation \
+disproves a topic, set the topic's `status: refuted` (or rewrite it as the current truth); if \
+it confirms it, `status: confirmed`. Claims have no status.
 
 Respond with a single markdown document. Use ## headers to separate topics. \
-Each topic should be self-contained and useful to a future session.
+Each topic should be self-contained and useful to a future session. \
+Give every topic a frontmatter block right after its ## header, exactly like this:
+
+## Login SQL injection does not work
+---
+description: SQL injection on /api/login was tried and failed
+kind: negative
+anchor: /api/login
+---
+username goes through a parameterized query; worth retrying only if the query builder changes.
+
+- `description` — one sentence saying what the topic is about; always write it.
+- `kind` — leave it out for a new ordinary fact; `negative` for a dead end; `claim` for who is doing what. \
+Keys you leave out of an existing topic keep their values, so to turn an existing dead end or \
+claim into an ordinary fact (it turned out to work, the work is done) write `kind: fact`, and \
+`status: open` to drop a status.
+- `anchor` — the path, path:line, URL, command prefix or error signature the topic is about; \
+always write it for `kind: negative`.
+- `status` — `confirmed` or `refuted`, when the observations settle it; not for claims.
+- `supersedes` — the file name of a note this topic replaces.
+- Never write `sessions` or `modified`; Dock records them. Keys you leave out of an existing \
+topic keep their current values.
 
 If the observations contain nothing worth persisting, respond with NO_REPLY.";
 
@@ -230,6 +259,9 @@ pub fn process_dream_response(response: &str) -> DreamStatus {
 ///   不覆盖别人（「ChatGPT 订阅通道」「ChatGPT 额度」都会 slug 成 `chatgpt`）。
 /// - 覆盖已有主题之前，旧版存进 `scope.archive/`；内容没变不动。写入是原子替换。
 /// - `protected` 里的主题（模型这次没整篇看过的）不覆盖，同标题的节另起文件名。
+/// - 节开头模型写的 frontmatter（类型、状态、锚点、说明、替代，见
+///   [`crate::record::section_frontmatter`]）写进主题；更新已有主题时只换模型写了的键，
+///   没写的（`tags`、来源会话……）留着。不合格的 frontmatter 不用，原样留在正文里。
 pub fn write_topics_from_dream(
     scope: &crate::layout::ScopePaths,
     content: &str,
@@ -267,12 +299,12 @@ pub fn write_topics_from_dream(
                 free_topic_path(topics_dir, &slug, &claimed)
             }
         };
-        let fresh = format!("# {title}\n\n{body}\n");
+        let (front, body) = crate::record::section_frontmatter(&body);
+        let fresh = format!("# {title}\n\n{}\n", body.trim());
         match std::fs::read_to_string(&path) {
-            Ok(old) if keep_frontmatter(&old, &fresh) == old => {}
+            Ok(old) if with_frontmatter(&old, front.as_deref(), &fresh) == old => {}
             Ok(old) => {
-                // 只换正文：原来的 frontmatter（类型、状态、锚点……）dream 不知道，留着。
-                let file = stamp(&keep_frontmatter(&old, &fresh));
+                let file = stamp(&with_frontmatter(&old, front.as_deref(), &fresh));
                 std::fs::create_dir_all(&scope.archive)?;
                 let name = path.file_name().unwrap_or_default();
                 let backup = crate::access::unique_archive_path(&scope.archive, name);
@@ -281,7 +313,11 @@ pub fn write_topics_from_dream(
                 written += 1;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                write_atomic(&path, &stamp(&fresh))?;
+                let file = match &front {
+                    Some(front) => format!("---\n{front}---\n{fresh}"),
+                    None => fresh,
+                };
+                write_atomic(&path, &stamp(&file))?;
                 written += 1;
             }
             // 读不出来（不是 UTF-8、没权限）就不碰它：存不了档，覆盖了就找不回来。
@@ -291,6 +327,16 @@ pub fn write_topics_from_dream(
         claimed.insert(path);
     }
     Ok(written)
+}
+
+/// 更新已有主题：新正文前面接上 frontmatter——旧文件的，叠上模型这次写的键
+/// （[`crate::record::merge_frontmatter`]）。模型没写、或叠不上，就原样用旧的。
+fn with_frontmatter(old: &str, front: Option<&str>, fresh: &str) -> String {
+    let old_front = crate::record::split_frontmatter(old).0;
+    match front.and_then(|front| crate::record::merge_frontmatter(old_front, front)) {
+        Some(merged) => format!("---\n{merged}---\n{fresh}"),
+        None => keep_frontmatter(old, fresh),
+    }
 }
 
 /// 新正文前面接上旧文件的 frontmatter（旧文件没有就原样）。
@@ -602,6 +648,128 @@ mod tests {
         };
         assert_eq!(sessions("auth.md"), vec!["s1", "s2"]);
         assert_eq!(sessions("db.md"), vec!["s0", "s1", "s2"]);
+    }
+
+    /// dream 的提示词教它带上 frontmatter：样例就是 write_topics_from_dream 认的那种，写出来
+    /// 拆得出、合格；Dock 维护的键不让写；负向不要并进正向主题。
+    #[test]
+    fn the_dream_prompt_teaches_frontmatter_in_the_format_dock_parses() {
+        for needle in [
+            "kind: negative",
+            "kind: claim",
+            "status: refuted",
+            "anchor",
+            "supersedes",
+            "description",
+            "never fold it into a positive topic",
+            "One topic has one kind",
+            "Claims have no status",
+            "write `kind: fact`",
+            "`status: open`",
+            "Never write `sessions` or `modified`",
+        ] {
+            assert!(DREAM_SYSTEM_PROMPT.contains(needle), "缺 {needle}");
+        }
+        let example = DREAM_SYSTEM_PROMPT
+            .split_once("exactly like this:\n\n")
+            .unwrap()
+            .1
+            .split_once("\n\n- `description`")
+            .unwrap()
+            .0;
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        assert_eq!(dream(&scope, example), 1);
+        let file = md_files(&scope.topics).pop().unwrap();
+        let text = std::fs::read_to_string(scope.topics.join(file)).unwrap();
+        let meta = crate::record::parse_note(&text).meta;
+        assert_eq!(meta.kind, crate::record::Kind::Negative, "{text}");
+        assert!(
+            meta.anchor.is_some() && meta.description.is_some(),
+            "{text}"
+        );
+    }
+
+    /// dream 给一节写了 frontmatter：新主题带上它（模型编的会话不算，记的是这一批观察的）；
+    /// 更新已有主题时只换写了的键，没写的（锚点、tags、原来的会话）留着。
+    #[test]
+    fn dream_writes_the_frontmatter_it_gives_a_topic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.topics).unwrap();
+        std::fs::write(
+            scope.topics.join("deploy.md"),
+            "---\nkind: negative\nanchor: scp\ntags: [ops]\nsessions: [s0]\n---\n# 手动部署\n\n旧的\n",
+        )
+        .unwrap();
+        let out = "## 登录注入不成立\n---\ndescription: 试过，不成立\nkind: negative\nanchor: /api/login\nsessions: [made-up]\n---\nusername 走了参数化。\n\n\
+                   ## 手动部署\n---\nstatus: refuted\ndescription: 已改走流水线\n---\n现在走流水线。\n";
+        write_topics_from_dream(&scope, out, &[], &["s1".to_string()]).unwrap();
+        let meta = |name: &str| {
+            let text = std::fs::read_to_string(scope.topics.join(name)).unwrap();
+            let parsed = crate::record::parse_note(&text);
+            assert!(parsed.problems.is_empty(), "{:?}\n{text}", parsed.problems);
+            (parsed.meta, parsed.body.to_string())
+        };
+        let (login, body) = meta(
+            &md_files(&scope.topics)
+                .into_iter()
+                .find(|f| f != "deploy.md")
+                .unwrap(),
+        );
+        assert_eq!(login.kind, crate::record::Kind::Negative);
+        assert_eq!(login.anchor.as_deref(), Some("/api/login"));
+        assert_eq!(login.description.as_deref(), Some("试过，不成立"));
+        assert_eq!(login.sessions, vec!["s1"]);
+        assert_eq!(body, "# 登录注入不成立\n\nusername 走了参数化。\n");
+
+        let (deploy, body) = meta("deploy.md");
+        assert_eq!(deploy.kind, crate::record::Kind::Negative, "没写的键要留着");
+        assert_eq!(deploy.anchor.as_deref(), Some("scp"));
+        assert_eq!(deploy.tags, vec!["ops"]);
+        assert_eq!(deploy.status, crate::record::Status::Refuted);
+        assert_eq!(deploy.description.as_deref(), Some("已改走流水线"));
+        assert_eq!(deploy.sessions, vec!["s0", "s1"]);
+        assert_eq!(body, "# 手动部署\n\n现在走流水线。\n");
+    }
+
+    /// 死路后来走通了：dream 照提示词写 `kind: fact` / `status: open`，已有主题就变回普通事实、
+    /// 去掉状态（只换写了的键：不写的话旧的 negative 会留着）；锚点等没写的键留着。
+    #[test]
+    fn dream_can_turn_a_dead_end_back_into_a_fact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&scope.topics).unwrap();
+        std::fs::write(
+            scope.topics.join("cache.md"),
+            "---\nkind: negative\nstatus: confirmed\nanchor: redis\n---\n# 缓存\n\n不行\n",
+        )
+        .unwrap();
+        dream(
+            &scope,
+            "## 缓存\n---\ndescription: 换了驱动之后行了\nkind: fact\nstatus: open\n---\n现在行了。\n",
+        );
+        let text = std::fs::read_to_string(scope.topics.join("cache.md")).unwrap();
+        let meta = crate::record::parse_note(&text).meta;
+        assert_eq!(meta.kind, crate::record::Kind::Fact, "{text}");
+        assert_eq!(meta.status, crate::record::Status::Open, "{text}");
+        assert_eq!(meta.anchor.as_deref(), Some("redis"));
+        assert_eq!(meta.labels(), None, "索引不该再标负向：{text}");
+    }
+
+    /// 节开头那段不合格（值写错了）：不当 frontmatter，原样留在正文里，不丢字。
+    #[test]
+    fn dream_keeps_a_bad_section_frontmatter_as_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = crate::layout::ScopePaths::from_root(tmp.path().to_path_buf());
+        dream(&scope, "## Auth\n---\nkind: nagative\n---\nuse JWT\n");
+        let text = std::fs::read_to_string(scope.topics.join("auth.md")).unwrap();
+        let parsed = crate::record::parse_note(&text);
+        assert_eq!(parsed.meta.kind, crate::record::Kind::Fact);
+        assert!(
+            parsed.body.contains("kind: nagative") && parsed.body.contains("use JWT"),
+            "{text}"
+        );
     }
 
     fn dream(scope: &crate::layout::ScopePaths, text: &str) -> usize {

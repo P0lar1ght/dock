@@ -143,11 +143,23 @@ pub(crate) async fn flush_from(
             let mut index = MemoryIndex::open_or_create(&root.search_db())
                 .map_err(|e| Error::Compact(format!("记忆索引：{e}")))?;
             let source = sessions.transcript_ref();
-            let path = write_flush_observation(&root, &content, source.as_deref(), &mut index)
+            let paths = write_flush_observation(&root, &content, source.as_deref(), &mut index)
                 .map_err(|e| Error::Compact(format!("记忆写入：{e}")))?;
             sessions.set_last_flush_content(Some(content));
             embed_missing_after_write(&memory.config().embedding, &root).await;
-            Ok(format!("记忆 flush 已写入 {}", path.display()))
+            // 负向 / 认领 / 替代旧笔记的各自单独一篇（见 write_flush_observation）。
+            Ok(match paths.as_slice() {
+                [] => "记忆 flush：没有需要保存的内容。".into(),
+                [one] => format!("记忆 flush 已写入 {}", one.display()),
+                many => format!(
+                    "记忆 flush 已写入 {} 篇：\n{}",
+                    many.len(),
+                    many.iter()
+                        .map(|p| format!("- {}", p.display()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+            })
         }
     }
 }
