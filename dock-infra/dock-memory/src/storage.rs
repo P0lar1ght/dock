@@ -48,22 +48,29 @@ pub fn persist_observation(
 }
 
 /// Flush accepted content → workspace inbox + FTS reindex.
+///
+/// `session` 是被 flush 的那段会话（[`crate::record::NoteMeta::sessions`] 的写法），盖进
+/// frontmatter，连同写盘时间。
 pub fn write_flush_observation(
     root: &MemoryRoot,
     content: &str,
+    session: Option<&str>,
     index: &mut MemoryIndex,
 ) -> Result<PathBuf, MemoryWriteError> {
     root.ensure_layout()?;
-    let path = persist_observation(&root.workspace, content, "flush")?;
+    let content = stamped(content, session);
+    let path = persist_observation(&root.workspace, &content, "flush")?;
     index.reindex_file(&path, "workspace")?;
     let _ = crate::manifest::regenerate_scope(&root.workspace, MemoryScope::Workspace);
     Ok(path)
 }
 
 /// `/remember` — simple global observation (cross-project preferences).
+/// `session` 同 [`write_flush_observation`]。
 pub fn save_remember_note(
     root: &MemoryRoot,
     content: &str,
+    session: Option<&str>,
     index: &mut MemoryIndex,
 ) -> Result<PathBuf, MemoryWriteError> {
     let normalized = normalize_memory_content(content);
@@ -71,11 +78,19 @@ pub fn save_remember_note(
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty note").into());
     }
     root.ensure_layout()?;
-    let body = format!("## Remember\n\n{normalized}\n");
+    let body = stamped(&format!("## Remember\n\n{normalized}\n"), session);
     let path = persist_observation(&root.global, &body, "remember")?;
     index.reindex_file(&path, "global")?;
     let _ = crate::manifest::regenerate_scope(&root.global, MemoryScope::Global);
     Ok(path)
+}
+
+/// 盖上来源会话和写盘时间（[`crate::record::stamp`]）；内容自带的 frontmatter 写坏了就原样
+/// （两种情况都去掉首尾空白，和落盘时一致）。
+fn stamped(content: &str, session: Option<&str>) -> String {
+    let content = content.trim();
+    crate::record::stamp(content, &[], session, &crate::record::now_stamp())
+        .unwrap_or_else(|| content.to_string())
 }
 
 pub fn normalize_memory_content(content: &str) -> String {
@@ -186,7 +201,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/remember-proj"));
         let mut idx = MemoryIndex::open_or_create(&root.search_db()).unwrap();
-        let path = save_remember_note(&root, "always open PR links", &mut idx).unwrap();
+        let path =
+            save_remember_note(&root, "always open PR links", Some("sess-1"), &mut idx).unwrap();
         assert!(path.exists());
         assert!(
             path.starts_with(&root.global.inbox),
@@ -196,6 +212,10 @@ mod tests {
         );
         let hits = idx.search("PR links", 5).unwrap();
         assert!(!hits.is_empty());
+        // 来源会话和写盘时间盖进 frontmatter。
+        let meta = crate::record::parse_note(&std::fs::read_to_string(&path).unwrap()).meta;
+        assert_eq!(meta.sessions, vec!["sess-1"]);
+        assert!(meta.modified.is_some());
     }
 
     #[test]

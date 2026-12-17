@@ -554,7 +554,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// 同目录临时文件写好再换上去：读的人要么看到旧的、要么看到新的。临时文件以 `.` 开头、
 /// 以 `.tmp` 结尾，笔记清单和文件监听都不认它。
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
     let mut tmp = tempfile::Builder::new()

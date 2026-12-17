@@ -11,6 +11,7 @@ mod auto;
 mod ops;
 mod prompt;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -386,41 +387,60 @@ pub fn tool_memory() -> Plugin {
         let tools = ctx.require::<Tools>(TOOLS)?;
         memory.bind_tools((*tools).clone());
         let mem_dispose = memory.clone();
+        // 写笔记之前那份文件里记着的来源会话（按哪一页、哪次调用、哪篇笔记）：模型整篇重写时可能
+        // 没把 `sessions` 抄过来，写完盖章时从这里接回去。
+        let carried: Arc<Mutex<Carried>> = Arc::default();
         // 写 Dock 维护的记忆文件（`MEMORY.md`、归档、数据库）在工具跑之前就拒：不弹窗问，
         // 点了「允许」也只会写坏。记忆关着也拒，文件照样在盘上。
-        let guard = ctx
-            .clone()
-            .on_waterfall(TOOLS_PRE_EXECUTE, |pre: PreExecute, args| {
-                let mut next = args.next::<PreExecute>().unwrap_or(pre);
-                if next.denial().is_none() {
-                    let protected = crate::tools::registry::exec_ctx().is_some_and(|exec| {
-                        write_target(&exec, next.name(), next.arguments())
-                            == Some(WriteTarget::Protected)
-                    });
-                    if protected {
-                        next.deny(PROTECTED_WRITE);
+        let guard = {
+            let carried = carried.clone();
+            ctx.clone()
+                .on_waterfall(TOOLS_PRE_EXECUTE, move |pre: PreExecute, args| {
+                    let mut next = args.next::<PreExecute>().unwrap_or(pre);
+                    if next.denial().is_none() {
+                        if let Some(exec) = crate::tools::registry::exec_ctx() {
+                            match locate_write(&exec, next.name(), next.arguments()) {
+                                Some((_, WriteTarget::Protected)) => next.deny(PROTECTED_WRITE),
+                                Some((path, WriteTarget::Note)) => {
+                                    let call = crate::tools::registry::current_call_id();
+                                    remember_sessions(&exec, &carried, call, path)
+                                }
+                                _ => {}
+                            }
+                        }
                     }
-                }
-                next
-            })?;
-        // 写进记忆笔记之后看一眼 frontmatter：认的字段写错了，把中文说明接在工具结果后面，
-        // 让模型改了再写（post-hoc：写已经发生了，这里只补反馈）。
-        let feedback = ctx
-            .clone()
-            .on_waterfall(TOOLS_EXECUTE, |result: ToolResult, args| {
-                let mut next = args.next::<ToolResult>().unwrap_or(result);
-                if !next.is_error {
+                    next
+                })?
+        };
+        // 写进记忆笔记之后：盖上来源会话和修改时间，再看一眼 frontmatter——认的字段写错了，
+        // 把中文说明接在工具结果后面，让模型改了再写（post-hoc：写已经发生了）。
+        let feedback =
+            ctx.clone()
+                .on_waterfall(TOOLS_EXECUTE, move |result: ToolResult, args| {
+                    let mut next = args.next::<ToolResult>().unwrap_or(result);
                     if let (Some(exec), Some(arguments)) = (
                         crate::tools::registry::exec_ctx(),
                         crate::tools::registry::call_arguments(),
                     ) {
-                        if let Some(note) = frontmatter_feedback(&exec, &next.name, &arguments) {
-                            next.content.push_str(&note);
+                        let written = exec
+                            .get::<Memory>(MEMORY)
+                            .is_some_and(|m| m.enabled())
+                            .then(|| locate_write(&exec, &next.name, &arguments))
+                            .flatten()
+                            .filter(|(_, target)| *target == WriteTarget::Note);
+                        if let Some((path, _)) = written {
+                            let key = (page_key(&exec), next.call_id.clone(), path.clone());
+                            let before = carried.lock().unwrap().remove(&key).unwrap_or_default();
+                            if !next.is_error {
+                                stamp_note(&exec, &path, &before);
+                                if let Some(note) = frontmatter_feedback(&path) {
+                                    next.content.push_str(&note);
+                                }
+                            }
                         }
                     }
-                }
-                next
-            })?;
+                    next
+                })?;
         // 一页的一轮跑完：攒够了就后台 flush、收件箱攒够了就整理（`auto`）。
         let turn_end = {
             let root = ctx.clone();
@@ -461,16 +481,52 @@ pub fn tool_memory() -> Plugin {
     })
 }
 
-/// 刚写进的记忆笔记 frontmatter 有问题（或有建议）时接在工具结果后面的话；没有、
-/// 记忆关着、不是记忆笔记是 `None`。写错了让它改了再写；只是建议的说可以不改。
-fn frontmatter_feedback(exec: &Context, tool: &str, arguments: &str) -> Option<String> {
+/// 写之前那份笔记里的来源会话，按（哪一页、哪次调用、哪篇笔记）记：同一进程里两页同时
+/// 改同一篇，各取各的，不串（调用 id 有的供应商按轮从 `call_0` 编，所以还带上页）。
+type Carried = HashMap<(String, String, PathBuf), Vec<String>>;
+
+/// 发起调用的是哪一页：会话身份 + 这一页的会话 id（分页的身份都是 `main`，id 不同）。
+fn page_key(exec: &Context) -> String {
+    exec.get::<Sessions>(SESSIONS)
+        .map(|s| format!("{}#{}", s.identity(), s.live_session_id()))
+        .unwrap_or_default()
+}
+
+/// 写记忆笔记之前记下那份文件里的来源会话（记忆关着、文件还不在就不记）。
+fn remember_sessions(
+    exec: &Context,
+    carried: &Mutex<Carried>,
+    call: Option<String>,
+    path: PathBuf,
+) {
     if !exec.get::<Memory>(MEMORY).is_some_and(|m| m.enabled()) {
-        return None;
+        return;
     }
-    let (path, target) = locate_write(exec, tool, arguments)?;
-    if target != WriteTarget::Note {
-        return None;
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let sessions = dock_memory::record::parse_note(&text).meta.sessions;
+    carried
+        .lock()
+        .unwrap()
+        .insert((page_key(exec), call.unwrap_or_default(), path), sessions);
+}
+
+/// 刚写进的记忆笔记盖上来源会话（这一页的、加上写之前那份里的 `before`）和修改时间
+/// （[`dock_memory::record::stamp`]）。读不出来、frontmatter 写坏了不动。
+fn stamp_note(exec: &Context, path: &std::path::Path, before: &[String]) {
+    let session = exec
+        .get::<Sessions>(SESSIONS)
+        .and_then(|s| s.transcript_ref());
+    let now = dock_memory::record::now_stamp();
+    if let Err(e) = dock_memory::record::stamp_file(path, before, session.as_deref(), &now) {
+        tracing::warn!(target: "dock_memory", error = %e, path = %path.display(), "stamp note failed");
     }
+}
+
+/// 刚写进的记忆笔记（`path`）frontmatter 有问题（或有建议）时接在工具结果后面的话；
+/// 没有是 `None`。调用方已判过记忆开着、写的是记忆笔记。写错了让它改了再写；只是建议的说可以不改。
+fn frontmatter_feedback(path: &std::path::Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let parsed = dock_memory::record::parse_note(&text);
     let mut out = String::new();
@@ -656,15 +712,41 @@ fn memory_get(memory: &Memory, call: ToolCall) -> ToolResult {
             tool_result(
                 call,
                 format!(
-                    "**File:** {}\n**Lines:** {nlines} (from: {}, limit: {})\n\n{numbered}",
+                    "**File:** {}\n**Lines:** {nlines} (from: {}, limit: {})\n\n{numbered}{}",
                     file.display(),
                     from.map_or_else(|| "start".into(), |f| f.to_string()),
                     lines.map_or_else(|| "all".into(), |l| l.to_string()),
+                    session_sources(&file),
                 ),
             )
         }
         Err(e) => tool_result(call, format!("Error: {e}")),
     }
+}
+
+/// 笔记 frontmatter 里记的来源会话在哪：每个会话的原始日志路径，模型要看当时的原话就去查。
+/// 没记会话是空串。只读了一截（`from` / `lines`）也照样给：frontmatter 在开头，可能没读到。
+fn session_sources(file: &std::path::Path) -> String {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return String::new();
+    };
+    let sessions = dock_memory::record::parse_note(&text).meta.sessions;
+    if sessions.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\n\n**Sessions:** 这篇笔记出自下面的会话（第一个是最初的）。要看当时的原话就查它的日志：\
+         日志很长，按关键词 grep、tail，或 read_file 带 offset / limit，不要整份读。",
+    );
+    for id in sessions {
+        match crate::session::persist::find_transcript(&id) {
+            Some(path) => out.push_str(&format!("\n- `{id}` → {}", path.display())),
+            None => out.push_str(&format!(
+                "\n- `{id}` → 找不到日志（会话删了，或是在别的机器上记的）"
+            )),
+        }
+    }
+    out
 }
 
 /// `memory_get` 的 `path` 指的是哪个文件。
@@ -710,7 +792,13 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         let root = MemoryRoot::open_default(&cwd);
         let mut idx = MemoryIndex::open_or_create(&root.search_db()).unwrap();
-        save_remember_note(&root, "prefer conventional commits for dock", &mut idx).unwrap();
+        save_remember_note(
+            &root,
+            "prefer conventional commits for dock",
+            None,
+            &mut idx,
+        )
+        .unwrap();
         let hits = search_memory(&root, "conventional commits", 5).unwrap();
         assert!(!hits.is_empty());
     }
@@ -1049,7 +1137,7 @@ mod tests {
         let good = tools
             .execute(write(
                 "good.md",
-                "---\nkind: negative\nanchor: /api/login\n---\n# 好的\n",
+                "---\ndescription: 好的\nkind: negative\nanchor: /api/login\n---\n# 好的\n",
             ))
             .await;
         assert!(!good.content.contains("frontmatter"), "{}", good.content);
@@ -1059,6 +1147,149 @@ mod tests {
             .await;
         assert!(hinted.content.contains("可以不改"), "{}", hinted.content);
         assert!(!hinted.content.contains("改了再写"), "{}", hinted.content);
+    }
+
+    /// 写文件工具写的笔记盖上这一页的会话和修改时间；整篇重写没抄 frontmatter 的，
+    /// 原来记着的会话从写之前那份接回来；`memory_get` 列出每个会话的日志在哪。
+    #[tokio::test]
+    async fn notes_written_by_tools_record_their_session_for_memory_get() {
+        use crate::host::settings::{AppSettings, PermissionMode};
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        let settings = AppSettings::new("x");
+        settings.set_permission_mode(PermissionMode::Allow);
+        let _settings = root.provide(crate::names::SETTINGS, settings).unwrap();
+        let sessions = Sessions::new(root.clone());
+        let _sessions = root.provide(SESSIONS, sessions.clone()).unwrap();
+        sessions.attach_disk();
+        sessions.append(dock_base::types::LogEvent::User("记一下登录的结论".into()));
+        let reference = sessions.transcript_ref().expect("这一页落过盘");
+        let transcript = crate::session::persist::find_transcript(&reference).expect("找得回日志");
+        let _tools = root.provide(TOOLS, Tools::workspace(root.clone())).unwrap();
+        root.plugin(tool_memory(), ())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let tools = (*root.get::<Tools>(TOOLS).unwrap()).clone();
+        let memory = root.get::<Memory>(MEMORY).unwrap();
+        let mroot = memory.root();
+        mroot.ensure_layout().unwrap();
+        let write = |name: &str, contents: &str| ToolCall {
+            id: name.into(),
+            name: "write_file".into(),
+            arguments: serde_json::json!({
+                "target_file": mroot.workspace.topics.join(name),
+                "contents": contents,
+            })
+            .to_string(),
+        };
+        let meta = |name: &str| {
+            let text = std::fs::read_to_string(mroot.workspace.topics.join(name)).unwrap();
+            dock_memory::record::parse_note(&text).meta
+        };
+
+        let out = tools
+            .execute(write("login.md", "---\ndescription: 登录\n---\n# 登录\n"))
+            .await;
+        assert!(!out.is_error, "{}", out.content);
+        let login = meta("login.md");
+        assert_eq!(login.sessions, vec![reference.clone()]);
+        assert!(login.modified.is_some());
+        assert_eq!(login.description.as_deref(), Some("登录"));
+
+        // 别的会话记的旧笔记，整篇重写时没把 frontmatter 抄过来。
+        std::fs::write(
+            mroot.workspace.topics.join("old.md"),
+            "---\nsessions: [older]\n---\n# 旧\n",
+        )
+        .unwrap();
+        tools.execute(write("old.md", "# 旧 v2\n")).await;
+        assert_eq!(
+            meta("old.md").sessions,
+            vec!["older".to_string(), reference.clone()]
+        );
+
+        let got = memory_get(
+            &memory,
+            ToolCall {
+                id: "get".into(),
+                name: "memory_get".into(),
+                arguments: serde_json::json!({ "path": "old" }).to_string(),
+            },
+        );
+        assert!(got.content.contains("`older` → 找不到"), "{}", got.content);
+        assert!(
+            got.content
+                .contains(&format!("`{reference}` → {}", transcript.display())),
+            "{}",
+            got.content
+        );
+    }
+
+    /// 两页同时改同一篇笔记（调用 id 还撞了，都是 `call_0`），前后钩子交错：
+    /// A 写之前、B 写之前、A 写完、B 写完。各自接回自己写之前那份里的会话，原来的来源
+    /// 不丢。以前按笔记路径记，B 的会被 A 取走，B 写完那份只剩 B。
+    #[tokio::test]
+    async fn two_pages_rewriting_one_note_keep_their_own_carried_sessions() {
+        use crate::host::settings::{AppSettings, PermissionMode};
+        use crate::tools::registry::{finish_for_test, pre_execute_for_test};
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        let settings = AppSettings::new("x");
+        settings.set_permission_mode(PermissionMode::Allow);
+        let _settings = root.provide(crate::names::SETTINGS, settings).unwrap();
+        let _tools = root.provide(TOOLS, Tools::workspace(root.clone())).unwrap();
+        root.plugin(tool_memory(), ())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mroot = root.get::<Memory>(MEMORY).unwrap().root();
+        mroot.ensure_layout().unwrap();
+        let note = mroot.workspace.topics.join("shared.md");
+        std::fs::write(&note, "---\nsessions: [orig]\n---\n# 共用\n").unwrap();
+
+        let mut keep = Vec::new();
+        let page = |keep: &mut Vec<_>| {
+            let page = root.isolate(SESSIONS);
+            let sessions = Sessions::new(page.clone());
+            keep.push(page.provide(SESSIONS, sessions.clone()).unwrap());
+            sessions.attach_disk();
+            sessions.append(dock_base::types::LogEvent::User("改共用那篇".into()));
+            let id = sessions.transcript_ref().unwrap();
+            (page, id)
+        };
+        let (a, id_a) = page(&mut keep);
+        let (b, id_b) = page(&mut keep);
+        let args =
+            |body: &str| serde_json::json!({ "target_file": note, "contents": body }).to_string();
+        let (args_a, args_b) = (args("# 共用 A\n"), args("# 共用 B\n"));
+        let result = || ToolResult {
+            call_id: "call_0".into(),
+            name: "write_file".into(),
+            content: "ok".into(),
+            ..Default::default()
+        };
+
+        pre_execute_for_test(&a, "call_0", "write_file", &args_a);
+        pre_execute_for_test(&b, "call_0", "write_file", &args_b);
+        std::fs::write(&note, "# 共用 A\n").unwrap();
+        finish_for_test(&a, &args_a, result());
+        let after_a = dock_memory::record::parse_note(&std::fs::read_to_string(&note).unwrap())
+            .meta
+            .sessions;
+        assert_eq!(after_a, vec!["orig".to_string(), id_a.clone()]);
+        std::fs::write(&note, "# 共用 B\n").unwrap();
+        finish_for_test(&b, &args_b, result());
+        let after_b = dock_memory::record::parse_note(&std::fs::read_to_string(&note).unwrap())
+            .meta
+            .sessions;
+        assert_eq!(
+            after_b,
+            vec!["orig".to_string(), id_b],
+            "B 写之前那份里的来源丢了"
+        );
     }
 
     #[test]
@@ -1481,6 +1712,41 @@ mod flush_mock_tests {
         assert!(!files.is_empty(), "expected observation file");
     }
 
+    /// flush 写的观察记下被 flush 的那一页会话（落了盘的），连同写盘时间。
+    #[tokio::test]
+    async fn flush_observation_records_the_session_it_came_from() {
+        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+        let root = Context::new();
+        let sessions = Sessions::new(root.clone());
+        sessions.attach_disk();
+        sessions.append(LogEvent::User("we decided to use blake3 for slugs".into()));
+        let reference = sessions.transcript_ref().expect("落过盘");
+        let _s = root.provide(SESSIONS, sessions).unwrap();
+        root.provide(
+            LLM,
+            Llm::from_sampler(
+                root.clone(),
+                Arc::new(FixedFlush("## Decisions\n\n- use blake3\n".into())),
+            ),
+        )
+        .unwrap();
+        root.provide(MEMORY, Memory::new()).unwrap();
+
+        run_flush(&root, true).await.unwrap();
+        let mem = MemoryRoot::open_default(&std::env::current_dir().unwrap());
+        let text = std::fs::read_dir(&mem.workspace.inbox)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "md"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .expect("flush 写了观察");
+        let parsed = dock_memory::record::parse_note(&text);
+        assert_eq!(parsed.meta.sessions, vec![reference]);
+        assert!(parsed.meta.modified.is_some(), "{text}");
+        assert!(parsed.body.contains("use blake3"), "{text}");
+    }
+
     /// 压缩前的记忆 flush 和压缩判定看同一个窗口。切到窄窗口的模型、还没发请求时，
     /// 压缩按新窗口触发了，flush 要是还按会话里记着的旧（大）窗口判「还早」，这次
     /// 压缩前就不存记忆。
@@ -1736,7 +2002,10 @@ context_window = 1000
             if text.contains(&format!("结尾标记 {name}")) {
                 kept += 1;
             } else {
-                assert_eq!(text, format!("# 主题 {name}\n\n只剩一句\n"));
+                // 重写的主题盖了修改时间，正文是模型给的那一节。
+                let parsed = dock_memory::record::parse_note(&text);
+                assert!(parsed.meta.modified.is_some(), "{text}");
+                assert_eq!(parsed.body, format!("# 主题 {name}\n\n只剩一句\n"));
                 rewritten += 1;
             }
         }

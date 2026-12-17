@@ -2718,6 +2718,28 @@ impl Sessions {
         (!live.is_empty()).then(|| crate::session::persist::sessions_cwd_dir(&cwd).join(live))
     }
 
+    /// 记忆笔记记来源会话（frontmatter 的 `sessions`）用的写法：这一页的日志目录相对
+    /// `sessions/<cwd-key>/` 的路径——主会话是会话 id，子代理是 `<会话 id>/subagents/<agent id>`。
+    /// 不分配 id、不建目录；没落盘（旁问页、还没写过盘）是 `None`。
+    /// [`crate::session::persist::find_transcript`] 按它找回日志。
+    pub(crate) fn transcript_ref(&self) -> Option<String> {
+        let dir = self
+            .child_dir
+            .lock()
+            .unwrap()
+            .clone()
+            .or_else(|| self.existing_session_dir())?;
+        let root = dock_base::config::dock_home().join("sessions");
+        let parts: Vec<String> = dir
+            .strip_prefix(&root)
+            .ok()?
+            .components()
+            .skip(1)
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("/"))
+    }
+
     /// 这一页的日志（`chat_history.jsonl`）落在哪个目录：子代理是父会话目录下的
     /// `subagents/<id>/`（[`Self::attach_child_dir`]），主会话是 [`Self::disk_session_dir`]。
     /// 都没落盘是 `None`。压缩把段文件写在这里，并在摘要里指向这里的原始日志。

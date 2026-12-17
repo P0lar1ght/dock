@@ -55,9 +55,9 @@ memory/
 | `flush.rs` | flush 机制（`should_flush` / `process_flush_response`） |
 | `dream.rs` | 记忆整理（`build_dream_message` / `process_dream_response`）；主题只整篇给，放不下的进 `unseen_topics` 受保护；`write_topics_from_dream` 按标题认主题、重名加序号、覆盖前存档 |
 | `watcher.rs` | `MemoryFileWatcher`：外部 `.md` 编辑后同步索引 |
-| `record.rs` | 笔记的 frontmatter：`kind`（fact / negative / claim）、`status`、`anchor`、`tags`、`supersedes`，写错了给中文说明 |
+| `record.rs` | 笔记的 frontmatter：`kind`（fact / negative / claim）、`status`、`anchor`、`tags`、`supersedes`、`description`，写错了给中文说明；`stamp` 盖来源会话 `sessions` 和 `modified` |
 | `state.rs` | 各范围 `memory_state.sqlite` 的运行状态：上次整理时间、整理认领（多进程只一个去整理）、待整理观察数 |
-| `storage.rs` | `persist_observation` / `save_remember_note` / `write_flush_observation` |
+| `storage.rs` | `persist_observation` / `save_remember_note` / `write_flush_observation`（后两个带来源会话，盖进 frontmatter） |
 
 ## 图谱与管理
 
