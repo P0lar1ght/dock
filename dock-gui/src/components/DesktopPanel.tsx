@@ -11,7 +11,7 @@
 // 网关有 `desktopControl` 时：可以钉住一个窗口（空闲不再跟着前台截），并在画面上点击、滚动、打字。
 // agent 正在跑时先点「接手」，避免和它抢同一个桌面。
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type WheelEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AppWindow,
   Camera,
@@ -34,21 +34,22 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { ThreadState, Turn, TurnItem } from "dock-core";
-import { currentClient, dock, RpcError } from "../dock/client";
-import { matches, SHORTCUTS } from "../dock/shortcuts";
+import { currentClient, dock } from "../dock/client";
 import { sameItems, store, useApp, useThreadSelector, type McpServerInfo } from "../dock/store";
 import { usePrefs } from "../dock/prefs";
-import { AgentCursor, type CursorEvent } from "./AgentCursor";
+import { AgentCursor } from "./AgentCursor";
 import { IconButton } from "./chrome";
 import { PanelHeader } from "./PanelHeader";
 import { calledTool } from "./toolCall";
+import { num, pixelBudget, useDesktopFeed, type ContentRect, type LiveFrame, type ViewState } from "./desktopFeed";
+import { driverHint, listDesktopWindows, pinDesktopWindow, useDesktopDraft, useDesktopInput, winParts, type DeskWin } from "./desktopInput";
 
 const SERVER = "cua-driver";
 const PREFIX = `mcp_${SERVER}__`;
 const INSTALL = '/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)"';
 const EXAMPLE = "打开备忘录，新建一条：明天 10 点开会";
 
-interface Step {
+export interface Step {
   id: string;
   icon: LucideIcon;
   verb: string;
@@ -65,23 +66,6 @@ interface Step {
   windowId: number | null;
   /** `get_window_state` 截到的图多大（输出里的 `size=宽x高`）：换算点击坐标用。 */
   shotSize: { width: number; height: number } | null;
-}
-
-/** 实时画面一帧的元数据（像素走 <img>，不进状态）。 */
-interface LiveFrame {
-  width: number;
-  height: number;
-  source: "agent" | "front" | "pin";
-  pid: number | null;
-  windowId: number | null;
-  label: string;
-}
-
-interface DeskWin {
-  pid: number;
-  windowId: number;
-  app: string | null;
-  title: string | null;
 }
 
 type Driver = { kind: "loading" } | { kind: "missing" } | { kind: "server"; info: McpServerInfo };
@@ -489,7 +473,7 @@ function DarkButton({ icon: Icon, label, busy, onClick }: { icon: LucideIcon; la
  * 对话流里 agent 经 cua-driver 做的每一步（全部轮次，按时间）。按轮次、按工具项缓存：
  * 没变的步还是原来那个对象，面板按引用比较（`sameItems`）。
  */
-function desktopSteps(thread: ThreadState): Step[] {
+export function desktopSteps(thread: ThreadState): Step[] {
   const out: Step[] = [];
   for (const turn of thread.turns) {
     let steps = turnSteps.get(turn);
@@ -604,27 +588,6 @@ function ago(ms: number): string {
   return clock(ms);
 }
 
-function num(v: unknown): number | null {
-  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
-  return Number.isFinite(n) ? n : null;
-}
-
-/** 画面在 <img> 里实际占的矩形（CSS 像素，相对 img 的父元素）。 */
-interface ContentRect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
-
-/** 画面状态：网关的 `desktop/view/status`，加上连接中 / 断开。 */
-type ViewState =
-  | { kind: "connecting" }
-  | { kind: "live" }
-  | { kind: "no_window"; message: string }
-  | { kind: "capture_failed"; message: string }
-  | { kind: "error"; message: string };
-
 /** 标题行圆点和文字的颜色（设计稿 rfc 的三种状态）。 */
 const STATE_TONE: Record<ViewState["kind"], { dot: string; text: string }> = {
   connecting: { dot: "bg-ink-5", text: "text-ink-4" },
@@ -652,14 +615,8 @@ function LiveView({
 }) {
   const img = useRef<HTMLImageElement>(null);
   const box = useRef<HTMLDivElement>(null);
-  const [frame, setFrame] = useState<LiveFrame | null>(null);
-  const [hasFrame, setHasFrame] = useState(false);
   // 设置 › 电脑操控 › 在画面上显示 agent 光标。
   const showCursor = usePrefs().agentCursor;
-  const [state, setState] = useState<ViewState>({ kind: "connecting" });
-  const [attempt, setAttempt] = useState(0);
-  const [cursor, setCursor] = useState<CursorEvent | null>(null);
-  const seq = useRef(0);
   const canControl = !!dock.capabilities.desktopControl;
   const [taken, setTaken] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -670,30 +627,10 @@ function LiveView({
   const [hint, setHint] = useState<string | null>(null);
   const pin = useRef<{ pid: number; windowId: number } | null>(null);
   const viewRef = useRef<string | null>(null);
-  const down = useRef<{ x: number; y: number } | null>(null);
-  const clickTimer = useRef<(() => void) | null>(null);
-  const scrollAcc = useRef<{ x: number; y: number; dx: number; dy: number; shot: Record<string, unknown> } | null>(null);
-  const scrollTimer = useRef(0);
-  const scrollBusy = useRef(false);
-  const frameRef = useRef<LiveFrame | null>(null);
-  const controlRef = useRef(false);
-  const tail = useRef(Promise.resolve());
   const draftRef = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState("");
-  const lastPoint = useRef<{ x: number; y: number } | null>(null);
-  const asked = useRef(0);
   useEffect(() => {
     if (!running) setTaken(false);
   }, [running]);
-  useEffect(
-    () => () => {
-      clickTimer.current?.();
-      clickTimer.current = null;
-      window.clearTimeout(scrollTimer.current);
-      scrollAcc.current = null;
-    },
-    [],
-  );
   useEffect(() => {
     pin.current = null;
     setPinned(false);
@@ -701,6 +638,8 @@ function LiveView({
     setHint(null);
     store.clearError();
   }, [sessionId]);
+  // 订阅放在清钉住之后：换会话时先松开钉住，再按新会话重开。
+  const { frame, hasFrame, state, cursor, pushCursor, reopen, asked } = useDesktopFeed(sessionId, img, box, { pin, viewRef });
   useEffect(() => {
     if (!menu) return;
     const close = (e: globalThis.PointerEvent) => {
@@ -732,12 +671,12 @@ function LiveView({
         ? prev
         : next,
     );
-    const need = pixelBudget(box.current);
+    const need = pixelBudget(box.current, !!currentClient().gatewayId);
     if (asked.current > 0 && need > asked.current * 1.25) {
       asked.current = need;
-      setAttempt((n) => n + 1);
+      reopen();
     }
-  }, []);
+  }, [asked, reopen]);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -746,98 +685,12 @@ function LiveView({
     return () => ro.disconnect();
   }, [measure]);
 
-  useEffect(() => {
-    const client = currentClient();
-    let alive = true;
-    let viewId: string | null = null;
-    let last = "";
-    setState({ kind: "connecting" });
-    setHasFrame(false);
-    setCursor(null);
-    const off = client.onNotification((n) => {
-      if (!n.method.startsWith("desktop/view/")) return;
-      const p = n.params as Record<string, unknown>;
-      // 首帧可能早于 open 的回包：先按会话收。
-      if (p.threadId !== sessionId || (viewId && p.viewId !== viewId)) return;
-      if (n.method === "desktop/view/frame") {
-        if (img.current) img.current.src = `data:${p.mime ?? "image/png"};base64,${p.data}`;
-        const w = (p.window ?? {}) as Record<string, unknown>;
-        const next: LiveFrame = {
-          width: Number(p.width) || 0,
-          height: Number(p.height) || 0,
-          source: p.source === "agent" ? "agent" : p.source === "pin" ? "pin" : "front",
-          pid: num(w.pid),
-          windowId: num(w.windowId),
-          // 应用名和窗口标题一样（「计算器 · 计算器」）只留一个。
-          label: [...new Set([w.app, w.title].filter((x): x is string => typeof x === "string" && !!x))].join(" · "),
-        };
-        // 每帧都 setState 会 4 次 / 秒重渲染：只在窗口 / 尺寸变了时换。
-        const key = JSON.stringify(next);
-        if (key !== last) {
-          last = key;
-          setFrame(next);
-        }
-        setHasFrame(true);
-        setState((s) => (s.kind === "live" ? s : { kind: "live" }));
-      } else if (n.method === "desktop/view/status") {
-        const message = typeof p.message === "string" ? p.message : "";
-        if (p.state === "no_window") setState({ kind: "no_window", message });
-        else if (p.state === "capture_failed") setState({ kind: "capture_failed", message });
-      } else if (n.method === "desktop/view/cursor") {
-        setCursor({
-          seq: ++seq.current,
-          x: num(p.x),
-          y: num(p.y),
-          action: typeof p.action === "string" ? p.action : "click",
-          label: typeof p.label === "string" ? p.label : null,
-          keys: Array.isArray(p.keys) ? p.keys.map(String) : [],
-        });
-      } else if (n.method === "desktop/view/closed" && p.reason !== "replaced") {
-        viewId = null;
-        setCursor(null);
-        setState({ kind: "error", message: "cua-driver 断开了，正在重连…" });
-        window.setTimeout(() => alive && setAttempt((a) => a + 1), 2000);
-      }
-    });
-    // 按面板铺满后的实际像素要图（Retina 上最多 2 倍），避免小窗口被放大后发糊。
-    const maxDimension = pixelBudget(box.current);
-    asked.current = maxDimension;
-    const openArgs: Record<string, unknown> = { threadId: sessionId, maxDimension };
-    if (pin.current) {
-      openArgs.pid = pin.current.pid;
-      openArgs.windowId = pin.current.windowId;
-    }
-    client.call<{ viewId: string }>("desktop/view/open", openArgs).then(
-      (r) => {
-        if (!alive) {
-          if (currentClient() === client) client.call("desktop/view/close", { viewId: r.viewId }).catch(() => {});
-          return;
-        }
-        viewId = r.viewId;
-        viewRef.current = r.viewId;
-      },
-      (e) => {
-        if (!alive) return;
-        // 网关说这次 open 已被同一会话更新的那次取代：等那次的结果。
-        if (e instanceof RpcError && e.code === "superseded") return;
-        setState({ kind: "error", message: e instanceof Error ? e.message : String(e) });
-        window.setTimeout(() => alive && setAttempt((a) => a + 1), 3000);
-      },
-    );
-    return () => {
-      alive = false;
-      off();
-      viewRef.current = null;
-      if (viewId && currentClient() === client) client.call("desktop/view/close", { viewId }).catch(() => {});
-    };
-  }, [sessionId, attempt]);
-
   // agent 正在做的像素点击：先把光标滑到那里（按参数换算），动作做完再由网关校准。
   const intent = acting && frame ? intentFor(steps, frame) : null;
   const intentKey = intent ? `${acting?.id}:${intent.left.toFixed(3)}:${intent.top.toFixed(3)}` : null;
   useEffect(() => {
     if (!intent || !acting) return;
-    setCursor({ seq: ++seq.current, x: intent.left, y: intent.top, action: "move", label: acting.verb, keys: [] });
+    pushCursor({ x: intent.left, y: intent.top, action: "move", label: acting.verb, keys: [] });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [intentKey]);
 
@@ -851,185 +704,25 @@ function LiveView({
         ? "正在连接…"
         : state.message;
   const control = canControl && live && hasFrame && (!running || taken);
-  frameRef.current = frame;
-  controlRef.current = control;
+  const input = useDesktopInput({
+    img,
+    viewRef,
+    frame,
+    enabled: control,
+    onHint: setHint,
+    onPress: () => draftRef.current?.focus(),
+  });
+  const { pointerDown, pointerUp, wheel } = input;
 
-  const enqueue = useCallback((job: () => Promise<void>) => {
-    tail.current = tail.current.then(job);
-  }, []);
-  const deliver = useCallback((event: Record<string, unknown>) => {
-    const id = viewRef.current;
-    if (!id) return Promise.resolve();
-    return currentClient()
-      .call("desktop/view/input", { viewId: id, event })
-      .then(
-        () => setHint(null),
-        (e) => setHint(driverHint(e)),
-      );
-  }, []);
-  const send = useCallback((event: Record<string, unknown>) => enqueue(() => deliver(event)), [deliver, enqueue]);
-
-  const at = (e: { clientX: number; clientY: number }) => {
-    const el = img.current;
-    const shot = frameRef.current;
-    if (!el || !shot?.width || !shot.height) return null;
-    return pointOnFrame(e, el, shot.width, shot.height);
-  };
-
-  // 一次滑动里的滚轮事件先加在一起。上一轮还没回来时继续累加，回来后再发一轮，避免一点一点地等。
-  const kickScroll = () => {
-    if (scrollBusy.current) return;
-    const acc = scrollAcc.current;
-    if (!acc || (!acc.dx && !acc.dy) || !controlRef.current) return;
-    scrollAcc.current = null;
-    scrollBusy.current = true;
-    void deliver({ type: "scroll", x: acc.x, y: acc.y, dx: acc.dx, dy: acc.dy, ...acc.shot }).then(() => {
-      scrollBusy.current = false;
-      kickScroll();
-    });
-  };
-  const flushScroll = () => {
-    window.clearTimeout(scrollTimer.current);
-    kickScroll();
-  };
-
-  const pointerDown = (e: PointerEvent<HTMLImageElement>) => {
-    if (!control) return;
-    clickTimer.current?.();
-    clickTimer.current = null;
-    const p = at(e);
-    if (!p) return;
-    down.current = p;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    if (e.button === 0 && !(e.ctrlKey && !e.metaKey)) draftRef.current?.focus();
-  };
-
-  const pointerUp = (e: PointerEvent<HTMLImageElement>) => {
-    if (!control) return;
-    flushScroll();
-    const start = down.current;
-    down.current = null;
-    const p = at(e) ?? start;
-    if (!start || !p) return;
-    const shot = frameFields(frameRef.current);
-    lastPoint.current = p;
-    const right = e.button === 2 || (e.button === 0 && e.ctrlKey && !e.metaKey);
-    if (right) {
-      send({ type: "click", ...p, button: "right", count: 1, ...shot });
-      return;
-    }
-    if (e.button !== 0) return;
-    if (Math.hypot(p.x - start.x, p.y - start.y) >= 8) {
-      clickTimer.current?.();
-      clickTimer.current = null;
-      send({ type: "drag", x: start.x, y: start.y, toX: p.x, toY: p.y, ...shot });
-      return;
-    }
-    if (e.detail >= 2) {
-      clickTimer.current?.();
-      clickTimer.current = null;
-      send({ type: "click", ...p, button: "left", count: 2, ...shot });
-      return;
-    }
-    // 单击先占住发送队列等 220ms：这段里的打字会排在点击后面，双击则改发双击。
-    enqueue(
-      () =>
-        new Promise<void>((resolve) => {
-          const timer = window.setTimeout(() => {
-            clickTimer.current = null;
-            if (!controlRef.current) {
-              resolve();
-              return;
-            }
-            void deliver({ type: "click", ...p, button: "left", count: 1, ...shot }).then(resolve);
-          }, 220);
-          clickTimer.current = () => {
-            window.clearTimeout(timer);
-            resolve();
-          };
-        }),
-    );
-  };
-
-  const wheel = (e: WheelEvent<HTMLImageElement>) => {
-    if (!control) return;
-    const p = at(e);
-    if (!p) return;
-    e.preventDefault();
-    // 行模式、页模式的 delta 比像素小很多，先换成大约相当的像素再累加。
-    const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1;
-    const dx = e.deltaX * unit;
-    const dy = e.deltaY * unit;
-    if (!dx && !dy) return;
-    const acc = scrollAcc.current;
-    if (acc) {
-      acc.dx += dx;
-      acc.dy += dy;
-      acc.x = p.x;
-      acc.y = p.y;
-    } else {
-      scrollAcc.current = { x: p.x, y: p.y, dx, dy, shot: frameFields(frameRef.current) };
-    }
-    window.clearTimeout(scrollTimer.current);
-    scrollTimer.current = window.setTimeout(kickScroll, scrollBusy.current ? 0 : 40);
-  };
-
-  const submitText = () => {
-    const text = draft;
-    if (!text || !controlRef.current) return;
-    setDraft("");
-    const point = lastPoint.current;
-    flushScroll();
-    send({
-      type: "text",
-      text,
-      ...frameFields(frameRef.current),
-      ...(point ? { x: point.x, y: point.y } : {}),
-    });
-  };
-
-  const sendKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    flushScroll();
-    send({ type: "key", key: e.key, modifiers: keyMods(e), ...frameFields(frameRef.current) });
-  };
-
-  const onDraftKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing || e.key === "Process") return;
-    if (["Meta", "Control", "Alt", "Shift"].includes(e.key)) return;
-    // 侧栏、设置这些留给应用。复制粘贴留在输入条里。
-    if (SHORTCUTS.some((s) => !s.fixed && matches(e.nativeEvent, s.id))) return;
-    const command = e.metaKey || e.ctrlKey;
-    if (command && !e.altKey && "acvxz".includes(e.key.toLowerCase())) return;
-    const combo = command || e.altKey || e.shiftKey;
-    if (e.key === "Enter") {
-      e.preventDefault();
-      if (!combo && draft !== "") submitText();
-      else sendKey(e);
-      return;
-    }
-    if ((command || e.altKey) && e.key.length > 0) {
-      e.preventDefault();
-      sendKey(e);
-      return;
-    }
-    // 输入条空着时，回车、方向键、功能键直接送给窗口。有字时留给输入条编辑。
-    if (draft !== "" || !windowKey(e.key)) return;
-    e.preventDefault();
-    sendKey(e);
-  };
+  const { draft, setDraft, submit: submitText, onKeyDown: onDraftKey } = useDesktopDraft(input, control);
 
   const openMenu = () => {
     setMenu(true);
     setWins(null);
-    currentClient()
-      .call<{ windows: DeskWin[] }>("desktop/view/windows", { threadId: sessionId })
-      .then(
-        (r) => setWins(r.windows),
-        (e) => {
-          setHint(driverHint(e));
-          setWins([]);
-        },
-      );
+    listDesktopWindows(sessionId).then(setWins, (e) => {
+      setHint(driverHint(e));
+      setWins([]);
+    });
   };
 
   const choose = (next: { pid: number; windowId: number } | null) => {
@@ -1038,14 +731,7 @@ function LiveView({
     setMenu(false);
     const id = viewRef.current;
     if (!id) return;
-    const args: Record<string, unknown> = { viewId: id };
-    if (next) {
-      args.pid = next.pid;
-      args.windowId = next.windowId;
-    }
-    currentClient()
-      .call("desktop/view/pin", args)
-      .catch((e) => setHint(driverHint(e)));
+    pinDesktopWindow(id, next).catch((e) => setHint(driverHint(e)));
   };
 
   return (
@@ -1197,103 +883,19 @@ function LiveView({
   );
 }
 
-/** 空输入条上这些键送给窗口，不留在输入框里。 */
-function windowKey(key: string): boolean {
-  return (
-    key === "Enter" ||
-    key === "Escape" ||
-    key === "Tab" ||
-    key === "Backspace" ||
-    key === "Delete" ||
-    key === "Home" ||
-    key === "End" ||
-    key === "PageUp" ||
-    key === "PageDown" ||
-    key.startsWith("Arrow") ||
-    /^F\d{1,2}$/.test(key)
-  );
-}
 
-/** 面板铺满后，按较长边的设备像素向驱动要图。上限 2048，下限 640。 */
-function pixelBudget(el: HTMLElement | null): number {
-  const w = el?.clientWidth ?? 800;
-  const h = el?.clientHeight ?? 600;
-  const px = Math.max(w, h) * Math.min(2, window.devicePixelRatio || 1);
-  return Math.round(Math.min(2048, Math.max(640, px)));
-}
 
-/** 操作失败留在画面上，不写进侧栏的项目列表。驱动的长 JSON 收成一句。 */
-function driverHint(e: unknown): string {
-  let raw = e instanceof Error ? e.message : String(e);
-  raw = raw.replace(/^desktop\/view\/[a-z]+:\s*/i, "");
-  if (raw.includes("minimized_or_hidden_window")) return "这个窗口在后台或被最小化，后台点不到";
-  if (raw.includes("画面已经换了") || raw.includes("还没有画面")) return "画面刚换过，请再点一次";
-  const line = raw
-    .split("\n")
-    .map((s) => s.trim())
-    .find((s) => s && !s.startsWith("{"));
-  const text = line ?? "操作没送出去";
-  return text.length > 72 ? `${text.slice(0, 72)}…` : text;
-}
 
-/** 点下去时那一帧的身份。网关拿它和当前帧对，对不上就不点。 */
-function frameFields(frame: LiveFrame | null): Record<string, unknown> {
-  if (!frame) return {};
-  const out: Record<string, unknown> = { width: frame.width, height: frame.height };
-  if (frame.pid !== null) out.pid = frame.pid;
-  if (frame.windowId !== null) out.windowId = frame.windowId;
-  return out;
-}
 
-function cleanLabel(value: string | null): string {
-  if (!value) return "";
-  return value.replace(/\s+/g, " ").trim();
-}
 
-/** 应用名一行、窗口标题一行。标题和应用名一样就不重复。 */
-function winParts(w: { app: string | null; title: string | null }): { app: string; title: string } {
-  const app = cleanLabel(w.app);
-  const title = cleanLabel(w.title);
-  return {
-    app: app || title || "未命名窗口",
-    title: title && title !== app ? title : "",
-  };
-}
 
-/** 指针在画面上的位置，换成这一帧的像素。点在留白上就没有。 */
-function pointOnFrame(
-  e: { clientX: number; clientY: number },
-  el: HTMLImageElement,
-  width: number,
-  height: number,
-): { x: number; y: number } | null {
-  if (!el.naturalWidth || !el.naturalHeight) return null;
-  const rect = el.getBoundingClientRect();
-  const scale = Math.min(rect.width / el.naturalWidth, rect.height / el.naturalHeight);
-  const shownW = el.naturalWidth * scale;
-  const shownH = el.naturalHeight * scale;
-  const left = rect.left + (rect.width - shownW) / 2;
-  const top = rect.top + (rect.height - shownH) / 2;
-  const x = ((e.clientX - left) / shownW) * width;
-  const y = ((e.clientY - top) / shownH) * height;
-  if (x < 0 || y < 0 || x > width || y > height) return null;
-  return { x: Math.round(x), y: Math.round(y) };
-}
 
-function keyMods(e: { metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }): string[] {
-  const mods: string[] = [];
-  if (e.metaKey) mods.push("cmd");
-  if (e.ctrlKey) mods.push("ctrl");
-  if (e.altKey) mods.push("alt");
-  if (e.shiftKey) mods.push("shift");
-  return mods;
-}
 
 /**
  * agent 正在做的像素点击落在画面上的哪里（0–1 的比例）：只认同一个窗口、还在跑的那一步。
  * 坐标是 agent 那张截图的像素，按它之前最近一次截同一窗口的 `size=` 换算。换算不了就没有。
  */
-function intentFor(steps: Step[], frame: LiveFrame): { left: number; top: number } | null {
+export function intentFor(steps: Step[], frame: LiveFrame): { left: number; top: number } | null {
   const i = steps.length - 1;
   const step = steps[i];
   if (!step || step.status !== "running" || !step.point) return null;

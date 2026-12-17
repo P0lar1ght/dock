@@ -69,6 +69,13 @@ body,
   overflow: hidden;
 }
 
+/* 整窗透明的浮窗（registry 的 WindowRoute.overlay，如 CUA 画中画）：页面自己画圆角和阴影。 */
+html[data-overlay],
+html[data-overlay] body,
+html[data-overlay] #root {
+  background: transparent !important;
+}
+
 body {
   background: var(--color-window);
   color: var(--color-ink);

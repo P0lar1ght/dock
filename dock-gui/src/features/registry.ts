@@ -12,6 +12,8 @@
 // - 文件预览：文件面板按文件名找预览器（表格、文档）。
 // - 文件编辑器：文件面板里改文本文件用的编辑器（只有一个）。
 // - 侧栏整页：导航里多一项，点开盖住会话区的一整页（记忆图谱）。
+// - 独立窗口：按 URL 查询参数认领一扇窗整页画什么（CUA 悬浮画中画）。
+// - 主窗口后台：主窗口启动时跑、不画东西，看所有网关上的会话（CUA 画中画什么时候开）。
 //
 // 加新类型：在这里加一张表 + 一个宿主插槽，别让宿主 import 功能目录。
 
@@ -356,6 +358,39 @@ export function registerComposerInput(Input: ComponentType<ComposerInputProps>) 
 }
 
 export const useComposerInputs = () => composerInputs;
+
+// ---- 独立窗口 ----
+
+export interface WindowRoute {
+  /** 认不认这扇窗的 URL 查询参数（主窗口、聊天窗、面板窗之前先问这里）。 */
+  match: (query: URLSearchParams) => boolean;
+  Window: ComponentType<{ query: URLSearchParams }>;
+  /**
+   * 整窗透明的浮窗：页面底放透明（<html data-overlay>）、不套原生玻璃材质、
+   * 不发系统通知（它订的会话主窗口也订着，通知由主窗口发）。
+   */
+  overlay?: boolean;
+}
+
+const windowRoutes: WindowRoute[] = [];
+
+export function registerWindowRoute(route: WindowRoute) {
+  windowRoutes.push(route);
+}
+
+export const windowRouteFor = (query: URLSearchParams): WindowRoute | null => windowRoutes.find((r) => r.match(query)) ?? null;
+
+// ---- 主窗口后台 ----
+
+type AppWatcher = () => () => void;
+const appWatchers: AppWatcher[] = [];
+
+/** 主窗口挂上时调 `start`，卸下时调它回的清理函数。独立窗不跑。 */
+export function registerAppWatcher(start: AppWatcher) {
+  appWatchers.push(start);
+}
+
+export const appWatcherEntries = () => appWatchers;
 
 // ---- 跟着会话的后台功能 ----
 
