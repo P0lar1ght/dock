@@ -60,7 +60,7 @@ export function GraphSettingsPanel({
       </div>
       <div className="thin-scroll flex min-h-0 flex-col overflow-y-auto pb-2">
         <Section title="着色" open={open.groups} onToggle={() => toggle("groups")}>
-          <p className="px-3.5 pb-1 text-[11.5px] leading-snug text-ink-4">按搜索条件给笔记上色，没命中的变灰；和搜索框一样查标题和正文。</p>
+          <p className="px-3.5 pb-1 text-[11.5px] leading-snug text-ink-4">按搜索条件给笔记上色，没命中的变灰；和搜索框一样查标题和正文，也能按类型：类型:负向、类型:认领、状态:已推翻、已被替代。</p>
           {groups.map((g, i) => (
             <div key={g.slot} className="flex h-8 items-center gap-2 px-3.5">
               <span className="size-2.5 shrink-0 rounded-full" style={{ background: GROUP_SLOTS[g.slot] }} />
@@ -68,7 +68,7 @@ export function GraphSettingsPanel({
                 value={g.query}
                 autoFocus={g.query === ""}
                 onChange={(e) => setGroups(groups.map((x) => (x.slot === g.slot ? { ...x, query: e.target.value } : x)))}
-                placeholder="比如：支付"
+                placeholder="比如：支付、类型:负向"
                 aria-label={`第 ${i + 1} 组的搜索条件`}
                 className="h-7 min-w-0 flex-1 select-text rounded-md border border-line-strong bg-white px-2 text-[12.5px] text-ink outline-none placeholder:text-ink-4 focus:border-accent"
               />

@@ -1040,14 +1040,20 @@ bash 里改的不算。轮次用投影里的 `turnId`（和 `item/user_message` 
   - `notes[]`：`id` / `scope` / `kind`（`topic` | `observation`）/ `origin`
     （`flush` | `remember` | `authored`）/ `name` / `title` / `summary` / `path` / `bytes` /
     `modifiedMs` / `writable`，超长的带 `truncated`。不带正文。
+  - 每篇还带 `meta`：frontmatter 里 Dock 认的字段，`dock_memory::record::parse_note` 解析好的，界面不再自己解析。
+    `kind`（`fact` | `negative` | `claim`）/ `status`（`open` | `confirmed` | `refuted`）/ `anchor` /
+    `description` / `supersedes[]` / `tags[]` / `sessions[]`（来源会话）/ `modified`。没有 frontmatter 时是默认值。
   - `edges[]`：`source` / `target` / `kind` / `score`。
     `link` 是正文里的 `[[…]]`，有方向；`similar` 是相似建议，没有方向。
   - `unresolved[]`：`{ source, target }`，指向不存在的笔记的链接。
   - `similar: false` 不算相似度。
 - `memory/search { query, cwd? | threadId?, scopes?, limit? }` → `{ hits: [{ id, line, snippet }] }`。
   按空白切词，每个词都要在标题或正文里出现。直接扫正文，不走检索库。
-- `memory/note/get { id, scopes? }` → `{ note, links }`。
-  - `note`：图上那些字段 + `text` + `hash`。
+- `memory/note/get { id, scopes? }` → `{ note, sources, links }`。
+  - `note`：图上那些字段（含 `meta`）+ `text` + `hash`。
+  - `sources[]`：`meta.sessions` 解析成会话（`dock_spine::find_session`）。
+    会话还在：`{ ref, exists: true, sessionId, agentId, title }`，子代理的写法回它所在的会话、`agentId` 是子代理；
+    不在了（删了、别的机器上记的）：`{ ref, exists: false }`。
   - `links.outgoing[]` / `links.backlinks[]`：`{ id, title, context, line }`，
     `context` 是链接所在的那一行。反链默认在所有项目里找。
   - `links.unresolved[]`：悬空链接的目标名。

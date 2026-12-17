@@ -43,6 +43,8 @@ import { ForgetDialog, RenameDialog } from "./dialogs";
 import { LocalGraph } from "./LocalGraph";
 import type { GraphSettings } from "./settings";
 import { labelPill, splitFrontmatter } from "./frontmatter";
+import { metaLabels, supersededBy } from "./noteMeta";
+import { NoteProperties } from "./NoteProperties";
 import { GROUP_COLOR, groupOf, suggestionsFor } from "./view";
 import { linkifyWikilinks, wikilinkTarget } from "./wikilinks";
 
@@ -144,6 +146,9 @@ export function NoteDrawer({
   // frontmatter（类型 / 状态 / 锚点…）单独画成属性块，不交给 Markdown（会被当成分隔线 + 标题）。
   const front = useMemo(() => (note ? splitFrontmatter(note.text) : null), [note]);
   const body = front ? front.body : (note?.text ?? "");
+  // 类型 / 状态用 Dock 解析好的；老版本的 Dock 不给 `meta`，退回本地认的。
+  const labels = head?.meta ? metaLabels(head.meta) : (front?.labels ?? []);
+  const replacedBy = useMemo(() => supersededBy(graph.notes).get(id), [graph, id]);
 
   const run = useCallback(
     async (label: string, work: () => Promise<void>) => {
@@ -255,11 +260,12 @@ export function NoteDrawer({
           {head && (
             <>
               <Pill kind={head.kind === "topic" ? "blue" : "gray"}>{head.kind === "topic" ? "主题" : "观察"}</Pill>
-              {front?.labels.map((l) => (
+              {labels.map((l) => (
                 <Pill key={l} kind={labelPill(l)}>
                   {l}
                 </Pill>
               ))}
+              {replacedBy && <Pill title={`已被「${replacedBy.title}」替代`}>已被替代</Pill>}
               <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-4">
                 <span className="size-2 shrink-0 rounded-full" style={{ background: GROUP_COLOR[group] }} />
                 <span className="truncate">{scope ? scopeName(scope) : head.scope}</span>
@@ -321,6 +327,7 @@ export function NoteDrawer({
           </HeadButton>
         </div>
         <h2 className="select-text text-base font-semibold leading-snug text-ink">{head?.title ?? "…"}</h2>
+        {head?.meta?.description && <p className="select-text text-[12.5px] leading-snug text-ink-3">{head.meta.description}</p>}
         {head && (
           <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-4">
             <span className="truncate font-mono" title={head.path}>
@@ -429,13 +436,16 @@ export function NoteDrawer({
           ) : (
             <>
               <LocalGraph graph={graph} id={id} settings={settings} colors={colors} onOpen={onSelect} onCreate={onCreateFromLink} />
-              {front?.yaml.trim() && (
-                <pre
-                  className="select-text whitespace-pre-wrap break-words rounded-lg border border-line-soft bg-fill px-3 py-2 font-mono text-[11.5px] leading-[1.6] text-ink-3"
-                  aria-label="笔记属性"
-                >
-                  {front.yaml.trimEnd()}
-                </pre>
+              {note && (
+                <NoteProperties
+                  note={note}
+                  meta={note.meta}
+                  sources={detail?.note.id === id ? detail.sources : undefined}
+                  graph={graph}
+                  supersededBy={replacedBy}
+                  yaml={front?.yaml ?? ""}
+                  onSelect={onSelect}
+                />
               )}
               {body.trim() ? (
                 <div className="select-text" onClickCapture={followLink}>

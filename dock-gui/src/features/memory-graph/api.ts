@@ -41,6 +41,38 @@ export interface MemoryNote {
   writable: boolean;
   /** 正文超过读取上限，图上只算了开头一段。 */
   truncated?: boolean;
+  /** frontmatter 里 Dock 认的字段（Dock 解析好的）；老版本的 Dock 不给。 */
+  meta?: NoteMeta;
+}
+
+/** 笔记是哪一类：普通事实 / 试过不行的路 / 认领（谁在做什么）。 */
+export type NoteType = "fact" | "negative" | "claim";
+export type NoteStatus = "open" | "confirmed" | "refuted";
+
+/** 笔记 frontmatter（见 dock-memory record.rs）。`sessions` / `modified` 是 Dock 写盘时盖的。 */
+export interface NoteMeta {
+  kind: NoteType;
+  status: NoteStatus;
+  /** 说的是什么：路径、路径:行、URL、命令前缀、错误签名。 */
+  anchor: string | null;
+  /** 一句话说明（模型写的）。 */
+  description: string | null;
+  /** 替代了同一范围里哪几篇（文件名）。 */
+  supersedes: string[];
+  tags: string[];
+  /** 写过这篇的会话（会话目录的写法；第一个是最初的）。 */
+  sessions: string[];
+  /** 最后一次写盘（RFC 3339 UTC）。 */
+  modified: string | null;
+}
+
+/** 来源会话：`ref` 是笔记里记的写法；会话还在时带会话 id、子代理 id、标题。 */
+export interface NoteSource {
+  ref: string;
+  exists: boolean;
+  sessionId?: string;
+  agentId?: string | null;
+  title?: string;
 }
 
 export interface MemoryEdge {
@@ -85,6 +117,8 @@ export interface LinkedNote {
 
 export interface NoteDetail {
   note: NoteContent;
+  /** 来源会话（`meta.sessions` 解析好的）；老版本的 Dock 不给。 */
+  sources?: NoteSource[];
   links: {
     outgoing: LinkedNote[];
     backlinks: LinkedNote[];

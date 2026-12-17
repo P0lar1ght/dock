@@ -6,6 +6,7 @@ import { Maximize, Minus, Plus, Settings2 } from "lucide-react";
 import { GraphEngine, type GraphTip } from "./engine";
 import { GraphSettingsPanel } from "./GraphSettingsPanel";
 import type { GraphSettings } from "./settings";
+import { metaLabels } from "./noteMeta";
 import { GROUP_COLOR, GROUP_LABEL, type NodeGroup, type ViewEdge, type ViewNode } from "./view";
 import { useDarkTheme } from "../../dock/prefs";
 
@@ -117,6 +118,9 @@ export const GraphCanvas = forwardRef<GraphHandle, GraphCanvasProps>(function Gr
     ghosts: props.nodes.some((n) => n.ghost),
     links: props.edges.some((e) => e.kind === "link"),
     similar: props.edges.some((e) => e.kind === "similar"),
+    negative: props.nodes.some((n) => n.ring === "negative"),
+    claim: props.nodes.some((n) => n.ring === "claim"),
+    faded: props.nodes.some((n) => n.faded),
   };
   const right = props.insetRight + 12;
 
@@ -197,8 +201,11 @@ function Tip({ tip, flip }: { tip: GraphTip; /** 贴着右边：翻到左侧，�
         ) : (
           <>
             <span className="text-[11.5px] text-ink-4">
-              {n.note?.kind === "topic" ? "主题" : "观察"} · {n.degree} 条链接
+              {[n.note?.kind === "topic" ? "主题" : "观察", ...metaLabels(n.note?.meta), `${n.degree} 条链接`].join(" · ")}
             </span>
+            {n.note?.meta?.anchor && (
+              <span className="truncate font-mono text-[11px] text-ink-3">锚点 {n.note.meta.anchor}</span>
+            )}
             {n.note?.summary && n.note.summary !== n.label && (
               <span className="line-clamp-2 text-[11.5px] leading-snug text-ink-3">{n.note.summary}</span>
             )}
@@ -235,7 +242,17 @@ function Legend({
   groups: NodeGroup[];
   /** 按条件着色的那几组；没在着色是 null。 */
   colored: LegendGroup[] | null;
-  has: { topics: boolean; observations: boolean; ghosts: boolean; links: boolean; similar: boolean };
+  has: {
+    topics: boolean;
+    observations: boolean;
+    ghosts: boolean;
+    links: boolean;
+    similar: boolean;
+    /** 笔记类型（frontmatter）：负向 / 认领描的圈、被推翻 / 被替代画淡。 */
+    negative: boolean;
+    claim: boolean;
+    faded: boolean;
+  };
   allSuggestions: boolean;
   /** 图上有两篇以上能改的笔记：提示怎么拖线建链。 */
   canLink: boolean;
@@ -290,6 +307,30 @@ function Legend({
           </span>
         )}
       </div>
+      {(has.negative || has.claim || has.faded) && (
+        <div className="flex items-center gap-3">
+          {has.negative && (
+            <span className="flex items-center gap-1.5">
+              <span className="size-2.5 rounded-full bg-ink-3 ring-[1.5px] ring-[#d92d20] ring-offset-1" />
+              负向
+            </span>
+          )}
+          {has.claim && (
+            <span className="flex items-center gap-1.5">
+              <span className="flex size-3.5 items-center justify-center rounded-full border-[1.5px] border-dashed border-[#b7791f]">
+                <span className="size-2 rounded-full bg-ink-3" />
+              </span>
+              认领
+            </span>
+          )}
+          {has.faded && (
+            <span className="flex items-center gap-1.5">
+              <span className="size-2.5 rounded-full bg-ink-3 opacity-40" />
+              已推翻 / 被替代
+            </span>
+          )}
+        </div>
+      )}
       {(has.links || has.similar) && (
         <div className="flex items-center gap-3">
           {has.links && (

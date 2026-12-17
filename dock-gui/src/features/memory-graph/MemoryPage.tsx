@@ -29,10 +29,29 @@ import { EdgeCard, NewNoteDialog } from "./dialogs";
 import { GraphCanvas, type GraphHandle, type LegendGroup } from "./GraphCanvas";
 import { DRAWER_WIDTH, NoteDrawer } from "./NoteDrawer";
 import { NoteList } from "./NoteList";
+import { metaMatches, parseNoteQuery, supersededBy, type NoteQuery } from "./noteMeta";
 import { GROUP_SLOTS, useGraphSettings } from "./settings";
 import { buildView, DEFAULT_FILTERS, type Filters, type ViewEdge, type ViewNode } from "./view";
 
 const openMemorySettings = () => window.dispatchEvent(new CustomEvent("dock:open-settings", { detail: "memory" }));
+
+/**
+ * 一条查询命中的笔记：类型条件（`kind:negative`…，见 noteMeta）在本地按 Dock 给的 `meta` 比；
+ * 词在标题 / 文件名里本地比，正文的结果（`content`，Dock 搜的）并进来。还在等正文结果是 `null`。
+ */
+function queryMatches(
+  graph: MemoryGraph,
+  q: NoteQuery,
+  content: Iterable<string> | null,
+  superseded: ReturnType<typeof supersededBy>,
+): Set<string> | null {
+  const byMeta = metaMatches(graph, q, superseded);
+  if (!q.words) return byMeta ?? new Set();
+  if (content === null) return null;
+  const ids = titleMatches(graph, q.words);
+  for (const id of content) ids.add(id);
+  return byMeta ? new Set([...ids].filter((id) => byMeta.has(id))) : ids;
+}
 
 /** 标题和文件名里有没有每个词（正文交给 Dock 搜）。 */
 function titleMatches(graph: MemoryGraph, query: string): Set<string> {
@@ -112,7 +131,8 @@ export function MemoryPage({ insetLeft, cwd, projects }: NavPageProps) {
 
   // 按内容搜：标题 / 文件名在本地立刻过滤，正文交给 Dock 找（稍等一下再发，别每敲一个字发一次）。
   useEffect(() => {
-    const q = query.trim();
+    // 类型条件（`kind:negative`…）在本地比，只把词交给 Dock 搜正文。
+    const q = parseNoteQuery(query).words;
     if (!q) {
       setContentHits(null);
       return;
@@ -129,16 +149,18 @@ export function MemoryPage({ insetLeft, cwd, projects }: NavPageProps) {
     };
   }, [query, project, mode, revision]);
 
+  const superseded = useMemo(() => supersededBy(graph?.notes ?? []), [graph]);
   const matched = useMemo(() => {
     if (!query.trim() || !graph) return null;
-    const ids = titleMatches(graph, query);
-    for (const id of contentHits?.keys() ?? []) ids.add(id);
-    return ids;
-  }, [query, graph, contentHits]);
+    const q = parseNoteQuery(query);
+    // 正文结果还没回来时先按标题给（和以前一样），回来了再并进来。
+    return queryMatches(graph, q, contentHits?.keys() ?? [], superseded);
+  }, [query, graph, contentHits, superseded]);
 
   // 按条件着色：每组和搜索框一样，标题 / 文件名本地比，正文交给 Dock；稍等一下再发，别每敲一个字发一次。
   const [groupContent, setGroupContent] = useState<(Set<string> | null)[]>([]);
-  const groupQueries = settings.groups.map((g) => g.query.trim());
+  // 只有词要交给 Dock 搜；类型条件本地比（见 queryMatches）。
+  const groupQueries = settings.groups.map((g) => parseNoteQuery(g.query).words);
   const groupKey = groupQueries.join("\u0000");
   useEffect(() => {
     const queries = groupKey ? groupKey.split("\u0000") : [];
@@ -164,13 +186,13 @@ export function MemoryPage({ insetLeft, cwd, projects }: NavPageProps) {
   const groupHits = useMemo(
     () =>
       settings.groups.map((g, i) => {
+        if (!graph || !g.query.trim()) return null;
+        const q = parseNoteQuery(g.query);
         const content = groupContent[i];
-        if (!graph || !g.query.trim() || content === undefined || content === null) return null;
-        const ids = titleMatches(graph, g.query);
-        for (const id of content) ids.add(id);
-        return ids;
+        if (q.words && (content === undefined || content === null)) return null;
+        return queryMatches(graph, q, content ?? [], superseded);
       }),
-    [settings.groups, groupContent, graph],
+    [settings.groups, groupContent, graph, superseded],
   );
   /** id → 颜色：排在前面的组优先。一组都没写条件时不着色（照常按范围上色）。 */
   const colors = useMemo(() => {
@@ -342,7 +364,7 @@ export function MemoryPage({ insetLeft, cwd, projects }: NavPageProps) {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setQuery(""))}
-                placeholder="搜标题和正文"
+                placeholder="搜标题和正文，或 类型:负向"
                 className="min-w-0 flex-1 select-text bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-4"
               />
               {query && (

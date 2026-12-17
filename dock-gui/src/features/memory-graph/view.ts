@@ -4,8 +4,11 @@
 // （色觉障碍下尤其如此），所以别的项目共用一种颜色，靠聚在一起的位置和直接标注的项目名区分。
 // 三个色值取自经过校验的分类色板前三格（两两之间在红绿色盲模拟下也分得开）。
 // 主题 / 观察不用颜色区分：主题实心、观察空心。
+// 笔记类型不占填充色：负向 / 认领在点外面描一圈（负向红、认领琥珀，认领的圈是虚线，不靠颜色
+// 也分得开），被推翻 / 被替代的画淡。
 
 import type { MemoryGraph, MemoryNote } from "./api";
+import { nodeMark, supersededBy } from "./noteMeta";
 
 export type NodeGroup = "current" | "global" | "other" | "ghost";
 
@@ -35,6 +38,10 @@ export interface ViewNode {
   /** 连着几条链接（相似建议不算）：决定点的大小。 */
   degree: number;
   note: MemoryNote | null;
+  /** 笔记类型描的那一圈：负向红、认领琥珀（frontmatter 的 `kind`）。 */
+  ring?: "negative" | "claim" | null;
+  /** 被推翻、被替代的：画淡一些。 */
+  faded?: boolean;
 }
 
 export interface ViewEdge {
@@ -75,6 +82,7 @@ export interface GraphView {
  */
 export function buildView(graph: MemoryGraph, filters: Filters, { ghosts }: { ghosts: boolean }): GraphView {
   const notes = graph.notes.filter((n) => (n.kind === "topic" ? filters.topics : filters.observations));
+  const superseded = supersededBy(graph.notes);
   const nodes = new Map<string, ViewNode>();
   for (const note of notes) {
     nodes.set(note.id, {
@@ -86,6 +94,7 @@ export function buildView(graph: MemoryGraph, filters: Filters, { ghosts }: { gh
       ghost: false,
       degree: 0,
       note,
+      ...nodeMark(note, superseded),
     });
   }
 
