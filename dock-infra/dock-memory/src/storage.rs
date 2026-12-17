@@ -35,34 +35,82 @@ pub fn persist_observation(
     }
     std::fs::create_dir_all(&scope.inbox)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let name = format!("{prefix}-{stamp}.md");
-    let path = scope.inbox.join(&name);
     let mut tmp = tempfile::Builder::new()
         .prefix(".obs-")
         .suffix(".tmp")
         .tempfile_in(&scope.inbox)?;
     tmp.write_all(trimmed.as_bytes())?;
     tmp.as_file().sync_all()?;
-    tmp.persist(&path).map_err(|e| e.error)?;
-    Ok(path)
+    // 同一秒里写好几篇（一次 flush 拆出几篇、手动 /flush 撞上自动的）：文件名加序号，不覆盖。
+    for n in 1..=MAX_NAME_TRIES {
+        let name = match n {
+            1 => format!("{prefix}-{stamp}.md"),
+            n => format!("{prefix}-{stamp}-{n}.md"),
+        };
+        let path = scope.inbox.join(name);
+        match tmp.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => tmp = e.file,
+            Err(e) => return Err(e.error.into()),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("收件箱里 {prefix}-{stamp} 开头的文件太多了"),
+    )
+    .into())
 }
 
-/// Flush accepted content → workspace inbox + FTS reindex.
+/// 同名时最多试几个序号。
+const MAX_NAME_TRIES: usize = 100;
+
+/// Flush accepted content → workspace inbox + FTS reindex，返回写了哪几篇。
 ///
-/// `session` 是被 flush 的那段会话（[`crate::record::NoteMeta::sessions`] 的写法），盖进
-/// frontmatter，连同写盘时间。
+/// 开头带 frontmatter 的 `## 标题` 节（负向、认领、替代旧笔记的……，见
+/// [`crate::record::split_noted_sections`]）各写成一篇观察，标题当一级标题、文件名取标题；
+/// 剩下的照旧一篇。`session` 是被 flush 的那段会话（[`crate::record::NoteMeta::sessions`]
+/// 的写法），每篇都盖上，连同写盘时间。
 pub fn write_flush_observation(
     root: &MemoryRoot,
     content: &str,
     session: Option<&str>,
     index: &mut MemoryIndex,
-) -> Result<PathBuf, MemoryWriteError> {
+) -> Result<Vec<PathBuf>, MemoryWriteError> {
     root.ensure_layout()?;
-    let content = stamped(content, session);
-    let path = persist_observation(&root.workspace, &content, "flush")?;
-    index.reindex_file(&path, "workspace")?;
+    let (rest, noted) = crate::record::split_noted_sections(content);
+    let mut paths = Vec::new();
+    if !crate::record::split_frontmatter(&rest).1.trim().is_empty() {
+        paths.push(persist_observation(
+            &root.workspace,
+            &stamped(&rest, session),
+            "flush",
+        )?);
+    }
+    for note in noted {
+        let text = format!(
+            "---\n{}---\n# {}\n\n{}\n",
+            note.front, note.title, note.body
+        );
+        let slug = match crate::slug::slugify(&note.title, 40) {
+            s if s.is_empty() => crate::slug::note_stem(&note.title, 40),
+            s => s,
+        };
+        let prefix = if slug.is_empty() {
+            "flush".to_string()
+        } else {
+            format!("flush-{slug}")
+        };
+        paths.push(persist_observation(
+            &root.workspace,
+            &stamped(&text, session),
+            &prefix,
+        )?);
+    }
+    for path in &paths {
+        index.reindex_file(path, "workspace")?;
+    }
     let _ = crate::manifest::regenerate_scope(&root.workspace, MemoryScope::Workspace);
-    Ok(path)
+    Ok(paths)
 }
 
 /// `/remember` — simple global observation (cross-project preferences).
@@ -216,6 +264,82 @@ mod tests {
         let meta = crate::record::parse_note(&std::fs::read_to_string(&path).unwrap()).meta;
         assert_eq!(meta.sessions, vec!["sess-1"]);
         assert!(meta.modified.is_some());
+    }
+
+    /// flush 输出里带 frontmatter 的节（负向）单独写一篇：标题当一级标题、文件名取标题、
+    /// 类型 / 锚点 / 说明照模型写的，会话和时间由 Dock 盖（模型编的会话不算）；剩下的照旧一篇。
+    #[test]
+    fn flush_writes_noted_sections_as_their_own_observations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/flush-split"));
+        let mut idx = MemoryIndex::open_or_create(&root.search_db()).unwrap();
+        let out = "## Decisions\n- use blake3 for slugs\n\n\
+                   ## Login injection does not work\n---\ndescription: SQL injection on /api/login was tried and failed\nkind: negative\nanchor: /api/login\nsessions: [made-up]\n---\nusername is parameterized; retry only if the query builder changes.\n";
+        let paths = write_flush_observation(&root, out, Some("s1"), &mut idx).unwrap();
+        let [main_path, note_path] = paths.as_slice() else {
+            panic!("要写两篇：{paths:?}");
+        };
+        let read = |p: &PathBuf| std::fs::read_to_string(p).unwrap();
+        let main = read(main_path);
+        assert!(
+            main.contains("use blake3") && !main.contains("injection"),
+            "{main}"
+        );
+        assert_eq!(crate::record::parse_note(&main).meta.sessions, vec!["s1"]);
+
+        let name = note_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(name.starts_with("flush-login-injection"), "{name}");
+        let text = read(note_path);
+        let parsed = crate::record::parse_note(&text);
+        assert!(parsed.problems.is_empty(), "{:?}\n{text}", parsed.problems);
+        assert_eq!(parsed.meta.kind, crate::record::Kind::Negative);
+        assert_eq!(parsed.meta.anchor.as_deref(), Some("/api/login"));
+        assert_eq!(
+            parsed.meta.description.as_deref(),
+            Some("SQL injection on /api/login was tried and failed")
+        );
+        assert_eq!(parsed.meta.sessions, vec!["s1"], "模型编的会话不该留下");
+        assert!(
+            parsed
+                .body
+                .starts_with("# Login injection does not work\n\n"),
+            "{text}"
+        );
+
+        // 提示词教模型在别处用标题链这一篇（它不知道 Dock 起的文件名）：按标题真的链得到。
+        let vault = crate::vault::MemoryVault::at(root.home.clone());
+        let workspace = crate::vault::workspace_scope_id(&root.slug);
+        let linked = vault
+            .resolve_reference(
+                std::slice::from_ref(&workspace),
+                &workspace,
+                "[[Login injection does not work]]",
+            )
+            .expect("按标题链不到拆出来的那篇");
+        assert_eq!(&linked.path, note_path);
+
+        // 索引里标出负向，说明是模型写的那句。
+        let manifest = std::fs::read_to_string(root.workspace.root.join("MEMORY.md")).unwrap();
+        assert!(
+            manifest.contains("`负向` — SQL injection on /api/login was tried and failed"),
+            "{manifest}"
+        );
+    }
+
+    /// 同一秒里写两篇同前缀的观察：第二篇加序号，不覆盖第一篇（以前直接覆盖）。
+    #[test]
+    fn observations_written_in_the_same_second_do_not_overwrite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/same-second"));
+        let a = persist_observation(&root.workspace, "## A\n第一篇\n", "flush").unwrap();
+        let b = persist_observation(&root.workspace, "## B\n第二篇\n", "flush").unwrap();
+        assert_ne!(a, b);
+        assert!(std::fs::read_to_string(&a).unwrap().contains("第一篇"));
+        assert!(std::fs::read_to_string(&b).unwrap().contains("第二篇"));
     }
 
     #[test]

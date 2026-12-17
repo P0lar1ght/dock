@@ -111,6 +111,13 @@ agent 写记忆就用 `write_file` / `search_replace`，没有单独的写记忆
 - 已有记忆索引：全局 + 当前工作区的 `MEMORY.md` 附在系统提示末尾，用来链过去、不重复记。
 - 模型：`[memory.flush] flush_model` 配了且模型目录里有就用它；没配或目录里没有用这一页的模型。dream 也用它。
 - 旁路调用：不写进对话；花的钱记进这一页的旁路账（`/usage` 看得见）。
+- 单独成篇的：提示词教模型把试过不行的路（`kind: negative` + `anchor`）、认领（`kind: claim`，有人正在做的事；
+  计划、下一步、决定、规则都不算）、替代索引里旧笔记的（`supersedes`）各写成一节 `## 一句话结论`，
+  节开头一段 frontmatter（同下「笔记的类型」），带一句 `description`。
+  - 模型不知道 Dock 给这些节起的文件名，在别处提到时按标题链（`[[一句话结论]]`），链接按标题解析得到。
+  - Dock 把这些节各写成一篇观察：标题当一级标题，文件名取标题（`flush-login-injection-….md`）；剩下的照旧一篇。
+  - 同一秒写好几篇时文件名加序号，不覆盖（以前同一秒的第二次 flush 会把第一次覆盖掉）。
+  - 结果说「已写入 N 篇」并列出路径；只写了一篇时还是「已写入 <路径>」。
 
 ### dream 怎么写主题
 
@@ -122,6 +129,11 @@ agent 写记忆就用 `write_file` / `search_replace`，没有单独的写记忆
 - 按标题认已有主题（文件第一行 `# 标题`，不分大小写）：认得出就更新那个文件，文件名不必是标题的 slug。
 - 认不出就按标题起文件名；和已有文件（别的标题）或同一批别的节重名时加序号（`chatgpt-2.md`），不覆盖。
 - 覆盖已有主题前，旧版存进这个范围的 `archive/`；内容没变不动。写入是原子替换。
+- 类型：输入里的主题、观察带着 frontmatter 一起给。提示词教模型每个主题都在 `## 标题` 下面写一段 frontmatter：
+  一句 `description`；死路保持 `kind: negative` 和它的 `anchor`、不并进正向主题；认领保持 `kind: claim`；
+  被观察推翻的标 `status: refuted`，证实的标 `confirmed`（认领不标）；替代旧笔记写 `supersedes`。
+  一个主题只有一种类型：规则、决定、做法放普通主题，不塞进死路或认领（认领做完就该删，会把它们一起带走）。
+  - 新主题照写；更新已有主题时只换模型写了的键，没写的（`tags`、来源会话……）留着。
 
 Memory **启用**时两颗工具 `register` 进 sampler 工具表（模型可直接调用，无需 `search_tool`/`use_tool`）。`DOCK_MEMORY=0` / 配置关闭 / 会话 `t` 关掉：从表移除（或调用返回 disabled）。会话 `t` 再打开则恢复常驻。
 
@@ -154,7 +166,10 @@ modified: 2026-12-17T08:30:00Z  # Dock 写：最后一次写盘（UTC）
   检索库 `chunks` 补了 `kind` / `status` / `anchor` / `supersedes` 四列（旧库打开时补列，不重建、不丢向量）。
 - 用写文件工具写笔记时（记忆开着），认的键写错了（`kind: nagative`、YAML 不合法、`---` 没收尾），工具结果后面附中文说明、让它改了再写；
   只是建议的（负向笔记没写 `anchor`）写明「可以不改」。`bash` 写进去的不检查。
-- dream 按标题更新已有主题时保留原来的 frontmatter，只换正文。
+- dream 按标题更新已有主题时，原来的 frontmatter 留着、只换正文；模型给这一节写了 frontmatter 的，只换它写了的键。
+- flush / dream 的输出里，模型写在节开头的 frontmatter 由 Dock 把关（`record::split_noted_sections` / `section_frontmatter`）：
+  - `sessions` / `modified` 去掉（Dock 自己盖）。
+  - 剩下的不是映射、或认的键写错了：不当 frontmatter，那几行原样留在正文里，不丢字。
 - `description`：模型写，一句话。`MEMORY.md` 条目和记忆图谱的说明优先用它，没写退回正文第一行。
   - 收件箱里的观察写了也显示（没写的观察照旧只列标题）。
   - 没写时写笔记的工具结果里提示「可以不改」。

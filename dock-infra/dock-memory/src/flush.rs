@@ -27,7 +27,46 @@ pub fn should_flush(
     total_tokens >= flush_at
 }
 
-pub const FLUSH_SYSTEM_PROMPT: &str = "\
+/// flush 的两段提示词共用的「哪些要单独成篇、frontmatter 怎么写」（对齐笔记 frontmatter 的
+/// 标准，见 [`crate::record`]）。宏是为了在两段 `concat!` 里共用同一段字面量。
+macro_rules! note_kinds {
+    () => {
+        "\n\nSome findings get their own note instead of a bullet in the sections above. \
+Write each as a separate `## <one-line conclusion>` section whose body starts with a \
+frontmatter block, exactly like this:
+
+## Login SQL injection does not work
+---
+description: SQL injection on /api/login was tried and failed
+kind: negative
+anchor: /api/login
+---
+username goes through a parameterized query. Tried ' OR 1=1 and a stacked query; both were \
+rejected. Worth retrying only if the query builder changes.
+
+- `kind: negative` — a dead end: an approach, command, fix or hypothesis that was actually \
+tried in this conversation and did not work. Not guesses, not things nobody tried. The body says \
+under which conditions, what was tried, why it failed, and when it would be worth retrying.
+- `anchor` — what the note is about, so others hit it before repeating the attempt: a path, \
+path:line, URL, command prefix or error signature. Always write it for `kind: negative`.
+- `kind: claim` — someone is in the middle of a specific piece of work (who is doing what), so \
+agents running in parallel do not start the same thing. A plan, a next step, a decision or a rule \
+is not a claim; those stay in the usual sections.
+- `supersedes: <file-name>` — the note replaces an existing note from the memory index that \
+turned out wrong or outdated (its file name, without `.md`). Use it in its own section even for \
+a positive fact.
+- `description` — one sentence saying what the note is about; the memory index shows it.
+- Never write `sessions` or `modified`; Dock records them.
+- Dock files each of these sections as its own note and picks the file name, so you do not know \
+it. To refer to one from elsewhere in your output, link its exact title: \
+`[[Login SQL injection does not work]]`.
+
+Everything else stays in the usual sections, without frontmatter."
+    };
+}
+
+pub const FLUSH_SYSTEM_PROMPT: &str = concat!(
+    "\
 You are a memory assistant. Extract ALL useful information from this conversation \
 that would help you be more effective in future sessions with this user. \
 Write a concise markdown summary with ## headers covering:
@@ -47,7 +86,9 @@ Memory notes link to each other with `[[file-name]]` (the file name without `.md
 The existing memory index is appended at the end of these instructions. \
 When something you write continues or depends on a note listed there (or whose file name \
 appears verbatim in the conversation), link it that way; never invent a file name. \
-Do not repeat what an existing note already says; write only what is new or what corrects it.
+Do not repeat what an existing note already says; write only what is new or what corrects it.",
+    note_kinds!(),
+    "
 
 Omit any section where there is nothing substantive to report. \
 Do NOT include user preferences like OS, shell, or editor — these belong in global memory. \
@@ -56,9 +97,11 @@ Do NOT include an ephemeral progress section — transient status is not useful 
 Respond with NO_REPLY if nothing genuinely useful was learned — a routine task \
 that followed standard patterns, brief Q&A, or sessions with no novel decisions \
 or discoveries are not worth persisting. Only write content that a future session \
-would concretely benefit from.";
+would concretely benefit from."
+);
 
-pub const FLUSH_DELTA_SYSTEM_PROMPT: &str = "\
+pub const FLUSH_DELTA_SYSTEM_PROMPT: &str = concat!(
+    "\
 You are a memory assistant performing an incremental update. The previous \
 flush output for this session is shown below. Extract ONLY information that \
 is NEW since the previous flush — do not repeat anything already captured.
@@ -72,12 +115,16 @@ Write a concise markdown summary with ## headers covering only NEW items in:
 Prioritize reusable mechanisms, rules, and root causes over a narration of the task. \
 Link to an existing memory note as `[[file-name]]` only when it is listed in the existing \
 memory index (appended after the previous flush content) or its file name appears verbatim \
-in the conversation. Do not repeat what an existing note already says. \
+in the conversation. Do not repeat what an existing note already says.",
+    note_kinds!(),
+    "
+
 Respond with NO_REPLY if nothing genuinely new and useful has happened since \
 the previous flush.
 
 --- Previous flush content ---
-";
+"
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlushResult {
@@ -144,5 +191,39 @@ mod tests {
     fn prompts_point_at_the_appended_index() {
         assert!(FLUSH_SYSTEM_PROMPT.contains("existing memory index is appended"));
         assert!(FLUSH_DELTA_SYSTEM_PROMPT.contains("existing memory index"));
+    }
+
+    /// 两段提示词都教怎么单独记负向 / 认领 / 替代：格式就是 split_noted_sections 认的那种，
+    /// 样例本身拆得出来、frontmatter 合格；Dock 维护的键不让写。增量那段的「上一次」要在最后。
+    #[test]
+    fn prompts_teach_noted_sections_in_the_format_dock_parses() {
+        for prompt in [FLUSH_SYSTEM_PROMPT, FLUSH_DELTA_SYSTEM_PROMPT] {
+            for needle in [
+                "kind: negative",
+                "anchor",
+                "kind: claim",
+                "supersedes:",
+                "description",
+                "Never write `sessions` or `modified`",
+                "link its exact title",
+                "A plan, a next step, a decision or a rule",
+            ] {
+                assert!(prompt.contains(needle), "缺 {needle}");
+            }
+            let example = prompt
+                .split_once("exactly like this:\n\n")
+                .unwrap()
+                .1
+                .split_once("\n\n- `kind: negative`")
+                .unwrap()
+                .0;
+            let (_, noted) = crate::record::split_noted_sections(example);
+            assert_eq!(noted.len(), 1, "样例拆不出来：{example}");
+            let front = &noted.first().unwrap().front;
+            let meta = crate::record::parse_note(&format!("---\n{front}---\n")).meta;
+            assert_eq!(meta.kind, crate::record::Kind::Negative);
+            assert!(meta.anchor.is_some() && meta.description.is_some());
+        }
+        assert!(FLUSH_DELTA_SYSTEM_PROMPT.ends_with("--- Previous flush content ---\n"));
     }
 }
