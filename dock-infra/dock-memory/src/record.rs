@@ -7,6 +7,9 @@
 //! anchor: /api/login    # 说的是什么：路径、路径:行、URL、命令前缀、错误签名
 //! tags: [trail]         # 应用自定义，infra 只存着不解释（以后订阅过滤用）
 //! supersedes: old-note  # 替代了同一范围里的哪篇（文件名或 [[链接]]，可以写成列表）
+//! description: 一句话说这篇讲什么（索引里显示它）
+//! sessions: [0193…]     # Dock 写：写过这篇的会话（第一个是最初的），模型不写
+//! modified: 2026-12-17T08:30:00Z  # Dock 写：最后一次写盘（UTC）
 //! ---
 //! # 一句话结论
 //! ```
@@ -14,6 +17,9 @@
 //! 没有 frontmatter 的笔记照旧可用（fact + open）。别的键不认也不报错，留给应用。
 //! 认的键写错了（`kind: nagative`）算问题，[`ParsedNote::problems`] 里有中文说明，
 //! 写笔记的那次工具调用会把它回给模型。
+//!
+//! `sessions` / `modified` 由 Dock 在写盘时盖上（[`stamp`]）：写文件工具写的笔记、flush、
+//! `/remember`、dream 都盖；`bash` 写的不盖。
 
 use serde::Deserialize;
 
@@ -103,6 +109,13 @@ pub struct NoteMeta {
     pub tags: Vec<String>,
     /// 替代了同一范围里的哪几篇：按文件名（`[[链接]]`、路径都取文件名，不带 `.md`）。
     pub supersedes: Vec<String>,
+    /// 一句话说明（模型写）；索引优先用它。
+    pub description: Option<String>,
+    /// 写过这篇的会话（Dock 写）：会话目录相对 `sessions/<cwd>/` 的路径，子代理是
+    /// `<会话 id>/subagents/<agent id>`。第一个是最初的。
+    pub sessions: Vec<String>,
+    /// 最后一次写盘的时间（Dock 写，RFC 3339 UTC）。
+    pub modified: Option<String>,
 }
 
 impl NoteMeta {
@@ -133,6 +146,9 @@ struct Front {
     anchor: Option<serde_yaml::Value>,
     tags: Option<serde_yaml::Value>,
     supersedes: Option<serde_yaml::Value>,
+    description: Option<serde_yaml::Value>,
+    sessions: Option<serde_yaml::Value>,
+    modified: Option<serde_yaml::Value>,
 }
 
 /// 拆出 frontmatter 和正文。开头（可以先有 BOM、空行）是 `---` 行、后面还有一行 `---`
@@ -198,6 +214,145 @@ fn fence(text: &str) -> Fence {
     }
 }
 
+const DESCRIPTION_HINT: &str =
+    "可以在 frontmatter 里加一句 `description:`，说这篇讲什么：索引里显示它，别的会话靠它判断要不要点开";
+
+/// `sessions` 最多记几个：超了留最初的一个和最近的几个。
+pub const MAX_SESSIONS: usize = 8;
+
+/// 现在的时间，写进 `modified` 的格式（RFC 3339 UTC，到秒）。
+pub fn now_stamp() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// 给笔记盖上来源会话和修改时间：`sessions` = 文件里已有的 + `carried`（改之前那份
+/// 文件里的，整篇重写时模型可能没抄过来）+ `session`（这次写的会话），去重保序；
+/// `modified` 换成 `modified`。别的键、注释、正文原样不动。
+///
+/// 没有 frontmatter 就在开头加一段。frontmatter 写坏了（没收尾、不是合法 YAML）不碰，
+/// 返回 `None`：改对了下次写盘再盖。
+pub fn stamp(
+    text: &str,
+    carried: &[String],
+    session: Option<&str>,
+    modified: &str,
+) -> Option<String> {
+    match fence(text) {
+        Fence::Unclosed => return None,
+        Fence::Closed { front, .. } => {
+            let yaml = text.get(front.0..front.1)?;
+            if !yaml.trim().is_empty() && serde_yaml::from_str::<serde_yaml::Mapping>(yaml).is_err()
+            {
+                return None;
+            }
+        }
+        Fence::None => {}
+    }
+    let parsed = parse_note(text);
+    let mut sessions: Vec<String> = Vec::new();
+    for id in parsed
+        .meta
+        .sessions
+        .iter()
+        .map(String::as_str)
+        .chain(carried.iter().map(String::as_str))
+        .chain(session)
+    {
+        let id = id.trim();
+        if !id.is_empty() && !sessions.iter().any(|s| s == id) {
+            sessions.push(id.to_string());
+        }
+    }
+    if sessions.len() > MAX_SESSIONS {
+        let tail = sessions.split_off(sessions.len() - (MAX_SESSIONS - 1));
+        sessions.truncate(1);
+        sessions.extend(tail);
+    }
+    let mut stamped = String::new();
+    if !sessions.is_empty() {
+        let items: Vec<String> = sessions.iter().map(|s| yaml_scalar(s)).collect();
+        stamped.push_str(&format!("sessions: [{}]\n", items.join(", ")));
+    }
+    stamped.push_str(&format!("modified: {}\n", yaml_scalar(modified)));
+    let out = match fence(text) {
+        Fence::Closed { front, body } => {
+            let kept = drop_keys(text.get(front.0..front.1)?, &["sessions", "modified"]);
+            let open = text.get(..front.0)?;
+            format!("{open}{kept}{stamped}---\n{}", text.get(body..)?)
+        }
+        Fence::None => format!("---\n{stamped}---\n{}", text.trim_start_matches('\u{feff}')),
+        Fence::Unclosed => return None,
+    };
+    // 按行换键认不全 YAML 的写法（锚点被别处引用、`? key` 这种复杂键……）：换完读回来
+    // 不是映射、或读出的不是要盖的值，就不盖，不把好好的 frontmatter 写坏。
+    let (front, _) = split_frontmatter(&out);
+    serde_yaml::from_str::<serde_yaml::Mapping>(front?).ok()?;
+    let back = parse_note(&out).meta;
+    (back.sessions == sessions && back.modified.as_deref() == Some(modified)).then_some(out)
+}
+
+/// 给盘上的笔记盖章（[`stamp`]），原子替换（临时文件 + 改名）：盖章夹在别人刚写完之后，
+/// 中途退出不能把笔记截断。返回改没改；不用盖、frontmatter 写坏了是 `Ok(false)`。
+pub fn stamp_file(
+    path: &std::path::Path,
+    carried: &[String],
+    session: Option<&str>,
+    modified: &str,
+) -> std::io::Result<bool> {
+    let text = std::fs::read_to_string(path)?;
+    match stamp(&text, carried, session, modified) {
+        Some(stamped) if stamped != text => {
+            crate::notes::write_atomic(path, &stamped)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// 去掉 frontmatter 里顶层的这几个键（连同它们下面缩进的、`- ` 开头的续行）。
+fn drop_keys(front: &str, keys: &[&str]) -> String {
+    let mut out = String::new();
+    let mut skipping = false;
+    for line in front.split_inclusive('\n') {
+        let continuation = line.starts_with([' ', '\t', '-']);
+        if skipping && continuation {
+            continue;
+        }
+        skipping = keys.iter().any(|key| is_key_line(line, key));
+        if skipping {
+            continue;
+        }
+        out.push_str(line);
+        if !line.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// 这一行是不是顶层的 `key:`（键名可以用 `"` / `'` 包起来）。
+fn is_key_line(line: &str, key: &str) -> bool {
+    let name = ['"', '\''].iter().find_map(|q| {
+        line.strip_prefix(*q)
+            .and_then(|rest| rest.strip_prefix(key))
+            .and_then(|rest| rest.strip_prefix(*q))
+    });
+    name.or_else(|| line.strip_prefix(key))
+        .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with(':'))
+}
+
+/// 能原样写就原样写（读回来还是这个字符串、放进 `[...]` 也不出岔子），不然写成带引号的。
+fn yaml_scalar(text: &str) -> String {
+    let bare = !text.contains([',', '[', ']', '{', '}', '#', '"', '\''])
+        && serde_yaml::from_str::<serde_yaml::Value>(text)
+            .is_ok_and(|v| v == serde_yaml::Value::String(text.to_string()));
+    if bare {
+        text.to_string()
+    } else {
+        serde_json::to_string(text).unwrap_or_default()
+    }
+}
+
 pub fn parse_note(text: &str) -> ParsedNote<'_> {
     let (front, body) = split_frontmatter(text);
     let mut problems = Vec::new();
@@ -205,6 +360,8 @@ pub fn parse_note(text: &str) -> ParsedNote<'_> {
     let Some(front) = front else {
         if has_unclosed_frontmatter(text) {
             problems.push("开头的 --- 没有收尾：frontmatter 要用两行 --- 包起来".into());
+        } else {
+            hints.push(DESCRIPTION_HINT.into());
         }
         return ParsedNote {
             meta: NoteMeta::default(),
@@ -262,10 +419,36 @@ pub fn parse_note(text: &str) -> ParsedNote<'_> {
             None => problems.push("supersedes 要写成笔记名或笔记名列表".into()),
         }
     }
+    if let Some(v) = raw.description {
+        match v {
+            serde_yaml::Value::String(text) => {
+                let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                meta.description = (!line.is_empty()).then_some(line);
+            }
+            serde_yaml::Value::Null => {}
+            _ => problems.push("description 要写成一句话（字符串）".into()),
+        }
+    }
+    if let Some(v) = raw.sessions {
+        match strings(&v) {
+            Some(ids) => meta.sessions = ids.into_iter().filter(|s| !s.trim().is_empty()).collect(),
+            None => problems.push("sessions 由 Dock 维护，不用写；写了要是会话 id 列表".into()),
+        }
+    }
+    if let Some(v) = raw.modified {
+        match scalar(&v) {
+            Some(at) if !at.trim().is_empty() => meta.modified = Some(at.trim().into()),
+            Some(_) => {}
+            None => problems.push("modified 由 Dock 维护，不用写；写了要是时间字符串".into()),
+        }
+    }
     if meta.kind == Kind::Negative && meta.anchor.is_none() {
         hints.push(
             "负向笔记最好写 anchor（说的是哪个路径 / URL / 命令），别人动手前才对得上".into(),
         );
+    }
+    if meta.description.is_none() && problems.is_empty() {
+        hints.push(DESCRIPTION_HINT.into());
     }
     ParsedNote {
         meta,
@@ -378,5 +561,147 @@ mod tests {
             parse_note("\u{feff}--- \nkind: claim\nsupersedes: topics/old-note.md\n---  \n# x\n");
         assert_eq!(parsed.meta.kind, Kind::Claim, "{:?}", parsed.problems);
         assert_eq!(parsed.meta.supersedes, vec!["old-note"]);
+    }
+    /// description 进 meta（多行压成一行）；没写时给建议（不算写错）。
+    #[test]
+    fn description_is_read_and_its_absence_is_a_hint() {
+        let parsed = parse_note("---\ndescription: |\n  登录接口\n  不能注入\n---\n# x\n");
+        assert_eq!(
+            parsed.meta.description.as_deref(),
+            Some("登录接口 不能注入")
+        );
+        assert!(!parsed.hints.iter().any(|h| h.contains("description")));
+        let bare = parse_note("# 没有 frontmatter\n");
+        assert!(
+            bare.hints.iter().any(|h| h.contains("description")),
+            "{:?}",
+            bare.hints
+        );
+        let wrong = parse_note("---\ndescription: [a, b]\n---\n# x\n");
+        assert!(wrong.problems.iter().any(|p| p.contains("description")));
+    }
+
+    /// 没有 frontmatter：开头加一段，正文不动；读回来字段都在。
+    #[test]
+    fn stamp_adds_a_frontmatter_when_there_is_none() {
+        let out = stamp("# 标题\n\n正文\n", &[], Some("abc"), "2026-12-17T08:30:00Z").unwrap();
+        assert_eq!(
+            out,
+            "---\nsessions: [abc]\nmodified: 2026-12-17T08:30:00Z\n---\n# 标题\n\n正文\n"
+        );
+        let meta = parse_note(&out).meta;
+        assert_eq!(meta.sessions, vec!["abc"]);
+        assert_eq!(meta.modified.as_deref(), Some("2026-12-17T08:30:00Z"));
+    }
+
+    /// 已有 frontmatter：别的键和注释原样，旧的 sessions（块写法也认）/ modified 换掉，
+    /// 会话追加在后面、去重；整篇重写丢掉的会话从 `carried` 接回来，排在前面。
+    #[test]
+    fn stamp_keeps_other_keys_and_merges_sessions() {
+        let text = "---\nkind: negative # 试过\nsessions:\n  - first\nmodified: old\nanchor: /api\n---\n# x\n";
+        let out = stamp(text, &[], Some("second"), "T2").unwrap();
+        assert_eq!(
+            out,
+            "---\nkind: negative # 试过\nanchor: /api\nsessions: [first, second]\nmodified: T2\n---\n# x\n"
+        );
+        let again = stamp(&out, &[], Some("first"), "T3").unwrap();
+        assert!(
+            again.contains("sessions: [first, second]\nmodified: T3\n"),
+            "{again}"
+        );
+        let rewritten = stamp(
+            "---\nkind: claim\n---\n# y\n",
+            &["first".into()],
+            Some("third"),
+            "T4",
+        )
+        .unwrap();
+        assert_eq!(parse_note(&rewritten).meta.sessions, vec!["first", "third"]);
+    }
+
+    /// 读回来会变成别的东西的 id（纯数字、带逗号）写成带引号的。
+    #[test]
+    fn stamp_quotes_ids_yaml_would_misread() {
+        let out = stamp("# x\n", &[], Some("12345"), "T").unwrap();
+        assert!(out.contains("sessions: [\"12345\"]"), "{out}");
+        assert_eq!(parse_note(&out).meta.sessions, vec!["12345"]);
+        let sub = stamp("# x\n", &[], Some("0193ab/subagents/agent-1"), "T").unwrap();
+        assert_eq!(
+            parse_note(&sub).meta.sessions,
+            vec!["0193ab/subagents/agent-1"]
+        );
+    }
+
+    /// 超过上限留最初的一个和最近的几个。
+    #[test]
+    fn stamp_caps_sessions_keeping_the_first() {
+        let carried: Vec<String> = (0..10).map(|i| format!("s{i}")).collect();
+        let out = stamp("# x\n", &carried, Some("new"), "T").unwrap();
+        let sessions = parse_note(&out).meta.sessions;
+        assert_eq!(sessions.len(), MAX_SESSIONS);
+        assert_eq!(sessions.first().map(String::as_str), Some("s0"));
+        assert_eq!(sessions.last().map(String::as_str), Some("new"));
+    }
+
+    /// frontmatter 写坏了不碰：模型按工具结果里的说明改了再写，下次再盖。
+    #[test]
+    fn stamp_leaves_a_broken_frontmatter_alone() {
+        assert_eq!(
+            stamp("---\nkind: negative\n# 没收尾\n", &[], Some("a"), "T"),
+            None
+        );
+        assert_eq!(
+            stamp("---\nkind: [x\n---\n# x\n", &[], Some("a"), "T"),
+            None
+        );
+        assert_eq!(
+            stamp("---\n- a\n- b\n---\n# x\n", &[], Some("a"), "T"),
+            None
+        );
+    }
+    /// 键名带引号（`"sessions":`、`'modified':`）也认得出、换掉，不留下重复的键
+    /// （以前按行首 `sessions` 认，留下一份带引号的、再追加一份，YAML 重复键，整段读不出来）。
+    #[test]
+    fn stamp_replaces_quoted_keys() {
+        let text = "---\n\"sessions\": [a]\n'modified': old\nkind: claim\n---\n# x\n";
+        let out = stamp(text, &[], Some("new"), "T").unwrap();
+        let parsed = parse_note(&out);
+        assert!(parsed.problems.is_empty(), "{:?}\n{out}", parsed.problems);
+        assert_eq!(parsed.meta.sessions, vec!["a", "new"]);
+        assert_eq!(parsed.meta.modified.as_deref(), Some("T"));
+        assert_eq!(parsed.meta.kind, Kind::Claim);
+    }
+
+    /// 换掉之后读不回预期的样子（比如锚点被别的键引用，删了定义只剩别名）：不盖，原样留着，
+    /// 不把好好的 frontmatter 写坏。
+    #[test]
+    fn stamp_never_turns_a_valid_frontmatter_into_a_broken_one() {
+        let text = "---\nsessions: &s [a]\ncopy: *s\n---\n# x\n";
+        assert_eq!(stamp(text, &[], Some("new"), "T"), None);
+        let nested = "---\nmeta:\n  sessions: [a]\n? sessions\n: [b]\n---\n# x\n";
+        if let Some(out) = stamp(nested, &[], Some("new"), "T") {
+            assert!(parse_note(&out).problems.is_empty(), "{out}");
+        }
+    }
+
+    /// 盖章写回是原子的：目录里不留临时文件，内容是盖好的；不用盖时不动文件。
+    #[test]
+    fn stamp_file_replaces_the_note_atomically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("n.md");
+        std::fs::write(&path, "# n\n").unwrap();
+        assert!(stamp_file(&path, &[], Some("s1"), "T").unwrap());
+        let meta = parse_note(&std::fs::read_to_string(&path).unwrap()).meta;
+        assert_eq!(meta.sessions, vec!["s1"]);
+        let names: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["n.md"], "留下了临时文件");
+        assert!(
+            !stamp_file(&path, &[], Some("s1"), "T").unwrap(),
+            "已经盖好的不再写"
+        );
     }
 }

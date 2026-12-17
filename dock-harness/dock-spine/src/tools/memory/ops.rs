@@ -142,7 +142,8 @@ pub(crate) async fn flush_from(
             let root = memory.root();
             let mut index = MemoryIndex::open_or_create(&root.search_db())
                 .map_err(|e| Error::Compact(format!("记忆索引：{e}")))?;
-            let path = write_flush_observation(&root, &content, &mut index)
+            let source = sessions.transcript_ref();
+            let path = write_flush_observation(&root, &content, source.as_deref(), &mut index)
                 .map_err(|e| Error::Compact(format!("记忆写入：{e}")))?;
             sessions.set_last_flush_content(Some(content));
             embed_missing_after_write(&memory.config().embedding, &root).await;
@@ -243,8 +244,13 @@ async fn dream_scope(
         DreamStatus::NothingToConsolidate => Ok("没有需要整理的内容".into()),
         DreamStatus::Failed(reason) => Ok(format!("失败：{reason}")),
         DreamStatus::Completed { .. } => {
-            let n = write_topics_from_dream(scope, &output.text, &msg.unseen_topics)
-                .map_err(|e| Error::Compact(format!("dream 写入：{e}")))?;
+            let n = write_topics_from_dream(
+                scope,
+                &output.text,
+                &msg.unseen_topics,
+                &msg.observation_sessions,
+            )
+            .map_err(|e| Error::Compact(format!("dream 写入：{e}")))?;
             let mut index = MemoryIndex::open_or_create(&root.search_db())
                 .map_err(|e| Error::Compact(format!("记忆索引：{e}")))?;
             let source = match which {
@@ -463,6 +469,10 @@ pub fn run_remember(ctx: &Context, note: &str) -> Result<String> {
 }
 
 fn save_remember(ctx: &Context, note: &str) -> Result<String> {
+    // 记下是哪个会话里 `/remember` 的（模型以后能回去翻原话）。
+    let source = ctx
+        .get::<Sessions>(SESSIONS)
+        .and_then(|s| s.transcript_ref());
     if let Some(memory) = ctx.get::<Memory>(MEMORY) {
         if !memory.enabled() {
             return Err(Error::Compact(
@@ -472,7 +482,7 @@ fn save_remember(ctx: &Context, note: &str) -> Result<String> {
         let root = memory.root();
         let mut index = MemoryIndex::open_or_create(&root.search_db())
             .map_err(|e| Error::Compact(format!("记忆索引：{e}")))?;
-        let path = save_remember_note(&root, note, &mut index)
+        let path = save_remember_note(&root, note, source.as_deref(), &mut index)
             .map_err(|e| Error::Compact(format!("remember：{e}")))?;
         spawn_embed_missing_after_write(memory.config().embedding, root);
         return Ok(format!("记忆已保存到 {}", path.display()));
@@ -486,7 +496,7 @@ fn save_remember(ctx: &Context, note: &str) -> Result<String> {
     let root = MemoryRoot::open_default(&crate::session::cwd::current_cwd());
     let mut index = MemoryIndex::open_or_create(&root.search_db())
         .map_err(|e| Error::Compact(format!("记忆索引：{e}")))?;
-    let path = save_remember_note(&root, note, &mut index)
+    let path = save_remember_note(&root, note, source.as_deref(), &mut index)
         .map_err(|e| Error::Compact(format!("remember：{e}")))?;
     spawn_embed_missing_after_write(cfg.embedding, root);
     Ok(format!("记忆已保存到 {}", path.display()))

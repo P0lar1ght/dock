@@ -134,6 +134,9 @@ status: refuted       # open（默认）| confirmed | refuted
 anchor: /api/login    # 说的是什么：路径、路径:行、URL、命令前缀、错误签名
 tags: [trail]         # 应用自定义，infra 只存着不解释（以后订阅过滤用）
 supersedes: old-note  # 替代了同一范围里的哪篇（文件名、[[链接]]、路径都取文件名；可以写成列表）
+description: 一句话说这篇讲什么   # 模型写；索引优先用它
+sessions: [0193…]     # Dock 写：写过这篇的会话，第一个是最初的
+modified: 2026-12-17T08:30:00Z  # Dock 写：最后一次写盘（UTC）
 ---
 # 一句话结论
 ```
@@ -150,6 +153,24 @@ supersedes: old-note  # 替代了同一范围里的哪篇（文件名、[[链接
 - 用写文件工具写笔记时（记忆开着），认的键写错了（`kind: nagative`、YAML 不合法、`---` 没收尾），工具结果后面附中文说明、让它改了再写；
   只是建议的（负向笔记没写 `anchor`）写明「可以不改」。`bash` 写进去的不检查。
 - dream 按标题更新已有主题时保留原来的 frontmatter，只换正文。
+- `description`：模型写，一句话。`MEMORY.md` 条目和记忆图谱的说明优先用它，没写退回正文第一行。
+  - 收件箱里的观察写了也显示（没写的观察照旧只列标题）。
+  - 没写时写笔记的工具结果里提示「可以不改」。
+- `sessions` / `modified`：Dock 写盘时盖上（`record::stamp`），系统提示词告诉模型不用写。
+  - 会话的写法是会话目录相对 `sessions/<cwd>/` 的路径：主会话是会话 id，子代理是 `<会话 id>/subagents/<agent id>`。
+    没落盘的页（旁问页）不记。
+  - 写文件工具写的笔记（`tools/execute` 里盖）：追加这一页的会话、换 `modified`。
+    模型整篇重写时没抄 `sessions` 的，从写之前那份文件里接回来（`tools/pre-execute` 先记下）。
+  - flush、`/remember` 写的观察：记被 flush / 记下的那一页。
+  - dream 写的主题：记这一批观察的会话并集。dream 分不清哪节出自哪篇观察，所以可能多记无关的会话。
+  - 最多记 8 个：超了留最初的一个和最近的 7 个。
+  - 别的键、注释、正文原样不动；frontmatter 写坏了（没收尾、不是 YAML 映射）不盖，改对了下次写盘再盖。
+  - 键名带引号（`"sessions":`）也认；换完读回来不是映射、或读出的不是要盖的值（比如锚点被别的键引用）就不盖。
+  - 写回是原子替换（临时文件 + 改名）。
+  - `bash` 写的不盖。
+- `memory_get` 读到带 `sessions` 的笔记时，结果末尾列 `**Sessions:**`：每个会话的 `chat_history.jsonl` 路径。
+  - 找不到的（会话删了、别的机器上记的）写明找不到。
+  - 提醒模型按需 grep / tail，不要整份读。
 - 实现：`dock-infra/dock-memory/src/record.rs`。
 
 ## 笔记之间的链接

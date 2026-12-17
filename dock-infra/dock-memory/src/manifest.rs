@@ -53,6 +53,8 @@ struct Entry {
     relative_path: String,
     title: String,
     description: String,
+    /// 摘要是 frontmatter 的 `description`（模型写的），不是正文第一行：收件箱里的也显示。
+    described: bool,
     modified: Option<std::time::SystemTime>,
     /// frontmatter 里的类型 / 状态标签（`负向 · 已推翻`），默认值不标。
     labels: Option<String>,
@@ -188,7 +190,7 @@ fn render_scope(scope_dir: &Path, which: MemoryScope) -> std::io::Result<Manifes
             addition.push_str(&sanitize_inline(by));
             addition.push_str(" 替代）");
         }
-        if entry.kind == EntryKind::Topic && !entry.description.is_empty() {
+        if (entry.kind == EntryKind::Topic || entry.described) && !entry.description.is_empty() {
             addition.push_str(" — ");
             addition.push_str(&entry.description);
         }
@@ -278,6 +280,7 @@ fn collect_entries(
             kind,
             relative_path: sanitize_inline(&relative_path),
             title: sanitize_inline(&truncate_chars(&title, MAX_DESCRIPTION_BYTES)),
+            described: meta.description.is_some(),
             description: sanitize_inline(&description),
             modified,
             labels: meta.labels(),
@@ -338,6 +341,7 @@ fn collect_flat_observation_entries(
             kind: EntryKind::Observation,
             relative_path: sanitize_inline(&relative_path),
             title: sanitize_inline(&truncate_chars(&title, MAX_DESCRIPTION_BYTES)),
+            described: meta.description.is_some(),
             description: sanitize_inline(&description),
             modified,
             labels: meta.labels(),
@@ -394,6 +398,13 @@ fn summarize_file(path: &Path) -> std::io::Result<(String, String, crate::record
         .and_then(|s| s.to_str())
         .unwrap_or("memory")
         .to_owned();
+    // 模型写了 `description` 就用它，没写退回正文第一行。
+    let description = parsed
+        .meta
+        .description
+        .as_deref()
+        .map(|d| truncate_chars(d, MAX_DESCRIPTION_BYTES))
+        .or(description);
     Ok((
         title.unwrap_or(fallback),
         description.unwrap_or_default(),
@@ -530,6 +541,38 @@ mod tests {
         );
         assert!(line("旧部署流程").contains("已被 deploy 替代"), "{text}");
         assert!(!line("**部署流程**").contains("替代"), "{text}");
+    }
+
+    /// 写了 `description` 的笔记：摘要用它，不用正文第一行；收件箱里的观察写了也显示
+    /// （没写的观察照旧只列标题）。
+    #[test]
+    fn entries_prefer_the_written_description() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = MemoryRoot::open(tmp.path(), Path::new("/tmp/manifest-description"));
+        root.ensure_layout().unwrap();
+        std::fs::write(
+            root.workspace.topics.join("deploy.md"),
+            "---\ndescription: 部署只走流水线\nsessions: [s1]\n---\n# 部署流程\n\n第一行正文\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.workspace.inbox.join("obs-a.md"),
+            "---\ndescription: 收件箱里的说明\n---\n# 观察 A\n\n正文 A\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.workspace.inbox.join("obs-b.md"),
+            "# 观察 B\n\n正文 B\n",
+        )
+        .unwrap();
+        let text = regenerate_scope(&root.workspace, MemoryScope::Workspace)
+            .unwrap()
+            .content;
+        assert!(text.contains("**部署流程** — 部署只走流水线"), "{text}");
+        assert!(!text.contains("第一行正文"), "{text}");
+        assert!(text.contains("**观察 A** — 收件箱里的说明"), "{text}");
+        assert!(!text.contains("正文 B"), "{text}");
+        assert!(!text.contains("sessions"), "{text}");
     }
 
     /// 索引放不下时先保住负向 / 认领：它们排在前面，被推翻、被替代的排在最后。
