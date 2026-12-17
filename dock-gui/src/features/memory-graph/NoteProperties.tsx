@@ -39,6 +39,8 @@ export function NoteProperties({
     name,
     note: graph.notes.find((n) => n.scope === note.scope && n.name.toLowerCase() === name.toLowerCase()),
   }));
+  // 网关没给解析结果（老版本的 Dock）：只知道写法，不知道会话在不在——不能说成「已不在」。
+  const known = sources !== undefined;
   const refs: NoteSource[] = sources ?? (meta?.sessions ?? []).map((ref) => ({ ref, exists: false }));
   const rows = [
     meta?.anchor && (
@@ -72,6 +74,7 @@ export function NoteProperties({
             <SourceRow
               key={s.ref}
               source={s}
+              known={known}
               first={i === 0 && refs.length > 1}
               onOpen={s.exists && s.sessionId ? () => store.openSession(s.sessionId!) : undefined}
             />
@@ -128,7 +131,18 @@ function NoteLink({ title, onClick }: { title: string; onClick?: () => void }) {
   );
 }
 
-function SourceRow({ source, first, onOpen }: { source: NoteSource; first: boolean; onOpen?: () => void }) {
+function SourceRow({
+  source,
+  known,
+  first,
+  onOpen,
+}: {
+  source: NoteSource;
+  /** 会话在不在是网关查过的；`false` 时只列写法，不标「会话已不在」。 */
+  known: boolean;
+  first: boolean;
+  onOpen?: () => void;
+}) {
   const label = source.title || shortRef(source.ref);
   const extra = [source.agentId ? "子代理" : null, first ? "最初" : null].filter(Boolean).join(" · ");
   if (!onOpen) {
@@ -136,7 +150,7 @@ function SourceRow({ source, first, onOpen }: { source: NoteSource; first: boole
       <span className="flex min-w-0 items-center gap-1.5 text-[12px] text-ink-4" title={source.ref}>
         <MessageSquareText size={12} className="shrink-0" />
         <span className="truncate">{label}</span>
-        <span className="shrink-0 text-[11px]">{source.exists ? extra : "会话已不在"}</span>
+        <span className="shrink-0 text-[11px]">{!known ? extra : source.exists ? extra : "会话已不在"}</span>
       </span>
     );
   }

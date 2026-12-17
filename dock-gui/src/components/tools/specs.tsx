@@ -1163,7 +1163,11 @@ function MemoryWriteNotes({ feedback }: { feedback: MemoryWriteFeedback }) {
   );
 }
 
-/** memory_get 读到的笔记记着的来源会话：点了打开当时那个会话（子代理的打开它所在的会话）。 */
+/**
+ * memory_get 读到的笔记记着的来源会话：点了打开当时那个会话（子代理的打开它所在的会话）。
+ * 这里只显示会话 id 的前 8 位：工具输出里只有会话的写法和日志路径，没有标题（那是给模型看的，
+ * 不为界面多查一次）。记忆页抽屉走 `memory/note/get` 的 `sources`，那边显示会话标题。
+ */
 function MemorySources({ sources }: { sources: MemorySource[] }) {
   const store = useDockStore();
   return (
