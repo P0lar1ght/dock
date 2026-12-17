@@ -53,8 +53,8 @@ export function watchCuaPip(): () => void {
   let current: { key: string; at: number } | null = null;
   /** 已经为哪次调用开过（同一次调用不反复 invoke）。 */
   let lastCall = "";
-  /** 用户关掉过的「会话 | 一轮」。 */
-  const dismissed = new Set<string>();
+  /** 用户关掉过的：会话 → 那一轮。每个会话只记最近一次，不会越攒越多。 */
+  const dismissed = new Map<string, string>();
   /** 画中画放大着：用户在用，不换会话。 */
   let expanded = false;
 
@@ -71,7 +71,7 @@ export function watchCuaPip(): () => void {
         if (!call || !turn) continue;
         const k = key(gw, sid);
         if (current?.key === k) current.at = now;
-        if (dismissed.has(`${k}|${turn.id}`)) continue;
+        if (dismissed.get(k) === turn.id) continue;
         const callKey = `${k}|${call}`;
         if (callKey === lastCall) continue;
         if (current && current.key !== k && (expanded || now - current.at < STICKY_MS)) continue;
@@ -93,7 +93,7 @@ export function watchCuaPip(): () => void {
   const offHost = subscribeHost(resubscribe);
   const offDismissed = listen<PipTarget & { turnId: string | null }>(PIP_DISMISSED, ({ payload }) => {
     const k = key(payload.gateway ?? "local", payload.sessionId);
-    if (payload.turnId) dismissed.add(`${k}|${payload.turnId}`);
+    if (payload.turnId) dismissed.set(k, payload.turnId);
     if (current?.key === k) current = null;
   });
   const offExpanded = listen<PipTarget & { expanded: boolean }>(PIP_EXPANDED, ({ payload }) => {

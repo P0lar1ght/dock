@@ -89,7 +89,7 @@ export function CuaPip({ sessionId }: { sessionId: string }) {
   const running = app.running.has(sessionId);
   const last = steps[steps.length - 1];
   const acting = running && last?.status === "running" ? last : null;
-  const showCursor = usePrefs().agentCursor;
+  const { agentCursor: showCursor, cuaPip: enabled } = usePrefs();
   const gateway = new URLSearchParams(location.search).get("gateway") || null;
   const host = useGateways().entries.find((e) => e.id === gateway)?.name ?? null;
   const target: PipTarget = { sessionId, gateway };
@@ -139,6 +139,10 @@ export function CuaPip({ sessionId }: { sessionId: string }) {
     const t = window.setTimeout(() => setLeaving(true), seen.current ? LINGER_MS : FIRST_GRACE_MS);
     return () => window.clearTimeout(t);
   }, [running, hovered, expanded]);
+  // 设置里关掉了「悬浮画中画」（偏好跨窗口同步）：开着的这扇也收起。
+  useEffect(() => {
+    if (!enabled) setLeaving(true);
+  }, [enabled]);
   useEffect(() => {
     if (!leaving) return;
     const t = window.setTimeout(() => void getCurrentWindow().close(), FADE_MS + 40);

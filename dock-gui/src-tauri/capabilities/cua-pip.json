@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "cua-pip",
+  "description": "CUA 悬浮画中画（src/cua_pip.rs）额外要的窗口权限：改大小 / 位置、拖边改大小、放大后拿焦点、agent 动手时点击穿透。其余权限照 default 的 panel-*。",
+  "windows": [
+    "panel-cua-pip"
+  ],
+  "permissions": [
+    "core:window:allow-set-ignore-cursor-events",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
+    "core:window:allow-set-focus",
+    "core:window:allow-start-resize-dragging"
+  ]
+}
