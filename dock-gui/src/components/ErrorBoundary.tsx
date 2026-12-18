@@ -43,7 +43,8 @@ export class ErrorBoundary extends Component<Props, State> {
     return (
       <div
         role="alert"
-        className={`flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center ${page ? "h-screen" : ""}`}
+        // 整窗那种自带不透底：原生玻璃下窗口是透明的（dock-gui/AGENTS.md）。
+        className={`flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center ${page ? "h-screen bg-pane" : ""}`}
         data-tauri-drag-region={page ? "" : undefined}
       >
         <div className="text-[13px] font-semibold text-ink">{label}出错了</div>

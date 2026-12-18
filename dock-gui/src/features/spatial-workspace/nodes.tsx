@@ -133,7 +133,15 @@ function Closable({ data, children }: { data: BranchData; children: ReactNode })
         title="关掉这张卡（有新动静会再出来）"
         onClick={(e) => {
           e.stopPropagation();
-          act.closeBranch(data.host, data.sessionId, data.branch, data.sig);
+          // 按项目共用的应用卡（折叠成小标签时也走这里）：同项目别的会话打开过的一起收掉。
+          const sharers = (data as { sharers?: AppSharer[] }).sharers ?? [];
+          act.closeBranch(
+            data.host,
+            data.sessionId,
+            data.branch,
+            data.sig,
+            sharers.map((s) => s.key),
+          );
         }}
         className="nodrag nopan motion-colors absolute -right-2 -top-2 z-10 flex size-5 items-center justify-center rounded-full border border-[#1e1e1e33] bg-white text-ink-4 opacity-0 shadow-sm transition-opacity hover:border-[#6965db] hover:text-[#6965db] group-hover/branch:opacity-100"
       >

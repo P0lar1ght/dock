@@ -175,6 +175,12 @@ export function FilesPanel({
   // 按写的次数而不是按路径集合触发重读：同一个文件再改一次，集合不变，内容变了。
   const changedKey = writes.map((w) => w.id).join("\n");
 
+  /** 换会话 / 切隐藏文件就加一：还在一路展开的 `expandChain` 认出来就停。 */
+  const chainGen = useRef(0);
+  useEffect(() => {
+    chainGen.current += 1;
+  }, [sessionId, hidden]);
+
   // 换会话：从头来。
   useEffect(() => {
     setRoot(null);
@@ -253,14 +259,19 @@ export function FilesPanel({
    * 树上合成一行（见 Tree 的 `chainOf`），不用一层层点、也不一层层缩进。
    */
   const expandChain = async (path: string) => {
+    const gen = chainGen.current;
     let at = path;
     for (let i = 0; i < 32; i++) {
       const dir = dirsRef.current.get(at) ?? (await loadDir(at));
+      // 读的途中换了会话 / 切了隐藏文件：这串作废。
+      if (chainGen.current !== gen) return;
       const only = dir && !dir.truncated && dir.entries.length === 1 ? dir.entries[0] : null;
       if (!only || only.kind !== "dir") return;
-      at = only.path;
-      const next = at;
-      setExpanded((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
+      const parent = at;
+      const next = only.path;
+      // 用户中途把上一层收起了：不再往下展开（按最新的状态判断）。
+      setExpanded((prev) => (!prev.has(parent) || prev.has(next) ? prev : new Set(prev).add(next)));
+      at = next;
     }
   };
   /** 点一行目录。`chain` = 合成一行的那串目录（头到尾）：开着就整串收起，收着就从尾巴往下展开。 */

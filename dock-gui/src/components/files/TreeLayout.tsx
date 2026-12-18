@@ -2,7 +2,7 @@
 // - 宽面板：树嵌在左边，右边缘能拖宽窄（双击回默认），头栏按钮收起 / 展开，宽度和收起都记住；
 // - 窄面板（不到 NARROW 宽）：树不占位，预览铺满；头栏按钮从左边滑出一层抽屉，挑了文件就收回。
 
-import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 
 /** 面板窄于这个宽度：树改成抽屉，不和预览抢地方。 */
 const NARROW = 520;
@@ -31,6 +31,9 @@ export function useTreeLayout() {
   /** 窄面板里抽屉拉出来没有（不记）。 */
   const [drawer, setDrawer] = useState(false);
   const [dragging, setDragging] = useState(false);
+  /** 拖到一半面板被卸掉（换页、关面板）：把窗口上的监听和拖动光标收掉。 */
+  const stopDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopDrag.current?.(), []);
 
   useLayoutEffect(() => {
     if (!row) return;
@@ -80,19 +83,24 @@ export function useTreeLayout() {
           if (latest !== null) setWidth(latest);
         });
     };
-    const end = () => {
+    const detach = () => {
+      stopDrag.current = null;
       cancelAnimationFrame(frame);
       html.classList.remove("split-dragging");
-      setDragging(false);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", end);
       window.removeEventListener("pointercancel", end);
       window.removeEventListener("blur", end);
+    };
+    const end = () => {
+      detach();
+      setDragging(false);
       if (latest !== null) {
         setWidth(latest);
         localStorage.setItem(WIDTH_KEY, String(latest));
       }
     };
+    stopDrag.current = detach;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", end);
     window.addEventListener("pointercancel", end);
@@ -122,7 +130,8 @@ export function treePaneProps(t: TreeLayout): { className: string; style: CSSPro
     };
   return {
     className: `${base} relative ${t.open ? "border-r" : ""} ${t.dragging ? "" : "transition-[width] duration-[var(--dur-base)] ease-out"}`,
-    style: { width: t.open ? (t.width ?? "clamp(200px,38%,270px)") : 0 },
+    // 拖过的宽度照用，但面板变窄了也给预览留 PREVIEW_MIN（落盘的值不动，宽回来就还原）。
+    style: { width: t.open ? (t.width !== null ? `min(${t.width}px, calc(100% - ${PREVIEW_MIN}px))` : "clamp(200px,38%,270px)") : 0 },
     inert: !t.open,
   };
 }
