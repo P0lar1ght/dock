@@ -1539,6 +1539,12 @@ async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
         .wait()
         .await
         .unwrap();
+    // 列出（list）读落盘的会话名册（产品里 install_app 挂）。
+    root.plugin(dock_spine::roster(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
     let pid = std::process::id();
     // 日常聊天的目录在 `$DOCK_HOME/chats/` 下（网关 `thread/start { chat: true }` 建的那种）。
     let chat_dir = dock_base::config::dock_home()
@@ -1606,6 +1612,11 @@ async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
         reminded(&sessions, "project_task 派过来"),
         "带上从哪来的提醒"
     );
+    // 来源记在新会话上：父会话是聊天那一段、模型派的、记这次调用的 id（Spatial / 侧栏靠它连线）。
+    let lineage = sessions.lineage().expect("派出去的会话记来源");
+    assert_eq!(lineage.parent, chat_sessions.live_session_id());
+    assert_eq!(lineage.by, dock_spine::lineage::Origin::Model);
+    assert_eq!(lineage.task.as_deref(), Some("call-1"));
 
     eventually_within(10, "结果回到聊天那一页", || {
         reminded(&chat_sessions, &format!("thread_id: {thread}"))
@@ -1656,6 +1667,35 @@ async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
         reminded(&chat_sessions, "echoed: 再跑一次")
     })
     .await;
+    assert_eq!(
+        sessions.lineage().and_then(|l| l.task).as_deref(),
+        Some("call-1"),
+        "接着说不改来源"
+    );
+
+    // 看看各项目在干嘛：只读，列出刚派的那个会话并标出是你派的；聊天这一段自己不列。
+    let listed = tools
+        .execute_on(
+            &chat,
+            ToolCall {
+                id: "call-list".into(),
+                name: "project_task".into(),
+                arguments: serde_json::json!({ "list": true, "project": project }).to_string(),
+            },
+        )
+        .await;
+    assert!(!listed.is_error, "{}", listed.content);
+    assert!(
+        listed.content.contains(&format!("thread_id: {thread}")),
+        "{}",
+        listed.content
+    );
+    assert!(listed.content.contains("你派的"), "{}", listed.content);
+    assert!(
+        !listed.content.contains(&chat_sessions.live_session_id()),
+        "{}",
+        listed.content
+    );
 
     eventually("聊天页第二次被叫醒的一轮跑完", || {
         !chat_port.working()

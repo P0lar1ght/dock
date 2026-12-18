@@ -139,9 +139,10 @@ pub(crate) async fn with_exec_ctx_async<T>(
 /// Body stored by [`Tools::register`]. Owns what it needs; do not capture `Tools`.
 pub type ToolBody = Arc<dyn Fn(ToolCall) -> BoxFuture<'static, ToolResult> + Send + Sync>;
 
-/// 工具自己定权限请求：`(调用方那一页, 参数 JSON) -> (键, 摘要)`。「始终允许 / 始终拒绝」
-/// 按键记；摘要给用户看。不给就按工具名记（[`permission_request`]）。
-pub type PermissionFn = Arc<dyn Fn(&Context, &str) -> (String, String) + Send + Sync>;
+/// 工具自己定权限请求：`(调用方那一页, 参数 JSON) -> Some((键, 摘要))`。「始终允许 / 始终拒绝」
+/// 按键记；摘要给用户看。回 `None` = 这次调用只读、不用过门（比如只列出状态）；沙箱要问、
+/// 插件要求确认时照样问，键退回工具名。不给这个函数就按工具名记（[`permission_request`]）。
+pub type PermissionFn = Arc<dyn Fn(&Context, &str) -> Option<(String, String)> + Send + Sync>;
 
 struct Entry {
     spec: ToolSpec,
@@ -240,8 +241,14 @@ impl Tools {
         Ok(d)
     }
 
-    /// 这次调用的权限键和摘要：工具自己定了就用它的，否则按 [`permission_request`]。
-    fn permission_for(&self, exec: &Context, name: &str, arguments: &str) -> (String, String) {
+    /// 这次调用的权限键和摘要：工具自己定了就用它的（`None` = 这次不用过门），否则按
+    /// [`permission_request`]。
+    fn permission_for(
+        &self,
+        exec: &Context,
+        name: &str,
+        arguments: &str,
+    ) -> Option<(String, String)> {
         let own = self
             .extra
             .lock()
@@ -250,7 +257,7 @@ impl Tools {
             .and_then(|e| e.permission.clone());
         match own {
             Some(describe) => describe(exec, arguments),
-            None => permission_request(exec, name, arguments),
+            None => Some(permission_request(exec, name, arguments)),
         }
     }
 
@@ -656,7 +663,12 @@ impl Tools {
             Some(reason) => {
                 let decision = match exec.get::<Permissions>(PERMISSIONS) {
                     Some(perms) => {
-                        let (key, summary) = self.permission_for(exec, pre.name(), pre.arguments());
+                        // 插件要求确认就一定问：工具说这次不用过门也一样，键退回工具名。
+                        let (key, summary) = self
+                            .permission_for(exec, pre.name(), pre.arguments())
+                            .unwrap_or_else(|| {
+                                permission_request(exec, pre.name(), pre.arguments())
+                            });
                         let summary = format!("插件要求确认：{reason}\n{summary}");
                         perms.decide_strict(&key, &summary, subagent_of(exec)).await
                     }
@@ -754,15 +766,19 @@ impl Tools {
             // 只读 bash（`ls`、`rg`、`git status`…）不问：同 Claude Code。
             let quiet_bash =
                 call.name == "bash" && crate::tools::read_only::quiet_bash(&call.arguments);
-            let needs_permission = (acp::needs_permission(&call.name) && !quiet_bash)
-                || sandbox_gate == SandboxGate::Ask;
+            // 工具自己定的权限请求：回 `None` 的是只读的那几种调用，不问。
+            let own = self.permission_for(exec, &call.name, &call.arguments);
+            let needs_permission =
+                (acp::needs_permission(&call.name) && !quiet_bash && own.is_some())
+                    || sandbox_gate == SandboxGate::Ask;
             if needs_permission
                 && !bash_cleared
                 && !plugin_cleared
                 && sandbox_gate != SandboxGate::SkipPrompt
             {
                 if let Some(perms) = exec.get::<Permissions>(PERMISSIONS) {
-                    let (key, summary) = self.permission_for(exec, &call.name, &call.arguments);
+                    let (key, summary) = own
+                        .unwrap_or_else(|| permission_request(exec, &call.name, &call.arguments));
                     let refused = match gate(exec, &perms, &call, &key, &summary).await {
                         Decision::Allowed => None,
                         Decision::Denied => {
@@ -1380,17 +1396,22 @@ mod tests {
                 spec("probe"),
                 stub_body(),
                 Arc::new(|_exec: &Context, args: &str| {
-                    (format!("probe:{args}"), "摘要".to_string())
+                    (args != "list").then(|| (format!("probe:{args}"), "摘要".to_string()))
                 }),
             )
             .unwrap();
         assert_eq!(
             tools.permission_for(&ctx, "probe", "a"),
-            ("probe:a".to_string(), "摘要".to_string())
+            Some(("probe:a".to_string(), "摘要".to_string()))
         );
-        assert_eq!(tools.permission_for(&ctx, "other", "{}").0, "other");
+        // 工具说这次只读：不过门。
+        assert_eq!(tools.permission_for(&ctx, "probe", "list"), None);
+        assert_eq!(
+            tools.permission_for(&ctx, "other", "{}").unwrap().0,
+            "other"
+        );
         d.dispose_sync();
-        assert_eq!(tools.permission_for(&ctx, "probe", "a").0, "probe");
+        assert_eq!(tools.permission_for(&ctx, "probe", "a").unwrap().0, "probe");
     }
 
     fn names(tools: &Tools) -> Vec<String> {
@@ -2281,6 +2302,54 @@ mod pre_execute_tests {
             assert!(run.await.unwrap().is_error, "{command} 被拒就不该跑");
         }
         assert!(!marker.exists(), "被拒的命令不该跑");
+    }
+
+    /// 工具自己说这次只读（`PermissionFn` 回 `None`）：「请求批准」档位下也直接跑、不弹窗；
+    /// 同一颗工具别的调用照样按它给的键问。
+    #[tokio::test]
+    async fn ask_mode_runs_a_tools_read_only_calls_without_asking() {
+        use crate::host::settings::{AppSettings, PermissionMode};
+        use crate::names::SETTINGS;
+        use dock_base::acp::PermissionOptionKind;
+
+        let ctx = Context::new();
+        let settings = AppSettings::new("x");
+        settings.set_permission_mode(PermissionMode::Ask);
+        let _s = ctx.provide(SETTINGS, settings).unwrap();
+        let _perm = ctx.provide(PERMISSIONS, permissions_on(&ctx)).unwrap();
+        let tools = Tools::workspace(ctx.clone());
+        let perms = ctx.get::<Permissions>(PERMISSIONS).unwrap();
+        // 借一个本来就要过门的名字（acp::needs_permission 认它）。
+        let _d = tools
+            .register_with_permission(
+                spec("project_task"),
+                Arc::new(|call| Box::pin(async move { tool_result(call, "ok") })),
+                Arc::new(|_exec: &Context, args: &str| {
+                    (!args.contains("list"))
+                        .then(|| ("project_task:/p".to_string(), "派活".to_string()))
+                }),
+            )
+            .unwrap();
+
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tools.execute(call("project_task", r#"{"list":true}"#)),
+        )
+        .await
+        .expect("只读调用卡在权限窗上了");
+        assert!(!read.is_error, "只读调用该直接跑：{}", read.content);
+        assert!(perms.front().is_none(), "只读调用不该弹窗");
+
+        let t = tools.clone();
+        let run =
+            tokio::spawn(async move { t.execute(call("project_task", r#"{"prompt":"x"}"#)).await });
+        let front = wait_front(&perms).await.expect("派活要问用户");
+        assert!(
+            format!("{front:?}").contains("project_task:/p"),
+            "按工具给的键问：{front:?}"
+        );
+        perms.resolve(PermissionOptionKind::RejectOnce);
+        assert!(run.await.unwrap().is_error, "被拒就不该跑");
     }
 
     /// 等队首出现一条权限请求（最多 1 秒）。

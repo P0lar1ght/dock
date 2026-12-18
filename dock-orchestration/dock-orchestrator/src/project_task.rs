@@ -21,24 +21,26 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use cordis::{plugin, Context, Inject, Plugin};
+use dock_spine::lineage::{now_ms, ForkPoint, Lineage, Origin, Seed};
 use dock_spine::{
-    exec_ctx, is_main_identity, job_route as route, own_registered, page_sessions, project_name,
-    resolve_project, session_home, AgentPresets, JobRoute, LogEvent, PageClosed, PageTurnEnd,
-    PermissionFn, Roster, SessionRef, Sessions, Subagents, Tabs, ToolBody, ToolCall, ToolResult,
-    ToolSpec, Tools, TurnEndStatus, AGENT_PRESETS, PROJECT_TASK, ROSTER, SESSIONS, SESSION_PORT,
-    SESSION_TURN_END, SUBAGENTS, TABS, TABS_PAGE_CLOSED, TOOLS,
+    exec_ctx, is_chat_dir, is_main_identity, job_route as route, own_registered, page_sessions,
+    project_name, resolve_project, session_home, AgentPresets, JobRoute, LogEvent, PageClosed,
+    PageTurnEnd, PermissionFn, Roster, SessionRef, Sessions, Subagents, Tabs, ToolBody, ToolCall,
+    ToolResult, ToolSpec, Tools, TurnEndStatus, AGENT_PRESETS, PROJECT_TASK, ROSTER, SESSIONS,
+    SESSION_PORT, SESSION_TURN_END, SUBAGENTS, TABS, TABS_PAGE_CLOSED, TOOLS,
 };
 use serde_json::Value;
 
 const MAX_REPLY_CHARS: usize = 12_000;
 
-const DESCRIPTION: &str = "Start a task in another project: opens a new Dock session in that project directory (it shows up in the user's sidebar under that project), sends it `prompt`, and returns right away with the session's thread_id. When that session's turn ends, its final reply is delivered back here as a notification and wakes this conversation -- do not poll or wait for it, and do not repeat the work yourself.\n\n\
+const DESCRIPTION: &str = "Start or continue work in a project: opens a new Dock session in that project directory (it shows up in the user's sidebar under that project), or continues an existing session, sends it `prompt`, and returns right away with the session's thread_id. When that session's turn ends, its final reply is delivered back here as a notification and wakes this conversation -- do not poll or wait for it, and do not repeat the work yourself.\n\n\
 Use it when the user asks to actually do something in one of their projects (\"go run X in the dock project\", \"fix this in my blog repo\") while talking here. The other session starts with no memory of this conversation: write `prompt` as a complete, self-contained brief (goal, relevant decisions from this chat, constraints, what to report back).\n\n\
+- list: true to see what is going on instead of sending anything: recent sessions per project with their thread_id, whether they are running, and which ones you started (read-only, no prompt needed; narrow it with project)\n\
 - project: a project name the user has used Dock in (matched against the folder name of known projects), or an absolute path / ~/ path to a directory\n\
-- thread_id: continue a session you started earlier (from a previous result) instead of opening a new one; project can then be omitted. Refused while that session is still running.\n\
+- thread_id: send to an existing session (one from list, or one you started earlier) instead of opening a new one; project can then be omitted. Refused while that session is still running.\n\
 - The new session inherits this page's model and permission mode; its edits and commands go through its own permission prompts, shown on that session.";
 
-const PARAMS: &str = r#"{"type":"object","properties":{"project":{"type":"string","description":"Project name (folder name of a project the user has used Dock in) or an absolute / ~/ path to a directory."},"prompt":{"type":"string","description":"The task, as a complete self-contained brief: the other session has none of this conversation."},"title":{"type":"string","description":"Short title for the new session (shown in the sidebar)."},"preset":{"type":"string","description":"Agent preset id for the new session. Omit to inherit this page's."},"thread_id":{"type":"string","description":"Continue an earlier session started with project_task instead of opening a new one."}},"required":["prompt"]}"#;
+const PARAMS: &str = r#"{"type":"object","properties":{"list":{"type":"boolean","description":"true = list recent sessions per project (thread_id, running or not, which ones you started) instead of sending anything. Read-only."},"project":{"type":"string","description":"Project name (folder name of a project the user has used Dock in) or an absolute / ~/ path to a directory. With list: only that project."},"prompt":{"type":"string","description":"The task, as a complete self-contained brief: the other session has none of this conversation. Required unless list is true."},"title":{"type":"string","description":"Short title for the new session (shown in the sidebar)."},"preset":{"type":"string","description":"Agent preset id for the new session. Omit to inherit this page's."},"thread_id":{"type":"string","description":"Send to an existing session (from list, or one you started) instead of opening a new one."}}}"#;
 
 /// 一次派出去、还没跑完的任务。按开出来那一页的身份（`main#N`）记。
 #[derive(Clone, Debug)]
@@ -102,7 +104,11 @@ pub fn tool_project_task() -> Plugin {
                 },
                 body,
                 // 派活按项目过门：对一个项目「始终允许」不覆盖别的项目。
-                Arc::new(permission_request) as PermissionFn,
+                // 只列出状态（list）不改任何东西：不过门。
+                Arc::new(|exec: &Context, args: &str| {
+                    let v: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+                    (!is_list(&v)).then(|| permission_request(exec, args))
+                }) as PermissionFn,
             )?],
         )?;
         Ok(None)
@@ -161,12 +167,21 @@ async fn run(root: &Context, pending: &Pending, call: ToolCall) -> ToolResult {
         Ok(v) => v,
         Err(e) => return failed(call, format!("参数不是 JSON：{e}")),
     };
-    let Some(prompt) = text_arg(&args, "prompt").map(str::to_string) else {
-        return failed(call, "prompt 不能为空");
-    };
     let caller = match caller(root) {
         Ok(c) => c,
         Err(e) => return failed(call, e),
+    };
+    if is_list(&args) {
+        return match list_sessions(root, &caller, text_arg(&args, "project")) {
+            Ok(text) => tool_result(call, text),
+            Err(e) => failed(call, e),
+        };
+    }
+    let Some(prompt) = text_arg(&args, "prompt").map(str::to_string) else {
+        return failed(
+            call,
+            "prompt 不能为空（只想看看各项目的会话就传 list: true）",
+        );
     };
     let Some(tabs) = root.get::<Tabs>(TABS) else {
         return failed(call, "没有分页服务，开不了别的会话");
@@ -190,6 +205,8 @@ async fn run(root: &Context, pending: &Pending, call: ToolCall) -> ToolResult {
         if let Some(title) = text_arg(&args, "title") {
             sessions.set_live_title(title);
         }
+        // 来源：谁派的（模型、这次调用），Spatial / 侧栏按它把派出去的会话连回派活的那段。
+        sessions.set_lineage(Some(dispatch_lineage(&caller, &page, &call.id)));
     }
     let from = caller
         .sessions
@@ -227,6 +244,150 @@ async fn run(root: &Context, pending: &Pending, call: ToolCall) -> ToolResult {
             project.display()
         ),
     )
+}
+
+fn is_list(v: &Value) -> bool {
+    v.get("list").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// 新开的会话的来源：父会话 = 派活的那段，从它此刻分出（空白起步，只带任务），`by: model`，
+/// `task` 记这次调用的 id；`agent` 是新会话用的预设（和派活那段一样就记 `self`）。
+fn dispatch_lineage(caller: &Caller, page: &Context, call_id: &str) -> Lineage {
+    let parent = caller.sessions.live_session_id();
+    let events = caller.sessions.events();
+    let turns = events
+        .iter()
+        .filter(|e| matches!(e, LogEvent::User(_)))
+        .count();
+    let preset = |ctx: &Context| {
+        ctx.get::<AgentPresets>(AGENT_PRESETS)
+            .map(|p| p.current_id())
+    };
+    let agent = match (preset(page), preset(&caller.page)) {
+        (Some(mine), Some(theirs)) if mine != theirs => mine,
+        _ => "self".to_string(),
+    };
+    Lineage {
+        root: Lineage::root_of(&parent, caller.sessions.lineage().as_ref()),
+        parent,
+        at: ForkPoint {
+            events: events.len(),
+            turn: turns.checked_sub(1),
+        },
+        context: Seed::Empty,
+        agent,
+        by: Origin::Model,
+        task: Some(call_id.to_string()),
+        time: now_ms(),
+        ..Lineage::default()
+    }
+}
+
+/// 列出时每个项目最多列几个会话、一共最多列几个。
+const LIST_PER_PROJECT: usize = 8;
+const LIST_TOTAL: usize = 40;
+
+/// `list: true`：最近的会话按项目分组（新到旧），带 thread_id、在不在跑、是不是你派的、
+/// 最后一句。日常聊天的会话和这段会话自己不列。
+fn list_sessions(root: &Context, caller: &Caller, project: Option<&str>) -> Result<String, String> {
+    let only = project.map(|raw| resolve_project(root, raw)).transpose()?;
+    let roster = root.get::<Roster>(ROSTER).ok_or("会话名册没有挂载")?;
+    let tabs = root.get::<Tabs>(TABS);
+    let me = caller.sessions.live_session_id();
+    let mut groups: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    let mut total = 0;
+    for entry in roster.list() {
+        if total >= LIST_TOTAL {
+            break;
+        }
+        if entry.id == me || entry.cwd.as_os_str().is_empty() || is_chat_dir(&entry.cwd) {
+            continue;
+        }
+        if only.as_ref().is_some_and(|p| p != &entry.cwd) {
+            continue;
+        }
+        let at = match groups.iter().position(|(p, _)| p == &entry.cwd) {
+            Some(i) => i,
+            None => {
+                groups.push((entry.cwd.clone(), Vec::new()));
+                groups.len() - 1
+            }
+        };
+        if groups[at].1.len() >= LIST_PER_PROJECT {
+            continue;
+        }
+        let page = tabs.as_ref().and_then(|t| page_of_session(t, &entry.id));
+        let port = page
+            .as_ref()
+            .and_then(|p| p.get::<SessionRef>(SESSION_PORT));
+        let status = match port {
+            Some(p) if p.working() => "在跑",
+            Some(p) if p.has_queued() => "排着消息",
+            Some(_) => "开着、闲着",
+            None => "关着",
+        };
+        let title = if entry.title.trim().is_empty() {
+            "（没有标题）".to_string()
+        } else {
+            entry.title.clone()
+        };
+        let mine = entry
+            .lineage
+            .as_ref()
+            .is_some_and(|l| l.parent == me && l.by == Origin::Model);
+        let mut line = format!(
+            "- 「{title}」 thread_id: {} · {status} · {}{}",
+            entry.id,
+            ago(entry.updated),
+            if mine { " · 你派的" } else { "" }
+        );
+        let summary = entry
+            .summary
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !summary.is_empty() {
+            let short: String = summary.chars().take(80).collect();
+            let more = if summary.chars().count() > 80 {
+                "…"
+            } else {
+                ""
+            };
+            line.push_str(&format!("\n  最后：{short}{more}"));
+        }
+        groups[at].1.push(line);
+        total += 1;
+    }
+    if groups.is_empty() {
+        return Ok(match only {
+            Some(p) => format!("项目 {}（{}）里还没有会话。", project_name(&p), p.display()),
+            None => "还没有任何项目里的会话。".to_string(),
+        });
+    }
+    let mut out = String::from("最近的会话（按项目，新到旧）。接着某个会话说：project_task 带上它的 thread_id；在跑的等它的结果送回来再发。\n");
+    for (path, lines) in groups {
+        out.push_str(&format!(
+            "\n项目 {}（{}）\n",
+            project_name(&path),
+            path.display()
+        ));
+        for line in lines {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    Ok(out.trim_end().to_string())
+}
+
+/// 「3 分钟前」「2 小时前」「5 天前」。
+fn ago(at: std::time::SystemTime) -> String {
+    let secs = at.elapsed().map(|d| d.as_secs()).unwrap_or(0);
+    match secs {
+        0..=59 => "刚刚".into(),
+        60..=3599 => format!("{} 分钟前", secs / 60),
+        3600..=86_399 => format!("{} 小时前", secs / 3600),
+        _ => format!("{} 天前", secs / 86_400),
+    }
 }
 
 /// 给被派会话的提醒：从哪来、做完怎么交代。
