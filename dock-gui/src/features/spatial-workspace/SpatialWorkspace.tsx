@@ -122,6 +122,7 @@ import {
   AppCard,
   appColor,
   type AppNode,
+  type AppSharer,
   type AppUse,
   FAR_ZOOM,
   hostColor,
@@ -373,10 +374,11 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         autoEditNote,
         expandedForks,
         returningKeys,
+        snap.members,
       ),
     // panelVersion：MCP App 的工具表到了 / 变了，哪些调用有界面跟着变。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [groups, snap.layout, target, agents, forks, filter, far, snap.branches, opened, panelVersion, snap.zones, snap.notes, autoEditZone, autoEditNote, expandedForks, returningKeys],
+    [groups, snap.layout, target, agents, forks, filter, far, snap.branches, opened, panelVersion, snap.zones, snap.notes, autoEditZone, autoEditNote, expandedForks, returningKeys, snap.members],
   );
   const desired = built.nodes;
   const edges = useMemo(() => buildEdges(desired), [desired]);
@@ -616,6 +618,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   };
   const commitRef = useRef(commit);
   commitRef.current = commit;
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
   useEffect(
     () =>
       setWorkspacePanelHandler((kind) => {
@@ -626,13 +630,22 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         if (!at) return false;
         const key = cardKey(at.host, at.id);
         setOpened((o) => (o[key]?.includes(kind) ? o : { ...o, [key]: [...(o[key] ?? []), kind] }));
-        // 关掉过就重新放出来。
+        // 关掉过就重新放出来。界面按项目共用一张卡、挂在同项目的某个会话下面（shareAppEntries）：
+        // 同项目每个会话上记的「关掉」都清掉。
         const server = decodeURIComponent(kind.split(":")[1] ?? "");
+        const cwd = groupsRef.current.find((g) => g.host.id === at.host)?.sessions.find((s) => s.id === at.id)?.cwd;
+        const keys = groupsRef.current
+          .filter((g) => g.host.id === at.host)
+          .flatMap((g) => g.sessions.filter((s) => s.id === at.id || (cwd !== undefined && s.cwd === cwd)).map((s) => cardKey(at.host, s.id)));
         commitRef.current((cur) => {
-          const k = branchKey(key, `app:mcp:${server}`);
-          if (!cur.branches[k]?.closed) return cur;
-          const { closed: _closed, ...rest } = cur.branches[k];
-          return { ...cur, branches: { ...cur.branches, [k]: rest } };
+          let branches = cur.branches;
+          for (const card of keys.length ? keys : [key]) {
+            const k = branchKey(card, `app:mcp:${server}`);
+            if (!branches[k]?.closed) continue;
+            const { closed: _closed, ...rest } = branches[k];
+            branches = { ...branches, [k]: rest };
+          }
+          return branches === cur.branches ? cur : { ...cur, branches };
         }, false);
         return true;
       }),
@@ -1016,11 +1029,17 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           const { folded: _was, ...rest } = cur.branches[k] ?? {};
           return { ...cur, branches: { ...cur.branches, [k]: fold ? { ...rest, folded: true } : rest } };
         }),
-      closeBranch: (host, id, branch, sig) => {
+      closeBranch: (host, id, branch, sig, alsoKeys = []) => {
         if (branch.startsWith("app:mcp:")) {
-          const key = cardKey(host, id);
           const server = branch.slice("app:mcp:".length);
-          setOpened((o) => (o[key] ? { ...o, [key]: o[key].filter((k) => decodeURIComponent(k.split(":")[1] ?? "") !== server) } : o));
+          setOpened((o) => {
+            let next = o;
+            for (const key of [cardKey(host, id), ...alsoKeys]) {
+              if (!next[key]) continue;
+              next = { ...next, [key]: next[key].filter((k) => decodeURIComponent(k.split(":")[1] ?? "") !== server) };
+            }
+            return next;
+          });
         }
         commit((cur) => {
           const k = branchKey(cardKey(host, id), branch);
@@ -1848,9 +1867,15 @@ function buildNodes(
   autoEditNote: string | null,
   expandedForks: { todos: Set<string>; agents: Set<string>; apps: Set<string> },
   returningKeys: Set<string>,
+  joinedAt: Record<string, number>,
 ): { nodes: AnyNode[]; footprints: Map<string, Footprint>; positions: Map<string, { x: number; y: number }>; allKeys: string[] } {
   const all = groups.flatMap((g) => g.sessions.map((s) => ({ g, s, key: cardKey(g.host.id, s.id) })));
   const allKeys = all.map((c) => c.key);
+  const appsOf = shareAppEntries(
+    all.map(({ g, s, key }) => ({ host: g.host.id, id: s.id, key, cwd: s.cwd, entries: appEntries(g.host.id, forks.apps.get(key) ?? [], opened[key] ?? []) })),
+    saved,
+    joinedAt,
+  );
   // 先排好每张会话分叉出去的卡（默认位置），按它们算出这张会话的占地，再摆会话。
   const kidsOf = new Map<string, (TodoNode | AppNode | AgentNode)[]>();
   const footprint = new Map<string, { w: number; h: number }>();
@@ -1869,9 +1894,8 @@ function buildNodes(
         host,
         s.id,
         forks.todos.get(key) ?? [],
-        forks.apps.get(key) ?? [],
+        appsOf.get(key) ?? [],
         dimmed,
-        opened[key] ?? [],
         (b) => !!saved[branchKey(key, b)]?.folded,
         laneX,
         expandedForks.todos.has(key),
@@ -2043,6 +2067,83 @@ function agentNodes(host: string, sessionId: string, chips: AgentChip[], dimmed:
   return out;
 }
 
+/** 一张应用卡：用过的应用；带界面的 App 有 `panel`；按项目共用的那张带 `share`。 */
+type AppEntry = { use: AppUse; panel: string | null; share?: { sharers: AppSharer[]; activeSessionId: string } };
+
+/** 一个会话的应用卡：用过的应用 + 在画布上「打开」过的 App 界面（还没调用过也有卡）。 */
+function appEntries(host: string, uses: AppUse[], opened: string[]): AppEntry[] {
+  const panelOf = (u: AppUse) => (u.kind === "mcp" ? (u.recent.map((it) => toolPanelFor(it.name, it.arguments, host)).find(Boolean) ?? null) : null);
+  const all: AppEntry[] = uses.map((u) => ({ use: u, panel: panelOf(u) }));
+  for (const kind of opened) {
+    if (all.some((a) => a.panel === kind)) continue;
+    const server = decodeURIComponent(kind.split(":")[1] ?? "");
+    const at = all.findIndex((a) => a.use.kind === "mcp" && a.use.server === server);
+    if (at >= 0) all[at] = { ...all[at], panel: kind };
+    else all.unshift({ use: { kind: "mcp", server, calls: 0, running: false, recent: [], url: null, shot: null, at: 0 }, panel: kind });
+  }
+  return all;
+}
+
+/**
+ * 带界面的 MCP App 按项目一份（同主机 + 同目录 + 同界面，内容和 Agent 的实时调用都按这个键走，
+ * 见 mcp-apps/routing.ts）：画布上只挂一张，同项目别的用过它的会话只连线过去。
+ * - 挂在谁下面：拖过 / 拉过这张卡的会话优先（卡不跳），再按进画布的先后（最早的）；
+ * - 卡上的次数、在跑、最近调用合起来算；`sig` 跟着合起来的次数变，项目里谁再调都会让关掉的卡重新出来；
+ * - 界面自己发起的调用记在最近在用它的会话上。
+ */
+function shareAppEntries(
+  sessions: { host: string; id: string; key: string; cwd: string; entries: AppEntry[] }[],
+  saved: BranchState,
+  joinedAt: Record<string, number>,
+): Map<string, AppEntry[]> {
+  const out = new Map(sessions.map((s) => [s.key, s.entries]));
+  const byProject = new Map<string, { host: string; id: string; key: string; entry: AppEntry }[]>();
+  for (const s of sessions)
+    for (const entry of s.entries) {
+      if (!entry.panel) continue;
+      const pk = `${s.host}\n${s.cwd}\n${entry.panel}`;
+      byProject.set(pk, [...(byProject.get(pk) ?? []), { host: s.host, id: s.id, key: s.key, entry }]);
+    }
+  for (const list of byProject.values()) {
+    if (list.length < 2) continue;
+    const kind = list[0].entry.panel!;
+    const branch = `app:${list[0].entry.use.kind}:${list[0].entry.use.server}`;
+    const placed = (k: string) => {
+      const v = saved[branchKey(k, branch)];
+      return !!v && (v.x !== undefined || v.w !== undefined);
+    };
+    const owner = [...list].sort(
+      (a, b) =>
+        Number(placed(b.key)) - Number(placed(a.key)) ||
+        (joinedAt[a.key] ?? Infinity) - (joinedAt[b.key] ?? Infinity) ||
+        (a.key < b.key ? -1 : 1),
+    )[0];
+    const uses = list.map((x) => x.entry.use);
+    const active = [...list].sort((a, b) => Number(b.entry.use.running) - Number(a.entry.use.running) || b.entry.use.at - a.entry.use.at)[0];
+    const use: AppUse = {
+      ...owner.entry.use,
+      calls: uses.reduce((n, u) => n + u.calls, 0),
+      running: uses.some((u) => u.running),
+      recent: uses
+        .flatMap((u) => u.recent)
+        .sort((a, b) => b.startedAt - a.startedAt)
+        .slice(0, 2),
+      at: Math.max(...uses.map((u) => u.at)),
+    };
+    const sharers = list.filter((x) => x !== owner).map((x) => ({ key: x.key, nodeId: sessionNodeId(x.host, x.id), running: x.entry.use.running }));
+    for (const x of list) {
+      const entries = out.get(x.key)!;
+      out.set(
+        x.key,
+        x === owner
+          ? entries.map((e) => (e.panel === kind ? { use, panel: kind, share: { sharers, activeSessionId: active.id } } : e))
+          : entries.filter((e) => e.panel !== kind),
+      );
+    }
+  }
+  return out;
+}
+
 /**
  * 卡片右边分叉出去的东西，排成两列：
  * - 第一列（紧挨卡片）：TODO 从顶上往下排（在做 / 等你的提前，多了收成「+N 项」，支持原地展开），下面接着桌面卡、别的 MCP 卡；
@@ -2053,9 +2154,9 @@ function forkNodes(
   host: string,
   sessionId: string,
   items: TodoItem[],
-  uses: AppUse[],
+  /** 应用卡（{@link appEntries}，按项目共用的界面已经归给了挂它的那个会话）。 */
+  all: AppEntry[],
   dimmed: boolean,
-  opened: string[],
   folded: (branch: string) => boolean,
   /** TODO / 应用那一列的 x（相对会话）：会话右边，或子代理一排的右边。 */
   laneX: number,
@@ -2088,26 +2189,16 @@ function forkNodes(
     if (more !== 0) out.push(todo({ host, sessionId, branch: more > 0 ? "todo:+" : "todo:collapse", sig: String(more), text: "", status: "pending", more, dimmed }));
     y += 14;
   }
-  // 用过的应用 + 这个会话在画布上「打开」过的 App 界面（还没调用过也有卡）。
-  const panelOf = (u: AppUse) => (u.kind === "mcp" ? (u.recent.map((it) => toolPanelFor(it.name, it.arguments, host)).find(Boolean) ?? null) : null);
-  const all: { use: AppUse; panel: string | null }[] = uses.map((u) => ({ use: u, panel: panelOf(u) }));
-  for (const kind of opened) {
-    if (all.some((a) => a.panel === kind)) continue;
-    const server = decodeURIComponent(kind.split(":")[1] ?? "");
-    const at = all.findIndex((a) => a.use.kind === "mcp" && a.use.server === server);
-    if (at >= 0) all[at] = { ...all[at], panel: kind };
-    else all.unshift({ use: { kind: "mcp", server, calls: 0, running: false, recent: [], url: null, shot: null, at: Date.now() }, panel: kind });
-  }
   const overApps = all.length > APP_MAX;
   const shownApps = overApps && !expandApps ? all.slice(0, APP_MAX - 1) : all;
   const moreApps = overApps && !expandApps ? all.length - shownApps.length : overApps && expandApps ? -1 : 0;
   // 大卡（能操作的：浏览器、带界面的 App）放第二列，小卡（桌面、通用 MCP）和折叠起来的小标签接在 TODO 下面。
   const branchOf = (u: AppUse) => `app:${u.kind}:${u.server}`;
   const isFolded = (a: { use: AppUse }) => folded(branchOf(a.use));
-  const isBig = (a: { use: AppUse; panel: string | null }) => !isFolded(a) && (a.use.kind === "browser" || !!a.panel);
+  const isBig = (a: AppEntry) => !isFolded(a) && (a.use.kind === "browser" || !!a.panel);
   const big = shownApps.filter(isBig);
   const lane = shownApps.filter((a) => !isBig(a));
-  const app = (a: { use: AppUse; panel: string | null } | null, pos: { x: number; y: number }, more = 0): AppNode => {
+  const app = (a: AppEntry | null, pos: { x: number; y: number }, more = 0): AppNode => {
     const use = a?.use ?? null;
     const branch = use ? branchOf(use) : more < 0 ? "app:collapse" : "app:+";
     const bigCard = !!a && isBig(a);
@@ -2119,7 +2210,18 @@ function forkNodes(
       zIndex: bigCard ? 2 : 1,
       // 浏览器 / App 界面里面要留给操作：只认头上那条拖手。
       ...(bigCard ? { dragHandle: ".sw-drag" } : {}),
-      data: { host, sessionId, branch, sig: use ? String(use.calls) : String(more), use, more, dimmed, panel: a?.panel ?? null, folded: !!a && isFolded(a) },
+      data: {
+        host,
+        sessionId,
+        branch,
+        sig: use ? String(use.calls) : String(more),
+        use,
+        more,
+        dimmed,
+        panel: a?.panel ?? null,
+        folded: !!a && isFolded(a),
+        ...(a?.share ? { sharers: a.share.sharers, activeSessionId: a.share.activeSessionId } : {}),
+      },
     };
   };
   for (const a of lane) {
@@ -2208,6 +2310,20 @@ function buildEdges(nodes: AnyNode[]): RoughEdgeType[] {
           ...(n.data.use ? { fold: { host: n.data.host, sessionId: n.data.sessionId, branch: n.data.branch, folded: n.data.folded } } : {}),
         },
       });
+      // 同项目共用这张界面的别的会话：各连一条线（正在调的那条亮起）。
+      for (const sh of n.data.sharers ?? []) {
+        if (!sessions.has(sh.nodeId)) continue;
+        out.push({
+          id: `e:${n.id}:${sh.nodeId}`,
+          type: "rough",
+          source: sh.nodeId,
+          sourceHandle: "apps",
+          target: n.id,
+          targetHandle: "in",
+          selectable: false,
+          data: { color: appColor("mcp"), width: 1.2, active: sh.running },
+        });
+      }
     } else if (n.type === "todo") {
       out.push({
         id: `e:${n.id}`,
