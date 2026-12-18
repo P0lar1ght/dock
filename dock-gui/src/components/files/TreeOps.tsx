@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { FileText, Folder } from "lucide-react";
 import { imeComposing } from "../../dock/ime";
 import { isWithin, parentOf } from "../../dock/fsEdit";
+import { treeIndent } from "./TreeLayout";
 
 /** 树里的一行输入框：新建文件 / 文件夹、改名。回车提交，Esc 取消；失焦时有改动就提交。 */
 export function NameInput({
@@ -43,7 +44,7 @@ export function NameInput({
   };
   const Icon = kind === "dir" ? Folder : FileText;
   return (
-    <div className="flex flex-col" style={{ paddingLeft: 8 + depth * 16 }}>
+    <div className="flex flex-col" style={{ paddingLeft: treeIndent(depth) }}>
       <div className="flex h-7 items-center gap-1.5 pr-2">
         <span className="size-3.5 shrink-0" />
         <Icon size={14} className="shrink-0 text-ink-4" />

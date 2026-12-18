@@ -16,6 +16,7 @@ import type { CardStatus } from "./hosts";
 import { AGENT_H, AGENT_W, APP_H, APP_W, BROWSER_H, BROWSER_W, CARD_H, CARD_MIN_H, CARD_MIN_W, CARD_W, CUA_H, EMBED_H, EMBED_W, FOLD_H, FOLD_W, TODO_H, TODO_W } from "./layout";
 import { CanvasBrowser } from "./browser";
 import { panelFor } from "../registry";
+import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { roughLine, RoughShape, seedOf } from "./rough";
 import { StampIcon, stampForTool, type StampId } from "./stamps";
 import { AGENT_TONES, APP_TONES, CARD_BG, hostColor as hostColorOf, LINE_SOFT, PRIMARY, ROUGHNESS, STROKE, THOUGHT, TODO_TONES, TONES, TYPE, type NoteColor, type ZoneColor } from "./theme";
@@ -46,8 +47,11 @@ export interface WorkspaceActions {
   focusSession: (host: string, sessionId: string) => void;
   /** 在 1D 视图里打开一个子代理（`agentId` 为 null = 那个会话本身）。 */
   openAgent: (host: string, sessionId: string, agentId: string | null) => void;
-  /** 关掉一张分叉出去的卡（`sig` 变了——有新动静——再出来）。 */
-  closeBranch: (host: string, sessionId: string, branch: string, sig: string) => void;
+  /**
+   * 关掉一张分叉出去的卡（`sig` 变了——有新动静——再出来）。`alsoKeys`：按项目共用的应用卡，
+   * 同项目别的会话（卡片键）在画布上「打开」过的这个界面一起收掉。
+   */
+  closeBranch: (host: string, sessionId: string, branch: string, sig: string, alsoKeys?: string[]) => void;
   /** 拉完一张分叉卡的大小（连同位置，左上角拉会挪位置）。 */
   resizeBranch: (host: string, sessionId: string, branch: string, box: { x: number; y: number; width: number; height: number }) => void;
   /** 折叠 / 展开一张应用卡（连线中点那颗钮、点小标签）。 */
@@ -129,7 +133,15 @@ function Closable({ data, children }: { data: BranchData; children: ReactNode })
         title="关掉这张卡（有新动静会再出来）"
         onClick={(e) => {
           e.stopPropagation();
-          act.closeBranch(data.host, data.sessionId, data.branch, data.sig);
+          // 按项目共用的应用卡（折叠成小标签时也走这里）：同项目别的会话打开过的一起收掉。
+          const sharers = (data as { sharers?: AppSharer[] }).sharers ?? [];
+          act.closeBranch(
+            data.host,
+            data.sessionId,
+            data.branch,
+            data.sig,
+            sharers.map((s) => s.key),
+          );
         }}
         className="nodrag nopan motion-colors absolute -right-2 -top-2 z-10 flex size-5 items-center justify-center rounded-full border border-[#1e1e1e33] bg-white text-ink-4 opacity-0 shadow-sm transition-opacity hover:border-[#6965db] hover:text-[#6965db] group-hover/branch:opacity-100"
       >
@@ -995,10 +1007,19 @@ export type AppNodeData = BranchData & {
   dimmed: boolean;
   /** 带界面的 MCP App：它的面板 kind（`mcp-app:<server>:<uri>`），卡片里直接挂那个界面。 */
   panel: string | null;
+  /**
+   * 带界面的 App 按项目一份（同主机 + 同目录 + 同界面）：画布上只挂一张，挂在一个会话下面，
+   * 同项目别的用过它的会话列在这里，各连一条线过来。`use` 是合起来的调用次数 / 最近调用。
+   */
+  sharers?: AppSharer[];
+  /** 界面自己发起的调用、上下文记在哪个会话上（最近在用它的那个）；不给 = 挂着的会话。 */
+  activeSessionId?: string;
   /** 折叠成小标签（连线中点的钮切换）。 */
   folded: boolean;
 };
 export type AppNode = Node<AppNodeData, "app">;
+/** 共用一张应用卡的别的会话：连线从它的会话卡出来。 */
+export type AppSharer = { key: string; nodeId: string; running: boolean };
 
 const shotCache = new Map<string, string>();
 
@@ -1228,7 +1249,15 @@ function FoldedApp({ data, use }: { data: AppNodeData; use: AppUse }) {
 function EmbedBranch({ data, use, kind, w, h }: { data: AppNodeData; use: AppUse; kind: string; w: number; h: number }) {
   const act = useActions();
   const Panel = panelFor(kind)?.Panel;
-  const close = () => act.closeBranch(data.host, data.sessionId, data.branch, data.sig);
+  const sharers = data.sharers ?? [];
+  const close = () =>
+    act.closeBranch(
+      data.host,
+      data.sessionId,
+      data.branch,
+      data.sig,
+      sharers.map((s) => s.key),
+    );
   const tone = APP_TONES.mcp;
   return (
     <div
@@ -1240,7 +1269,20 @@ function EmbedBranch({ data, use, kind, w, h }: { data: AppNodeData; use: AppUse
       <Handle type="target" position={Position.Left} id="in" isConnectable={false} className={HIDE_HANDLE} />
       <div className="flex items-center gap-1 px-1">
         <div className="min-w-0 flex-1">
-          <AppHead use={use} drag extra={<GripHorizontal size={13} className="text-ink-5" />} />
+          <AppHead
+            use={use}
+            drag
+            extra={
+              <>
+                <GripHorizontal size={13} className="text-ink-5" />
+                {sharers.length > 0 && (
+                  <span title="同一项目的会话共用这一个界面" className={TYPE.meta}>
+                    {sharers.length + 1} 个会话 ·
+                  </span>
+                )}
+              </>
+            }
+          />
         </div>
         <button
           type="button"
@@ -1262,7 +1304,9 @@ function EmbedBranch({ data, use, kind, w, h }: { data: AppNodeData; use: AppUse
       <div className="sw-embed nodrag nopan nowheel relative flex min-h-0 flex-1 overflow-hidden rounded-[8px] border border-[#1e1e1e1f]">
         {Panel ? (
           <GatewayScope host={data.host}>
-            <Panel kind={kind} sessionId={data.sessionId} onClose={close} lead={null} controls={null} />
+            <ErrorBoundary label={use.server} resetKey={kind} onClose={close}>
+              <Panel kind={kind} sessionId={data.activeSessionId ?? data.sessionId} onClose={close} lead={null} controls={null} />
+            </ErrorBoundary>
           </GatewayScope>
         ) : null}
       </div>
