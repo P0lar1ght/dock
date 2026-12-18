@@ -5,6 +5,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { presetKey, useApp, useGatewayId } from "../../dock/store";
 import { prefs, usePrefs, type Prefs } from "../../dock/prefs";
 import { configStatus } from "../../dock/settingsApi";
+import { presetsFor } from "../../model";
 import { pickDirectory } from "../pickDirectory";
 import { Card, Page, Row, Section, Segmented, Select, TextInput, Toggle, flashSaved, secondaryButton, smallButton, useLoad } from "./ui";
 
@@ -28,25 +29,15 @@ export function GeneralPane() {
     <Page title="常规" subtitle="新对话、启动与通知">
       <Section title="新对话">
         <Card>
-          <Row label="默认预设" desc="选了项目的新对话用它；侧栏品牌行的下拉也改这一项，并只列出这个预设的项目和最近会话">
+          <Row label="默认预设" desc="选了项目的新对话用它；侧栏品牌行的下拉也改这一项，并只列出这个预设的项目和最近会话。不选项目的会话固定用 Master">
             <Select
               value={preset}
-              options={app.presets.filter((x) => x.available).map((x) => ({ value: x.id, label: x.label }))}
+              options={presetsFor(app.presets, false).map((x) => ({ value: x.id, label: x.label }))}
               onChange={(id) => {
                 localStorage.setItem(presetStoreKey, id);
                 window.dispatchEvent(new CustomEvent("dock:new-chat-preset", { detail: id }));
                 flashSaved();
               }}
-            />
-          </Row>
-          <Row label="日常聊天预设" desc="不选项目开的会话用它；也可以在输入框里换">
-            <Select
-              value={app.presets.some((x) => x.id === p.chatPreset && x.available) ? p.chatPreset : ""}
-              options={[
-                { value: "", label: "跟默认预设" },
-                ...app.presets.filter((x) => x.available).map((x) => ({ value: x.id, label: x.label })),
-              ]}
-              onChange={(id) => set("chatPreset", id)}
             />
           </Row>
           <Row
