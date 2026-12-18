@@ -36,6 +36,8 @@ import {
   FolderOpen,
   FolderPlus,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   PenLine,
   Pencil,
   RotateCw,
@@ -50,6 +52,7 @@ import { dock } from "../dock/client";
 import { sameItems, store, useApp, useThreadSelector, useTurnChanges } from "../dock/store";
 import { IconButton } from "./chrome";
 import { PanelHeader } from "./PanelHeader";
+import { TreeResizer, treeIndent, treePaneProps, useTreeLayout } from "./files/TreeLayout";
 import { Markdown } from "./Markdown";
 import { imeComposing } from "../dock/ime";
 import type { PathTarget } from "./markdown/pathLink";
@@ -146,6 +149,7 @@ export function FilesPanel({
   const [dirs, setDirs] = useState<Map<string, Dir>>(new Map());
   const [expanded, setExpanded] = useState<Set<string>>(new Set([""]));
   const [hidden, setHidden] = useState(false);
+  const tree = useTreeLayout();
   const [selected, setSelected] = useState<string | null>(null);
   const [file, setFile] = useState<FileView | { kind: "loading" } | { kind: "error"; message: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -184,8 +188,8 @@ export function FilesPanel({
   }, [sessionId]);
 
   const loadDir = useCallback(
-    async (path: string) => {
-      if (!sessionId) return;
+    async (path: string): Promise<Dir | null> => {
+      if (!sessionId) return null;
       try {
         const r = await dock.call<{ root: string; path: string; entries: Entry[]; truncated: boolean }>("fs/list", {
           threadId: sessionId,
@@ -194,10 +198,13 @@ export function FilesPanel({
         });
         setRoot(r.root);
         setError(null);
-        setDirs((prev) => new Map(prev).set(path, { entries: r.entries, truncated: r.truncated }));
+        const dir = { entries: r.entries, truncated: r.truncated };
+        setDirs((prev) => new Map(prev).set(path, dir));
+        return dir;
       } catch (e) {
         if (path === "") setError(message(e));
         else setDirs((prev) => new Map(prev).set(path, { entries: [], truncated: false }));
+        return null;
       }
     },
     [sessionId, hidden],
@@ -239,16 +246,32 @@ export function FilesPanel({
     if (connected && selectedRef.current) void loadFile(selectedRef.current, true);
   }, [changedKey, connected, loadFile]);
 
-  const toggle = (path: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else {
-        next.add(path);
-        if (!dirs.has(path)) void loadDir(path);
-      }
-      return next;
-    });
+  const dirsRef = useRef(dirs);
+  dirsRef.current = dirs;
+  /**
+   * 展开一个目录：里面只有一个子目录（Java 的 com/polar/… 那种）就一路接着展开，
+   * 树上合成一行（见 Tree 的 `chainOf`），不用一层层点、也不一层层缩进。
+   */
+  const expandChain = async (path: string) => {
+    let at = path;
+    for (let i = 0; i < 32; i++) {
+      const dir = dirsRef.current.get(at) ?? (await loadDir(at));
+      const only = dir && !dir.truncated && dir.entries.length === 1 ? dir.entries[0] : null;
+      if (!only || only.kind !== "dir") return;
+      at = only.path;
+      const next = at;
+      setExpanded((prev) => (prev.has(next) ? prev : new Set(prev).add(next)));
+    }
+  };
+  /** 点一行目录。`chain` = 合成一行的那串目录（头到尾）：开着就整串收起，收着就从尾巴往下展开。 */
+  const toggle = (chain: string[]) => {
+    const tail = chain[chain.length - 1];
+    if (expanded.has(tail)) {
+      setExpanded((prev) => new Set([...prev].filter((p) => !chain.includes(p))));
+      return;
+    }
+    setExpanded((prev) => new Set(prev).add(tail));
+    void expandChain(tail);
   };
 
   const open = (path: string) => {
@@ -457,12 +480,27 @@ export function FilesPanel({
     }
   };
 
+  /** 树上点开文件：窄面板的抽屉跟着收回，让出预览。 */
+  const openFromTree = (path: string) => {
+    if (tree.narrow) tree.setDrawer(false);
+    if (path !== selected) guarded(() => open(path));
+  };
+
   return (
     <aside className="glass-pane enter-fade relative flex min-h-0 min-w-0 flex-1 flex-col bg-white">
       <PanelHeader className="flex h-11 shrink-0 items-center gap-2.5 border-b border-line-soft px-4">
         {lead}
         <Folder data-fold="title" size={16} className="shrink-0 text-ink-3" />
         <span data-fold="title" className="shrink-0 text-[13px] font-semibold text-ink">文件</span>
+        {sessionId && !error && (
+          <IconButton
+            icon={tree.visible ? PanelLeftClose : PanelLeftOpen}
+            label={tree.visible ? "收起文件树" : "展开文件树"}
+            size={14}
+            onClick={tree.toggle}
+            className={`size-7 ${tree.narrow && tree.drawer ? "text-accent" : "text-ink-4"}`}
+          />
+        )}
         {sessionId && root && (
           <span data-fold="shrink" data-min="44" className="h-6 min-w-0 truncate rounded-full bg-fill px-2.5 font-mono text-xs leading-6 text-ink-3" title={root}>
             {tildify(root)}
@@ -509,8 +547,15 @@ export function FilesPanel({
       ) : error ? (
         <Empty icon={Folder} title="读不了这个目录" text={error} action={{ label: "重试", run: refresh }} />
       ) : (
-        <div className="flex min-h-0 flex-1">
-          <div className="flex w-[clamp(200px,38%,270px)] shrink-0 flex-col border-r border-line-soft bg-pane">
+        <div ref={tree.rowRef} className="relative flex min-h-0 flex-1">
+          {/* 窄面板里抽屉拉出来时盖一层，点空白收回。 */}
+          {tree.narrow && tree.drawer && (
+            <div className="enter-fade absolute inset-0 z-10 bg-black/[0.06]" onClick={() => tree.setDrawer(false)} />
+          )}
+          <div {...treePaneProps(tree)}>
+            <TreeResizer t={tree} />
+            {/* 收起时宽度收到 0：里面不跟着挤，按最窄宽度裁掉。 */}
+            <div className="flex min-h-0 min-w-[160px] flex-1 flex-col">
             <div className="px-3 pb-2 pt-3">
               <button
                 type="button"
@@ -526,7 +571,7 @@ export function FilesPanel({
               data-tree-root
               onContextMenu={(e) => onRowMenu(e, null)}
               onKeyDown={onTreeKey}
-              className={`thin-scroll flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-2 pb-2 transition-colors duration-[var(--dur-fast)] ${
+              className={`thin-scroll flex min-h-0 flex-1 flex-col gap-px overflow-y-auto overflow-x-hidden px-2 pb-2 transition-colors duration-[var(--dur-fast)] ${
                 drag.drag?.target === "" ? "bg-[#0a84ff0d]" : ""
               }`}
             >
@@ -539,7 +584,7 @@ export function FilesPanel({
                   selected={selected}
                   changed={changed}
                   onToggle={toggle}
-                  onOpen={(path) => path !== selected && guarded(() => open(path))}
+                  onOpen={openFromTree}
                   edit={
                     canEdit
                       ? {
@@ -558,15 +603,16 @@ export function FilesPanel({
                 <span className="px-2 py-1 text-xs text-ink-4">正在读目录…</span>
               )}
               {outside.length > 0 && (
-                <OutsideGroup paths={outside} selected={selected} onOpen={(path) => path !== selected && guarded(() => open(path))} />
+                <OutsideGroup paths={outside} selected={selected} onOpen={openFromTree} />
               )}
             </div>
             {(changed.size > 0 || outside.length > 0) && (
               <div className="flex items-center gap-1.5 border-t border-line-soft px-4 py-2.5">
                 <span className="size-1.5 rounded-full bg-accent" />
-                <span className="text-[11px] text-ink-4">这个会话里 agent 改过的文件</span>
+                <span className="truncate text-[11px] text-ink-4">这个会话里 agent 改过的文件</span>
               </div>
             )}
+            </div>
           </div>
           <Preview
             sessionId={sessionId}
@@ -653,6 +699,20 @@ interface TreeEdit {
   wrapClick?: (run: () => void) => () => void;
 }
 
+/** 从 `head` 往下：展开着、只有一个子目录的一路接上（`java` → `com` → `polar`）。 */
+function chainOf(head: Entry, dirs: Map<string, Dir>, expanded: Set<string>): Entry[] {
+  const chain = [head];
+  let at = head;
+  while (expanded.has(at.path) && chain.length < 32) {
+    const d = dirs.get(at.path);
+    const only = d && !d.truncated && d.entries.length === 1 ? d.entries[0] : null;
+    if (!only || only.kind !== "dir") break;
+    chain.push(only);
+    at = only;
+  }
+  return chain;
+}
+
 function Tree({
   path,
   depth,
@@ -670,7 +730,7 @@ function Tree({
   expanded: Set<string>;
   selected: string | null;
   changed: Set<string>;
-  onToggle: (path: string) => void;
+  onToggle: (chain: string[]) => void;
   onOpen: (path: string) => void;
   edit: TreeEdit;
 }) {
@@ -688,11 +748,11 @@ function Tree({
         onCancel={edit.onCancel!}
       />
     ) : null;
-  if (!dir) return <span className="py-1 text-xs text-ink-4" style={{ paddingLeft: 8 + depth * 16 }}>…</span>;
+  if (!dir) return <span className="py-1 text-xs text-ink-4" style={{ paddingLeft: treeIndent(depth) }}>…</span>;
   if (dir.entries.length === 0 && depth > 0)
     return (
       creating ?? (
-        <span className="py-1 text-xs text-ink-5" style={{ paddingLeft: 30 + depth * 16 }}>
+        <span className="py-1 text-xs text-ink-5" style={{ paddingLeft: treeIndent(depth, 22) }}>
           空目录
         </span>
       )
@@ -701,15 +761,18 @@ function Tree({
   return (
     <>
       {creating}
-      {dir.entries.map((e) => {
-        const isDir = e.kind === "dir";
+      {dir.entries.map((head) => {
+        const isDir = head.kind === "dir";
+        // 只有一个子目录的目录合成一行：`java / com / polar`。改名、右键、拖进来都对着最后一段。
+        const chain = isDir ? chainOf(head, dirs, expanded) : [head];
+        const e = chain[chain.length - 1];
         const open = expanded.has(e.path);
         const active = selected === e.path;
         const renaming = naming?.kind === "rename" && naming.path === e.path;
         const dropHere = isDir && edit.drag?.target === e.path;
-        const dragged = edit.drag?.from === e.path;
+        const dragged = edit.drag?.from === e.path || edit.drag?.from === head.path;
         return (
-          <div key={e.path} className="flex flex-col gap-px">
+          <div key={head.path} className="flex flex-col gap-px">
             {renaming ? (
               <NameInput
                 depth={depth}
@@ -725,13 +788,13 @@ function Tree({
                 title={e.path}
                 data-tree-dir={isDir ? e.path : parentOf(e.path)}
                 data-tree-folder={isDir ? e.path : undefined}
-                onClick={wrap(() => (isDir ? onToggle(e.path) : onOpen(e.path)))}
+                onClick={wrap(() => (isDir ? onToggle(chain.map((c) => c.path)) : onOpen(e.path)))}
                 onContextMenu={(ev) => edit.onMenu(ev, e)}
                 onPointerDown={edit.onDragStart && ((ev) => edit.onDragStart!(ev, e.path))}
                 className={`motion-colors flex h-7 shrink-0 items-center gap-1.5 rounded-md pr-2 text-left ${
                   dropHere ? "bg-[#0a84ff1f] ring-1 ring-inset ring-accent" : active ? "bg-selected" : "hover:bg-hover"
                 } ${dragged ? "opacity-50" : ""}`}
-                style={{ paddingLeft: 8 + depth * 16 }}
+                style={{ paddingLeft: treeIndent(depth) }}
               >
                 {isDir ? (
                   open ? (
@@ -743,28 +806,46 @@ function Tree({
                   <span className="size-3.5 shrink-0" />
                 )}
                 {isDir ? <FolderIcon open={open} /> : <TypeIcon name={e.name} />}
-                <span className={`min-w-0 flex-1 truncate text-[13px] text-ink ${active ? "font-medium" : ""}`}>{e.name}</span>
+                {chain.length > 1 ? (
+                  <span className="flex min-w-0 flex-1 items-baseline text-[13px]">
+                    {/* 前面几段先让位，最后一段最后才截断。 */}
+                    <span className="min-w-0 shrink-[4] truncate text-ink-3">
+                      {chain
+                        .slice(0, -1)
+                        .map((c) => c.name)
+                        .join(" / ")}
+                    </span>
+                    <span className="shrink-0 whitespace-pre text-ink-5"> / </span>
+                    <span className="min-w-[2.5em] shrink truncate text-ink">{e.name}</span>
+                  </span>
+                ) : (
+                  <span className={`min-w-0 flex-1 truncate text-[13px] text-ink ${active ? "font-medium" : ""}`}>{e.name}</span>
+                )}
                 {changed.has(e.path) && <span className="size-1.5 shrink-0 rounded-full bg-accent" />}
               </button>
             )}
             {isDir && open && (
-              <Tree
-                path={e.path}
-                depth={depth + 1}
-                dirs={dirs}
-                expanded={expanded}
-                selected={selected}
-                changed={changed}
-                onToggle={onToggle}
-                onOpen={onOpen}
-                edit={edit}
-              />
+              // 缩进参考线：竖在这一层箭头底下，层级深了也看得出谁是谁的。
+              <div className="relative flex flex-col gap-px">
+                <span className="pointer-events-none absolute inset-y-0 w-px bg-line-soft" style={{ left: treeIndent(depth, 7) }} />
+                <Tree
+                  path={e.path}
+                  depth={depth + 1}
+                  dirs={dirs}
+                  expanded={expanded}
+                  selected={selected}
+                  changed={changed}
+                  onToggle={onToggle}
+                  onOpen={onOpen}
+                  edit={edit}
+                />
+              </div>
             )}
           </div>
         );
       })}
       {dir.truncated && (
-        <span className="py-1 text-xs text-ink-4" style={{ paddingLeft: 30 + depth * 16 }}>
+        <span className="py-1 text-xs text-ink-4" style={{ paddingLeft: treeIndent(depth, 22) }}>
           只列了前 5000 项
         </span>
       )}
