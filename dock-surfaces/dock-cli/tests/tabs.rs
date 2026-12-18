@@ -1730,6 +1730,59 @@ async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
     );
 }
 
+/// Master 和目录绑定：不绑项目的目录新开的页就是 Master（不管从哪一页继承）；从 Master 那一页
+/// 开到项目里的（Master 派活、定时任务新开会话）换回默认预设；项目里点名 Master 报错。
+#[tokio::test]
+async fn new_pages_bind_master_to_sessions_without_a_project() {
+    let root = boot().await;
+    root.plugin(dock_spine::agent_presets(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let pid = std::process::id();
+    let chat_dir = dock_base::config::dock_home()
+        .join("chats")
+        .join(format!("20261218-000000-{pid}"));
+    let project = std::env::temp_dir().join(format!("dock-master-project-{pid}"));
+    for dir in [&chat_dir, &project] {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let preset_of = |page: &cordis::Context| {
+        page.get::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
+            .map(|p| p.current_id())
+    };
+    let tabs = root.get::<Tabs>(TABS).unwrap();
+    let chat = tabs.open_at(&chat_dir, None).await.unwrap();
+    assert_eq!(
+        preset_of(&chat).as_deref(),
+        Some(dock_spine::MASTER_PRESET_ID)
+    );
+    let from_master = tabs
+        .open_new_session_from(chat.clone(), &project, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        preset_of(&from_master).as_deref(),
+        Some(dock_spine::DEFAULT_PRESET_ID),
+        "Master 开到项目里的会话不沿用 Master"
+    );
+    let err = tabs
+        .open_new_session_from(chat.clone(), &project, Some(dock_spine::MASTER_PRESET_ID))
+        .await
+        .unwrap_err();
+    assert!(err.contains("不绑项目"), "{err}");
+    let err = tabs
+        .open_new_session_from(chat.clone(), &chat_dir, Some("code"))
+        .await
+        .unwrap_err();
+    assert!(err.contains("只用 Master"), "{err}");
+    for dir in [&chat_dir, &project] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// `/tab fork` 记来源（docs/SUBAGENT-FORK.md 第 4 节）：用户从这一页分出、带完整上下文。
 #[tokio::test]
 async fn tab_fork_records_its_lineage() {

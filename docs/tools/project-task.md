@@ -5,7 +5,7 @@
 ## `tool-project-task`
 
 - **ctx**：→ `"tools"`（live `"tabs"` `"subagents"` `"roster"`）
-- **模型工具**：`project_task`（`code` 预设里按需）
+- **模型工具**：`project_task`（`master` 预设常驻；`code` 不再带它——派活统一由 Master 做）
 - **源码**：`dock-orchestration/dock-orchestrator/src/project_task.rs`（跨会话的能力归 Orchestration；由 `dock-cli` 挂，`install_app` 不含）
 - **认项目 / 聊天背景**：spine 的 `session/projects.rs`、`session/chat.rs`（`host.view("chat")`）
 - **权限键**：工具登记时自带（`Tools::register_with_permission`），按项目分
@@ -60,7 +60,8 @@
 
 - 只在日常聊天的页（`$DOCK_HOME/chats/*`）、主会话、这一页叫得到 `project_task` 时发。
 - `agent/step-start` 的 preamble（槽位 14，名册之后、目标之前），一段会话只发一次（以「这是日常聊天」开头认）。
-- 内容：这里没有项目；要在项目里动手用 `project_task`（按需，先 `search_tool`）；列出认识的项目。
+- 内容：这里没有项目；要在项目里动手用 `project_task`（先 `list` 看各项目在干嘛，有合适的会话就接着说）；列出认识的项目。
+- 不变的那部分（Master 的职责、怎么派、怎么汇总）在 `master` 预设的人设里；这段只放会变的（这段聊天的目录、认识哪些项目）。
 - 为什么要它：实测没有它时模型不知道这颗按需工具，直接拿 `bash` 跨目录去动别的项目。
 
 ### 权限

@@ -22,7 +22,7 @@ pub use agent::loop_plugin::agent_loop;
 pub use agent::presets::{
     agent_presets, blocked_tool_message, is_shipped, lint_preset_dir, shipped_roles, AgentPreset,
     AgentPresets, PresetEdit, PresetLint, PresetOrigin, SubagentDef, CORDIS_PRESET_ID,
-    DEFAULT_PRESET_ID, MINIMAL_PRESET_ID, WARDEN_PRESET_ID,
+    DEFAULT_PRESET_ID, MASTER_PRESET_ID, MINIMAL_PRESET_ID, WARDEN_PRESET_ID,
 };
 pub use agent::runtime::{
     preview_first_request, BoxFuture, Driver, FirstRequest, GrokStep, LoopHandle,
@@ -153,7 +153,7 @@ pub use session::attachments::{
     blob_path, digest_of, hydrate as hydrate_user_image, image_len as user_image_len,
     store as store_user_image, UserImageRef, MAX_USER_IMAGE_BYTES,
 };
-pub use session::chat::PROJECT_TASK;
+pub use session::chat::{bound_preset, PROJECT_TASK};
 pub use session::commands::session_commands;
 pub use session::compaction::{
     CompactPhase, CompactProgress, CompactStatus, CompactTrigger, PageCompaction,

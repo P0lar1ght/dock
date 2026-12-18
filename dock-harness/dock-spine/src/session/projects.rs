@@ -31,10 +31,12 @@ pub fn known_projects(root: &Context) -> Vec<PathBuf> {
     seen
 }
 
-/// 日常聊天自己的目录（`$DOCK_HOME/chats/` 的直接子目录），不当项目。
+/// 日常聊天自己的目录（`$DOCK_HOME/chats/` 的直接子目录），不当项目。两边都按真实路径比：
+/// macOS 的 `/var` 是 `/private/var` 的软链接，只规范一边就认不出来。
 pub fn is_chat_dir(cwd: &Path) -> bool {
     let root = dock_base::config::dock_home().join("chats");
     let root = root.canonicalize().unwrap_or(root);
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     cwd.parent() == Some(root.as_path())
 }
 
@@ -117,6 +119,23 @@ pub fn project_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 聊天目录经软链接写过来也认得（macOS 的临时目录在 `/var` 下，真实路径是 `/private/var`）。
+    #[cfg(unix)]
+    #[test]
+    fn a_chat_dir_is_recognised_through_a_symlink() {
+        let chats = dock_base::config::dock_home().join("chats");
+        let dir = chats.join(format!("dock-chat-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = std::env::temp_dir().join(format!("dock-chat-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&chats, &link).unwrap();
+        let through = link.join(dir.file_name().unwrap());
+        assert!(is_chat_dir(&through), "{}", through.display());
+        assert!(!is_chat_dir(&link), "chats 目录本身不是某段聊天");
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// 路径直接认；家目录、根、不存在的目录都拒；名字在不认识时列出认识的项目。
     #[test]

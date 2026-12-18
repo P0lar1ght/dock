@@ -617,6 +617,8 @@ impl Tabs {
                 if !sessions.adopt_archived(archived) {
                     return Err(format!("{} 下没有会话 {archived}", cwd.display()));
                 }
+            } else {
+                bind_master(&child, cwd);
             }
             Ok(())
         })();
@@ -690,6 +692,11 @@ impl Tabs {
         cwd: &Path,
         preset: Option<&str>,
     ) -> Result<Context, String> {
+        // 点名的预设先过 Master 和目录的绑定（项目里不能点 Master，聊天里只能 Master）：
+        // 先验再开页，不合规就别留下空页。没点名的由 `open_at_from` 按目录定。
+        if preset.is_some() {
+            crate::session::chat::bound_preset(cwd, preset)?;
+        }
         let ctx = self.open_at_from(source, cwd, None).await?;
         if let (Some(id), Some(presets)) = (preset, ctx.get::<AgentPresets>(AGENT_PRESETS)) {
             if let Err(e) = presets.pin(id) {
@@ -1121,6 +1128,29 @@ pub fn tabs() -> Plugin {
             ctx.provide(TABS, Tabs::new(ctx.clone(), config.clone()))?,
         ))
     })
+}
+
+/// 新开的页：Master 和目录绑定（`session/chat.rs` 的 `bound_preset`）。日常聊天的目录钉成
+/// Master；从 Master 那一页继承来、却开在项目里的（Master 派活、定时任务新开会话）换回默认预设。
+/// 恢复旧会话不走这里：照它记下的预设。
+fn bind_master(page: &Context, cwd: &Path) {
+    use crate::agent::presets::{DEFAULT_PRESET_ID, MASTER_PRESET_ID};
+    let Some(presets) = page.get::<AgentPresets>(AGENT_PRESETS) else {
+        return;
+    };
+    let current = presets.current_id();
+    let want = if crate::session::projects::is_chat_dir(cwd) {
+        MASTER_PRESET_ID
+    } else if current == MASTER_PRESET_ID {
+        DEFAULT_PRESET_ID
+    } else {
+        return;
+    };
+    if current != want {
+        if let Err(e) = presets.pin(want) {
+            eprintln!("dock: 新页的预设没切到 {want}：{e}");
+        }
+    }
 }
 
 #[cfg(test)]
