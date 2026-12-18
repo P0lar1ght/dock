@@ -11,38 +11,26 @@
 //! 权限：派活本身按项目过门（键 `project_task:<项目目录>`，「始终允许」按项目记），
 //! 智能授权下归硬清单（跨项目，一定问人）。开出来的会话里改文件、跑命令照那个会话
 //! 自己的权限门走。
+//!
+//! 跨会话的能力归 Orchestration：这颗工具是模型的入口，和插件的 `host.session_*` 同在
+//! `dock-orchestrator`（原在 `dock-spine/src/tools/project_task/`）。认项目的规矩在 spine 的
+//! [`dock_spine::resolve_project`] 一份，聊天页的背景提醒在 spine 的 `chat` 视图。
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use cordis::{plugin, Context, Inject, Plugin};
+use dock_spine::{
+    exec_ctx, is_main_identity, job_route as route, own_registered, page_sessions, project_name,
+    resolve_project, session_home, AgentPresets, JobRoute, LogEvent, PageClosed, PageTurnEnd,
+    PermissionFn, Roster, SessionRef, Sessions, Subagents, Tabs, ToolBody, ToolCall, ToolResult,
+    ToolSpec, Tools, TurnEndStatus, AGENT_PRESETS, PROJECT_TASK, ROSTER, SESSIONS, SESSION_PORT,
+    SESSION_TURN_END, SUBAGENTS, TABS, TABS_PAGE_CLOSED, TOOLS,
+};
 use serde_json::Value;
 
-use crate::agent::presets::AgentPresets;
-use crate::host::tabs::{PageClosed, Tabs};
-use crate::names::{
-    AGENT_PRESETS, ROSTER, SESSIONS, SESSION_PORT, SESSION_TURN_END, SUBAGENTS, TABS,
-    TABS_PAGE_CLOSED, TOOLS,
-};
-use crate::session::log::{PageTurnEnd, Sessions, TurnEndStatus};
-use crate::session::roster::Roster;
-use crate::tools::jobs::{route, JobRoute};
-use crate::tools::registry::{exec_ctx, own_registered, tool_result, ToolBody, Tools};
-use crate::tools::task::Subagents;
-use crate::SessionRef;
-use dock_base::types::{is_main_identity, LogEvent, ToolCall, ToolResult, ToolSpec};
-
-pub const PROJECT_TASK: &str = "project_task";
-
-/// 带回去的回复最多这么多字；再长的截掉并说明。
 const MAX_REPLY_CHARS: usize = 12_000;
-
-/// 列「认识的项目」时最多列几个。
-const MAX_LISTED_PROJECTS: usize = 20;
-
-/// 日常聊天背景提醒的开头；历史里有它就不再发。
-const CHAT_MARKER: &str = "<system-reminder>\n这是日常聊天";
 
 const DESCRIPTION: &str = "Start a task in another project: opens a new Dock session in that project directory (it shows up in the user's sidebar under that project), sends it `prompt`, and returns right away with the session's thread_id. When that session's turn ends, its final reply is delivered back here as a notification and wakes this conversation -- do not poll or wait for it, and do not repeat the work yourself.\n\n\
 Use it when the user asks to actually do something in one of their projects (\"go run X in the dock project\", \"fix this in my blog repo\") while talking here. The other session starts with no memory of this conversation: write `prompt` as a complete, self-contained brief (goal, relevant decisions from this chat, constraints, what to report back).\n\n\
@@ -106,71 +94,28 @@ pub fn tool_project_task() -> Plugin {
         };
         own_registered(
             ctx,
-            vec![tools.register(
+            vec![tools.register_with_permission(
                 ToolSpec {
                     name: PROJECT_TASK.into(),
                     description: DESCRIPTION.into(),
                     parameters_json: PARAMS.into(),
                 },
                 body,
+                // 派活按项目过门：对一个项目「始终允许」不覆盖别的项目。
+                Arc::new(permission_request) as PermissionFn,
             )?],
         )?;
         Ok(None)
     })
 }
 
-/// 日常聊天这一页的背景说明：这里没有项目、动手去项目里用 project_task，并列出认识的
-/// 项目——不说的话模型不知道有这颗按需工具，会拿 bash 直接跨目录去改别的项目（实测）。
-/// 不是主会话、不是日常聊天、叫不到 `project_task` 都是 `None`。怎么进对话是自带插件
-/// `chat` 的策略（前导 14、`once`：这段会话里发过就不再发）。
-fn chat_body(exec: &Context) -> Option<String> {
-    let sessions = exec.get::<Sessions>(SESSIONS)?;
-    if !sessions.is_main() {
-        return None;
+fn tool_result(call: ToolCall, content: impl Into<String>) -> ToolResult {
+    ToolResult {
+        call_id: call.id,
+        name: call.name,
+        content: content.into(),
+        ..Default::default()
     }
-    let home = crate::session::cwd::session_home(exec);
-    if !is_chat_dir(&home) {
-        return None;
-    }
-    if !exec
-        .get::<Tools>(TOOLS)
-        .is_some_and(|t| t.reachable_on(exec, PROJECT_TASK))
-    {
-        return None;
-    }
-    Some(render_chat_reminder(&home, &known_projects(exec)))
-}
-
-/// `host.view("chat")`：`chat` = 这一页是不是日常聊天；`body` = [`chat_body`]（`null` =
-/// 不适用）；`marker` = 认副本用的开头；`projects` = 认识的项目。
-pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
-    let home = crate::session::cwd::session_home(exec);
-    let chat = is_chat_dir(&home);
-    // 每一步、每一页都会走到：不是日常聊天页就不去翻项目名册、不拼正文。
-    let (body, projects) = if chat {
-        let projects: Vec<String> = known_projects(exec)
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect();
-        (chat_body(exec), projects)
-    } else {
-        (None, Vec::new())
-    };
-    Some(serde_json::json!({
-        "marker": CHAT_MARKER,
-        "chat": chat,
-        "home": home.display().to_string(),
-        "body": body,
-        "projects": projects,
-    }))
-}
-
-fn render_chat_reminder(home: &Path, known: &[PathBuf]) -> String {
-    format!(
-        "{CHAT_MARKER}：没有绑定项目，工作目录 {} 只是这段聊天自己的空目录。用户要在某个项目里真的动手（改代码、跑命令、查仓库）时，用 project_task 在那个项目里开一个会话去做（按需工具：先用 search_tool 按名字拿到它），结果会自动送回这里；不要在这里用 bash 或文件工具跨目录直接去动别的项目。\n{}\n</system-reminder>",
-        home.display(),
-        list_projects(known)
-    )
 }
 
 fn failed(call: ToolCall, msg: impl std::fmt::Display) -> ToolResult {
@@ -195,7 +140,7 @@ struct Caller {
 
 fn caller(root: &Context) -> Result<Caller, String> {
     let exec = exec_ctx().unwrap_or_else(|| root.clone());
-    let sessions = crate::session::page::page_sessions(&exec)
+    let sessions = page_sessions(&exec)
         .filter(|s| s.is_main() && !s.live_session_id().is_empty())
         .ok_or_else(|| "要在一个已经落盘的会话里调用".to_string())?;
     let id = sessions.live_session_id();
@@ -332,7 +277,7 @@ async fn continue_session(
         if busy {
             return Err(format!("会话 {thread} 还在跑，等它这一轮的结果送回来再发"));
         }
-        let project = crate::session::cwd::session_home(&page);
+        let project = session_home(&page);
         return Ok((page, project, false));
     }
     let cwd = thread_cwd(root, thread)?;
@@ -358,107 +303,9 @@ fn thread_cwd(root: &Context, thread: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("找不到会话 {thread}"))
 }
 
-/// 用户在里面用过 Dock 的项目目录（名册里的 cwd，去重、新到旧；日常聊天的目录不算）。
-fn known_projects(root: &Context) -> Vec<PathBuf> {
-    let Some(roster) = root.get::<Roster>(ROSTER) else {
-        return Vec::new();
-    };
-    let mut seen = Vec::<PathBuf>::new();
-    for entry in roster.list() {
-        if entry.cwd.as_os_str().is_empty() || is_chat_dir(&entry.cwd) || !entry.cwd.is_dir() {
-            continue;
-        }
-        if !seen.contains(&entry.cwd) {
-            seen.push(entry.cwd);
-        }
-    }
-    seen
-}
-
-/// 日常聊天自己的目录（`$DOCK_HOME/chats/` 的直接子目录），不当项目。
-fn is_chat_dir(cwd: &Path) -> bool {
-    let root = dock_base::config::dock_home().join("chats");
-    let root = root.canonicalize().unwrap_or(root);
-    cwd.parent() == Some(root.as_path())
-}
-
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-}
-
-/// `project` 参数 → 项目目录：路径（绝对 / `~/`）直接认，否则按名字在认识的项目里找。
-pub(crate) fn resolve_project(root: &Context, raw: &str) -> Result<PathBuf, String> {
-    let raw = raw.trim();
-    let path = if raw == "~" {
-        home_dir()
-    } else if let Some(rest) = raw.strip_prefix("~/") {
-        home_dir().map(|h| h.join(rest))
-    } else if Path::new(raw).is_absolute() {
-        Some(PathBuf::from(raw))
-    } else {
-        None
-    };
-    if let Some(path) = path {
-        let dir = path
-            .canonicalize()
-            .map_err(|e| format!("项目目录 {} 打不开：{e}", path.display()))?;
-        if !dir.is_dir() {
-            return Err(format!("{} 不是目录", dir.display()));
-        }
-        if dir.parent().is_none() || home_dir().is_some_and(|h| h == dir) {
-            return Err(format!("{} 太宽了，不能当项目", dir.display()));
-        }
-        if is_chat_dir(&dir) {
-            return Err("那是一个日常聊天的目录，不是项目".into());
-        }
-        return Ok(dir);
-    }
-    let known = known_projects(root);
-    let want = raw.to_lowercase();
-    let hits: Vec<&PathBuf> = known
-        .iter()
-        .filter(|p| project_name(p).to_lowercase() == want)
-        .collect();
-    match hits.as_slice() {
-        [one] => Ok((*one).clone()),
-        [] => Err(format!(
-            "不认识项目 {raw}。{}也可以直接给绝对路径。",
-            list_projects(&known)
-        )),
-        many => Err(format!(
-            "有 {} 个项目都叫 {raw}：{}。用绝对路径指定是哪一个。",
-            many.len(),
-            many.iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join("、")
-        )),
-    }
-}
-
-fn list_projects(known: &[PathBuf]) -> String {
-    if known.is_empty() {
-        return "还没有用 Dock 打开过任何项目。".into();
-    }
-    let shown: Vec<String> = known
-        .iter()
-        .take(MAX_LISTED_PROJECTS)
-        .map(|p| format!("{}（{}）", project_name(p), p.display()))
-        .collect();
-    format!("认识的项目：{}。", shown.join("、"))
-}
-
-fn project_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
-}
-
 /// 权限请求：键按项目记（对一个项目「始终允许」不覆盖别的项目），摘要写明项目和任务。
 /// 项目解析不出来时按工具名问（反正执行时会报错）。
-pub(crate) fn permission_request(exec: &Context, arguments: &str) -> (String, String) {
+fn permission_request(exec: &Context, arguments: &str) -> (String, String) {
     let v: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
     let prompt = text_arg(&v, "prompt")
         .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -474,7 +321,7 @@ pub(crate) fn permission_request(exec: &Context, arguments: &str) -> (String, St
             .or_else(|e| {
                 root.get::<Tabs>(TABS)
                     .and_then(|tabs| page_of_session(&tabs, thread))
-                    .map(|p| crate::session::cwd::session_home(&p))
+                    .map(|p| session_home(&p))
                     .ok_or(e)
             })
             .map(|cwd| (cwd, format!("接着会话 {thread} 说"))),
@@ -593,6 +440,7 @@ fn render_notice(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn dispatch() -> Dispatch {
         Dispatch {
@@ -654,56 +502,18 @@ mod tests {
     fn the_reply_is_taken_from_this_turn_only() {
         let sessions = Sessions::isolated_as(Context::new(), "probe");
         sessions.append(LogEvent::User("上次".into()));
-        sessions.append(LogEvent::LlmStream(crate::LlmOutput {
+        sessions.append(LogEvent::LlmStream(dock_spine::LlmOutput {
             text: "上次的结论".into(),
             ..Default::default()
         }));
         let from = sessions.with_log(|events, _| events.len());
         sessions.append(LogEvent::User("这次".into()));
         assert_eq!(reply_since(&sessions, from), None);
-        sessions.append(LogEvent::LlmStream(crate::LlmOutput {
+        sessions.append(LogEvent::LlmStream(dock_spine::LlmOutput {
             text: "这次的结论".into(),
             ..Default::default()
         }));
         assert_eq!(reply_since(&sessions, from).as_deref(), Some("这次的结论"));
-    }
-
-    /// 路径直接认；家目录、根、不存在的目录都拒；名字在不认识时列出认识的项目。
-    #[test]
-    fn projects_resolve_from_paths_and_refuse_too_wide_ones() {
-        let root = Context::new();
-        let dir = std::env::temp_dir().join(format!("dock-project-task-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let canonical = dir.canonicalize().unwrap();
-        assert_eq!(
-            resolve_project(&root, dir.to_str().unwrap()).unwrap(),
-            canonical
-        );
-        assert!(resolve_project(&root, "/").unwrap_err().contains("太宽"));
-        if home_dir().is_some() {
-            assert!(resolve_project(&root, "~").unwrap_err().contains("太宽"));
-        }
-        assert!(resolve_project(&root, "/no/such/dir/dock-x")
-            .unwrap_err()
-            .contains("打不开"));
-        let err = resolve_project(&root, "没有这个项目").unwrap_err();
-        assert!(err.contains("不认识项目 没有这个项目"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// 日常聊天的提醒点名 project_task、列出认识的项目；以标记开头，发过一次就认得出来。
-    #[test]
-    fn the_chat_reminder_names_the_tool_and_the_projects() {
-        let text = render_chat_reminder(
-            Path::new("/home/me/.dock/chats/x"),
-            &[PathBuf::from("/work/dock")],
-        );
-        assert!(text.starts_with(CHAT_MARKER), "{text}");
-        assert!(text.contains("project_task"), "{text}");
-        assert!(text.contains("dock（/work/dock）"), "{text}");
-        assert!(text.ends_with("</system-reminder>"), "{text}");
-        let none = render_chat_reminder(Path::new("/c"), &[]);
-        assert!(none.contains("还没有用 Dock 打开过任何项目"), "{none}");
     }
 
     /// 权限键按项目分：对一个项目点的「始终允许」不覆盖别的项目；摘要写项目和任务。

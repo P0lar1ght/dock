@@ -6,7 +6,9 @@
 
 - **ctx**：→ `"tools"`（live `"tabs"` `"subagents"` `"roster"`）
 - **模型工具**：`project_task`（`code` 预设里按需）
-- **源码**：`dock-harness/dock-spine/src/tools/project_task/mod.rs`
+- **源码**：`dock-orchestration/dock-orchestrator/src/project_task.rs`（跨会话的能力归 Orchestration；由 `dock-cli` 挂，`install_app` 不含）
+- **认项目 / 聊天背景**：spine 的 `session/projects.rs`、`session/chat.rs`（`host.view("chat")`）
+- **权限键**：工具登记时自带（`Tools::register_with_permission`），按项目分
 
 日常聊天（不选项目的会话）是想清楚之前的头脑风暴入口。
 想清楚之后，聊天里的 agent 用 `project_task` 让某个项目真的动手。

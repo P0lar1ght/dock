@@ -139,6 +139,10 @@ pub(crate) async fn with_exec_ctx_async<T>(
 /// Body stored by [`Tools::register`]. Owns what it needs; do not capture `Tools`.
 pub type ToolBody = Arc<dyn Fn(ToolCall) -> BoxFuture<'static, ToolResult> + Send + Sync>;
 
+/// 工具自己定权限请求：`(调用方那一页, 参数 JSON) -> (键, 摘要)`。「始终允许 / 始终拒绝」
+/// 按键记；摘要给用户看。不给就按工具名记（[`permission_request`]）。
+pub type PermissionFn = Arc<dyn Fn(&Context, &str) -> (String, String) + Send + Sync>;
+
 struct Entry {
     spec: ToolSpec,
     body: ToolBody,
@@ -146,6 +150,8 @@ struct Entry {
     /// 登记它的行为插件（`.dock/plugins/<id>/` 的 id）：预设的 `plugins` 名单外的
     /// 插件，它的工具在那一页叫不动。只有插件目录装的动态包带这一项。
     owner: Option<String>,
+    /// 这颗工具自己定的权限键 / 摘要（[`Tools::register_with_permission`]）。
+    permission: Option<PermissionFn>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -218,6 +224,36 @@ impl Tools {
         Ok(d)
     }
 
+    /// [`Self::register`]，权限请求的键和摘要由这颗工具自己定（比如按它作用的项目记，
+    /// 对一个项目点的「始终允许」不覆盖别的项目）。
+    pub fn register_with_permission(
+        &self,
+        spec: ToolSpec,
+        body: ToolBody,
+        permission: PermissionFn,
+    ) -> cordis::Result<Disposable> {
+        let name = spec.name.clone();
+        let d = self.register_inner(spec, body, ExtraKind::Regular)?;
+        if let Some(entry) = self.extra.lock().unwrap().get_mut(&name) {
+            entry.permission = Some(permission);
+        }
+        Ok(d)
+    }
+
+    /// 这次调用的权限键和摘要：工具自己定了就用它的，否则按 [`permission_request`]。
+    fn permission_for(&self, exec: &Context, name: &str, arguments: &str) -> (String, String) {
+        let own = self
+            .extra
+            .lock()
+            .unwrap()
+            .get(name)
+            .and_then(|e| e.permission.clone());
+        match own {
+            Some(describe) => describe(exec, arguments),
+            None => permission_request(exec, name, arguments),
+        }
+    }
+
     /// Infrequent local tools: registered for `search_tool` / `use_tool`,
     /// omitted from the sampler tools array and occupancy. Execute still
     /// applies Agent preset allowlists (unlike MCP extras).
@@ -256,6 +292,7 @@ impl Tools {
                     body,
                     kind,
                     owner: None,
+                    permission: None,
                 },
             );
         }
@@ -619,7 +656,7 @@ impl Tools {
             Some(reason) => {
                 let decision = match exec.get::<Permissions>(PERMISSIONS) {
                     Some(perms) => {
-                        let (key, summary) = permission_request(exec, pre.name(), pre.arguments());
+                        let (key, summary) = self.permission_for(exec, pre.name(), pre.arguments());
                         let summary = format!("插件要求确认：{reason}\n{summary}");
                         perms.decide_strict(&key, &summary, subagent_of(exec)).await
                     }
@@ -725,7 +762,7 @@ impl Tools {
                 && sandbox_gate != SandboxGate::SkipPrompt
             {
                 if let Some(perms) = exec.get::<Permissions>(PERMISSIONS) {
-                    let (key, summary) = permission_request(exec, &call.name, &call.arguments);
+                    let (key, summary) = self.permission_for(exec, &call.name, &call.arguments);
                     let refused = match gate(exec, &perms, &call, &key, &summary).await {
                         Decision::Allowed => None,
                         Decision::Denied => {
@@ -943,9 +980,6 @@ fn approval_timed_out(exec: &Context, call_id: &str, waited: std::time::Duration
 fn permission_request(exec: &Context, name: &str, arguments: &str) -> (String, String) {
     if name == crate::tools::tool_cordis::PLUGIN {
         return crate::tools::tool_cordis::permission_request(exec, arguments);
-    }
-    if name == crate::tools::project_task::PROJECT_TASK {
-        return crate::tools::project_task::permission_request(exec, arguments);
     }
     if name == "scheduler_create" {
         if let Some(asked) =
@@ -1332,6 +1366,31 @@ mod tests {
             description: name.into(),
             parameters_json: r#"{"type":"object"}"#.into(),
         }
+    }
+
+    /// 工具自带权限键（`register_with_permission`）：按它说的键问、按它的摘要显示；没带的
+    /// 照旧按工具名。工具注销后它的权限键也跟着没了（`project_task` 搬去 orchestrator 后靠这个
+    /// 按项目分键，见 dock-orchestrator 的 `the_permission_key_is_per_project`）。
+    #[tokio::test]
+    async fn a_tool_can_name_its_own_permission_key() {
+        let ctx = Context::new();
+        let tools = Tools::echo(ctx.clone());
+        let d = tools
+            .register_with_permission(
+                spec("probe"),
+                stub_body(),
+                Arc::new(|_exec: &Context, args: &str| {
+                    (format!("probe:{args}"), "摘要".to_string())
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            tools.permission_for(&ctx, "probe", "a"),
+            ("probe:a".to_string(), "摘要".to_string())
+        );
+        assert_eq!(tools.permission_for(&ctx, "other", "{}").0, "other");
+        d.dispose_sync();
+        assert_eq!(tools.permission_for(&ctx, "probe", "a").0, "probe");
     }
 
     fn names(tools: &Tools) -> Vec<String> {

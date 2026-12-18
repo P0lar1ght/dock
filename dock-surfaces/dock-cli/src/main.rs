@@ -393,8 +393,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let root = cordis::Context::new();
     install_app(&root).await?;
-    // Orchestration 层：多会话原语（插件的 host.session_*）。spine 不依赖它，由组合根挂。
+    // Orchestration 层：跨会话的能力，spine 不依赖它，由组合根挂。插件的入口是
+    // host.session_*，模型的入口是 project_task（在别的项目里开会话跑任务、结果回派活的那一页）。
     root.plugin(dock_orchestrator::orchestrator(), ())?
+        .wait()
+        .await?;
+    root.plugin(dock_orchestrator::tool_project_task(), ())?
         .wait()
         .await?;
     if let Some(sessions) = root.get::<Sessions>(SESSIONS) {

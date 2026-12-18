@@ -1534,7 +1534,7 @@ async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
         .wait()
         .await
         .unwrap();
-    root.plugin(dock_spine::tool_project_task(), ())
+    root.plugin(dock_orchestrator::tool_project_task(), ())
         .unwrap()
         .wait()
         .await

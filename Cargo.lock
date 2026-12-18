@@ -1456,6 +1456,7 @@ dependencies = [
  "dock-spine",
  "indexmap",
  "rhai",
+ "serde_json",
  "tokio",
 ]
 

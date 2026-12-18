@@ -50,7 +50,7 @@ pub use dock_base::llm_error::LlmFailureKind;
 pub use dock_base::stream_acc::StreamDelta;
 pub use dock_base::types::{
     agent_message_note, agent_message_notice, approval_note, approval_notice,
-    approval_timed_out_tool_result, AgentMessageNote, ApprovalBy, ApprovalNote,
+    approval_timed_out_tool_result, is_main_identity, AgentMessageNote, ApprovalBy, ApprovalNote,
 };
 pub use dock_base::types::{
     side_note_reminder, side_note_text, ContextItem, ContextPlace, LlmOutput, LogEvent, NoticeKind,
@@ -153,6 +153,7 @@ pub use session::attachments::{
     blob_path, digest_of, hydrate as hydrate_user_image, image_len as user_image_len,
     store as store_user_image, UserImageRef, MAX_USER_IMAGE_BYTES,
 };
+pub use session::chat::PROJECT_TASK;
 pub use session::commands::session_commands;
 pub use session::compaction::{
     CompactPhase, CompactProgress, CompactStatus, CompactTrigger, PageCompaction,
@@ -172,6 +173,9 @@ pub use session::page::{page_service, page_sessions, Page};
 pub use session::persist::{
     count_subagents, find_session, first_user_title, load_subagent, load_subagents,
     sessions_cwd_dir, subagent_dir, RosterEntry, SubagentMeta,
+};
+pub use session::projects::{
+    is_chat_dir, known_projects, list_projects, project_name, resolve_project, MAX_LISTED_PROJECTS,
 };
 pub use session::resume_preset::{apply_restored_preset, ApplyRestoredPreset};
 pub use session::roster::{roster, Roster};
@@ -226,10 +230,9 @@ pub use tools::memory::{
     tool_memory, Memory,
 };
 pub use tools::monitor::tool_monitor;
-pub use tools::project_task::{tool_project_task, PROJECT_TASK};
 pub use tools::registry::{
-    own_registered, simulate_pre_execute, tools, workspace_tools, PreExecuteVerdict, ToolBody,
-    Tools,
+    exec_ctx, own_registered, simulate_pre_execute, tools, workspace_tools, PermissionFn,
+    PreExecuteVerdict, ToolBody, Tools,
 };
 pub use tools::sched::{
     expired_task_notice, format_fire_note, format_scheduled_fire_reminder,
