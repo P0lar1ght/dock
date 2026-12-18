@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { ChatWindow } from "./components/ChatWindow";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { PanelWindow } from "./components/PanelWindow";
 import type { SidePanel } from "./components/ToolPanel";
 import { panelFor, windowRouteFor } from "./features/registry";
@@ -33,14 +34,17 @@ const isFeaturePanel = (kind: string) => !!panelFor(kind);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    {route ? (
-      <route.Window query={query} />
-    ) : panel && (detached || isFeaturePanel(panel)) ? (
-      <PanelWindow kind={panel} sessionId={detached} />
-    ) : detached ? (
-      <ChatWindow sessionId={detached} />
-    ) : (
-      <App />
-    )}
+    {/* 整窗兜底：哪块漏了自己的边界，抛错也不至于整窗白屏。 */}
+    <ErrorBoundary label="界面" variant="page">
+      {route ? (
+        <route.Window query={query} />
+      ) : panel && (detached || isFeaturePanel(panel)) ? (
+        <PanelWindow kind={panel} sessionId={detached} />
+      ) : detached ? (
+        <ChatWindow sessionId={detached} />
+      ) : (
+        <App />
+      )}
+    </ErrorBoundary>
   </StrictMode>,
 );

@@ -367,6 +367,9 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
     const foreground = currentClient();
     return () => {
       alive = false;
+      // 同一座桥上换会话（同项目的面板不重建界面）会再登记一次；SDK 不许同一方法登记两回
+      // （直接抛错，effect 里抛 = 整个 GUI 卸掉白屏），收尾时先撤掉。
+      b.removeNotificationHandler("notifications/tools/list_changed");
       offCalls();
       offState();
       // 经典界面切走了网关就不收回（同上）；别的情况照常收回。

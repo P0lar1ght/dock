@@ -58,6 +58,7 @@ import { SubagentPanel } from "./components/SubagentPanel";
 import { TerminalDock } from "./components/TerminalDock";
 import { PANELS, PanelControls, PanelGrip, openPanelWindow } from "./components/PanelChrome";
 import { PanelStack } from "./components/PanelStack";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SideTabs, type SideTabMeta } from "./components/SideTabs";
 import { surfaceKind } from "./features/plugins/panelKind";
 import { PanelRight } from "lucide-react";
@@ -697,7 +698,13 @@ export default function App() {
   );
 
   /** 右侧一栏：面板本身 + 头栏的拖手（拖出窗口）。窗口动作在标签行（tabActions）。 */
-  const renderPanel = (kind: SidePanel) => {
+  // 每个面板各包一层：一个面板抛错只换掉那一页（还能关），不连累对话区和别的面板。
+  const renderPanel = (kind: SidePanel) => (
+    <ErrorBoundary label={panelMeta(kind).label} resetKey={`${kind}\n${activeSession?.id ?? ""}`} onClose={() => closePanel(kind)}>
+      {renderPanelBody(kind)}
+    </ErrorBoundary>
+  );
+  const renderPanelBody = (kind: SidePanel) => {
     const sessionId = activeSession?.id ?? null;
     const onClose = () => closePanel(kind);
     const lead = sessionId && (

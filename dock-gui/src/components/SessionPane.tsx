@@ -17,6 +17,7 @@ import { DeleteConfirm, RenameInput, SessionMenu } from "./SessionMenu";
 import { Queued } from "./Queued";
 import { presetIcon } from "./presetIcon";
 import { COMPOSER_WIDTH, Transcript } from "./Transcript";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { WindowControls, type SidebarProps } from "./Sidebar";
 
 export interface SessionPaneProps {
@@ -178,11 +179,14 @@ export function SessionPane(props: SessionPaneProps) {
       {props.showConnection !== false && <ConnectionBanner app={app} onRestart={store.restartDock} />}
 
       {session ? (
-        <SessionTranscript
-          id={session.id}
-          loading={app.loadingIds.has(session.id)}
-          onRetry={running ? undefined : (text) => store.send(session.id, text)}
-        />
+        // 对话流抛错只换掉对话流：输入框还在，换个会话自动重来。
+        <ErrorBoundary label="对话" resetKey={session.id}>
+          <SessionTranscript
+            id={session.id}
+            loading={app.loadingIds.has(session.id)}
+            onRetry={running ? undefined : (text) => store.send(session.id, text)}
+          />
+        </ErrorBoundary>
       ) : (
         props.empty
       )}
