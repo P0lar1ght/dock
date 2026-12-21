@@ -1697,6 +1697,71 @@ async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
         listed.content
     );
 
+    // 经软链接开的会话，按真实路径过滤也列得出：开页时 enter_workspace 把 cwd 规范成真实路径，
+    // 名册里记的就是它（macOS 的 /var → /private/var）。锁住这一点，list 才能直接比路径。
+    let real = std::env::temp_dir().join(format!("dock-pt-real-{pid}"));
+    let link = std::env::temp_dir().join(format!("dock-pt-link-{pid}"));
+    let _ = std::fs::remove_dir_all(&real);
+    let _ = std::fs::remove_file(&link);
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let linked = tabs.open_at(&link, None).await.unwrap();
+    let linked_sessions = linked.get::<Sessions>(SESSIONS).unwrap();
+    linked_sessions.append(LogEvent::User("经软链接开的".into()));
+    let linked_id = linked_sessions.live_session_id();
+    assert!(!linked_id.is_empty());
+    // 名册有 2 秒的缓存（上面刚列过一次）：让它重读，只看路径比对。
+    root.get::<dock_spine::Roster>(dock_spine::ROSTER)
+        .unwrap()
+        .invalidate();
+    let by_real = tools
+        .execute_on(
+            &chat,
+            ToolCall {
+                id: "call-list-real".into(),
+                name: "project_task".into(),
+                arguments:
+                    serde_json::json!({ "list": true, "project": real.canonicalize().unwrap() })
+                        .to_string(),
+            },
+        )
+        .await;
+    assert!(
+        by_real.content.contains(&linked_id),
+        "按真实路径过滤漏掉了经软链接开的会话：{}",
+        by_real.content
+    );
+
+    // 只派到项目里的会话：另一段不绑项目的会话（另一个 Master）不行。
+    let other_chat_dir = dock_base::config::dock_home()
+        .join("chats")
+        .join(format!("20261221-000000-{pid}"));
+    std::fs::create_dir_all(&other_chat_dir).unwrap();
+    let other_chat = tabs.open_at(&other_chat_dir, None).await.unwrap();
+    let other_sessions = other_chat.get::<Sessions>(SESSIONS).unwrap();
+    other_sessions.append(LogEvent::User("另一段聊天".into()));
+    let to_chat = tools
+        .execute_on(
+            &chat,
+            ToolCall {
+                id: "call-to-chat".into(),
+                name: "project_task".into(),
+                arguments: serde_json::json!({
+                    "thread_id": other_sessions.live_session_id(),
+                    "prompt": "x",
+                })
+                .to_string(),
+            },
+        )
+        .await;
+    assert!(
+        to_chat.is_error && to_chat.content.contains("不绑项目"),
+        "{}",
+        to_chat.content
+    );
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_dir_all(&real);
+
     eventually("聊天页第二次被叫醒的一轮跑完", || {
         !chat_port.working()
     })

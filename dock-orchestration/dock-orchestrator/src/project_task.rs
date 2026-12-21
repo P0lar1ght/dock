@@ -303,6 +303,7 @@ fn list_sessions(root: &Context, caller: &Caller, project: Option<&str>) -> Resu
         if entry.id == me || entry.cwd.as_os_str().is_empty() || is_chat_dir(&entry.cwd) {
             continue;
         }
+        // 名册里的 cwd 已是真实路径（开页时 enter_workspace 规范过），和 resolve_project 的结果直接比。
         if only.as_ref().is_some_and(|p| p != &entry.cwd) {
             continue;
         }
@@ -439,11 +440,24 @@ async fn continue_session(
             return Err(format!("会话 {thread} 还在跑，等它这一轮的结果送回来再发"));
         }
         let project = session_home(&page);
+        only_projects(thread, &project)?;
         return Ok((page, project, false));
     }
     let cwd = thread_cwd(root, thread)?;
+    only_projects(thread, &cwd)?;
     let page = tabs.open_session(thread, &cwd).await?;
     Ok((page, cwd, false))
+}
+
+/// 只派到项目里的会话：不绑项目的会话（另一段 Master / 日常聊天）、记不出目录的都拒，
+/// 和 `list` 列出来的范围一致。
+fn only_projects(thread: &str, cwd: &std::path::Path) -> Result<(), String> {
+    if cwd.as_os_str().is_empty() || is_chat_dir(cwd) {
+        return Err(format!(
+            "会话 {thread} 是一段不绑项目的会话，project_task 只派到项目里的会话"
+        ));
+    }
+    Ok(())
 }
 
 fn page_of_session(tabs: &Tabs, thread: &str) -> Option<Context> {
