@@ -151,7 +151,7 @@ pub fn views() -> Plugin {
             })?,
             views.register("instructions", crate::prompt::project_instructions::view)?,
             views.register("memory", crate::tools::memory::view)?,
-            views.register("chat", crate::tools::project_task::view)?,
+            views.register("chat", crate::session::chat::view)?,
             views.register("skills", crate::tools::skills::view)?,
             views.register("workflows", crate::tools::workflow::view)?,
             views.register("roster", crate::tools::task::roster_view)?,

@@ -1534,7 +1534,13 @@ async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
         .wait()
         .await
         .unwrap();
-    root.plugin(dock_spine::tool_project_task(), ())
+    root.plugin(dock_orchestrator::tool_project_task(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    // 列出（list）读落盘的会话名册（产品里 install_app 挂）。
+    root.plugin(dock_spine::roster(), ())
         .unwrap()
         .wait()
         .await
@@ -1606,6 +1612,11 @@ async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
         reminded(&sessions, "project_task 派过来"),
         "带上从哪来的提醒"
     );
+    // 来源记在新会话上：父会话是聊天那一段、模型派的、记这次调用的 id（Spatial / 侧栏靠它连线）。
+    let lineage = sessions.lineage().expect("派出去的会话记来源");
+    assert_eq!(lineage.parent, chat_sessions.live_session_id());
+    assert_eq!(lineage.by, dock_spine::lineage::Origin::Model);
+    assert_eq!(lineage.task.as_deref(), Some("call-1"));
 
     eventually_within(10, "结果回到聊天那一页", || {
         reminded(&chat_sessions, &format!("thread_id: {thread}"))
@@ -1656,6 +1667,100 @@ async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
         reminded(&chat_sessions, "echoed: 再跑一次")
     })
     .await;
+    assert_eq!(
+        sessions.lineage().and_then(|l| l.task).as_deref(),
+        Some("call-1"),
+        "接着说不改来源"
+    );
+
+    // 看看各项目在干嘛：只读，列出刚派的那个会话并标出是你派的；聊天这一段自己不列。
+    let listed = tools
+        .execute_on(
+            &chat,
+            ToolCall {
+                id: "call-list".into(),
+                name: "project_task".into(),
+                arguments: serde_json::json!({ "list": true, "project": project }).to_string(),
+            },
+        )
+        .await;
+    assert!(!listed.is_error, "{}", listed.content);
+    assert!(
+        listed.content.contains(&format!("thread_id: {thread}")),
+        "{}",
+        listed.content
+    );
+    assert!(listed.content.contains("你派的"), "{}", listed.content);
+    assert!(
+        !listed.content.contains(&chat_sessions.live_session_id()),
+        "{}",
+        listed.content
+    );
+
+    // 经软链接开的会话，按真实路径过滤也列得出：开页时 enter_workspace 把 cwd 规范成真实路径，
+    // 名册里记的就是它（macOS 的 /var → /private/var）。锁住这一点，list 才能直接比路径。
+    let real = std::env::temp_dir().join(format!("dock-pt-real-{pid}"));
+    let link = std::env::temp_dir().join(format!("dock-pt-link-{pid}"));
+    let _ = std::fs::remove_dir_all(&real);
+    let _ = std::fs::remove_file(&link);
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let linked = tabs.open_at(&link, None).await.unwrap();
+    let linked_sessions = linked.get::<Sessions>(SESSIONS).unwrap();
+    linked_sessions.append(LogEvent::User("经软链接开的".into()));
+    let linked_id = linked_sessions.live_session_id();
+    assert!(!linked_id.is_empty());
+    // 名册有 2 秒的缓存（上面刚列过一次）：让它重读，只看路径比对。
+    root.get::<dock_spine::Roster>(dock_spine::ROSTER)
+        .unwrap()
+        .invalidate();
+    let by_real = tools
+        .execute_on(
+            &chat,
+            ToolCall {
+                id: "call-list-real".into(),
+                name: "project_task".into(),
+                arguments:
+                    serde_json::json!({ "list": true, "project": real.canonicalize().unwrap() })
+                        .to_string(),
+            },
+        )
+        .await;
+    assert!(
+        by_real.content.contains(&linked_id),
+        "按真实路径过滤漏掉了经软链接开的会话：{}",
+        by_real.content
+    );
+
+    // 只派到项目里的会话：另一段不绑项目的会话（另一个 Master）不行。
+    let other_chat_dir = dock_base::config::dock_home()
+        .join("chats")
+        .join(format!("20261221-000000-{pid}"));
+    std::fs::create_dir_all(&other_chat_dir).unwrap();
+    let other_chat = tabs.open_at(&other_chat_dir, None).await.unwrap();
+    let other_sessions = other_chat.get::<Sessions>(SESSIONS).unwrap();
+    other_sessions.append(LogEvent::User("另一段聊天".into()));
+    let to_chat = tools
+        .execute_on(
+            &chat,
+            ToolCall {
+                id: "call-to-chat".into(),
+                name: "project_task".into(),
+                arguments: serde_json::json!({
+                    "thread_id": other_sessions.live_session_id(),
+                    "prompt": "x",
+                })
+                .to_string(),
+            },
+        )
+        .await;
+    assert!(
+        to_chat.is_error && to_chat.content.contains("不绑项目"),
+        "{}",
+        to_chat.content
+    );
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_dir_all(&real);
 
     eventually("聊天页第二次被叫醒的一轮跑完", || {
         !chat_port.working()
@@ -1688,6 +1793,59 @@ async fn a_project_task_runs_in_its_project_and_reports_back_to_the_chat() {
         "{}",
         own.content
     );
+}
+
+/// Master 和目录绑定：不绑项目的目录新开的页就是 Master（不管从哪一页继承）；从 Master 那一页
+/// 开到项目里的（Master 派活、定时任务新开会话）换回默认预设；项目里点名 Master 报错。
+#[tokio::test]
+async fn new_pages_bind_master_to_sessions_without_a_project() {
+    let root = boot().await;
+    root.plugin(dock_spine::agent_presets(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let pid = std::process::id();
+    let chat_dir = dock_base::config::dock_home()
+        .join("chats")
+        .join(format!("20261218-000000-{pid}"));
+    let project = std::env::temp_dir().join(format!("dock-master-project-{pid}"));
+    for dir in [&chat_dir, &project] {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let preset_of = |page: &cordis::Context| {
+        page.get::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
+            .map(|p| p.current_id())
+    };
+    let tabs = root.get::<Tabs>(TABS).unwrap();
+    let chat = tabs.open_at(&chat_dir, None).await.unwrap();
+    assert_eq!(
+        preset_of(&chat).as_deref(),
+        Some(dock_spine::MASTER_PRESET_ID)
+    );
+    let from_master = tabs
+        .open_new_session_from(chat.clone(), &project, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        preset_of(&from_master).as_deref(),
+        Some(dock_spine::DEFAULT_PRESET_ID),
+        "Master 开到项目里的会话不沿用 Master"
+    );
+    let err = tabs
+        .open_new_session_from(chat.clone(), &project, Some(dock_spine::MASTER_PRESET_ID))
+        .await
+        .unwrap_err();
+    assert!(err.contains("不绑项目"), "{err}");
+    let err = tabs
+        .open_new_session_from(chat.clone(), &chat_dir, Some("code"))
+        .await
+        .unwrap_err();
+    assert!(err.contains("只用 Master"), "{err}");
+    for dir in [&chat_dir, &project] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// `/tab fork` 记来源（docs/SUBAGENT-FORK.md 第 4 节）：用户从这一页分出、带完整上下文。

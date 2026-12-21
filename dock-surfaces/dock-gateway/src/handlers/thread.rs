@@ -283,13 +283,13 @@ pub async fn start_at(gateway: &GatewayHandle, params: Value) -> Result<Value, R
     } else {
         PathBuf::from(text(&params, "cwd")?)
     };
-    let preset = params
+    let requested = params
         .get("presetId")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    // 先验再开页：预设不存在就别留下一个空页。
-    if let Some(id) = preset {
+    // 先验再开页：点名的预设不存在就报错，别留下一个空页。
+    if let Some(id) = requested {
         let presets = gateway
             .ctx()
             .get::<AgentPresets>(AGENT_PRESETS)
@@ -300,6 +300,14 @@ pub async fn start_at(gateway: &GatewayHandle, params: Value) -> Result<Value, R
             return Err(RpcError::invalid_params(format!("没有预设 {id}")));
         }
     }
+    // Master 和目录绑定（dock_spine::bound_preset）：日常聊天一律 Master——客户端点名了别的
+    // 也照 Master 开（老客户端会传当时选的预设）；项目里点名 Master 报错。
+    let bound = if chat {
+        Some(dock_spine::MASTER_PRESET_ID.to_string())
+    } else {
+        dock_spine::bound_preset(&cwd, requested).map_err(RpcError::invalid_params)?
+    };
+    let preset = bound.as_deref();
     if chat {
         cwd = super::chat::new_chat_dir()?;
     }

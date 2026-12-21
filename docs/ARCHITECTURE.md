@@ -42,7 +42,7 @@ dock-harness/                Harness：agent 循环 + 提示词 / 上下文工�
 dock-orchestration/          Orchestrator + Triggers：多会话控制面（机制），策略用 Rhai 写
   dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
   dock-triggers/             定时任务引擎（六种触发、schedules.json、跨进程认领）；spine 的 tools/cron.rs 挂成 "cron"
-  dock-orchestrator/         多会话原语（起会话、发消息、列 / 停会话树、并发排队）+ Rhai host.session_*；插件 crate，dock-cli 挂
+  dock-orchestrator/         多会话原语（起会话、发消息、列 / 停会话树、并发排队）+ Rhai host.session_* + 模型工具 project_task；插件 crate，dock-cli 挂
 dock-integrations/           集成：独立进程的 MCP 服务（`dock mcp <名>` 拉起，按 MCP 接进来；spine 不链接）
   dock-browser/              浏览器 MCP 服务（chromiumoxide CDP）
   dock-mcp-apps/             内置 MCP Apps（画布：画板 + HTML 卡片）
@@ -89,9 +89,10 @@ crate 按 agent 平台的常见分层放，目录名就是层名：
 是 Agent 预设（`presets/*.yml`：人设 + 工具集 + 子代理），跑在同一套 agent 循环上；`dock-harness/`
 放的是循环本身和可组合的工具包，不按 harness 建 crate。
 
-**Harness 和 Orchestration 按「谁驱动」分**：模型在 agent 循环里调工具决定的（`task` 派子代理、fork、
-子代理生命周期、会话血缘、循环内护栏）属 Harness；程序 / 用户 / 事件在循环外、跨会话驱动的（工作流、
-触发、跨会话调度与预算、外部派单）属 Orchestration。Orchestration 提供多会话原语（起会话、给会话发消息、
+**Harness 和 Orchestration 按「作用在什么上」分，入口谁驱动都行**：只作用在本会话和它的子代理上的
+（`task` 派子代理、fork、子代理生命周期、会话血缘、循环内护栏）属 Harness；跨会话的（起别的会话、给别的会话
+发话、回报、工作流、触发、跨会话调度与预算）属 Orchestration——不论入口是模型调的工具（`project_task`）、
+插件调的宿主函数（`host.session_*`）还是程序 / 事件。Orchestration 提供多会话原语（起会话、给会话发消息、
 列 / 停会话树、排队与预算），具体策略用 Rhai 写：多 agent 流程是工作流脚本，常驻的事件驱动控制是插件。
 依赖单向：Orchestration 经 Harness 的 `SpawnPort` 起 agent，Harness 不知道 Orchestration。
 
@@ -103,7 +104,9 @@ goal 有两种：内部 `/goal`（spine `tools/goal`，单会话，属 Harness�
 - 工作流宿主 `tools/workflow` → `dock-orchestrator`：spine 的压缩、上下文占用、`cordis_inspect`、`task` 并发配置还直接调
   它的目录和服务，先改成 named service 接口再搬；`install_app` 跟着移出 spine。子代理 `tools/task` 和内部 goal 留在 Harness。
 
-已经拆出去的：多会话原语在 `dock-orchestration/dock-orchestrator`（插件 crate，依赖 spine，由 `dock-cli` 组装时挂）。
+已经拆出去的：多会话原语和跨项目派活 `project_task` 在 `dock-orchestration/dock-orchestrator`（插件 crate，依赖 spine，
+由 `dock-cli` 组装时挂；`install_app` 不含它们）。`project_task` 按项目分的权限键经 `Tools::register_with_permission`
+交给工具表；认项目的规矩（`session/projects.rs`）和日常聊天的背景视图（`session/chat.rs`）留在 spine。
 它的 Rhai `host.session_*` 经 spine 的宿主扩展点 `"rhaiExtensions"`（`tools/dynamic_runner/extend.rs`）登记：
 spine 跑插件时 live-lookup 扩展、注册进那个插件的引擎，不知道扩展方是谁。
 

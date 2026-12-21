@@ -10678,6 +10678,7 @@ async fn reopening_a_session_whose_job_finished_while_closed() {
 
 /// 日常聊天：`thread/start { chat: true }` 不给 `cwd`，网关在 `$DOCK_HOME/chats/` 下新建
 /// 一个空目录开页，摘要带 `chat: true`（`thread/list` 里也带）；预设不对时报错、不留空目录。
+/// 预设和目录绑定：日常聊天一律 Master，项目里不能点名 Master。
 #[tokio::test]
 async fn thread_start_chat_opens_a_fresh_dir_under_dock_home() {
     let h = Harness::boot_with_pages().await;
@@ -10709,7 +10710,8 @@ async fn thread_start_chat_opens_a_fresh_dir_under_dock_home() {
     assert!(started.get("error").is_none(), "{started}");
     let thread = &started["result"]["thread"];
     assert_eq!(thread["chat"], true, "{thread}");
-    assert_eq!(thread["presetId"], "code", "{thread}");
+    // Master 和目录绑定：日常聊天一律 Master，老客户端点名了别的也照 Master 开。
+    assert_eq!(thread["presetId"], "master", "{thread}");
     let cwd = std::path::PathBuf::from(thread["cwd"].as_str().unwrap());
     assert!(cwd.is_dir(), "{}", cwd.display());
     assert_eq!(cwd.parent().unwrap(), root.canonicalize().unwrap());
@@ -10718,6 +10720,10 @@ async fn thread_start_chat_opens_a_fresh_dir_under_dock_home() {
     // 两次开的不是同一个目录。
     let again = rpc.call("thread/start", json!({ "chat": true })).await;
     assert_ne!(again["result"]["thread"]["cwd"], thread["cwd"], "{again}");
+    assert_eq!(
+        again["result"]["thread"]["presetId"], "master",
+        "没点名也是 Master：{again}"
+    );
 
     let listed = rpc.call("thread/list", json!({ "scope": "all" })).await;
     let item = listed["result"]["threads"]
@@ -10737,6 +10743,17 @@ async fn thread_start_chat_opens_a_fresh_dir_under_dock_home() {
     assert!(
         project["result"]["thread"].get("chat").is_none(),
         "{project}"
+    );
+    // 项目里点名 Master：报错（Master 只用在不绑项目的会话里）。
+    let master_in_project = rpc
+        .call(
+            "thread/start",
+            json!({ "cwd": dir.display().to_string(), "presetId": "master" }),
+        )
+        .await;
+    assert!(
+        master_in_project.get("error").is_some(),
+        "{master_in_project}"
     );
 }
 

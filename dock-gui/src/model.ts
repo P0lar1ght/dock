@@ -45,6 +45,20 @@ export interface PresetGroup {
   projects: Project[];
 }
 
+/** 不绑项目的会话（日常聊天 + 总控）专用的内置预设：Master。和目录绑死（Dock 侧 `bound_preset`）。 */
+export const MASTER_PRESET = "master";
+
+/**
+ * 这种会话能选的预设：不绑项目的只有 Master（连的是还没有 Master 的老 Dock 就照旧全列），
+ * 项目里的去掉 Master。
+ */
+export function presetsFor(list: PresetOption[], chat: boolean): PresetOption[] {
+  const usable = list.filter((p) => p.available);
+  if (!chat) return usable.filter((p) => p.id !== MASTER_PRESET);
+  const master = usable.filter((p) => p.id === MASTER_PRESET);
+  return master.length ? master : usable;
+}
+
 export interface PresetOption {
   id: string;
   label: string;

@@ -203,10 +203,16 @@ fn role_all_tools(ctx: &Context, canvas: &CanvasState) -> bool {
     }
 }
 
+/// Master 和目录绑定（`dock_spine::bound_preset`）：这一页的目录用不了这个预设就报错。
+fn check_bound(ctx: &Context, id: &str) -> Result<(), String> {
+    dock_spine::bound_preset(&dock_spine::session_home(ctx), Some(id)).map(|_| ())
+}
+
 pub fn open_canvas(ctx: &Context, id: &str) -> Result<PresetView, String> {
     let Some(presets) = ctx.get::<AgentPresets>(AGENT_PRESETS) else {
         return Err("Agent 预设服务未挂载".into());
     };
+    check_bound(ctx, id)?;
     let preset = presets.apply(id)?;
     if let Some(sessions) = ctx.get::<Sessions>(SESSIONS) {
         sessions.set_preset_id(Some(preset.id.clone()));
@@ -596,7 +602,7 @@ pub fn on_roster_char(ctx: &Context, view: &mut PresetView, c: char) -> PresetAc
             let Some(src) = list.get(*selected) else {
                 return PresetAction::None;
             };
-            match presets.apply(&src.id) {
+            match check_bound(ctx, &src.id).and_then(|()| presets.apply(&src.id)) {
                 Ok(p) => {
                     if let Some(sessions) = ctx.get::<Sessions>(SESSIONS) {
                         sessions.set_preset_id(Some(p.id.clone()));

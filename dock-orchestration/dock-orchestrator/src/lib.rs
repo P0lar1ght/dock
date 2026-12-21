@@ -30,7 +30,10 @@ use dock_spine::{
     SESSION_PORT, SESSION_TURN_END, TABS,
 };
 
+mod project_task;
 mod rhai;
+
+pub use project_task::tool_project_task;
 
 /// Named `"orchestrator"`：[`Orchestrator`]。
 pub const ORCHESTRATOR: &str = "orchestrator";

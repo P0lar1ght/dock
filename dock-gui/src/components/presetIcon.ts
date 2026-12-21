@@ -61,7 +61,7 @@ export const ICON_LIBRARY: { name: string; icon: LucideIcon; category: IconCateg
 ];
 
 const BY_NAME = new Map(ICON_LIBRARY.map((i) => [i.name, i.icon]));
-const BUILTIN: Record<string, LucideIcon> = { code: Code, cordis: Sparkles, warden: Shield };
+const BUILTIN: Record<string, LucideIcon> = { code: Code, cordis: Sparkles, warden: Shield, master: Layers };
 let custom: Record<string, LucideIcon> = {};
 
 /** 记下各预设在 agent.yml 里选的图标（认不得的名字忽略）。 */

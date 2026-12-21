@@ -31,7 +31,6 @@ tools:
   - interrupt_agent
   - workflow
   - handoff_to_user
-  - project_task
   - search_tool
   - use_tool
   - list_resources
@@ -50,4 +49,3 @@ on_demand_tools:
   - interrupt_agent
   - workflow
   - handoff_to_user
-  - project_task

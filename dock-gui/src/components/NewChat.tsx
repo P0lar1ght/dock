@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Folder, FolderOpen, Laptop, MessageCircle, Server, Settings2, X } from "lucide-react";
 import { isRunning } from "dock-core";
-import type { PresetOption } from "../model";
+import { MASTER_PRESET, presetsFor, type PresetOption } from "../model";
 import { CHAT_LABEL, basename, useApp, useEnv, useGatewayId, useGateways, useThreadSelector, type DirProject, type GatewayAttention, useDockStore } from "../dock/store";
 import { remoteList, remoteWhere, type Remote } from "../dock/remote";
 import { Composer, carryDraft, forgetDraft } from "./Composer";
@@ -89,7 +89,9 @@ export function NewChat({
       live = false;
     };
   }, [cwd]);
-  const shown = (cwd && scoped?.cwd === cwd ? scoped.presets : presets).filter((p) => p.available);
+  // 不绑项目的只能用 Master，项目里不列 Master（Dock 侧同样绑着）。
+  const shown = presetsFor(cwd && scoped?.cwd === cwd ? scoped.presets : presets, !cwd);
+  const masterOnly = !cwd && shown.length === 1 && shown[0].id === MASTER_PRESET;
   const fallback = cwd ? defaultPreset : chatPreset;
   const presetId =
     [picked, fallback, defaultPreset].find((id) => id && shown.some((p) => p.id === id)) ?? shown[0]?.id ?? null;
@@ -152,7 +154,9 @@ export function NewChat({
             {project
               ? "会话归到这个项目，在它的目录里读写、跑命令。"
               : canChat
-                ? "不选项目就是日常聊天：适合先头脑风暴、理清需求，Dock 给它单独建一个目录。"
+                ? masterOnly
+                  ? "不选项目就是 Master：先在这里聊、想清楚，再派到各个项目的会话里做，结果会送回这里。"
+                  : "不选项目就是日常聊天：适合先头脑风暴、理清需求，Dock 给它单独建一个目录。"
                 : "这个 Dock 版本还不支持日常聊天，先在下面选一个项目。"}
           </p>
           {starters.length > 0 && (
@@ -194,6 +198,15 @@ export function NewChat({
             canChat={canChat}
             onPick={(dir) => setCwd(dir)}
           />
+          {masterOnly ? (
+            <span
+              title="不绑项目的会话用 Master：在这里聊、想清楚，再派到各个项目里做"
+              className="ml-0.5 flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2 text-[13px] font-medium text-ink-3"
+            >
+              <PresetIcon size={13} strokeWidth={1.75} />
+              <span className="max-w-[140px] truncate">{preset?.label ?? "Master"}</span>
+            </span>
+          ) : (
           <MenuButton
             title="Agent 预设（创建时定下，之后不换）"
             align="left"
@@ -215,6 +228,7 @@ export function NewChat({
               </>
             }
           />
+          )}
         </div>
 
         {threadId ? (

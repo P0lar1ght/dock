@@ -9,6 +9,7 @@
 //! 跨会话 FTS（title + 用户提示，重建索引）。[`commands`] 是会话本身的斜杠命令。
 
 pub mod attachments;
+pub mod chat;
 pub mod commands;
 pub mod compaction;
 pub mod cwd;
@@ -16,6 +17,7 @@ pub mod lineage;
 pub mod log;
 pub mod page;
 pub mod persist;
+pub mod projects;
 pub mod resume_preset;
 pub mod roster;
 pub mod search;

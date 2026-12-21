@@ -35,7 +35,7 @@ import {
 import { prefs, usePrefs } from "./dock/prefs";
 import { matches } from "./dock/shortcuts";
 import { pairingAccept } from "./dock/settingsApi";
-import type { SessionSummary } from "./model";
+import { MASTER_PRESET, presetsFor, type SessionSummary } from "./model";
 import { LaunchSplash } from "./components/LaunchSplash";
 import { PresetsPage, type PresetPageIntent } from "./components/preset/PresetsPage";
 import { PluginsPage } from "./components/plugins/PluginsPage";
@@ -278,16 +278,18 @@ export default function App() {
     setPoppingPanel(null);
     setBoundGw(gw);
   }
+  // 选了项目的新对话用的预设（项目里不列 Master）。
+  const projectPresets = presetsFor(dock.presets, false);
   const newChatPreset =
-    (savedPreset && dock.presets.some((p) => p.id === savedPreset && p.available) ? savedPreset : null) ??
-    dock.defaultPreset;
+    [savedPreset, dock.defaultPreset].find((id) => id && projectPresets.some((p) => p.id === id)) ??
+    projectPresets[0]?.id ??
+    null;
   const pickNewChatPreset = (id: string) => {
     localStorage.setItem(presetKey(gw), id);
     setSavedPreset(id);
   };
-  // 日常聊天的预设（设置「常规 › 日常聊天预设」）：空 = 跟默认预设。
-  const chatPresetPref = usePrefs().chatPreset;
-  const chatPreset = dock.presets.some((p) => p.id === chatPresetPref && p.available) ? chatPresetPref : newChatPreset;
+  // 不绑项目的会话一律 Master（Dock 侧绑着）；连的是还没有 Master 的老 Dock 就跟默认预设。
+  const chatPreset = presetsFor(dock.presets, true).some((p) => p.id === MASTER_PRESET) ? MASTER_PRESET : newChatPreset;
   // 设置页「常规 › 默认预设」改的是同一个 key。
   useEffect(() => {
     const onPick = (e: Event) => setSavedPreset((e as CustomEvent<string>).detail);
@@ -771,7 +773,7 @@ export default function App() {
     waitingIds: dock.waiting,
     finished: dock.finished,
     status,
-    presets: dock.presets,
+    presets: projectPresets,
     newChatPreset,
     onSetNewChatPreset: pickNewChatPreset,
     notifications: (rail) => <NotificationMenu app={dock} onOpen={leaving(navigate)} rail={rail} />,
@@ -872,7 +874,7 @@ export default function App() {
       <LaunchSplash app={dock} />
       {creatingProject && (
         <CreateProject
-          presets={dock.presets}
+          presets={projectPresets}
           defaultPreset={newChatPreset}
           onCancel={() => setCreatingProject(false)}
           onCreate={(p) => {

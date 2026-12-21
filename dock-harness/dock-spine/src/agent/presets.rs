@@ -26,6 +26,8 @@ pub const MINIMAL_PRESET_ID: &str = "minimal";
 const SPAWN_TOOL_NAME: &str = "task";
 pub const CORDIS_PRESET_ID: &str = "cordis";
 pub const WARDEN_PRESET_ID: &str = "warden";
+/// 不绑项目的全局会话（日常聊天 + 总控）。绑定规则见 `session/chat.rs` 的 `bound_preset`。
+pub const MASTER_PRESET_ID: &str = "master";
 
 const PERSONA_OPEN: &str = "<agent-preset>\n";
 const PERSONA_CLOSE: &str = "\n</agent-preset>";
@@ -61,6 +63,22 @@ const SHIPPED: &[ShippedMode] = &[
     ShippedMode {
         id: DEFAULT_PRESET_ID,
         agent: include_str!("../../presets/code/agent.yml"),
+        agents: &[
+            (
+                "general-purpose",
+                include_str!("../../presets/code/agents/general-purpose.yml"),
+            ),
+            (
+                "explore",
+                include_str!("../../presets/code/agents/explore.yml"),
+            ),
+            ("plan", include_str!("../../presets/code/agents/plan.yml")),
+        ],
+    },
+    ShippedMode {
+        id: MASTER_PRESET_ID,
+        agent: include_str!("../../presets/master/agent.yml"),
+        // 子代理沿用编码模式的三个角色：同一份文件，不另维护。
         agents: &[
             (
                 "general-purpose",
@@ -3056,6 +3074,7 @@ mod tests {
                 MINIMAL_PRESET_ID,
                 CORDIS_PRESET_ID,
                 WARDEN_PRESET_ID,
+                MASTER_PRESET_ID,
             ]
         );
         assert_eq!(presets.current_id(), DEFAULT_PRESET_ID);
