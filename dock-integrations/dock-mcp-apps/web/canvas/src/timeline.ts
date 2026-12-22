@@ -2,7 +2,7 @@
 //
 // - 每个元素一条轨道（若干段：画进来 / 淡入 / 补间 / 沿路径走 / 淡出），某一时刻的画面 = 每条轨道在那一刻的样子，
 //   所以能随意拖进度、倍速、逐帧导出视频；
-// - 时间按字幕估算的朗读时长对齐：`at` 是 say 里的一个词，念到它时动作开始；
+// - 时间按配音的真实长度排（opts.seconds），没有配音就按字幕估算朗读时长：`at` 是 say 里的一个词，念到它时动作开始；
 // - 镜头：每步默认框住这一步画的东西（已经看得见就不动），`camera` / `focus` 提示指定看哪；
 // - 纯函数：不碰 Excalidraw（骨架画成完整元素由调用方注入 `materialize`），Node 自带 test 直接跑。
 //
@@ -141,7 +141,7 @@ const SEND_TIME: [number, number] = [0.45, 1.6];
 const SECONDS_PER_CHAR = 0.04;
 /** 一拍里依次画进来的东西，总共最多这么久（再多就整体加快）。 */
 const MAX_DRAW_BEAT = 3.5;
-const SENTENCE_GAP = 0.28;
+export const SENTENCE_GAP = 0.28;
 
 // ---- 字幕：分词、估时（与服务器 steps.rs 同规则）----
 
@@ -447,7 +447,26 @@ function legacyBeats(rec: TraceStep, materialize: Materialize, state: Map<string
   return beats;
 }
 
-export function buildTimeline(run: readonly TraceStep[], materialize: Materialize): Timeline {
+export interface TimelineOptions {
+  /** 这句配音真正有多长（秒）；没有配音回 `undefined`，按字数估。 */
+  seconds?: (sentence: string) => number | undefined;
+}
+
+/** 一次施工里要念的所有句子，按先后；`from` 起的那一步开始。 */
+export const spokenLines = (run: readonly TraceStep[], from = 0): string[] =>
+  run.slice(Math.max(0, from)).flatMap((r) => (typeof r.say === "string" && r.say.trim() ? sentences(r.say.trim()) : []));
+
+/** 换了一条时间轴（配音到了，句子变长变短）：旧的时刻对应到新的哪里。同一步、同样的进度。 */
+export function remapTime(from: Timeline, to: Timeline, t: number): number {
+  const k = stepAt(from, t);
+  const a = from.steps[k];
+  const b = to.steps[k];
+  if (!a || !b) return t;
+  if (t >= a.end) return Math.min(to.duration, b.end + (t - a.end));
+  return b.start + ((t - a.start) * (b.end - b.start)) / (a.end - a.start);
+}
+
+export function buildTimeline(run: readonly TraceStep[], materialize: Materialize, opts: TimelineOptions = {}): Timeline {
   const state = new Map<string, El>();
   const tracks = new Map<string, Seg[]>();
   const cues: CueSeg[] = [];
@@ -479,10 +498,25 @@ export function buildTimeline(run: readonly TraceStep[], materialize: Materializ
   run.forEach((rec, si) => {
     const start = t;
     const say = typeof rec.say === "string" ? rec.say.trim() : "";
-    const speech = say ? speechSeconds(say) : 0;
+    const ss = say ? sentences(say) : [];
+    const heard = ss.map((text) => opts.seconds?.(text));
+    const lengths = ss.map((text, i) => heard[i] ?? sentenceSeconds(text));
+    const speech = lengths.reduce((n, d) => n + d, 0) + SENTENCE_GAP * Math.max(0, ss.length - 1);
     const sayTokens = tokens(say);
-    const totalSyll = Math.max(1, sayTokens.reduce((n, w) => n + tokenLength(w), 0));
-    const phraseTime = (idx: number) => (speech * sayTokens.slice(0, idx).reduce((n, w) => n + tokenLength(w), 0)) / totalSyll;
+    const syll = (ws: readonly string[]) => ws.reduce((n, w) => n + tokenLength(w), 0);
+    /** 第 idx 个词念到的时刻。有配音时先落到它那一句，再在句子里按音节分：快慢不匀不会一路累积。 */
+    const phraseTime = (idx: number): number => {
+      if (heard.every((d) => d === undefined)) return (speech * syll(sayTokens.slice(0, idx))) / Math.max(1, syll(sayTokens));
+      let first = 0;
+      let at = 0;
+      for (let i = 0; i < ss.length; i++) {
+        const ws = tokens(ss[i]);
+        if (idx < first + ws.length) return at + (lengths[i] * syll(ws.slice(0, idx - first))) / Math.max(1, syll(ws));
+        first += ws.length;
+        at += lengths[i] + SENTENCE_GAP;
+      }
+      return speech;
+    };
     let cursor = 0;
     let prevEnd = 0;
     let lastEnd = 0;
@@ -637,10 +671,9 @@ export function buildTimeline(run: readonly TraceStep[], materialize: Materializ
       camera.push({ t0: start, t1: start + CAMERA, target: { all, focus: union(touched), explicit: null, padding: 60 } });
     }
     // 字幕：一句一句，按音节比例分时间。
-    const ss = say ? sentences(say) : [];
     let st = start;
-    const sentInfo = ss.map((text) => {
-      const d = sentenceSeconds(text);
+    const sentInfo = ss.map((text, i) => {
+      const d = lengths[i];
       const info = { text, t0: st, t1: st + d + SENTENCE_GAP };
       st += d + SENTENCE_GAP;
       return info;

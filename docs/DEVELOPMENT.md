@@ -44,8 +44,8 @@ cargo build -p dock-cli
 cargo run -p dock-cli
 
 # 测试：默认回归集合（推荐 nextest，见下「构建速度」第 4 条）
-cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-scripting -p dock-workflow -p dock-triggers
-cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-scripting -p dock-workflow -p dock-triggers   # 没装 nextest 时
+cargo nextest run -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-tts -p dock-scripting -p dock-workflow -p dock-triggers
+cargo test -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-tts -p dock-scripting -p dock-workflow -p dock-triggers   # 没装 nextest 时
 cargo test -p cordis                      # 内核（目录 dock-bus/cordis/，包名 cordis）
 cargo test -p dock-markdown             # markdown 渲染
 
@@ -160,9 +160,9 @@ scripts/clean-target.py               # 清 3 天没重编过的第一方产物�
 有 Rust 改动时本地等价于：
 
 ```bash
-cargo fmt --check -p cordis -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox
-cargo clippy --locked -p cordis -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox --all-targets --no-deps -- -D warnings
-DOCK_SANDBOX_REQUIRE=1 cargo nextest run --locked --profile ci -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-scripting -p dock-workflow -p dock-triggers
+cargo fmt --check -p cordis -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-tts -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox
+cargo clippy --locked -p cordis -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-tts -p dock-spine -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox --all-targets --no-deps -- -D warnings
+DOCK_SANDBOX_REQUIRE=1 cargo nextest run --locked --profile ci -p dock-spine -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-sandbox -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-tts -p dock-scripting -p dock-workflow -p dock-triggers
 cargo nextest run --locked --profile ci -p cordis -p dock-markdown -p xai-grok-mermaid   # 完整档另加
 ```
 

@@ -33,6 +33,8 @@
 - **画布讲解回放**：`canvas_run_steps` 像短片一样放——每步 `say` 是字幕，动作用 `at`（say 里的一个词）对上说到它的时刻，
   框从角上拖出、箭头沿路径长出、文字逐字打出、东西沿路径移动（`move`）、镜头跟着走（`camera`）；
   面板里能拖进度、点步骤跳转、倍速、朗读字幕、导出 MP4（本机编码，桌面端弹「存储为」）。新提示 `camera` / `move`，`send` 可多条同时跑、`reverse` 表示回复。
+- **画布讲解能配音**：`config.toml` 写上 `[tts]`（任何 OpenAI 兼容的语音服务，本机的也行），朗读就用它的声音，画面按真实语音的长度走，
+  导出的 MP4 带音轨。没配或服务不在时照旧用系统语音。
 - **画布新元素**：内联 SVG 图片（`image` + `svg`）、LaTeX 公式（`math`，界面用 MathJax 排版）、函数图像（`line` + `fn`，参数 `p` 能动）、
   饼图扇区（`slice`）、坐标轴（`axes`），以及坐标引用（`on`、`["曲线", x]`、`["坐标轴", x, y]`）；`fontFamily`、`textAlign`、`roughness`、`fillStyle`、`angle`、
   框和箭头的标签字号、`update` 的 `dx` / `dy` 与一组 id。

@@ -20,6 +20,7 @@ pub mod steps;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::stdio::{tool_result, App, BoxFuture};
@@ -311,6 +312,9 @@ pub struct Canvas {
     default_cwd: Option<String>,
     /// 读改写串在一起：模型的编辑和界面的保存会撞。
     lock: Arc<Mutex<()>>,
+    /// 读 `[tts]` 和存旁白缓存的地方。
+    dock_home: PathBuf,
+    tts: dock_tts::Tts,
 }
 
 impl Canvas {
@@ -320,10 +324,55 @@ impl Canvas {
     }
 
     pub fn with_default_cwd(root: PathBuf, default_cwd: Option<String>) -> Self {
+        let dock_home = dock_tts::dock_home();
         Self {
             root,
             default_cwd,
             lock: Arc::default(),
+            tts: dock_tts::Tts::new(&dock_home),
+            dock_home,
+        }
+    }
+
+    /// 换一个 `$DOCK_HOME`（测试用，免得读到本机的配置）。
+    pub fn with_dock_home(mut self, dock_home: PathBuf) -> Self {
+        self.tts = dock_tts::Tts::new(&dock_home);
+        self.dock_home = dock_home;
+        self
+    }
+
+    /// 界面要配音：不带 `text` 问开没开，带了就合成这一句。不碰场景，也不拿项目锁
+    /// （合成一句要好几秒，画布这时得照样能改）。
+    async fn speech(&self, args: &Value) -> Value {
+        // 每次现读：改了 config.toml 不用重启。
+        let config = match dock_tts::TtsConfig::load(&self.dock_home) {
+            Ok(c) => c,
+            Err(e) => return tool_result(e, None, true),
+        };
+        let Some(text) = args.get("text").and_then(Value::as_str) else {
+            return match config {
+                Some(c) => tool_result(
+                    "配音开着",
+                    Some(json!({ "enabled": true, "model": c.model, "voice": c.voice })),
+                    false,
+                ),
+                None => tool_result("没配语音服务", Some(json!({ "enabled": false })), false),
+            };
+        };
+        let Some(config) = config else {
+            return tool_result("没配语音服务（config.toml 的 [tts]）", None, true);
+        };
+        match self.tts.speak(&config, text).await {
+            Ok(s) => tool_result(
+                format!("{:.1} 秒", s.seconds),
+                Some(json!({
+                    "audio": base64::engine::general_purpose::STANDARD.encode(&s.wav),
+                    "mimeType": "audio/wav",
+                    "seconds": s.seconds,
+                })),
+                false,
+            ),
+            Err(e) => tool_result(e, None, true),
         }
     }
 
@@ -1085,6 +1134,16 @@ impl App for Canvas {
                 "_meta": app_only,
             }),
             json!({
+                "name": "canvas_speech",
+                "description": "Narration audio for one caption (for the canvas UI). Without `text`: whether a speech service is configured.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "text": { "type": "string" } }
+                },
+                "_meta": app_only,
+                "annotations": { "readOnlyHint": true },
+            }),
+            json!({
                 "name": "canvas_save",
                 "description": "Save elements edited in the canvas UI (merged by element version).",
                 "inputSchema": {
@@ -1119,6 +1178,7 @@ impl App for Canvas {
                     | "canvas_card"
                     | "canvas_card_data"
                     | "canvas_card_rollback"
+                    | "canvas_speech"
             ) {
                 continue;
             }
@@ -1193,6 +1253,9 @@ impl App for Canvas {
 
     fn call(self: Arc<Self>, name: String, args: Value, meta: Value) -> BoxFuture<Value> {
         Box::pin(async move {
+            if name == "canvas_speech" {
+                return self.speech(&args).await;
+            }
             let cwd = META_CWDS
                 .iter()
                 .find_map(|k| {

@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { clipBytes, Narration, type Clip } from "../src/narration.ts";
+
+const clip = (n: number): Clip => ({ seconds: n, base64: btoa("ab") });
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+test("one request at a time, and jumping elsewhere asks for that place first", async () => {
+  const asked: string[] = [];
+  const open: (() => void)[] = [];
+  const n = new Narration((t) => {
+    asked.push(t);
+    return new Promise((r) => open.push(() => r(clip(1))));
+  }, () => {});
+  n.want(["一", "二", "三", "一"]);
+  await tick();
+  assert.deepEqual(asked, ["一"]);
+  n.want(["三", "二"]);
+  open.shift()!();
+  await tick();
+  assert.deepEqual(asked, ["一", "三"]);
+  open.shift()!();
+  await tick();
+  open.shift()!();
+  await tick();
+  assert.deepEqual(asked, ["一", "三", "二"], "合成过的不再要");
+  assert.ok(n.settled("二") && n.get("一"));
+});
+
+test("a hiccup is retried; a dead service stops the queue instead of failing line by line", async () => {
+  let calls = 0;
+  let down = false;
+  const n = new Narration(async () => {
+    calls++;
+    if (down || calls === 1) throw new Error("连不上");
+    return clip(1);
+  }, () => {});
+  await n.all(["一"], () => {});
+  assert.equal(n.error, null);
+  assert.equal(calls, 2);
+  down = true;
+  await n.all(["二", "三", "四"], () => {});
+  assert.equal(n.error, "连不上");
+  assert.equal(calls, 4, "只为第一句试了两次");
+  assert.ok(n.settled("四") && !n.get("四"));
+  down = false;
+  n.retry();
+  await n.all(["二", "三"], () => {});
+  assert.ok(n.get("三"));
+});
+
+test("all() reports progress and survives the queue being replaced meanwhile", async () => {
+  const seen: number[] = [];
+  const n = new Narration(async () => {
+    await tick();
+    return clip(1);
+  }, () => {});
+  const done = n.all(["一", "二", "三"], (k) => seen.push(k));
+  n.want(["三"]);
+  await done;
+  assert.equal(seen.at(-1), 3);
+  assert.deepEqual([...new Uint8Array(clipBytes(n.get("一")!))], [97, 98]);
+  n.reset();
+  assert.equal(n.get("一"), undefined);
+});
