@@ -146,7 +146,7 @@ fn output_path(path: Option<&str>, title: &str, cwd: Option<&str>) -> PathBuf {
         .expect("unbounded")
 }
 
-/// 片名：给的 > 剧本里第一个大标题 > 页名。
+/// 片名：给的 > 剧本里第一个大标题 > 第一场的名字 > 页名（界面按钮导出时同一套：film.ts `filmName`）。
 fn title_of(args: &Value, order: &Order) -> String {
     if let Some(t) = args
         .get("title")
@@ -167,7 +167,14 @@ fn title_of(args: &Value, order: &Order) -> String {
                 .iter()
                 .find_map(|e| e["text"].as_str().map(str::to_string))
         });
-    first.unwrap_or_else(|| order.page_title.clone())
+    first
+        .or_else(|| {
+            order
+                .trace
+                .iter()
+                .find_map(|r| r.pointer("/scene/title")?.as_str().map(str::to_string))
+        })
+        .unwrap_or_else(|| order.page_title.clone())
 }
 
 fn spec(args: &Value, order: &Order) -> Result<Spec, String> {
@@ -799,6 +806,13 @@ mod tests {
     fn the_file_is_named_after_the_title_and_never_overwrites() {
         assert_eq!(title_of(&json!({}), &order()), "网页：怎么/来的？");
         assert_eq!(title_of(&json!({ "title": " 自定 " }), &order()), "自定");
+        let mut plain = order();
+        plain.trace[0]["beats"] = json!([]);
+        assert_eq!(title_of(&json!({}), &plain), "画布 1");
+        plain
+            .trace
+            .push(json!({ "scene": { "id": "shop", "title": "漏掉的数量" }, "beats": [] }));
+        assert_eq!(title_of(&json!({}), &plain), "漏掉的数量");
         assert_eq!(safe_name("a/b:c?  d"), "a b c d");
         assert_eq!(safe_name("///"), "讲解");
         assert_eq!(

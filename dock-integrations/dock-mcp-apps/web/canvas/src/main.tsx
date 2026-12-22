@@ -29,7 +29,7 @@ import { sortByRemoteOrder, viewportOf, wholeView, within } from "./geometry";
 import { loadMergedLibraryItems, savePersonalLibraryItems } from "./library";
 import { INK_SECONDS, inkRun } from "./inkIn";
 import { isLive, LIVE_PREFIX, livePlan, matchesPageQuery, stepsWritten } from "./live";
-import { blobToBase64 } from "./exportVideo";
+import { blobToBase64, filmName } from "./exportVideo";
 import { BoardCard, CARD_CSS, CardFull, CardLayer, cardInfo, cardShots, cards, isCardLink, swapCards, type CardActions, type CardApi } from "./cards";
 import { loadFonts, makeFilm, preview, runFilm, voiceOf, wordsOf } from "./film";
 import { figureFile, materialize, syncFigures } from "./materialize";
@@ -1085,11 +1085,10 @@ function Board() {
         },
         (stage, p) => setExporting(stage === "画面" ? p : `${stage}…`),
       );
-      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
-      const name = `canvas-${stamp}.mp4`;
+      const name = filmName(run, pagesRef.current.find((p) => p.id === currentPage.current)?.title ?? "");
       if (app.getHostCapabilities()?.downloadFile) {
         const r = await app.downloadFile({
-          contents: [{ type: "resource", resource: { uri: `file:///${name}`, mimeType: "video/mp4", blob: await blobToBase64(blob) } }],
+          contents: [{ type: "resource", resource: { uri: `file:///${encodeURIComponent(name)}`, mimeType: "video/mp4", blob: await blobToBase64(blob) } }],
         });
         if (r.isError) throw new Error("没有保存：宿主拒绝了，或者取消了");
       } else {

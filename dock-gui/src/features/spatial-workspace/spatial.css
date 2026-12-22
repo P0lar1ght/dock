@@ -397,18 +397,10 @@
   cursor: crosshair;
 }
 
-/* 1D 伴随分栏模式（sw-focus-split）：左侧一半放对话（铺实体柔底不与底下卡片文字糊在一起），右侧保持画布和大卡片清晰可操作。 */
-/* 底色和毛玻璃画在伪元素上：backdrop-filter 写在面板本身会让它成为 position: fixed 的包含块，
-   会话页里的菜单、确认框（fixed inset-0）就被圈在这半边、按鼠标坐标摆的菜单也会偏。
-   面板自己是 absolute + z-20（自成层叠上下文），z-index: -1 的伪元素垫在它的内容下面。 */
-.sw-1d-split::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: light-dark(rgba(255, 255, 255, 0.94), rgba(18, 18, 18, 0.94));
-  backdrop-filter: blur(8px);
-  pointer-events: none;
+/* 1D 伴随分栏模式（sw-focus-split）：左侧一半放对话，右侧保持画布和大卡片清晰可操作。 */
+/* 实底：留一点透明的话，底下 2D 的小人和卡片会淡淡地透上来，像没擦干净；也省掉半个窗口的实时模糊。 */
+.sw-1d-split {
+  background: light-dark(#ffffff, #121212);
 }
 
 .sw-1d-split .sw-1d-body::before {

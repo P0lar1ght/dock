@@ -1362,7 +1362,11 @@ fn set_label(scene: &mut Scene, id: &str, text: &str) {
     let Some((cx, base, _)) = scene.shape(id).and_then(stand_of) else {
         return;
     };
-    if text.trim().is_empty() {
+    // 同一组：用户在画布上拖人，名字一起走。没名字就不成组，一个图形的组没有意义。
+    let group = format!("{id}-g");
+    let named = !text.trim().is_empty();
+    join_group(scene, id, &group, named);
+    if !named {
         return;
     }
     // 人和名字是一起删、一起重画的：人记着的下限，名字也要压过。
@@ -1381,10 +1385,39 @@ fn set_label(scene: &mut Scene, id: &str, text: &str) {
             stroke: "#495057",
             align: "center",
         },
-        &format!("{id}-g"),
+        &group,
         id,
     );
     push_reborn(scene, part, floor);
+}
+
+/// 把图形放进 / 拿出一个组；别的组不动。
+fn join_group(scene: &mut Scene, id: &str, group: &str, join: bool) {
+    let write = |e: &mut Value| {
+        let mut groups = e
+            .get("groupIds")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if groups.iter().any(|g| g.as_str() == Some(group)) == join {
+            return false;
+        }
+        if join {
+            // 最里层的组排最前（Excalidraw 的约定）。
+            groups.insert(0, json!(group));
+        } else {
+            groups.retain(|g| g.as_str() != Some(group));
+        }
+        e["groupIds"] = json!(groups);
+        true
+    };
+    if let Some(i) = scene.pending_index(id) {
+        write(&mut scene.pending[i]);
+    } else if let Some(i) = scene.index_of(id) {
+        if write(&mut scene.elements[i]) {
+            bump(&mut scene.elements[i]);
+        }
+    }
 }
 
 /// 模型给的 `x` / `y`（站的位置）换成元素的左上角；内部的挪动（对齐、排布）直接给左上角，不走这里。

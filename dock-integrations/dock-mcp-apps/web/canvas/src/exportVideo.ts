@@ -12,8 +12,9 @@ import {
   Output,
   Quality,
 } from "mediabunny";
+import { level } from "./loudness.ts";
 import { playMusic, playSound, type MusicMood } from "./sound.ts";
-import type { SoundCue, Viewport } from "./timeline.ts";
+import type { SoundCue, TraceStep, Viewport } from "./timeline.ts";
 
 export const FPS = 30;
 /** 字幕条占的高度比例：镜头把画面摆在它上面。 */
@@ -28,7 +29,7 @@ export interface Track {
   music: MusicMood;
 }
 
-/** 混音：人声居中、音效轻一点、配乐让着人声。采样率由浏览器换算。 */
+/** 混音：人声居中、音效轻一点、配乐让着人声，最后拉到统一的响度。采样率由浏览器换算。 */
 export async function mixdown(track: Track, seconds: number): Promise<AudioBuffer> {
   const ctx = new OfflineAudioContext(2, Math.ceil(seconds * AUDIO_RATE), AUDIO_RATE);
   const master = ctx.createDynamicsCompressor();
@@ -49,7 +50,9 @@ export async function mixdown(track: Track, seconds: number): Promise<AudioBuffe
     src.connect(master);
     src.start(l.t);
   }
-  return ctx.startRendering();
+  const mix = await ctx.startRendering();
+  level(Array.from({ length: mix.numberOfChannels }, (_, c) => mix.getChannelData(c)));
+  return mix;
 }
 
 export interface RenderOptions {
@@ -69,6 +72,17 @@ export interface ExportResult {
   muted: boolean;
 }
 
+/**
+ * 编码器写的都是有限范围（纯白 = 235），WebKit 却报「全范围」，写进文件后播放器照着放，白就成了灰
+ * （2026-12-23 在桌面端导出的片子上量到的；码流自己没带标记，以容器里这一份为准）。
+ */
+export function limitedRange(meta: EncodedVideoChunkMetadata | undefined): void {
+  const config = meta?.decoderConfig;
+  if (!config?.colorSpace) return;
+  const { primaries, transfer, matrix } = config.colorSpace;
+  meta!.decoderConfig = { ...config, colorSpace: { primaries, transfer, matrix, fullRange: false } };
+}
+
 /** 逐帧渲染并编码成 MP4。环境不支持 WebCodecs 编码时抛错（中文说明）。 */
 export async function renderVideo(o: RenderOptions): Promise<ExportResult> {
   const codec = await getFirstEncodableVideoCodec(["avc", "vp9", "av1"], { width: o.width, height: o.height });
@@ -79,7 +93,7 @@ export async function renderVideo(o: RenderOptions): Promise<ExportResult> {
   const ctx = canvas.getContext("2d")!;
   const target = new BufferTarget();
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target });
-  const source = new CanvasSource(canvas, { codec, quality: new Quality("high") });
+  const source = new CanvasSource(canvas, { codec, quality: new Quality("high"), onEncodedPacket: (_, meta) => limitedRange(meta) });
   output.addVideoTrack(source, { frameRate: FPS });
   const audioCodec = o.audio
     ? await getFirstEncodableAudioCodec(["aac", "opus"], { numberOfChannels: o.audio.numberOfChannels, sampleRate: AUDIO_RATE, quality: new Quality("high") })
@@ -107,6 +121,14 @@ export async function renderVideo(o: RenderOptions): Promise<ExportResult> {
     throw e;
   }
   return { blob: new Blob([target.buffer!], { type: "video/mp4" }), muted: !!o.audio && !sound };
+}
+
+/** 导出的文件名：剧本里第一个大标题 > 第一场的名字 > 页名（和 film.rs `title_of` / `safe_name` 一套）。 */
+export function filmName(run: readonly TraceStep[], page: string): string {
+  const big = run.flatMap((r) => r.beats ?? []).filter((b) => b.op === "title").flatMap((b) => (b.setPending ?? []) as { text?: unknown }[]).find((e) => typeof e.text === "string")?.text as string | undefined;
+  const raw = big ?? run.find((r) => r.scene?.title)?.scene?.title ?? page;
+  const name = [...raw.replace(/[\p{Cc}/\\:*?"<>|]/gu, " ").replace(/\s+/g, " ").trim().replace(/^\.+|\.+$/g, "")].slice(0, 60).join("");
+  return `${name || "讲解"}.mp4`;
 }
 
 /** 声音的起伏（每 1/60 秒一格，0–1）：嘴跟着它张合。 */

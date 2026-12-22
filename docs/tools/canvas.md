@@ -188,8 +188,10 @@
   - 导出 MP4 时先备齐每一句再逐帧画，音轨是 AAC（不支持时 Opus）。有一句合成不了，就导出无声的并说明。
   - 同一句话只合成一次，缓存在 `$DOCK_HOME/cache/tts/`。同名音色换了录音，Dock 不知道，要删掉这个目录才会重新合成。
   - 合成不占项目锁：等声音的时候画布照样能改。旁白文字会发给 `[tts]` 指的服务，所以只认用户级配置，项目里的不算。
-- 导出视频（`web/canvas/src/exportVideo.ts`）：1280×720、30 fps，逐帧用 Excalidraw 的 `exportToCanvas`（镜头区域当 `exportingFrame` 裁出来）画，叠上提示和字幕，
+- 导出视频（`web/canvas/src/exportVideo.ts`）：1920×1080、30 fps，逐帧用播放时同一套舞台（`Show.draw`）画，字幕画进画面，
+  声音混成一条（配音 + 音效 + 配乐）按 BS.1770 拉到 -17 LUFS 左右，文件按片名起名（片头大字 > 第一场的名字 > 页名）。
   WebCodecs（mediabunny）在本机编码成 MP4（H.264，不支持时退到 VP9 / AV1），经 MCP Apps 的 `ui/download-file` 交给宿主存；宿主不支持时走浏览器下载。
+  WebKit 报的颜色范围是错的（写的是有限范围，报全范围，播放时发灰），写进容器前一律改成有限范围。
   桌面端宿主（`dock-gui` 的 `AppFrame`）声明 `downloadFile`，弹「存储为」对话框写盘（Tauri 命令 `save_base64_file`，写到哪儿只由对话框决定）。
 - Agent 还在写参数时（`tool-input-partial`）先画半透明草稿（`web/canvas/src/live.ts`）：
   - 位置照服务器算（`add_one` / `free_slot` / `graph_positions`），结果到了同一帧换成真的；

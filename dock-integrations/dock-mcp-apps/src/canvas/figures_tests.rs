@@ -104,6 +104,8 @@ fn figures_stand_where_told_and_read_back_the_same_way() {
     // 名字写在脚下，是他的部件：一起走。
     let name = s.shape("li__name").unwrap().clone();
     assert_eq!(name["text"], "小李");
+    assert_eq!(s.shape("li").unwrap()["groupIds"], name["groupIds"]);
+    assert!(s.shape("srv").unwrap().get("groupIds").is_none());
     apply_edit(
         &mut s,
         &json!({ "update": [{ "id": "li", "x": 500, "pose": "cheer" }] }),
@@ -131,6 +133,33 @@ fn figures_stand_where_told_and_read_back_the_same_way() {
     );
     apply_edit(&mut s, &json!({ "delete": ["li"] })).unwrap();
     assert!(s.shape("li__name").is_none());
+}
+
+/// 画出来的人：起名、改名、去名字，人和名字始终同组或都不成组；用户自己编的组留着。
+#[test]
+fn a_drawn_figure_shares_a_group_with_its_name() {
+    let mut s = Scene::default();
+    s.elements.push(json!({
+        "type": "image", "id": "li", "x": 0.0, "y": 0.0, "width": 100.0, "height": 200.0,
+        "version": 3, "versionNonce": 1, "isDeleted": false, "groupIds": ["mine"],
+        "customData": { "dockActor": { "role": "dev" } },
+    }));
+    for label in ["小李", "老李"] {
+        apply_edit(
+            &mut s,
+            &json!({ "update": [{ "id": "li", "label": label }] }),
+        )
+        .unwrap();
+        assert_eq!(
+            s.shape("li").unwrap()["groupIds"],
+            json!(["li-g", "mine"]),
+            "{label}"
+        );
+        assert_eq!(s.shape("li__name").unwrap()["groupIds"], json!(["li-g"]));
+    }
+    apply_edit(&mut s, &json!({ "update": [{ "id": "li", "label": "" }] })).unwrap();
+    assert!(s.shape("li__name").is_none());
+    assert_eq!(s.shape("li").unwrap()["groupIds"], json!(["mine"]));
 }
 
 #[test]

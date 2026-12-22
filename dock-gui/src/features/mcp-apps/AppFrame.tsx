@@ -21,6 +21,7 @@ import { useDockStore, useDockClient } from "../../dock/store";
 import { useDarkTheme } from "../../dock/prefs";
 import { currentClient, type DockClient } from "../../dock/client";
 import { CanvasActivity } from "./CanvasActivity";
+import { FRAME_SHIM, lendFrames } from "./frames";
 import { appCall, appContext, appRead, appResource, appViewExpose, handleViewCalls, viewToolsSupported } from "./api";
 
 /** 交给界面的一次调用。`result` 到了才发 tool-result；`cancelled` 发 tool-cancelled。 */
@@ -122,9 +123,9 @@ function themeContext(dark: boolean): Pick<McpUiHostContext, "theme" | "styles">
  */
 const STORAGE_SHIM = `<script>(()=>{const m=()=>{const d=new Map();return{get length(){return d.size},clear:()=>d.clear(),getItem:k=>d.has(String(k))?d.get(String(k)):null,key:i=>[...d.keys()][i]??null,removeItem:k=>{d.delete(String(k))},setItem:(k,v)=>{d.set(String(k),String(v))}}};for(const n of["localStorage","sessionStorage"]){try{void window[n].length}catch{Object.defineProperty(window,n,{value:m(),configurable:true})}}})();</script>`;
 
-/** 把 CSP 和存储垫片塞进界面文档 `<head>` 的最前面（没有 `<head>` 就补一个）。 */
+/** 把 CSP、存储垫片和借帧垫片（见 frames.ts）塞进界面文档 `<head>` 的最前面（没有 `<head>` 就补一个）。 */
 function wrap(html: string, csp: string): string {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${csp.replace(/"/g, "&quot;")}"><meta charset="utf-8">${STORAGE_SHIM}`;
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${csp.replace(/"/g, "&quot;")}"><meta charset="utf-8">${STORAGE_SHIM}${FRAME_SHIM}`;
   const m = /<head[^>]*>/i.exec(html);
   if (m) return html.slice(0, m.index + m[0].length) + meta + html.slice(m.index + m[0].length);
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
@@ -318,6 +319,7 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
     b.onloggingmessage = (params) => console.debug(`[mcp-app ${server}]`, params.level, params.data);
     b.oninitialized = () => setReady(true);
     let alive = true;
+    const stopFrames = lendFrames(frame.current!);
     b.connect(new PostMessageTransport(win, win)).then(
       async () => {
         const html = wrap(resource.html, csp);
@@ -332,6 +334,7 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
     const foreground = currentClient();
     return () => {
       alive = false;
+      stopFrames();
       setReady(false);
       setDoc(null);
       setSrc(null);
