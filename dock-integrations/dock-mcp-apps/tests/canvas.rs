@@ -55,6 +55,61 @@ fn start(root: std::path::PathBuf) -> Client {
     }
 }
 
+/// 回归：`ping` 是 initialize 时代的方法，结果必须是空对象。官方 TypeScript SDK 按
+/// `EmptyResultSchema`（strict）校验，多一个 `resultType` 它就判 ping 失败。
+#[tokio::test]
+async fn ping_result_stays_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = start(dir.path().to_path_buf());
+    let pong = c.call("ping", json!({})).await;
+    assert_eq!(pong["result"], json!({}));
+}
+
+/// 规范（2026-07-28）：每个结果必带 `resultType`，列表 / 读取 / discover 还要 `ttlMs` 与
+/// `cacheScope`。Codex 按 schema 校验，缺了就连不上，也不退回 `initialize`。
+#[tokio::test]
+async fn results_carry_the_2026_07_28_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = start(dir.path().to_path_buf());
+    for (method, params) in [
+        ("server/discover", json!({})),
+        ("tools/list", json!({})),
+        ("resources/list", json!({})),
+        ("resources/templates/list", json!({})),
+        ("resources/read", json!({ "uri": SKILL_URI })),
+    ] {
+        let r = c.call(method, params).await["result"].clone();
+        assert_eq!(r["resultType"], "complete", "{method}");
+        assert_eq!(r["cacheScope"], "public", "{method}");
+        assert_eq!(r["ttlMs"], 0, "{method}");
+        if method == "server/discover" {
+            let info = &r["_meta"]["io.modelcontextprotocol/serverInfo"];
+            assert_eq!(*info, r["serverInfo"]);
+            assert!(info["name"].is_string(), "{info}");
+        }
+    }
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let r = c.tool("canvas_read", json!({}), &cwd).await;
+    assert_eq!(r["resultType"], "complete");
+    assert!(r.get("ttlMs").is_none(), "tools/call 不是可缓存的结果");
+}
+
+/// 规范（2026-07-28）：请求 `_meta` 声明了服务器不会的版本，**MUST** 回 `-32022` 并列出会的。
+#[tokio::test]
+async fn unknown_protocol_version_is_refused_with_the_supported_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = start(dir.path().to_path_buf());
+    let meta = |v: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": v } });
+
+    let no = c.call("tools/list", meta("1900-01-01")).await;
+    assert_eq!(no["error"]["code"], -32022, "{no}");
+    assert_eq!(no["error"]["data"]["requested"], "1900-01-01");
+    assert_eq!(no["error"]["data"]["supported"][0], "2026-07-28");
+
+    let yes = c.call("tools/list", meta("2026-07-28")).await;
+    assert!(yes["result"]["tools"].is_array(), "{yes}");
+}
+
 #[tokio::test]
 async fn canvas_speaks_mcp_apps_and_keeps_one_scene_per_project() {
     let dir = tempfile::tempdir().unwrap();

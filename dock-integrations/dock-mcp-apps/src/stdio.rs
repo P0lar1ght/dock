@@ -3,6 +3,10 @@
 //! 两代握手都认：`2026-07-28` 的 `server/discover`，以及 initialize 时代。认 `tools/list`、
 //! `tools/call`、`resources/list`、`resources/read`、`ping`。工具调用各起一个任务，结果经一条
 //! 写通道回 stdout；`notifications/cancelled` 打断对应的任务。读端 EOF（Dock 退出）就收尾。
+//!
+//! `2026-07-28` 的结果必带 `resultType`（列表类还要 `cacheScope` / `ttlMs`）。Codex 按 schema
+//! 校验，缺字段时 `server/discover` 握手直接失败，不会退回 `initialize`。`dock-browser` 的
+//! `server.rs` 是同一套写法，改这里的协议字段要一起改。
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -27,6 +31,10 @@ const LEGACY_DEFAULT: &str = "2025-11-25";
 const PARSE_ERROR: i64 = -32700;
 const INVALID_PARAMS: i64 = -32602;
 const METHOD_NOT_FOUND: i64 = -32601;
+/// `2026-07-28` 的 `UnsupportedProtocolVersionError`。
+const UNSUPPORTED_PROTOCOL: i64 = -32022;
+/// 每个请求在 `_meta` 里声明的协议版本。
+const META_PROTOCOL: &str = "io.modelcontextprotocol/protocolVersion";
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -124,19 +132,25 @@ fn handle<A: App>(
     if method.is_empty() {
         return;
     }
+    if let Some(refusal) = unsupported_version(&id, &params) {
+        let _ = tx.send(refusal);
+        return;
+    }
     let reply = match method {
         "server/discover" => result(id, discover_result(app.name(), app.instructions())),
         "initialize" => result(
             id,
             initialize_result(app.name(), app.instructions(), &params),
         ),
+        // 保持空对象：ping 只属于 initialize 时代，官方 TypeScript SDK 对它的结果做 strict
+        // 校验，多一个 `resultType` 就判失败。
         "ping" => result(id, json!({})),
-        "tools/list" => result(id, json!({ "tools": app.tools() })),
-        "resources/list" => result(id, json!({ "resources": app.resources() })),
-        "resources/templates/list" => result(id, json!({ "resourceTemplates": [] })),
+        "tools/list" => result(id, cacheable(json!({ "tools": app.tools() }))),
+        "resources/list" => result(id, cacheable(json!({ "resources": app.resources() }))),
+        "resources/templates/list" => result(id, cacheable(json!({ "resourceTemplates": [] }))),
         "resources/read" => match params.get("uri").and_then(Value::as_str) {
             Some(uri) => match app.read(uri) {
-                Some(r) => result(id, r),
+                Some(r) => result(id, cacheable(r)),
                 None => error(id, INVALID_PARAMS, &format!("unknown resource: {uri}")),
             },
             None => error(id, INVALID_PARAMS, "resources/read requires uri"),
@@ -178,7 +192,7 @@ fn spawn_call<A: App>(
     // 先占位再起任务：任务跑得比插入快时，它的 remove 不会落空、留下一个死句柄。
     let mut map = inflight.lock().unwrap();
     let task = tokio::spawn(async move {
-        let out = app.call(name, args, meta).await;
+        let out = complete(app.call(name, args, meta).await);
         let _ = tx.send(result(id, out));
         done.lock().unwrap().remove(&done_key);
     });
@@ -198,15 +212,54 @@ fn capabilities() -> Value {
 }
 
 fn discover_result(name: &str, instructions: Option<&str>) -> Value {
+    let info = server_info(name);
     let mut out = json!({
         "supportedVersions": SUPPORTED,
         "capabilities": capabilities(),
-        "serverInfo": server_info(name),
+        // 顶层给还在读 `serverInfo` 的客户端；规范把身份放在 `_meta`。
+        "serverInfo": info,
+        "_meta": { "io.modelcontextprotocol/serverInfo": info },
     });
     if let Some(text) = instructions.filter(|s| !s.is_empty()) {
         out["instructions"] = Value::String(text.to_owned());
     }
-    out
+    cacheable(out)
+}
+
+/// `2026-07-28`：`resultType` 必填。缺了 Codex 不认这次握手。
+fn complete(mut result: Value) -> Value {
+    if let Some(obj) = result.as_object_mut() {
+        obj.entry("resultType".to_string())
+            .or_insert_with(|| json!("complete"));
+    }
+    result
+}
+
+/// 列表 / discover：在 [`complete`] 之外还要缓存字段。`ttlMs: 0` 表示不要缓存。
+fn cacheable(mut result: Value) -> Value {
+    result = complete(result);
+    if let Some(obj) = result.as_object_mut() {
+        obj.entry("cacheScope".to_string())
+            .or_insert_with(|| json!("public"));
+        obj.entry("ttlMs".to_string()).or_insert_with(|| json!(0));
+    }
+    result
+}
+
+/// 请求 `_meta` 声明了我们不会的协议版本：规范要求回 `-32022` 并列出会的版本，让客户端换一个
+/// 重试。没声明（initialize 时代的客户端）就不查。
+fn unsupported_version(id: &Value, params: &Value) -> Option<Value> {
+    let asked = params.get("_meta")?.get(META_PROTOCOL)?.as_str()?;
+    if SUPPORTED.contains(&asked) {
+        return None;
+    }
+    let mut out = error(
+        id.clone(),
+        UNSUPPORTED_PROTOCOL,
+        "Unsupported protocol version",
+    );
+    out["error"]["data"] = json!({ "supported": SUPPORTED, "requested": asked });
+    Some(out)
 }
 
 fn initialize_result(name: &str, instructions: Option<&str>, params: &Value) -> Value {

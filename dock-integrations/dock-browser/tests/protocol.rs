@@ -209,3 +209,72 @@ async fn resources_and_prompts_serve_skill_and_workflows() {
 
     c.close().await;
 }
+
+/// 规范（2026-07-28）：每个结果必带 `resultType`，列表 / 读取 / discover 还要 `ttlMs` 与
+/// `cacheScope`。Codex 按 schema 校验，缺了就连不上，也不退回 `initialize`。
+#[tokio::test]
+async fn results_carry_the_2026_07_28_fields() {
+    let mut c = Client::start();
+    let uri = dock_browser::server::SKILL_URI;
+    for (method, params) in [
+        ("server/discover", json!({})),
+        ("tools/list", json!({})),
+        ("resources/list", json!({})),
+        ("resources/templates/list", json!({})),
+        ("resources/read", json!({ "uri": uri })),
+        ("prompts/list", json!({})),
+    ] {
+        c.send(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+            .await;
+        let r = c.recv().await["result"].clone();
+        assert_eq!(r["resultType"], "complete", "{method}");
+        assert_eq!(r["cacheScope"], "public", "{method}");
+        assert_eq!(r["ttlMs"], 0, "{method}");
+        if method == "server/discover" {
+            let info = &r["_meta"]["io.modelcontextprotocol/serverInfo"];
+            assert_eq!(info["name"], "dock-browser");
+        }
+    }
+    for (method, params) in [
+        (
+            "prompts/get",
+            json!({"name":"browse-task","arguments":{"goal":"x"}}),
+        ),
+        (
+            "tools/call",
+            json!({"name":"browser_snapshot","arguments":{}}),
+        ),
+    ] {
+        c.send(json!({"jsonrpc":"2.0","id":2,"method":method,"params":params}))
+            .await;
+        let r = c.recv().await["result"].clone();
+        assert_eq!(r["resultType"], "complete", "{method}");
+        assert!(r.get("ttlMs").is_none(), "{method} 不是可缓存的结果");
+    }
+    c.close().await;
+}
+
+/// 规范（2026-07-28）：请求 `_meta` 声明了服务器不会的版本，**MUST** 回 `-32022` 并列出会的。
+#[tokio::test]
+async fn unknown_protocol_version_is_refused_with_the_supported_list() {
+    let mut c = Client::start();
+    for (version, ok) in [("1900-01-01", false), ("2026-07-28", true)] {
+        c.send(json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{
+                "name":"browser_snapshot","arguments":{},
+                "_meta":{"io.modelcontextprotocol/protocolVersion": version}
+            }
+        }))
+        .await;
+        let v = c.recv().await;
+        if ok {
+            assert!(v["result"]["content"].is_array(), "{v}");
+        } else {
+            assert_eq!(v["error"]["code"], -32022, "{v}");
+            assert_eq!(v["error"]["data"]["requested"], version);
+            assert_eq!(v["error"]["data"]["supported"][0], "2026-07-28");
+        }
+    }
+    c.close().await;
+}
