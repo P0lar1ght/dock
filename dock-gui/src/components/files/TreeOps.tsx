@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { FileText, Folder } from "lucide-react";
 import { imeComposing } from "../../dock/ime";
 import { isWithin, parentOf } from "../../dock/fsEdit";
+import { pushEscape } from "../escape";
 import { treeIndent } from "./TreeLayout";
 
 /** 树里的一行输入框：新建文件 / 文件夹、改名。回车提交，Esc 取消；失焦时有改动就提交。 */
@@ -134,7 +135,7 @@ export function useTreeDrag({
     const up = (ev: PointerEvent) => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
-      window.removeEventListener("keydown", key);
+      offEscape();
       window.clearTimeout(hoverTimer);
       if (!active) return;
       swallowClick.current = true;
@@ -143,18 +144,17 @@ export function useTreeDrag({
       setDrag(null);
       if (target !== null) latest.current.onDrop(from, target);
     };
-    const key = (ev: KeyboardEvent) => {
-      if (ev.key !== "Escape") return;
+    // 拖到一半按 Esc：只取消这次拖动，不往下退（右侧面板、1D）。
+    const offEscape = pushEscape(() => {
       active = false;
       setDrag(null);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
-      window.removeEventListener("keydown", key);
+      offEscape();
       window.clearTimeout(hoverTimer);
-    };
+    });
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
-    window.addEventListener("keydown", key);
   };
 
   /** 包住行的 onClick：刚拖完的那一下不算点击。 */

@@ -230,7 +230,8 @@ export function PanelStack({
   return (
     <div
       ref={box}
-      className={`relative min-w-0 flex-1 overflow-hidden ${book ? "stack-book" : ""}`}
+      // 书页的 z-index 上百，只在这一栏里比：漏出去会盖住菜单，甚至从盖着它的工作区模式里钻出来。
+      className={`relative isolate min-w-0 flex-1 overflow-hidden ${book ? "stack-book" : ""}`}
       style={book ? { perspective: perspectiveFor(width) } : undefined}
     >
       {kinds.map((kind, i) => {

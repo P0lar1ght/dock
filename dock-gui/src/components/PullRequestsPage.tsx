@@ -3,6 +3,7 @@
 // gh 用不了时的空状态卡（没装 / 没登录 / 没有 GitHub 远端 / 没有开着的 PR）、骨架屏、出错条。
 
 import { useEffect, useMemo, useState } from "react";
+import { useEscape } from "./escape";
 import {
   ArrowLeft,
   ArrowRight,
@@ -459,11 +460,7 @@ function Drawer({
       live = false;
     };
   }, [cwd, number]);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscape(true, onClose);
   const pr = detail.pr;
   const head = pr ?? row;
   return (

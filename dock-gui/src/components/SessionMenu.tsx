@@ -3,6 +3,7 @@
 // 「归档」没做：Dock 的 archive 是把当前会话存进历史，不是从列表里藏起来。
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEscape } from "./escape";
 import {
   AppWindow,
   Check,
@@ -118,18 +119,16 @@ export function ContextMenu<A extends string>({
       top: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
     });
   }, [x, y]);
+  useEscape(true, onClose);
   useEffect(() => {
     const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onClose();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     // 捕获阶段：侧栏树自己滚动也要收起。
     window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
     window.addEventListener("scroll", onClose, true);
     window.addEventListener("blur", onClose);
     window.addEventListener("resize", onClose);
     return () => {
       window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
       window.removeEventListener("scroll", onClose, true);
       window.removeEventListener("blur", onClose);
       window.removeEventListener("resize", onClose);
@@ -282,7 +281,10 @@ export function RenameInput({
         onKeyDown={(e) => {
           if (imeComposing(e)) return;
           if (e.key === "Enter") save();
-          if (e.key === "Escape") onCancel();
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onCancel();
+          }
         }}
         style={{ width: `${Math.min(40, Math.max(8, textWidth(value) + 1))}ch` }}
         className="min-w-0 bg-transparent text-[13px] font-medium text-ink outline-none selection:bg-[#0a84ff33] select-text"
@@ -386,11 +388,7 @@ function Confirm({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  useEscape(true, onCancel);
   return (
     <div className="enter-fade fixed inset-0 z-50 flex items-center justify-center bg-black/15" onMouseDown={onCancel}>
       <div

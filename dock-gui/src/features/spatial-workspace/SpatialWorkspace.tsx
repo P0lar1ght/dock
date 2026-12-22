@@ -28,20 +28,30 @@ import {
   type NodeMouseHandler,
   type OnNodeDrag,
 } from "@xyflow/react";
-import { ArrowLeft, Columns2, MessageSquare, X } from "lucide-react";
+import { ArrowLeft, Columns2, MessageSquare, PanelRight, X } from "lucide-react";
 import type { SessionSummary } from "../../model";
 import type { TodoStatus } from "../../components/tools/specs";
 import { focusGateway, GatewayScope, gatewayStore, openGateway, store, useGatewayId } from "../../dock/store";
 import { usePrefs } from "../../dock/prefs";
+import { IconButton } from "../../components/chrome";
+import { focusPanelWindow } from "../../components/PanelChrome";
+import { SidePanels } from "../../components/SidePanels";
+import { SplitDivider } from "../../components/SplitDivider";
+import type { SidePanel } from "../../components/ToolPanel";
 import { SubagentPage } from "../../components/SubagentPage";
+import { chromeFit, closeSide, hideSide, openSide, sideWidth, type Side } from "./side";
 import {
   ComposerMentionsContext,
-  setWorkspacePanelHandler,
+  FeatureHostContext,
+  setWorkspaceOpener,
   toolPanelFor,
+  useFeatureHost,
   useToolPanelVersion,
   type ComposerMentions,
+  type FeatureHost,
   type MentionItem,
   type WorkspaceModeProps,
+  type WorkspaceOpen,
 } from "../registry";
 import { AGENT_RANK, statusOf, useAgents, useHosts, visibleSessions, type AgentChip, type CardStatus, type Host } from "./hosts";
 import {
@@ -85,6 +95,7 @@ import {
   loadMinimap,
   loadNotes,
   loadOpened,
+  loadSideRatio,
   loadView,
   loadZones,
   saveBranches,
@@ -92,6 +103,7 @@ import {
   saveMinimap,
   saveNotes,
   saveOpened,
+  saveSideRatio,
   saveView,
   saveZones,
   TODO_W,
@@ -360,6 +372,22 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   const [leavingZoom, setLeavingZoom] = useState(false);
   /** 1D 伴随分栏模式（不挡住右边画布上的浏览器/白板卡）。 */
   const [splitOneD, setSplitOneD] = useState(false);
+  /** 右侧面板那一栏（side.ts）：文件、子代理、审查、浏览器……在 Spatial 里点开的都在这，不丢给底下的经典界面。 */
+  const [side, setSide] = useState<Side | null>(null);
+  const sideRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [rootWidth, setRootWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setRootWidth(el.clientWidth));
+    ro.observe(el);
+    setRootWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  const [sideRatio, setSideRatio] = useState(() => loadSideRatio());
+  /** 界面刚开到画布上：等那张卡出来，飞过去给人看（1D 并排画布时）。 */
+  const [toShow, setToShow] = useState<{ host: string; kind: string } | null>(null);
   const [tool, setTool] = useState<Tool>("select");
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
@@ -407,11 +435,13 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   const moved = useCallback(() => {
     userMoved.current = true;
   }, []);
+  /** 工具栏是不是在标题下面那一行（画布窄，side.ts 的 `chromeFit`）：上面要多让一行。 */
+  const lowRef = useRef(false);
   /** 没被顶栏和输入框挡住的那块（容器里的像素）。 */
   const clearArea = useCallback(() => {
     const el = containerRef.current;
     const hud = hudRef.current?.offsetHeight ?? 0;
-    return { left: 24, top: 64, right: (el?.clientWidth || 1200) - 24, bottom: (el?.clientHeight || 800) - (hud ? hud + 16 : 72) };
+    return { left: 24, top: lowRef.current ? 132 : 64, right: (el?.clientWidth || 1200) - 24, bottom: (el?.clientHeight || 800) - (hud ? hud + 16 : 72) };
   }, []);
 
   // ---- 定位：每张会话、每块分叉第一次出现时定一个位置并存下来，之后只有拖动 / 拉大小 / 整理会动 ----
@@ -582,7 +612,10 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   );
 
   // 全景：把全部放进视野，上下给标题和输入框让出来。
-  const fitAll = useCallback((duration = 280) => void flow.fitView({ ...FIT, duration }), [flow]);
+  const fitAll = useCallback(
+    (duration = 280) => void flow.fitView({ ...FIT, padding: { ...FIT.padding, top: lowRef.current ? "152px" : FIT.padding.top }, duration }),
+    [flow],
+  );
   // 自己没动过视口之前，卡片数一变就重新铺全景（刚连上时会话列表还没到）。视口没就绪（onInit 之前）调了也不生效。
   const initialized = useNodesInitialized();
   const fittedCount = useRef(-1);
@@ -715,13 +748,13 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     focusInput(() => hudRef.current?.querySelector<HTMLTextAreaElement>("textarea:not([data-session-input] textarea)"));
   }, [focusInput]);
 
-  // 要开 MCP App 面板时（工具卡「在面板打开」、Agent 调白板时跟过去）：界面改开在画布上，
-  // 挂在正在看的会话（1D 里的 / 输入框目标，都没有就用经典界面那边的）下面；别的面板照旧交给经典界面。
+  // ---- 「打开…」：面板、文件、子代理、别的会话，全开在 Spatial 里 ----
+  /** 正在看的会话：1D 里的，没进 1D 就是输入框的目标。 */
   const focusRef = useRef<{ host: string; id: string } | null>(null);
   focusRef.current = zoomed ? { host: zoomed.host, id: zoomed.id } : target;
 
-  // 离开 Spatial（切回经典、或会话里要开经典的侧边面板）：经典界面只认前台网关，先把它切到
-  // 正在看的那个会话（1D 里的 / 输入框目标）所在的主机，再让经典界面打开那个会话，面板和会话区才对得上。
+  // 离开 Spatial（切回经典）：经典界面只认前台网关，先把它切到
+  // 正在看的那个会话（1D 里的 / 输入框目标）所在的主机，再让经典界面打开那个会话。
   const mode = usePrefs().workspaceMode;
   useEffect(() => {
     if (mode) return;
@@ -743,37 +776,108 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   commitRef.current = commit;
   const groupsRef = useRef(groups);
   groupsRef.current = groups;
-  useEffect(
-    () =>
-      setWorkspacePanelHandler((kind) => {
-        if (!kind.startsWith("mcp-app:")) return false;
-        // 挂到哪个会话：正在看的；没有就找画布上用过这个服务的会话；再没有就最近有动静的那个。
-        const server0 = decodeURIComponent(kind.split(":")[1] ?? "");
-        const at = focusRef.current ?? sessionForServer.current(server0);
-        if (!at) return false;
-        const key = cardKey(at.host, at.id);
-        setOpened((o) => (o[key]?.includes(kind) ? o : { ...o, [key]: [...(o[key] ?? []), kind] }));
-        // 关掉过就重新放出来。界面按项目共用一张卡、挂在同项目的某个会话下面（shareAppEntries）：
-        // 同项目每个会话上记的「关掉」都清掉。
-        const server = decodeURIComponent(kind.split(":")[1] ?? "");
-        const cwd = groupsRef.current.find((g) => g.host.id === at.host)?.sessions.find((s) => s.id === at.id)?.cwd;
-        const keys = groupsRef.current
-          .filter((g) => g.host.id === at.host)
-          .flatMap((g) => g.sessions.filter((s) => s.id === at.id || (cwd !== undefined && s.cwd === cwd)).map((s) => cardKey(at.host, s.id)));
-        commitRef.current((cur) => {
-          let branches = cur.branches;
-          for (const card of keys.length ? keys : [key]) {
-            const k = branchKey(card, `app:mcp:${server}`);
-            if (!branches[k]?.closed) continue;
-            const { closed: _closed, ...rest } = branches[k];
-            branches = { ...branches, [k]: rest };
-          }
-          return branches === cur.branches ? cur : { ...cur, branches };
-        }, false);
-        return true;
-      }),
-    [],
+  /**
+   * MCP App 的界面开在画布上（同一扇窗里只能挂一份，不能右侧再挂一份）：挂在 `at` 那个会话下面；
+   * 没给就找画布上用过这个服务的会话，再没有就最近有动静的那个。
+   */
+  const openApp = useCallback((kind: string, from: { host: string; id: string } | null): { host: string; id: string } | null => {
+    const server0 = decodeURIComponent(kind.split(":")[1] ?? "");
+    const at = from ?? sessionForServer.current(server0);
+    if (!at) return null;
+    const key = cardKey(at.host, at.id);
+    setOpened((o) => (o[key]?.includes(kind) ? o : { ...o, [key]: [...(o[key] ?? []), kind] }));
+    // 关掉过就重新放出来。界面按项目共用一张卡、挂在同项目的某个会话下面（shareAppEntries）：
+    // 同项目每个会话上记的「关掉」都清掉。
+    const server = decodeURIComponent(kind.split(":")[1] ?? "");
+    const cwd = groupsRef.current.find((g) => g.host.id === at.host)?.sessions.find((s) => s.id === at.id)?.cwd;
+    const keys = groupsRef.current
+      .filter((g) => g.host.id === at.host)
+      .flatMap((g) => g.sessions.filter((s) => s.id === at.id || (cwd !== undefined && s.cwd === cwd)).map((s) => cardKey(at.host, s.id)));
+    commitRef.current((cur) => {
+      let branches = cur.branches;
+      for (const card of keys.length ? keys : [key]) {
+        const k = branchKey(card, `app:mcp:${server}`);
+        if (!branches[k]?.closed) continue;
+        const { closed: _closed, ...rest } = branches[k];
+        branches = { ...branches, [k]: rest };
+      }
+      return branches === cur.branches ? cur : { ...cur, branches };
+    }, false);
+    return at;
+  }, []);
+  const appHost = useFeatureHost();
+  /** 每次渲染换成最新的一份：外面登记的回调、快捷键都从这里进。 */
+  const openRef = useRef<(what: WorkspaceOpen) => void>(() => {});
+  openRef.current = (what) => {
+    if (what.open === "session") {
+      if (!what.threadId) return;
+      addMember(what.host, what.threadId, false);
+      doOpen(what.host, what.threadId);
+      return;
+    }
+    const focus = focusRef.current;
+    const at = what.threadId ? { host: what.host, id: what.threadId } : focus;
+    if (what.open === "panel" && what.kind.startsWith("mcp-app:")) {
+      const on = openApp(what.kind, at);
+      if (!on) appHost.toast("先点一个会话，再打开它");
+      // 正在 1D 里看这个会话：画布在后面，并排摆出来、飞到那张卡，不然等于没打开。
+      else if (zoomed && zoomed.host === on.host && zoomed.id === on.id) {
+        setSide(hideSide);
+        setSplitOneD(true);
+        setToShow({ host: on.host, kind: what.kind });
+      }
+      return;
+    }
+    // 盖在底下的经典界面替它那个会话要开面板（没人点）：在看别的会话就不打扰。
+    if (what.open === "panel" && what.threadId && focus && (focus.id !== what.threadId || focus.host !== what.host)) return;
+    if (!at) return appHost.toast("先点一个会话，再打开它的面板");
+    // 面板调的是前台那台 Dock：别的主机上的会话先把前台切过去（画布、1D 不受影响）。
+    if (at.host !== foregroundId()) focusGateway(at.host === "local" ? null : at.host);
+    const put = () => setSide((cur) => openSide(cur, at, what));
+    // 已经拖成独立窗的：提到前面，不再开一份。
+    if (what.open === "panel") void focusPanelWindow(what.kind).then((focused) => focused || put());
+    else put();
+  };
+  useEffect(() => setWorkspaceOpener((what) => openRef.current(what)), []);
+  /** 画在 Spatial 里的功能（卡片、面板、输入框）用的宿主：面板开在这边的栏里。 */
+  const sideHost = useMemo<FeatureHost>(
+    () => ({
+      openPanel: (kind) => openRef.current({ host: focusRef.current?.host ?? "local", threadId: null, open: "panel", kind }),
+      closePanel: (kind) => setSide((cur) => closeSide(cur, kind as SidePanel)),
+      toast: appHost.toast,
+    }),
+    [appHost],
   );
+  // 栏只跟一个会话：离开它（回 2D、换会话、换前台主机）就收起来；面板还挂着，没保存的修改不丢。
+  const zoomKey = zoomed ? cardKey(zoomed.host, zoomed.id) : null;
+  const targetKey = target ? cardKey(target.host, target.id) : null;
+  useEffect(() => {
+    setSide((cur) => (cur && zoomKey !== cardKey(cur.host, cur.id) ? hideSide(cur) : cur));
+  }, [zoomKey, targetKey]);
+  useEffect(() => {
+    setSide((cur) => (cur && fg !== cur.host ? hideSide(cur) : cur));
+  }, [fg]);
+  const sideSession = side && fg === side.host ? sessionOf(side.host, side.id) : null;
+  const sideShown = !!side?.shown && !!sideSession;
+  const sideW = sideWidth(rootWidth, sideRatio);
+  /** 画布上的岛按画布自己的宽度摆（开着右侧栏时窄一截）。 */
+  const fit = chromeFit((rootWidth || window.innerWidth) - (sideShown ? sideW : 0));
+  lowRef.current = fit.low;
+  // 2D 里开出右侧栏：画布从右边窄了一截，正看着的那张卡被挤出去就挪回来。
+  useEffect(() => {
+    if (sideShown && !zoomed && side) reveal(cardKey(side.host, side.id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sideShown]);
+  // Agent 请你接手浏览器：1D 里看不到画布上的浏览器卡，把它在右边打开（同经典界面）。关掉后不再弹。
+  const zoomStore = zoomed ? gatewayStore(zoomed.host) : null;
+  const handoff = useSyncExternalStore(
+    useCallback((fn: () => void) => zoomStore?.subscribe(fn) ?? (() => {}), [zoomStore]),
+    () => (zoomed ? (zoomStore?.pendingHandoff(zoomed.id) ?? false) : false),
+  );
+  useEffect(() => {
+    if (handoff && zoomed && !splitOneD) openRef.current({ host: zoomed.host, threadId: zoomed.id, open: "panel", kind: "browser" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoff, zoomKey]);
 
   // 快捷提及条点了会话：往正挂着的输入框里插一个提及（提前声明供 Zone / 批量选择使用）。
   const inserters = useRef(new Set<(key: string) => void>());
@@ -791,6 +895,18 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
 
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
+  const flowWidth = useViewportStore((v) => v.width);
+  useEffect(() => {
+    if (!toShow) return;
+    const node = nodes.find((n) => n.type === "app" && n.data.panel === toShow.kind && n.data.host === toShow.host);
+    // 右侧栏刚收起：等画布量到新宽度再算，不然按窄的那份缩放，卡片只剩一小块。
+    if (!node || Math.abs(flowWidth - (containerRef.current?.clientWidth ?? flowWidth)) > 1) return;
+    setToShow(null);
+    moved();
+    // 左半边是对话：留出来，卡片摆进右半边。
+    const left = Math.min(640, Math.max(420, (containerRef.current?.clientWidth ?? 1200) / 2));
+    void flow.fitView({ nodes: [{ id: node.id }], padding: { top: "72px", left: `${left + 24}px`, right: "24px", bottom: "24px" }, maxZoom: 1, duration: 320 });
+  }, [toShow, nodes, flow, flowWidth, moved]);
 
   // ---- 视图居中 & 「等你处理」跳转 ----
   const focusSession = useCallback(
@@ -1297,7 +1413,10 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   const panFrom = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // 菜单、设置页这些浮在上面的先用掉 Esc（components/escape.ts），剩下的才轮到这里一层层退。
       if (e.defaultPrevented) return;
+      // 设置页盖在上面：按键是给它的，别在底下动画布。
+      if (rootRef.current?.closest(".settings-open")) return;
       // 输入法组字时的按键（Esc 收起候选、空格选词）归输入法。
       if (e.isComposing || e.keyCode === 229) return;
       const typing = editing(e.target);
@@ -1312,7 +1431,11 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         } else if (tool === "zone" || tool === "note") {
           setTool("select");
           setDrawBox(null);
-        } else if (zoomed) closeZoom.current?.();
+        }
+        // 一层一层退：在面板里打字先离开输入框，再收起面板，再回 2D。
+        else if (sideShown && typing && sideRef.current?.contains(e.target as Node)) (e.target as HTMLElement).blur();
+        else if (sideShown) setSide(hideSide);
+        else if (zoomed) closeZoom.current?.();
         // 在输入框里先离开输入框（草稿、目标都留着），再按一次才取消目标。
         else if (hudInput) hudInput.blur();
         else if (!typing) {
@@ -1321,6 +1444,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         }
         return;
       }
+      // 光标在右侧面板里：画布的单键快捷键（N、V、Delete……）不管那边。
+      if (e.target instanceof Node && sideRef.current?.contains(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "k" && !zoomed) {
         e.preventDefault();
@@ -1413,7 +1538,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
       window.removeEventListener("keyup", onUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [zoomed, target, help, picker, searchOpen, wireMenu, tool, flow, undo, redo, showAll, moved, focusNewChat, clearSelection, commit, focusNextWaiting]);
+  }, [zoomed, sideShown, target, help, picker, searchOpen, wireMenu, tool, flow, undo, redo, showAll, moved, focusNewChat, clearSelection, commit, focusNextWaiting]);
 
   // ---- 底部输入框 ----
   const targetSession = target ? sessionOf(target.host, target.id) : null;
@@ -1556,8 +1681,17 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     return out;
   }, [groups, forks.todos, snap.zones, snap.notes]);
 
+  /** 模式开关只画一个：右侧栏开着时在它的标签行最右（和经典界面同一个位置），不然在画布右上角。 */
+  const switchedIn = useRef(false);
+  useEffect(() => {
+    switchedIn.current = true;
+  }, []);
+  const modeSwitch = <ModeSwitch mode="spatial" from={switchedIn.current ? undefined : ""} onPick={(id) => id === "" && openClassic(null)} />;
+
   return (
+    <FeatureHostContext.Provider value={sideHost}>
     <ActionsContext.Provider value={actions}>
+    <div ref={rootRef} className="sw-type flex min-h-0 min-w-0 flex-1">
       <div
         ref={(el) => {
           containerRef.current = el;
@@ -1731,12 +1865,12 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         <div className="pointer-events-none absolute inset-x-0 top-0 z-[5] h-12" data-tauri-drag-region />
         {/* 右上：模式开关 + 帮助。和经典界面的「模式开关 + 侧边面板按钮」同一个位置，切换时开关不挪。 */}
         <div className="absolute right-3 top-2 z-30 flex items-center gap-2">
-          <ModeSwitch mode="spatial" from="" onPick={(id) => id === "" && openClassic(null)} />
+          {!sideShown && modeSwitch}
           <HelpButton open={help} onToggle={() => setHelp((h) => !h)} />
         </div>
 
         {/* 顶部居中：工具栏（窄窗口挪到标题下面一行） */}
-        <div data-sw-chrome className="pointer-events-none absolute inset-x-0 top-[10px] z-10 flex justify-center max-[1120px]:top-[78px]">
+        <div data-sw-chrome className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center ${fit.low ? "top-[78px]" : "top-[10px]"}`}>
           <div className="pointer-events-auto relative">
             <Toolbar
               tool={tool}
@@ -1752,6 +1886,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
               onJumpWaiting={focusNextWaiting}
               minimap={minimap}
               onMinimap={() => setMinimap((m) => !m)}
+              filters={fit.filters}
             />
             {picker && (
               <div className="absolute left-1/2 top-12 -translate-x-1/2">
@@ -1778,25 +1913,28 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           onMentionAll={mentionSelected}
           onHideAll={hideSelected}
           onClear={clearSelection}
+          low={fit.low}
         />
 
         {/* 视野外有「等你处理」的会话：屏幕边缘指示胶囊，点一下直接飞过去 */}
         <OffscreenWaitings nodes={nodes} containerRef={containerRef} onJump={focusSession} />
 
         {/* 左下：缩放 + 撤销 */}
-        <div data-sw-chrome className="pointer-events-none absolute bottom-4 left-4 z-10 flex gap-2">
-          {/* 滑杆 / 100% 也是自己动了视口；「全景」在 showAll 里再改回去 */}
-          <div className="contents" onPointerDownCapture={moved} onKeyDownCapture={moved}>
-            <ZoomIsland onFit={showAll} />
+        {fit.corner && (
+          <div data-sw-chrome className="pointer-events-none absolute bottom-4 left-4 z-10 flex gap-2">
+            {/* 滑杆 / 100% 也是自己动了视口；「全景」在 showAll 里再改回去 */}
+            <div className="contents" onPointerDownCapture={moved} onKeyDownCapture={moved}>
+              <ZoomIsland onFit={showAll} slider={fit.slider} />
+            </div>
+            <HistoryIsland canUndo={past.length > 0} canRedo={future.length > 0} onUndo={undo} onRedo={redo} />
           </div>
-          <HistoryIsland canUndo={past.length > 0} canRedo={future.length > 0} onUndo={undo} onRedo={redo} />
-        </div>
+        )}
 
         {empty && <EmptyHint />}
 
         {/* 底部固定的输入框：画布怎么缩放都 1:1 待在这。支持 ⌘. 收起为极简胶囊纯观战。 */}
         {hud && !hudCollapsed && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-6 pb-1">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex pb-1 pr-6" style={{ paddingLeft: fit.hudLeft }}>
             <div ref={hudRef} className="sw-hud pointer-events-auto flex max-h-[70%] w-full max-w-[780px] flex-col">
               <MentionBar
                 hosts={hosts}
@@ -1883,6 +2021,9 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
             status={statusAt(zoomed.host, zoomed.id)}
             agent={zoomed.agentId}
             split={splitOneD}
+            panels={side && !side.shown && zoomKey === cardKey(side.host, side.id) ? side.panes.kinds.length : 0}
+            onPanels={() => setSide((cur) => cur && { ...cur, shown: true })}
+            narrow={sideShown}
             onToggleSplit={() => setSplitOneD((v) => !v)}
             onLeave={() => setLeavingZoom(true)}
             onClose={() => {
@@ -1907,7 +2048,46 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           </OneD>
         )}
       </div>
+      {/* 右侧面板：把画布 / 1D 挤窄，不盖在上面。收起时宽度归零，里面还挂着、宽度不变（不重排、画面不断）。 */}
+      {side && sideSession && (
+        <div
+          ref={sideRef}
+          data-sw-side
+          inert={!sideShown}
+          className="flex min-h-0 shrink-0 overflow-hidden"
+          style={{ width: sideShown ? sideW : 0 }}
+        >
+          <SplitDivider
+            measureRef={rootRef}
+            onRatio={setSideRatio}
+            onCommit={saveSideRatio}
+            defaultRatio={rootWidth ? 1 - sideWidth(rootWidth, null) / rootWidth : undefined}
+          />
+          <div className={`flex min-h-0 shrink-0 ${sideShown ? "enter-fade" : ""}`} style={{ width: sideW - 1 }}>
+            <SidePanels
+              session={sideSession}
+              panes={side.panes}
+              // 「再开一页」里也有画布：和别处点开一样走 openRef（MCP App 摆到画布上，不在栏里再挂一份）。
+              onFront={(kind) => openRef.current({ host: side.host, threadId: side.id, open: "panel", kind })}
+              onClose={(kind) => setSide((cur) => closeSide(cur, kind))}
+              fileTarget={side.file}
+              onFileHandled={() => setSide((cur) => cur && { ...cur, file: null })}
+              subagentTarget={side.subagent}
+              finding={side.finding}
+              onFinding={(finding) => setSide((cur) => cur && { ...cur, finding })}
+              sideToggle={
+                <div className="flex shrink-0 items-center gap-2">
+                  {modeSwitch}
+                  <IconButton icon={PanelRight} label="收起侧边面板（Esc）" size={15} onClick={() => setSide(hideSide)} className="size-7" />
+                </div>
+              }
+            />
+          </div>
+        </div>
+      )}
+    </div>
     </ActionsContext.Provider>
+    </FeatureHostContext.Provider>
   );
 }
 
@@ -2679,6 +2859,9 @@ function OneD({
   agent,
   split,
   onToggleSplit,
+  panels,
+  onPanels,
+  narrow,
   onLeave,
   onClose,
   closeRef,
@@ -2692,6 +2875,11 @@ function OneD({
   agent: string | null;
   split: boolean;
   onToggleSplit: () => void;
+  /** 收起来的右侧面板有几页（0 = 没有）：头上给个钮叫回来。 */
+  panels: number;
+  onPanels: () => void;
+  /** 右侧面板开着：模式开关挪过去了，头栏右边少让一点。 */
+  narrow: boolean;
   onLeave: () => void;
   onClose: () => void;
   closeRef: { current: (() => void) | null };
@@ -2753,7 +2941,7 @@ function OneD({
       {/* 头：回到 2D、短名、标题、状态、并排画布——手写在画布上，不是窗口标题栏 */}
       <div
         ref={head}
-        className={`flex h-[52px] shrink-0 items-center gap-2.5 pl-[92px] pt-1 ${split ? "pr-3" : "pr-[200px]"}`}
+        className={`@container/head flex h-[52px] shrink-0 items-center gap-2.5 pl-[92px] pt-1 ${split ? "pr-3" : narrow ? "pr-[52px]" : "pr-[200px]"}`}
         data-tauri-drag-region
       >
         <button
@@ -2781,8 +2969,21 @@ function OneD({
           }`}
         >
           <Columns2 size={13} />
-          <span className="max-[640px]:hidden">并排画布</span>
+          <span className="@max-[640px]/head:hidden">并排画布</span>
         </button>
+        {panels > 0 && (
+          <button
+            type="button"
+            data-sw-side-toggle
+            title="展开刚才收起的侧边面板"
+            onClick={onPanels}
+            className="sw-island enter-fade motion-colors flex h-8 shrink-0 items-center gap-1 rounded-[8px] bg-white px-2 text-[13px] text-ink-3 hover:text-[#6965db]"
+          >
+            <PanelRight size={13} />
+            <span className="@max-[640px]/head:hidden">面板</span>
+            {panels > 1 && <span className="tabular-nums text-ink-4">{panels}</span>}
+          </button>
+        )}
       </div>
       <div ref={body} className="sw-1d-body relative flex min-h-0 flex-1 flex-col">
         {children(close)}

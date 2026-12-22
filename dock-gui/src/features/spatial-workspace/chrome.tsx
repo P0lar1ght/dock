@@ -94,7 +94,7 @@ export function TitleBlock({
 }) {
   return (
     <div className="pointer-events-auto flex flex-col">
-      <span className={TYPE.handTitle} data-tauri-drag-region>
+      <span className={TYPE.handTitle} data-sw-title data-tauri-drag-region>
         Spatial Workspace
       </span>
       <RoughUnderline width={214} seed={seedOf("title")} />
@@ -160,6 +160,7 @@ export function Toolbar({
   onJumpWaiting,
   minimap,
   onMinimap,
+  filters,
 }: {
   tool: Tool;
   onTool: (t: Tool) => void;
@@ -174,6 +175,8 @@ export function Toolbar({
   onJumpWaiting: () => void;
   minimap: boolean;
   onMinimap: () => void;
+  /** 画布太窄时不放筛选那三个（side.ts 的 `chromeFit`）。 */
+  filters: boolean;
 }) {
   const chip = (f: Filter, label: string, n: number | null, color?: string) => (
     <button
@@ -204,9 +207,13 @@ export function Toolbar({
         <StickyNote size={16} />
       </ToolBtn>
       <Sep />
-      {chip("all", "全部", null)}
-      {chip("running", "在跑", counts.running, TONES.running.stroke)}
-      {chip("waiting", "等你", counts.waiting, TONES.waiting.stroke)}
+      {filters && (
+        <>
+          {chip("all", "全部", null)}
+          {chip("running", "在跑", counts.running, TONES.running.stroke)}
+          {chip("waiting", "等你", counts.waiting, TONES.waiting.stroke)}
+        </>
+      )}
       {counts.waiting > 0 && (
         <ToolBtn title="定位到下一个等你处理的会话（W）" hint="W" onClick={onJumpWaiting}>
           <Crosshair size={15} className="text-[#f08c00]" />
@@ -240,34 +247,36 @@ const toSlider = (z: number) => Math.log(z / ZOOM_MIN) / Math.log(ZOOM_MAX / ZOO
 
 /**
  * 左下的缩放：一条滑杆（拖着连续缩放，按画面中心）+ 百分比（点了回 100%）+ 全景。
- * 滑杆上 15% 那一格是「只剩字」的分界。
+ * 滑杆上 15% 那一格是「只剩字」的分界。画布窄了先收起滑杆，另外两个留着。
  */
-export function ZoomIsland({ onFit }: { onFit: () => void }) {
+export function ZoomIsland({ onFit, slider }: { onFit: () => void; slider: boolean }) {
   const flow = useReactFlow();
   const z = useViewportStore((s) => s.transform[2]);
   const pct = Math.round(z * 100);
   const t = Math.max(0, Math.min(1, toSlider(z)));
   const farAt = toSlider(FAR_ZOOM);
   return (
-    <div className={`${ISLAND} gap-1 py-0.5 pl-3 pr-0.5`}>
-      <div className="relative flex h-9 w-[132px] items-center">
-        <span className="absolute inset-x-0 h-[3px] rounded-full bg-[#e9ecef]" />
-        <span className="absolute left-0 h-[3px] rounded-full bg-[#6965db]" style={{ width: `${t * 100}%` }} />
-        <span
-          title="缩到这以下只显示文字"
-          className="absolute h-2 w-px bg-[#adb5bd]"
-          style={{ left: `${farAt * 100}%` }}
-        />
-        <input
-          type="range"
-          aria-label="缩放"
-          min={0}
-          max={1000}
-          value={Math.round(t * 1000)}
-          onChange={(e) => void flow.zoomTo(toZoom(Number(e.target.value) / 1000))}
-          className="sw-zoom-slider relative w-full"
-        />
-      </div>
+    <div className={`${ISLAND} gap-1 py-0.5 pr-0.5 ${slider ? "pl-3" : "pl-0.5"}`}>
+      {slider && (
+        <div className="relative flex h-9 w-[132px] items-center">
+          <span className="absolute inset-x-0 h-[3px] rounded-full bg-[#e9ecef]" />
+          <span className="absolute left-0 h-[3px] rounded-full bg-[#6965db]" style={{ width: `${t * 100}%` }} />
+          <span
+            title="缩到这以下只显示文字"
+            className="absolute h-2 w-px bg-[#adb5bd]"
+            style={{ left: `${farAt * 100}%` }}
+          />
+          <input
+            type="range"
+            aria-label="缩放"
+            min={0}
+            max={1000}
+            value={Math.round(t * 1000)}
+            onChange={(e) => void flow.zoomTo(toZoom(Number(e.target.value) / 1000))}
+            className="sw-zoom-slider relative w-full"
+          />
+        </div>
+      )}
       <button
         type="button"
         title="回到 100%（⌘0）"
@@ -390,69 +399,72 @@ export function MentionBar({
       active ? "border-[#6965db] bg-[#e0dfff] text-[#030064]" : "border-transparent bg-white/80 hover:border-[#d0bfff]"
     }`;
   return (
-    <div className="pointer-events-auto mx-4 mb-1.5 flex min-w-0 items-center gap-1 overflow-x-auto text-[13px] text-ink-4 [scrollbar-width:none]">
-      <span className="shrink-0 pr-0.5">提及</span>
-      {hosts
-        .filter((h) => h.connected)
-        .map((h) => (
-          <button key={h.id} type="button" title={`在 ${h.name} 上开新对话`} onClick={() => onHost(h.id)} className={pill(!target && newChatHost === h.id)}>
-            <span className="sw-hand text-[14px] leading-none" style={{ color: hostColor(h.id) }}>
-              @{hostLabel(h.id, h.name)}
-            </span>
-          </button>
-        ))}
-      {shown.length > 0 && <span className="mx-0.5 h-3.5 w-px shrink-0 bg-[#dee2e6]" />}
-      {shown.map((s) => {
-        const active = !!target && target.host === s.host && target.id === s.sessionId;
-        return (
-          <button
-            key={`${s.host}/${s.sessionId}`}
-            type="button"
-            title={`提及「${s.title || "新对话"}」· ⌥+点居中定位`}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              if (e.altKey && onFocus) onFocus(s.host, s.sessionId);
-              else onSession(s.host, s.sessionId);
-            }}
-            className={pill(active)}
-          >
-            <span
-              role="button"
-              title="飞到画布上的位置"
+    <div className="pointer-events-auto mx-4 mb-1.5 flex min-w-0 items-center gap-1 text-[13px] text-ink-4">
+      {/* 放不下就横着滚；收起钮在滚动区外面，一直点得到。 */}
+      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+        <span className="shrink-0 pr-0.5">提及</span>
+        {hosts
+          .filter((h) => h.connected)
+          .map((h) => (
+            <button key={h.id} type="button" title={`在 ${h.name} 上开新对话`} onClick={() => onHost(h.id)} className={pill(!target && newChatHost === h.id)}>
+              <span className="sw-hand text-[14px] leading-none" style={{ color: hostColor(h.id) }}>
+                @{hostLabel(h.id, h.name)}
+              </span>
+            </button>
+          ))}
+        {shown.length > 0 && <span className="mx-0.5 h-3.5 w-px shrink-0 bg-[#dee2e6]" />}
+        {shown.map((s) => {
+          const active = !!target && target.host === s.host && target.id === s.sessionId;
+          return (
+            <button
+              key={`${s.host}/${s.sessionId}`}
+              type="button"
+              title={`提及「${s.title || "新对话"}」· ⌥+点居中定位`}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
-                if (!onFocus) return;
-                e.stopPropagation();
-                onFocus(s.host, s.sessionId);
+                if (e.altKey && onFocus) onFocus(s.host, s.sessionId);
+                else onSession(s.host, s.sessionId);
               }}
-              className="size-2 shrink-0 rounded-full transition-transform hover:scale-125"
-              style={{ background: statusColor(s.status) }}
-            />
-            <span className="sw-hand text-[14px] leading-none" style={{ color: hostColor(s.host) }}>
-              {mention(s.host, name(s.host), s.sessionId)}
-            </span>
-            <span className="max-w-[110px] truncate text-ink-3">{s.title || "新对话"}</span>
-            {active && (
+              className={pill(active)}
+            >
               <span
                 role="button"
-                title="取消目标"
+                title="飞到画布上的位置"
                 onClick={(e) => {
+                  if (!onFocus) return;
                   e.stopPropagation();
-                  onClear();
+                  onFocus(s.host, s.sessionId);
                 }}
-                className="text-[#4a47b1]"
-              >
-                <X size={11} />
+                className="size-2 shrink-0 rounded-full transition-transform hover:scale-125"
+                style={{ background: statusColor(s.status) }}
+              />
+              <span className="sw-hand text-[14px] leading-none" style={{ color: hostColor(s.host) }}>
+                {mention(s.host, name(s.host), s.sessionId)}
               </span>
-            )}
-          </button>
-        );
-      })}
+              <span className="max-w-[110px] truncate text-ink-3">{s.title || "新对话"}</span>
+              {active && (
+                <span
+                  role="button"
+                  title="取消目标"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClear();
+                  }}
+                  className="text-[#4a47b1]"
+                >
+                  <X size={11} />
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
       {onCollapseHud && (
         <button
           type="button"
           title="收起底部输入区（⌘.）"
           onClick={onCollapseHud}
-          className="motion-colors ml-auto flex size-6 shrink-0 items-center justify-center rounded-full bg-white/80 text-ink-4 hover:bg-[#f1f0ff] hover:text-[#6965db]"
+          className="motion-colors flex size-6 shrink-0 items-center justify-center rounded-full bg-white/80 text-ink-4 hover:bg-[#f1f0ff] hover:text-[#6965db]"
         >
           <ChevronDown size={13} />
         </button>
@@ -547,8 +559,11 @@ export function SelectionBar({
   onMentionAll,
   onHideAll,
   onClear,
+  low,
 }: {
   count: number;
+  /** 工具栏在标题下面那一行：跟着往下挪。 */
+  low: boolean;
   onTidy: () => void;
   onWrapZone: () => void;
   onMentionAll: () => void;
@@ -558,7 +573,7 @@ export function SelectionBar({
   if (count < 2) return null;
   const btn = "motion-colors flex h-7 items-center gap-1 rounded-[7px] px-2 text-[13px] text-ink-2 hover:bg-[#f1f0ff] hover:text-[#4a47b1]";
   return (
-    <div data-sw-chrome className="pointer-events-none absolute inset-x-0 top-[58px] z-10 flex justify-center max-[1120px]:top-[126px]">
+    <div data-sw-chrome className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center ${low ? "top-[126px]" : "top-[58px]"}`}>
       <div className={`${ISLAND} enter-fade gap-1 px-2 py-1`}>
         <span className="sw-hand px-1.5 text-[15px] text-[#6965db]">已选 {count} 个会话</span>
         <Sep />

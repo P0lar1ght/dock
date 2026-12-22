@@ -40,7 +40,7 @@
 
 /* Spatial 里的字全是手写的：换掉整块的字体变量，消息、思考、回复、工具卡、输入框（经典那几份组件）一起变，
    不用一个个加类。代码、路径、终端输出要对齐，用手写的等宽体。 */
-.sw-flow {
+.sw-type {
   --font-sans: var(--sw-hand);
   --font-chat: var(--sw-hand);
   --font-mono: var(--sw-code);

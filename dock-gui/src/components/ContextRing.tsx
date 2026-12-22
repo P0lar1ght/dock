@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Shrink } from "lucide-react";
+import { useEscape } from "./escape";
 import type { ContextBreakdown, ContextDetailGroup, ContextSlice, ContextUsage } from "../model";
 import { ld } from "../dock/colors";
 
@@ -140,15 +141,13 @@ export function ContextRing({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, usage?.used]);
 
+  useEscape(open, () => onOpenChange(false));
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onOpenChange(false);
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onOpenChange(false);
     window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
     };
   }, [open, onOpenChange]);
 

@@ -1406,8 +1406,10 @@ function QuickOpen({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (imeComposing(e)) return;
-              if (e.key === "Escape") onClose();
-              else if (e.key === "ArrowDown") {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                onClose();
+              } else if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setPick((p) => Math.min(p + 1, paths.length - 1));
               } else if (e.key === "ArrowUp") {

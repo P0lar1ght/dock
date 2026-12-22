@@ -22,6 +22,8 @@ import type { LucideIcon } from "lucide-react";
 import type { DiffFile, ToolStatus, TurnChanges } from "dock-core";
 import type { ImageInput, SessionSummary } from "../model";
 import type { SendMode } from "../dock/store";
+import type { PathTarget } from "../components/markdown/pathLink";
+import { prefs } from "../dock/prefs.ts";
 
 /** 宿主给功能用的能力（App 提供）。 */
 export interface FeatureHost {
@@ -641,20 +643,34 @@ export function useToolPanelVersion(): number {
   );
 }
 
-// ---- 工作区模式接管面板 ----
-
-let workspacePanelHandler: ((kind: string) => boolean) | null = null;
+// ---- 工作区模式接管「打开…」 ----
+// 工作区模式盖着整个窗口：这时要打开的东西（面板、文件、子代理、别的会话）都得开在模式自己的画面里。
+// 交给底下的经典界面，用户看不见、也关不掉。所有「打开…」都先走这一个口，不要各处自己判断。
 
 /**
- * 工作区模式开着时，宿主要开面板先问模式：模式自己画（比如 Spatial 把 MCP App 画在画布卡片里）
- * 就回 `true`，宿主不再开右侧面板。返回注销函数。
+ * 要打开什么。`host`（`"local"` 或远程 id）+ `threadId` = 哪个会话的；`threadId` 为 `null` = 模式里正在看的那个
+ * （快捷键这类不带会话的）。
  */
-export function setWorkspacePanelHandler(fn: (kind: string) => boolean): () => void {
-  workspacePanelHandler = fn;
+export type WorkspaceOpen = { host: string; threadId: string | null } & (
+  | { open: "panel"; kind: string; /** 已经翻到它就合上（快捷键）。 */ toggle?: boolean; /** 文件面板：弹快速打开。 */ find?: boolean }
+  | { open: "file"; target: PathTarget }
+  | { open: "subagent"; agentId: string | null }
+  | { open: "session" }
+);
+
+let workspaceOpener: ((what: WorkspaceOpen) => void) | null = null;
+
+/** 模式挂上时登记：开着时所有「打开…」都交给它。返回注销函数。 */
+export function setWorkspaceOpener(fn: (what: WorkspaceOpen) => void): () => void {
+  workspaceOpener = fn;
   return () => {
-    if (workspacePanelHandler === fn) workspacePanelHandler = null;
+    if (workspaceOpener === fn) workspaceOpener = null;
   };
 }
 
-/** 宿主用：工作区模式接管了这个面板吗。 */
-export const workspaceTakesPanel = (kind: string): boolean => !!workspacePanelHandler?.(kind);
+/** 宿主用：模式开着就交给它，回 `true`；没开回 `false`，由经典界面自己开。 */
+export function openInWorkspace(what: WorkspaceOpen): boolean {
+  if (!prefs.get().workspaceMode || !workspaceOpener) return false;
+  workspaceOpener(what);
+  return true;
+}

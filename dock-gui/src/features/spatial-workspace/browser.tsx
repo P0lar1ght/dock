@@ -140,6 +140,7 @@ function Toolbar({ v }: { v: View }) {
                 setDraft(null);
                 e.currentTarget.blur();
               } else if (e.key === "Escape") {
+                e.preventDefault();
                 setDraft(null);
                 e.currentTarget.blur();
               }

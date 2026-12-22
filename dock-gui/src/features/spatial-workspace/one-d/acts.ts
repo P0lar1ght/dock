@@ -246,6 +246,11 @@ export function targetOf(item: ToolItem): { text: string; mono: boolean; title: 
       return { text: query || url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, ""), mono: !query, title: query || url };
     }
     default:
+      if (name === "handoff_to_user") return { text: str(args.reason), mono: false, title: str(args.reason) };
+      if (name === "ask_user_question") {
+        const said = (Array.isArray(args.questions) ? args.questions : []).map((q) => str((q as { question?: unknown })?.question)).filter(Boolean).join(" / ");
+        return { text: said, mono: false, title: said };
+      }
       return { text: "", mono: false, title: "" };
   }
 }
@@ -264,6 +269,8 @@ const VERB: Record<Exclude<ActKind, "other">, string> = {
 export function verbOf(item: ToolItem): string | null {
   const { name, args } = called(item);
   if (name === "lsp") return null;
+  if (name === "ask_user_question") return "问你";
+  if (name === "handoff_to_user") return "请你接手";
   const kind = kindOf(name);
   if (kind === "other") return null;
   if (kind === "web" && name !== "web_fetch" && name !== "web_search") return null;
@@ -327,6 +334,9 @@ export function resultLine(item: ToolItem, changed: CallChanges | null = null): 
     case "todo":
       return "";
     default:
+      // 问你的、请你接手的：原文是写给模型的整句，这里只露你怎么答的。
+      if (name === "ask_user_question") return [...out.matchAll(/"[^"]+"="([^"]*)"/g)].map((m) => m[1]).join(" / ") || "没回答";
+      if (name === "handoff_to_user") return out.startsWith("用户说已经") ? "做完了" : "没做完";
       return out.split("\n").find((l) => l.trim())?.trim() ?? "";
   }
 }

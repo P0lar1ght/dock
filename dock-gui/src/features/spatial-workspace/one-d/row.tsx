@@ -288,7 +288,10 @@ function ActingBody({ item, kind, writing, play, live, lookFor, threadId }: { it
   if (kind === "read" && name === "read_file" && item.images.length === 0) return <ReadBody item={item} play={play} lookFor={lookFor} />;
   if (kind === "edit" || kind === "write") return <DiffBody item={item} writing={writing} />;
   if (kind === "shell") return <ShellBody item={item} live={live} />;
-  if (item.status === "running") return <div className={`${TYPE.meta} py-1`}>等它回来…</div>;
+  if (item.status === "running") {
+    const wait = name === "handoff_to_user" ? "等你做完，在下面点「已完成」" : name === "ask_user_question" ? "等你回答，在下面选" : "等它回来…";
+    return <div className={`${TYPE.meta} py-1`}>{wait}</div>;
+  }
   // 别的工具：经典工具卡的正文，压矮一点。
   return (
     <div className="od-peek">

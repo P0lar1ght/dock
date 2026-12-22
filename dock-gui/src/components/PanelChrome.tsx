@@ -7,10 +7,10 @@
 import { type PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Bot, Columns2, ExternalLink, Folder, Globe, GripVertical, LayoutDashboard, Monitor, type LucideIcon } from "lucide-react";
-import { IconButton } from "./chrome";
+import { IN_TAURI, IconButton } from "./chrome";
 import { Popover } from "./Popover";
 import { CANVAS_PANEL, type SidePanel } from "./ToolPanel";
-import { usePanelMenuItems, useSplitGroups } from "../features/registry";
+import { panelFor, usePanelMenuItems, useSplitGroups } from "../features/registry";
 import { gatewayArg } from "../dock/store";
 
 /** 头栏 / 分屏菜单里的固定几项。「画布」是内置画布 MCP App 的面板（CANVAS_PANEL）。 */
@@ -28,6 +28,12 @@ export function openPanelWindow(kind: SidePanel, sessionId: string): Promise<boo
     () => true,
     () => false,
   );
+}
+
+/** 这个功能面板已经开成独立窗：提到前面，回 `true`（不在本窗再开一份）。 */
+export async function focusPanelWindow(kind: string): Promise<boolean> {
+  if (!IN_TAURI || !panelFor(kind)?.poppable) return false;
+  return invoke<boolean>("focus_panel_window", { panel: kind, gateway: gatewayArg() }).catch(() => false);
 }
 
 /** 头栏最左边的拖手：按下就交给 Rust 等系统鼠标松开，松手时光标在窗口外就开窗。 */

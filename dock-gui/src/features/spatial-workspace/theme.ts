@@ -57,7 +57,7 @@ export const HOVER = "hover:bg-[#f1f0ff] hover:text-[#6965db]";
 // ---- 字（全是手写的：说话用手写体，代码用手写等宽体；字号只用这几档） ----
 
 /**
- * 字的档位（Tailwind 类）。字体不在这里定：spatial.css 在 .sw-flow 上换了字体变量，
+ * 字的档位（Tailwind 类）。字体不在这里定：spatial.css 在 .sw-type 上换了字体变量，
  * 里面的字（含借来的经典组件）默认就是手写体，`font-mono` 是手写等宽体（路径、命令、代码）。
  * `sw-hand` 只再加一点字距，给名字和节点上的短字。
  */

@@ -95,7 +95,17 @@
   卡片里不放窗口拖手（经典的标签栏是拖手，挂进来一拖就拖动窗口）。
   分叉卡能拖、能拉大小、能关（位置 / 大小 / 关掉记在 localStorage 的 branches，进撤销栈）；新的分叉照这个样子。
 - MCP App 界面在 Spatial 里画在画布卡片里：工具调用 → 面板 kind 走 registry 的 registerToolPanelResolver；
-  工作区模式开着时宿主开面板先问 `workspaceTakesPanel`（模式用 setWorkspacePanelHandler 接管）。
+  同一扇窗里一个界面只能挂一份，所以它只进画布卡片，不进右侧栏（1D 里打开就并排摆出来、飞过去）。
+- 任何「打开…」（面板、文件、子代理、别的会话）都先问 registry 的 `openInWorkspace(what)`：
+  工作区模式开着就由模式打开（模式用 `setWorkspaceOpener` 登记），返回 `false` 才归经典界面。
+  - 盖住的经典界面是 `inert` 的：东西开在那里，用户看不见、也关不掉。新加入口别绕过它。
+  - 经典里有、模式里没有的（终端、侧栏）按了要给一句提示，不许在底下悄悄开。
+  - 盖住的那层套了 `isolate`，里面的 z-index 钻不上来；新的全窗盖层照做。
+- 右侧面板的画法只有一份：`components/SidePanels.tsx` + `panes.ts`，经典和 Spatial 共用；
+  Spatial 那一栏开着什么在 `spatial-workspace/side.ts`（纯函数，测试 `test/side.test.ts`）。
+- 浮在上面的东西（菜单、浮卡、对话框、设置页）的 Esc 一律用 `components/escape.ts` 的 `useEscape`：
+  一次只退最上面一层。别各自往 window 上挂 Escape。
+- 快捷键默认值按 Control / Alt / Shift / Meta 的顺序写（`Shift+Meta+C`），写反了永远按不出来（有测试守着）。
 - 画布上的字、颜色、线都走 `theme.ts`，规则在 `features/spatial-workspace/STYLE.md`；不在组件里另写一套。
 - 子代理（会话下面的小孩）也在画布的 1D 里开（`SubagentPage`），不切回经典。
 - 1D 是「舞台」（spatial-workspace/one-d/）：经典对话流 + `TranscriptOptionsContext` 的 `stage` 换画法，规则见 STYLE.md「1D 舞台」。

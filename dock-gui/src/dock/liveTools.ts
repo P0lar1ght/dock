@@ -81,6 +81,7 @@ function receive(threads: Map<string, ThreadLive>, n: Notification) {
   if (n.method === "thread/closed") {
     const t = threads.get(id);
     if (t) clear(t);
+    if (t && !t.listeners.size) threads.delete(id);
     return;
   }
   const event = parseEvent(n.method, n.params);
@@ -131,9 +132,14 @@ function useLive<T>(threadId: string | null, read: (t: ThreadLive) => T, none: T
   const subscribe = useCallback(
     (fn: () => void) => {
       if (!threadId) return () => {};
-      const t = threadOf(attach(client), threadId);
+      const threads = attach(client);
+      const t = threadOf(threads, threadId);
       t.listeners.add(fn);
-      return () => void t.listeners.delete(fn);
+      return () => {
+        t.listeners.delete(fn);
+        // 没人看、也没有正在发生的：不留空条目。
+        if (!t.listeners.size && !t.inputs.size && !t.outputs.size && threads.get(threadId) === t) threads.delete(threadId);
+      };
     },
     [client, threadId],
   );

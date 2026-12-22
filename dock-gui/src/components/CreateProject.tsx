@@ -1,8 +1,9 @@
 // 侧栏「+」：创建项目 = 选一个 Agent 预设 + 一个目录，GUI 本地记住（store.addProject）。
 // 设计：wonder-ui/shell/CreateProject（pdf 空状态 / yeo 选好文件夹）。
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Folder, FolderPlus, X } from "lucide-react";
+import { useEscape } from "./escape";
 import type { PresetOption } from "../model";
 import { basename } from "../dock/store";
 import { pickDirectory } from "./pickDirectory";
@@ -27,11 +28,7 @@ export function CreateProject({
   const [manual, setManual] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  useEscape(true, onCancel);
 
   const pick = async () => {
     try {

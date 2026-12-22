@@ -18,6 +18,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { ArrowUp, ChevronDown, Goal, Hand, Mic, Plus, X } from "lucide-react";
+import { useEscape } from "./escape";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ComposerSettings, ContextBreakdown, ImageInput, SlashCommand, SlashResult } from "../model";
 import { useGatewayId, type SendMode, useDockStore } from "../dock/store";
@@ -377,16 +378,14 @@ export function Composer({
   }, [pick, slashOpen]);
 
   // 浮卡：Esc / 点外面收起；短回执（没标题、一行话）三秒后自己收。
+  useEscape(!!notice, () => setNotice(null));
   useEffect(() => {
     if (!notice) return;
-    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && setNotice(null);
     const onDown = (e: MouseEvent) => !noticeRef.current?.contains(e.target as Node) && setNotice(null);
-    window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onDown);
     const short = !notice.title && notice.body.length <= 60 && !notice.body.includes("\n");
     const timer = short ? window.setTimeout(() => setNotice(null), 3000) : undefined;
     return () => {
-      window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onDown);
       window.clearTimeout(timer);
     };

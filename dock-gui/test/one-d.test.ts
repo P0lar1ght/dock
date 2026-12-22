@@ -27,6 +27,15 @@ test("动作：动词和对象", () => {
   assert.equal(verbOf(tool("some_plugin_tool", {})), null);
 });
 
+test("问你的、请你接手的：说人话，结果只露你怎么答的", () => {
+  const ask = tool("ask_user_question", { questions: [{ question: "用哪种布局？" }] }, 'User has answered your questions: "用哪种布局？"="横排". You can now continue with the user\'s answers in mind.');
+  assert.deepEqual([verbOf(ask), targetOf(ask).text, resultLine(ask)], ["问你", "用哪种布局？", "横排"]);
+  assert.equal(resultLine(tool("ask_user_question", {}, "User declined to answer the questions.")), "没回答");
+  const hand = tool("handoff_to_user", { reason: "登录" }, "用户说已经在浏览器面板里完成：登录。先看一眼页面（snapshot）确认状态，再继续。");
+  assert.deepEqual([verbOf(hand), targetOf(hand).text, resultLine(hand)], ["请你接手", "登录", "做完了"]);
+  assert.equal(resultLine(tool("handoff_to_user", { reason: "登录" }, "用户没有完成：登录。不要再自己试这一步。")), "没做完");
+});
+
 test("结果一句话", () => {
   const hits = "src/layout.ts:110:export function placeCards(\nsrc/layout.ts:154:placeCards(a)\nsrc/W.tsx-9-ctx\nsrc/W.tsx:10:placeCards,\n";
   assert.equal(grepHits(hits).length, 3);

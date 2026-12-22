@@ -566,6 +566,10 @@ export function insideZone(z: Pick<ZoneItem, "x" | "y" | "w" | "h">, rect: { x: 
 
 /** 上次看到哪、放多大；没自己动过视口（一直看全景）是 `null`。 */
 export type View = { x: number; y: number; zoom: number };
+/** 右侧面板那一栏拖过的比例（左边占多少）；没拖过按窗口宽度算（side.ts 的 sideWidth）。 */
+export const loadSideRatio = (): number | null => read<number | null>("side", null);
+export const saveSideRatio = (ratio: number | null) => write("side", ratio);
+
 export const loadView = (): View | null => read<View | null>("view", null);
 export const saveView = (view: View | null) => write("view", view);
 
