@@ -82,7 +82,7 @@ export const SETTLED_LABEL: Record<string, string> = {
 };
 
 /** Dock 没有这个子代理的投影时，从 `task` 的结果里取它的回复（去掉 Dock 加的结尾）。 */
-function resultText(output: string): string {
+export function resultText(output: string): string {
   if (/^Subagent (started in background|took longer)/.test(output)) return "";
   const cut = output.indexOf("<subagent_result>");
   return (cut >= 0 ? output.slice(0, cut) : output).trim();
@@ -101,7 +101,7 @@ export function usageOf(info: { context: { used: number; window: number; compact
 }
 
 /** 没有子代理投影时按调用参数认角色：`self`（分出自己）显示成「分支」，同网关给的显示名。 */
-function argRole(item: ToolItem): string {
+export function argRole(item: ToolItem): string {
   const t = String(item.arguments.subagent_type ?? "");
   return t === "self" ? "分支" : t || "子代理";
 }
@@ -339,7 +339,7 @@ function GroupRow({ item, sub, now, threadId }: { item: ToolItem; sub: Subagent 
 type StepItem = Extract<TurnItem, { kind: "tool" }>;
 
 /** 子代理最近的三次工具调用。 */
-function recentSteps(thread: ThreadState): StepItem[] {
+export function recentSteps(thread: ThreadState): StepItem[] {
   const tools: StepItem[] = [];
   for (const turn of thread.turns) for (const item of turn.items) if (item.kind === "tool") tools.push(item);
   return tools.slice(-3);

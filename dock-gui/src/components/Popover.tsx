@@ -5,6 +5,7 @@
 // 也不会被后面那张卡片（玻璃材质下各自是层叠上下文）盖住。滚动、窗口变大小时跟着挪。
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEscape } from "./escape";
 import { createPortal } from "react-dom";
 import { Check, type LucideIcon } from "lucide-react";
 
@@ -68,18 +69,16 @@ export function Popover({
     };
   }, [open, side, align]);
 
+  useEscape(open, () => setOpen(false));
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node;
       if (!ref.current?.contains(t) && !panel.current?.contains(t)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
     window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
     };
   }, [open]);
 

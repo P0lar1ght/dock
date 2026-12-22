@@ -4,16 +4,15 @@
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { IN_TAURI, IconButton } from "./components/chrome";
+import { IconButton } from "./components/chrome";
 import { ModeSwitch } from "./components/ModeSwitch";
 import { openPath } from "@tauri-apps/plugin-opener";
 import {
   appWatcherEntries,
   FeatureHostContext,
   navPageFor,
-  panelFor,
+  openInWorkspace,
   workspaceModeFor,
-  workspaceTakesPanel,
   type FeatureHost,
 } from "./features/registry";
 import {
@@ -51,22 +50,16 @@ import { Workbench } from "./components/Workbench";
 import { NewChat } from "./components/NewChat";
 import { NotificationMenu } from "./components/NotificationMenu";
 import { CANVAS_PANEL, ToolPanel, type SidePanel } from "./components/ToolPanel";
-import { BrowserPanel } from "./components/BrowserPanel";
-import { FilesPanel } from "./components/FilesPanel";
-import { DesktopPanel } from "./components/DesktopPanel";
-import { SubagentPanel } from "./components/SubagentPanel";
+import { SidePanels, type FileTarget, type SubagentSeek } from "./components/SidePanels";
+import { NO_PANES, closePane, frontPane, togglePane, type Panes } from "./components/panes";
 import { TerminalDock } from "./components/TerminalDock";
-import { PANELS, PanelControls, PanelGrip, openPanelWindow } from "./components/PanelChrome";
-import { PanelStack } from "./components/PanelStack";
-import { ErrorBoundary } from "./components/ErrorBoundary";
-import { SideTabs, type SideTabMeta } from "./components/SideTabs";
+import { focusPanelWindow } from "./components/PanelChrome";
 import { surfaceKind } from "./features/plugins/panelKind";
 import { PanelRight } from "lucide-react";
 import { PullRequestsPage } from "./components/PullRequestsPage";
 import { SchedulesPage } from "./components/SchedulesPage";
 import { prefetchPrList } from "./dock/prApi";
 import type { NavPage } from "./components/Sidebar";
-import type { PathTarget } from "./components/markdown/pathLink";
 
 
 const SPLIT_KEY = "dock-gui.splitRatio";
@@ -93,8 +86,8 @@ interface WorkspaceSnap {
   panes: Panes;
   panelOpen: boolean;
   finding: boolean;
-  fileTarget: (PathTarget & { threadId: string; seq: number }) | null;
-  subagentTarget: { agentId: string | null; seq: number } | null;
+  fileTarget: FileTarget | null;
+  subagentTarget: SubagentSeek | null;
   newChatSeed: NewChatSeed | null;
   savedPreset: string | null;
 }
@@ -148,8 +141,17 @@ export default function App() {
   const [navPage, setNavPage] = useState<NavPage | null>(null);
   // 「Agent 预设」整页要打开谁（`dock:open-presets { id?, create? }`）。
   const [presetIntent, setPresetIntent] = useState<PresetPageIntent | null>(null);
+  /** 正从工作区模式去某个整页：模式卸下时会让经典界面打开它在看的会话，那会把整页收起，跳过这一次。 */
+  const leavingTo = useRef(false);
   useEffect(() => {
+    // 整页是经典界面的：工作区模式盖着时先回经典界面。
+    const leave = () => {
+      if (!prefs.get().workspaceMode) return;
+      leavingTo.current = true;
+      setWorkspaceMode("");
+    };
     const openPresets = (e: Event) => {
+      leave();
       const d = (e as CustomEvent<{ id?: string; create?: boolean } | undefined>).detail ?? {};
       setSettings(null);
       setBenchOpen(false);
@@ -157,6 +159,7 @@ export default function App() {
       setNavPage("presets");
     };
     const openPlugins = () => {
+      leave();
       setSettings(null);
       setBenchOpen(false);
       setNavPage("plugins");
@@ -204,16 +207,10 @@ export default function App() {
    * `kinds` 是标签 / 书页顺序（开的先后，翻页不挪位），`active` 是翻到的那页。
    */
   const [panes, setPanes] = useState<Panes>(NO_PANES);
-  const sidePanels = panes.kinds;
-  const activePanel = panes.active ?? sidePanels[sidePanels.length - 1];
-  /** 悬停在哪一页上（标签行和书页共用）：标签亮起、那一页翻开一半给看一眼。 */
-  const [hoveredPanel, setHoveredPanel] = useState<SidePanel | null>(null);
-  /** 正在拖出窗口的那一栏（描蓝 + 提示）。 */
-  const [poppingPanel, setPoppingPanel] = useState<SidePanel | null>(null);
   /** 对话流里点了文件路径：文件面板要打开的文件（`seq` 变了就开）。 */
-  const [fileTarget, setFileTarget] = useState<(PathTarget & { threadId: string; seq: number }) | null>(null);
+  const [fileTarget, setFileTarget] = useState<FileTarget | null>(null);
   /** 子代理卡点进来要看的子代理（`seq` 变了面板就切过去）。 */
-  const [subagentTarget, setSubagentTarget] = useState<{ agentId: string | null; seq: number } | null>(null);
+  const [subagentTarget, setSubagentTarget] = useState<SubagentSeek | null>(null);
   const [sideRatio, setSideRatio] = useState(() => Number(localStorage.getItem(SIDE_KEY)) || DEFAULT_SIDE);
   const saveSideRatio = (r: number) => localStorage.setItem(SIDE_KEY, String(r));
   /** 文件面板的快速打开（⌘P）开着没有。 */
@@ -275,7 +272,6 @@ export default function App() {
     setCreatingProject(false);
     setRemovingProject(null);
     setDeleting(null);
-    setPoppingPanel(null);
     setBoundGw(gw);
   }
   // 选了项目的新对话用的预设（项目里不列 Master）。
@@ -385,13 +381,18 @@ export default function App() {
     navigate(p.id);
   }, [gw, navigate]);
 
+  // 下面这几个「打开…」：工作区模式盖着窗口时都开在模式里（openInWorkspace），不动底下的经典界面。
   // 分叉出来的新会话（侧栏右键、对话里「从这里分叉」）：切过去。
-  useEffect(() => store.onOpenThread(navigate), [navigate, gw]);
+  useEffect(
+    () => store.onOpenThread((threadId) => openInWorkspace({ host: gw, threadId, open: "session" }) || navigate(threadId)),
+    [navigate, gw],
+  );
 
   // 对话流里点了行内代码里的文件路径：开文件面板，切到那个会话，打开那个文件。
   useEffect(
     () =>
       store.onOpenFile((threadId, target) => {
+        if (openInWorkspace({ host: gw, threadId, open: "file", target })) return;
         navigate(threadId);
         setFinding(false);
         showSide();
@@ -407,17 +408,23 @@ export default function App() {
   const handoffPending = useSyncExternalStore(fg.subscribe, () =>
     activeSessionId ? fg.pendingHandoff(activeSessionId) : false,
   );
+  // 工作区模式盖着时由模式自己打开；还没答就切回来，再在这边打开。
+  const covered = !!workspaceModeFor(usePrefs().workspaceMode);
   useEffect(() => {
-    if (handoffPending) setPanes((p) => frontPane(p, "browser"));
-  }, [handoffPending, activeSessionId]);
+    if (handoffPending && !covered) setPanes((p) => frontPane(p, "browser"));
+  }, [handoffPending, activeSessionId, covered]);
 
   // 来源链接、分叉点标记：主面板切到那个会话（要滚到哪一轮由对话流自己从 store 取）。
-  useEffect(() => store.onOpenSession((id) => navigate(id)), [navigate, gw]);
+  useEffect(
+    () => store.onOpenSession((threadId) => openInWorkspace({ host: gw, threadId, open: "session" }) || navigate(threadId)),
+    [navigate, gw],
+  );
 
   // 子代理卡 / 会话头「N 个子代理在跑」：开子代理面板，切到那个会话和那个子代理。
   useEffect(
     () =>
       store.onOpenSubagent((threadId, agentId) => {
+        if (openInWorkspace({ host: gw, threadId, open: "subagent", agentId })) return;
         navigate(threadId);
         showSide();
         setPanes((p) => frontPane(p, "subagents"));
@@ -427,7 +434,7 @@ export default function App() {
   );
 
   // 别台的会话（Spatial 里按 GatewayScope 画的）发出的「打开…」（画布卡、文件路径、来源链接、子代理、
-  // 分叉）：经典界面只认前台。先切到那台，等这里按那台换好工作区、上面几个订阅换到那台之后，
+  // 分叉）：模式开着就开在模式里；经典界面只认前台，先切到那台，等这里按那台换好工作区、上面几个订阅换到那台之后，
   // 再在那台上照原样发一次。两段 effect 要排在上面那些订阅后面（同一次提交里按顺序跑）。
   const hostIds = useGateways()
     .entries.map((e) => e.id)
@@ -444,10 +451,16 @@ export default function App() {
         focusGateway(id === "local" ? null : id);
       };
       offs.push(
-        s.onOpenThread((threadId) => later(() => s.openThread(threadId))),
-        s.onOpenFile((threadId, target) => later(() => s.openFile(threadId, target))),
-        s.onOpenSession((sessionId) => later(() => s.openSession(sessionId, s.peekJump(sessionId)))),
-        s.onOpenSubagent((threadId, agentId) => later(() => s.openSubagent(threadId, agentId))),
+        s.onOpenThread((threadId) => openInWorkspace({ host: id, threadId, open: "session" }) || later(() => s.openThread(threadId))),
+        s.onOpenFile(
+          (threadId, target) => openInWorkspace({ host: id, threadId, open: "file", target }) || later(() => s.openFile(threadId, target)),
+        ),
+        s.onOpenSession(
+          (threadId) => openInWorkspace({ host: id, threadId, open: "session" }) || later(() => s.openSession(threadId, s.peekJump(threadId))),
+        ),
+        s.onOpenSubagent(
+          (threadId, agentId) => openInWorkspace({ host: id, threadId, open: "subagent", agentId }) || later(() => s.openSubagent(threadId, agentId)),
+        ),
       );
     }
     return () => offs.forEach((off) => off());
@@ -552,22 +565,27 @@ export default function App() {
     setPanes((p) => closePane(p, kind));
   };
   // 功能（插件面板等）的轻提示：会话区顶部居中，2 秒淡出。
-  const [toast, setToast] = useState<{ text: string; key: number } | null>(null);
+  const [toast, setToast] = useState<{ text: string; key: number; ms?: number } | null>(null);
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2000);
+    const t = setTimeout(() => setToast(null), toast.ms ?? 2000);
     return () => clearTimeout(t);
   }, [toast]);
+  const toastLine = toast && (
+    <div
+      key={toast.key}
+      className="toast-2s pointer-events-none absolute inset-x-0 top-14 z-20 flex justify-center"
+      style={toast.ms ? { animationDuration: `${toast.ms}ms` } : undefined}
+    >
+      <span className="rounded-lg bg-ink/90 px-3 py-1.5 text-xs font-medium text-white shadow-lg">{toast.text}</span>
+    </div>
+  );
   const featureHost: FeatureHost = {
-    // 插件面板已经开成独立窗：提到前面，别在右侧再开一份。
+    // 会话是经典界面这边在看的那个：模式盖着时也可能有它的调用（Agent 在画画布）要开面板。
     openPanel: (kind) => {
-      // 工作区模式开着：它要自己画（Spatial 把 App 界面画在画布上）就不开右侧面板。
-      if (prefs.get().workspaceMode && workspaceTakesPanel(kind)) return;
-      if (!IN_TAURI || !panelFor(kind)?.poppable) return addPanel(kind as SidePanel);
-      void invoke<boolean>("focus_panel_window", { panel: kind, gateway: gatewayArg() }).then(
-        (focused) => focused || addPanel(kind as SidePanel),
-        () => addPanel(kind as SidePanel),
-      );
+      if (openInWorkspace({ host: gw, threadId: activeSessionId, open: "panel", kind })) return;
+      // 插件面板已经开成独立窗：提到前面，别在右侧再开一份。
+      void focusPanelWindow(kind).then((focused) => focused || addPanel(kind as SidePanel));
     },
     closePanel: (kind) => closePanel(kind as SidePanel),
     toast: (text) => setToast({ text, key: Date.now() }),
@@ -575,9 +593,17 @@ export default function App() {
 
   useEffect(() => {
     // 键位可在「设置 › 键盘快捷键」改（dock/shortcuts.ts）。
+    /** 工作区模式里按开面板的快捷键：开在模式里，对着正在看的会话。 */
+    const inMode = (kind: SidePanel, find = false) => openInWorkspace({ host: gw, threadId: null, open: "panel", kind, toggle: !find, find });
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      if (matches(e, "toggleSidebar")) {
+      // 侧栏和终端只有经典界面有：模式盖着时别在底下悄悄开关。
+      const mode = workspaceModeFor(prefs.get().workspaceMode);
+      if (mode && (matches(e, "toggleSidebar") || matches(e, "toggleTerminal"))) {
+        e.preventDefault();
+        const what = matches(e, "toggleTerminal") ? "终端" : "侧栏";
+        setToast({ text: `${mode.short ?? mode.label} 里没有${what}，切回经典界面再用`, key: Date.now() });
+      } else if (matches(e, "toggleSidebar")) {
         e.preventDefault();
         toggleSidebar();
       } else if (matches(e, "openSettings")) {
@@ -588,26 +614,27 @@ export default function App() {
         toggleTerminal();
       } else if (matches(e, "toggleBrowser")) {
         e.preventDefault();
-        toggleBrowser();
+        if (!inMode("browser")) toggleBrowser();
       } else if (matches(e, "toggleDesktop")) {
         e.preventDefault();
-        toggleDesktop();
+        if (!inMode("desktop")) toggleDesktop();
       } else if (matches(e, "toggleCanvas")) {
         e.preventDefault();
-        toggleCanvas();
+        if (!inMode(CANVAS_PANEL)) toggleCanvas();
       } else if (matches(e, "toggleSideChat") && store.canSideChat()) {
         e.preventDefault();
-        toggleSideChat();
+        if (!inMode(SIDE_CHAT)) toggleSideChat();
       } else if (matches(e, "quickOpen")) {
         // 打开文件面板并弹快速打开（已经开着也弹）。
         e.preventDefault();
+        if (inMode("files", true)) return;
         setPanes((p) => frontPane(p, "files"));
         setFinding(true);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [toggleSidebar, toggleTerminal, toggleBrowser, toggleDesktop, toggleCanvas, toggleSideChat]);
+  }, [toggleSidebar, toggleTerminal, toggleBrowser, toggleDesktop, toggleCanvas, toggleSideChat, gw]);
 
   // 工作区模式（features/registry 的 registerWorkspaceMode）：开着时盖住整个窗口，经典界面照旧挂着。
   // 侧栏里去别处（会话、新对话、整页、通知）先回经典界面，免得跳到被盖住的那层看不见。
@@ -658,6 +685,10 @@ export default function App() {
       };
     }
   }, [WorkspaceMode, modeLayer]);
+  // 模式自己的「回经典」（子组件的 effect）先跑完，这里再收掉记号。
+  useEffect(() => {
+    leavingTo.current = false;
+  }, [WorkspaceMode]);
   const modeSwitch = <ModeSwitch mode={WorkspaceMode?.id ?? ""} onPick={setWorkspaceMode} />;
 
   /**
@@ -681,82 +712,12 @@ export default function App() {
     [panelOpen, WorkspaceMode, setWorkspaceMode],
   );
 
-  /** 这一页能不能开成独立窗口：内置面板都能，功能面板要 Rust 侧认这种 kind（登记时说了 poppable）。 */
-  const canPopOut = (kind: SidePanel) => !!activeSession && (PANELS.some((p) => p.kind === kind) || !!panelFor(kind)?.poppable);
-  /**
-   * 「再叠一页」和「在新窗口打开」统一放在顶上标签行右边（折叠按钮左边），对着翻到的那页；
-   * 各面板头栏里不再各放一份（头栏只放面板自己的动作，放不下的进「⋯」）。
-   */
-  const tabActions = activePanel && (
-    <PanelControls
-      open={sidePanels}
-      onSplit={addPanel}
-      onPopOut={
-        canPopOut(activePanel)
-          ? () => void openPanelWindow(activePanel, activeSession!.id).then((ok) => ok && closePanel(activePanel))
-          : null
-      }
-    />
-  );
-
-  /** 右侧一栏：面板本身 + 头栏的拖手（拖出窗口）。窗口动作在标签行（tabActions）。 */
-  // 每个面板各包一层：一个面板抛错只换掉那一页（还能关），不连累对话区和别的面板。
-  const renderPanel = (kind: SidePanel) => (
-    <ErrorBoundary label={panelMeta(kind).label} resetKey={`${kind}\n${activeSession?.id ?? ""}`} onClose={() => closePanel(kind)}>
-      {renderPanelBody(kind)}
-    </ErrorBoundary>
-  );
-  const renderPanelBody = (kind: SidePanel) => {
-    const sessionId = activeSession?.id ?? null;
-    const onClose = () => closePanel(kind);
-    const lead = sessionId && (
-      <PanelGrip
-        kind={kind}
-        sessionId={sessionId}
-        onDragging={(on) => setPoppingPanel(on ? kind : null)}
-        onPopOut={onClose}
-      />
-    );
-    const controls = null;
-    if (kind === "browser")
-      return <BrowserPanel sessionId={sessionId} onClose={onClose} lead={lead} controls={controls} />;
-    if (kind === "desktop")
-      return <DesktopPanel sessionId={sessionId} onClose={onClose} lead={lead} controls={controls} />;
-    if (kind === "subagents")
-      return <SubagentPanel sessionId={sessionId} target={subagentTarget} onClose={onClose} lead={lead} controls={controls} />;
-    // 功能登记的面板（插件面板 `plugin:<id>`）。拖出 / 新窗口要 Rust 侧认这种 kind，没认的就不给。
-    const feature = panelFor(kind);
-    if (feature) {
-      const Panel = feature.Panel;
-      return (
-        <Panel
-          kind={kind}
-          sessionId={sessionId}
-          onClose={onClose}
-          lead={feature.poppable ? lead : null}
-          controls={controls}
-        />
-      );
-    }
-    return (
-      <FilesPanel
-        key={sessionId ?? "none"}
-        sessionId={sessionId}
-        cwd={activeSession?.cwd ?? null}
-        target={fileTarget?.threadId === sessionId ? fileTarget : null}
-        // 开过就清掉：面板换会话 / 关了再开会重挂，别把上一次点的又开一遍。
-        onTargetHandled={() => setFileTarget(null)}
-        finding={finding}
-        onFinding={setFinding}
-        onClose={onClose}
-        lead={lead}
-        controls={controls}
-      />
-    );
-  };
-
   // 连接状态画在会话区顶部的横条里（ConnectionBanner）；侧栏只报连上之后的错误。
   const status = dock.connection === "open" ? dock.error : null;
+  // 工作区模式盖着侧栏时，新来的错误当提示弹一下，不然点了没反应也不知道为什么。
+  useEffect(() => {
+    if (status && prefs.get().workspaceMode) setToast({ text: status, key: Date.now(), ms: 5000 });
+  }, [status]);
 
   const leaving =
     <A extends unknown[]>(fn: (...args: A) => void) =>
@@ -917,7 +878,7 @@ export default function App() {
       )}
       {/* 右侧那一栏以外是会话列：上面是会话区 / 整页 / 工作台，下面是底部终端。终端只在这一列下面，
           不横穿右侧那一栏（右栏整列高）。终端在 gw 的 Fragment 外面：换网关、开关工作台都不卸载，shell 不断。 */}
-      <div ref={rowRef} className="relative flex min-h-0 min-w-0 flex-1">
+      <div ref={rowRef} data-classic-row className={`relative flex min-h-0 min-w-0 flex-1 ${modeLayer ? "isolate" : ""}`}>
         <div inert={!!WorkspaceMode} className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative flex min-h-0 min-w-0 flex-1">
           <Fragment key={gw}>
@@ -978,11 +939,7 @@ export default function App() {
             <div className="relative flex min-w-0" style={{ flex: "1 1 0%" }}>
               {/* 会话列吃满剩余：右侧那一栏按像素给定宽度（见下面 wrapper 的 style），
                   这里若再按 sideRatio 分一份 grow，两边加起来不满 100%，右边会空一块。 */}
-              {toast && (
-                <div key={toast.key} className="toast-2s pointer-events-none absolute inset-x-0 top-14 z-20 flex justify-center">
-                  <span className="rounded-lg bg-ink/90 px-3 py-1.5 text-xs font-medium text-white shadow-lg">{toast.text}</span>
-                </div>
-              )}
+              {!WorkspaceMode && toastLine}
               <div className="flex min-w-0 flex-col" style={{ flex: split ? `${splitRatio} 1 0%` : "1 1 0%" }}>
                 {subagentView && activeSession && subagentView.threadId === activeSession.id ? (
                   <SubagentPage
@@ -1072,9 +1029,9 @@ export default function App() {
               className={`flex min-w-0 shrink-0 overflow-hidden ${
                 fullPage ? "" : "transition-[width] duration-[var(--dur-slow)] ease-[var(--ease-out)]"
               }`}
-              style={{ width: sideShown ? (sidePanels.length ? Math.round(rowWidth * (1 - sideRatio)) : TOOL_PANEL_WIDTH) : 0 }}
+              style={{ width: sideShown ? (panes.kinds.length ? Math.round(rowWidth * (1 - sideRatio)) : TOOL_PANEL_WIDTH) : 0 }}
             >
-              {sidePanels.length > 0 ? (
+              {panes.kinds.length > 0 ? (
                 <>
                   <SplitDivider
                     measureRef={rowRef}
@@ -1082,31 +1039,18 @@ export default function App() {
                     onCommit={saveSideRatio}
                     defaultRatio={DEFAULT_SIDE}
                   />
-                  {/* 上面一行标签（当前打开的面板，点一下翻过去），下面才是面板内容。 */}
-                  <div className="side-stack flex min-w-0 w-full flex-1 flex-col border-l border-line-soft">
-                    <SideTabs
-                      kinds={sidePanels}
-                      active={activePanel}
-                      meta={panelMeta}
-                      badge={(kind) => (kind === "subagents" ? subagentsRunning : 0)}
-                      hovered={hoveredPanel}
-                      onHover={setHoveredPanel}
-                      onPick={addPanel}
-                      actions={tabActions}
-                      sideToggle={sideToggle}
-                    />
-                    <PanelStack
-                      kinds={sidePanels}
-                      active={activePanel}
-                      hovered={hoveredPanel}
-                      onHover={setHoveredPanel}
-                      render={renderPanel}
-                      meta={panelMeta}
-                      badge={(kind) => (kind === "subagents" ? subagentsRunning : 0)}
-                      overlay={(kind) => (poppingPanel === kind ? <PoppingOverlay /> : null)}
-                      onFront={addPanel}
-                    />
-                  </div>
+                  <SidePanels
+                    session={activeSession}
+                    panes={panes}
+                    onFront={addPanel}
+                    onClose={closePanel}
+                    fileTarget={fileTarget}
+                    onFileHandled={() => setFileTarget(null)}
+                    subagentTarget={subagentTarget}
+                    finding={finding}
+                    onFinding={setFinding}
+                    sideToggle={sideToggle}
+                  />
                 </>
               ) : (
                 <ToolPanel
@@ -1132,13 +1076,15 @@ export default function App() {
         </Fragment>
       </div>
       {/* 工作区模式盖住整个窗口（侧栏也盖住）：经典界面照旧挂在下面，切回来什么都不丢。
-          不在按网关换 key 的 Fragment 里，模式里换主机不重挂。设置页（z-40）仍在它上面。 */}
+          不在按网关换 key 的 Fragment 里，模式里换主机不重挂。设置页（z-40）仍在它上面。
+          底下那层隔离成自己的层叠上下文（上面的 isolate）：里面的 z-index 再大也钻不上来。 */}
       {modeLayer && (
         <div
           ref={modeLayerRef}
           inert={!WorkspaceMode}
           className="glass-pane glass-page absolute inset-0 z-30 flex min-h-0 min-w-0 bg-pane"
         >
+          {WorkspaceMode && toast && <div className="pointer-events-none absolute inset-0 z-50">{toastLine}</div>}
           <modeLayer.Mode
             renderNewChat={(onStarted) => (
               <NewChat
@@ -1161,7 +1107,7 @@ export default function App() {
             renderSessionInput={(session) => (
               <SessionInput
                 session={session}
-                onOpenSlot={leaving((slot: string) => featureHost.openPanel(surfaceKind(slot)))}
+                onOpenSlot={(slot) => openInWorkspace({ host: gw, threadId: null, open: "panel", kind: surfaceKind(slot) })}
                 className="flex min-h-0 w-full flex-col"
               />
             )}
@@ -1172,13 +1118,13 @@ export default function App() {
                 windowControls={null}
                 onDeleted={onClose}
                 showConnection={false}
-                onOpenSlot={leaving((slot: string) => featureHost.openPanel(surfaceKind(slot)))}
+                onOpenSlot={(slot) => openInWorkspace({ host: gw, threadId: null, open: "panel", kind: surfaceKind(slot) })}
                 empty={null}
               />
             )}
             openClassic={(sessionId, host) => {
               setWorkspaceMode("");
-              if (!sessionId) return;
+              if (!sessionId || leavingTo.current) return;
               const at = !host || host === "local" ? "local" : host;
               if (at === gw) return navigate(sessionId);
               // 别的主机上的会话：先切网关，等这里按那台换好工作区（同一帧里 setHistory）再打开，
@@ -1191,77 +1137,6 @@ export default function App() {
       )}
     </div>
     </FeatureHostContext.Provider>
-  );
-}
-
-/** 右侧打开的面板：`kinds` 是标签 / 书页顺序（开的先后，翻页不挪位），`active` 是翻到的那页。 */
-type Panes = { kinds: SidePanel[]; active: SidePanel | null };
-
-const NO_PANES: Panes = { kinds: [], active: null };
-
-/** 和 kind 算同一种：登记成 `single` 的功能面板同前缀只留一页（两个「审查」合成一页，用面板里的下拉切）。 */
-function samePane(kind: SidePanel): (k: SidePanel) => boolean {
-  const prefix = kind.includes(":") ? kind.slice(0, kind.indexOf(":")) : null;
-  const single = prefix !== null && !!panelFor(kind)?.single;
-  return (k) => k === kind || (single && k.startsWith(`${prefix}:`));
-}
-
-/** 去掉几页：翻到的那页被去掉就翻到它左边那页（左边是翻过的，多半刚看过），左边没有就右边。 */
-function dropPanes(p: Panes, gone: (k: SidePanel) => boolean): Panes {
-  const kinds = p.kinds.filter((k) => !gone(k));
-  if (!kinds.length) return NO_PANES;
-  if (p.active !== null && !gone(p.active)) return { kinds, active: p.active };
-  const at = p.active === null ? p.kinds.length : p.kinds.indexOf(p.active);
-  const left = p.kinds.slice(0, at).filter((k) => !gone(k)).pop();
-  const right = p.kinds.slice(at + 1).find((k) => !gone(k));
-  return { kinds, active: left ?? right ?? kinds[kinds.length - 1] };
-}
-
-/**
- * 翻到这一页：开着就翻过去（标签不挪位），没开就加在最后。
- * 同前缀只留一页的功能面板就地换掉那一页，位置不变。
- */
-function frontPane(p: Panes, kind: SidePanel): Panes {
-  if (p.kinds.includes(kind)) return { kinds: p.kinds, active: kind };
-  const same = samePane(kind);
-  const at = p.kinds.findIndex(same);
-  if (at < 0) return { kinds: [...p.kinds, kind], active: kind };
-  return { kinds: p.kinds.flatMap((k, i) => (i === at ? [kind] : same(k) ? [] : [k])), active: kind };
-}
-
-/** 快捷键 / 快捷面板：每种面板一个开关。翻到的就是它就合上，开着没翻到就翻过去，没开就打开。 */
-function togglePane(p: Panes, kind: SidePanel): Panes {
-  const same = samePane(kind);
-  if (p.active !== null && same(p.active)) return dropPanes(p, same);
-  const open = p.kinds.filter(same);
-  return frontPane(p, open[open.length - 1] ?? kind);
-}
-
-/** 关掉这一页。 */
-function closePane(p: Panes, kind: SidePanel): Panes {
-  return p.kinds.includes(kind) ? dropPanes(p, (k) => k === kind) : p;
-}
-
-/** 拖出窗口时盖在那一栏上：描蓝 + 提示（同工作台的格子）。 */
-/** 标签行上的名字和图标：内置面板查 PANELS，功能面板查它登记的 label / icon。 */
-function panelMeta(kind: SidePanel): SideTabMeta {
-  const builtin = PANELS.find((p) => p.kind === kind);
-  if (builtin) return { label: builtin.label, icon: builtin.icon };
-  const feature = panelFor(kind);
-  const label = typeof feature?.label === "function" ? feature.label(kind) : feature?.label;
-  return { label: label || kind.split(":")[0], icon: feature?.icon ?? PanelRight };
-}
-
-function PoppingOverlay() {
-  return (
-    <>
-      <div className="pointer-events-none absolute inset-0 z-10 rounded-lg ring-2 ring-inset ring-accent" />
-      <div className="enter-fade pointer-events-none absolute inset-x-0 top-14 z-10 flex justify-center">
-        <span className="rounded-full bg-ink/80 px-3 py-1 text-[11px] font-medium text-white shadow-lg">
-          拖到窗口外松手，开成独立窗口
-        </span>
-      </div>
-    </>
   );
 }
 

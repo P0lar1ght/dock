@@ -1,7 +1,8 @@
 // 全局快捷键：一份表，App 的按键处理和设置页「键盘快捷键」共用。
-// 键位写成 "Meta+Shift+D" 这种：修饰键按 Control / Alt / Shift / Meta 的顺序，最后是主键。
+// 键位写成 "Shift+Meta+D" 这种：修饰键按 Control / Alt / Shift / Meta 的顺序，最后是主键。
+// 顺序写反了就永远按不出来（按整串比），test/shortcuts.test.ts 守着。
 
-import { prefs } from "./prefs";
+import { prefs } from "./prefs.ts";
 
 export interface ShortcutDef {
   id: string;
@@ -17,8 +18,8 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "openSettings", label: "打开设置", group: "窗口", default: "Meta+," },
   { id: "toggleTerminal", label: "切换终端", group: "窗口", default: "Control+`" },
   { id: "toggleBrowser", label: "浏览器", group: "面板", default: "Meta+T" },
-  { id: "toggleDesktop", label: "桌面", group: "面板", default: "Meta+Shift+D" },
-  { id: "toggleCanvas", label: "画布", group: "面板", default: "Meta+Shift+C" },
+  { id: "toggleDesktop", label: "桌面", group: "面板", default: "Shift+Meta+D" },
+  { id: "toggleCanvas", label: "画布", group: "面板", default: "Shift+Meta+C" },
   { id: "toggleSideChat", label: "侧边聊天", group: "面板", default: "Alt+Meta+S" },
   { id: "quickOpen", label: "快速打开文件", group: "面板", default: "Meta+P" },
   { id: "voiceInput", label: "语音输入（开始 / 结束）", group: "输入框", default: "Alt+Meta+V" },

@@ -541,13 +541,13 @@ export function Composer({
               </>
             }
           />
-          {/* 占用 / 模型 / 推理强度：跟主会话底栏同一排，子代理自己的那份。 */}
+          {/* 占用 / 模型 / 推理强度：跟主会话底栏同一排，子代理自己的那份。窄的时候先收起模型名，免得几样叠在一起。 */}
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             {usage && <ContextArc usage={usage} />}
             {info.model && (
               <span
                 title={`模型 ${info.model}`}
-                className="max-w-[150px] truncate rounded-full bg-[#f5f5f7] px-2 py-0.5 text-[11px] text-ink-3"
+                className="hidden max-w-[150px] truncate @[20rem]:inline rounded-full bg-[#f5f5f7] px-2 py-0.5 text-[11px] text-ink-3"
               >
                 {info.model}
               </span>

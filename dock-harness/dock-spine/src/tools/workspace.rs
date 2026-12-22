@@ -54,7 +54,16 @@ pub async fn execute_with(
         "grep" => grep::run(&call.id, &call.arguments).await,
         "search_replace" => search_replace::run(&call.arguments),
         "bash" | "run_terminal_cmd" => {
-            bash::run_with_yield(&call.arguments, &is_cancelled, &should_yield, jobs).await
+            // 哪一页的哪次调用在跑：输出按它推给界面。子代理的页不推（见 `push_tool_output`）。
+            let sessions = crate::tools::registry::exec_ctx()
+                .and_then(|ctx| ctx.get::<crate::Sessions>(crate::SESSIONS));
+            let push = |chunk: u32, delta: String, skipped: u64| {
+                if let Some(sessions) = &sessions {
+                    sessions.push_tool_output(&call.id, &call.name, chunk, delta, skipped);
+                }
+            };
+            let live = Some(bash::LiveSink { push: &push });
+            bash::run_with_yield(&call.arguments, &is_cancelled, &should_yield, jobs, live).await
         }
         "write_file" => write_file::run(&call.arguments),
         other => {
@@ -495,6 +504,7 @@ mod tests {
             &|| false,
             &|| true,
             Some(&jobs),
+            None,
         )
         .await;
         assert!(
@@ -536,6 +546,7 @@ mod tests {
             &|| false,
             &|| true,
             Some(&jobs),
+            None,
         )
         .await;
         assert!(out.contains("quick-done"), "{out}");
@@ -556,6 +567,38 @@ mod tests {
             "没有可查的任务表就该照实报超时：{out}"
         );
         assert!(!out.contains("job_id"), "不该发无处可查的 job_id：{out}");
+    }
+
+    /// 命令跑着时输出一段段推出来（给界面看），按 `chunk` 从 0 起；stderr 也推。结果不变。
+    #[tokio::test]
+    async fn bash_pushes_output_while_the_command_runs() {
+        let _env = dock_base::test_env::scoped()
+            .home()
+            .set(FOREGROUND_MS_ENV, "30000");
+        let jobs = Jobs::new();
+        let start = std::time::Instant::now();
+        let seen = std::sync::Mutex::new(Vec::<(u32, String, Duration)>::new());
+        let push = |chunk: u32, delta: String, _: u64| {
+            seen.lock().unwrap().push((chunk, delta, start.elapsed()));
+        };
+        let out = bash::run_with_yield(
+            r#"{"command":"echo ok-1; sleep 0.6; echo ok-2 >&2; sleep 0.6; echo ok-3"}"#,
+            &|| false,
+            &|| false,
+            Some(&jobs),
+            Some(bash::LiveSink { push: &push }),
+        )
+        .await;
+        let done = start.elapsed();
+        let seen = seen.into_inner().unwrap();
+        let chunks: Vec<u32> = seen.iter().map(|s| s.0).collect();
+        assert_eq!(chunks, (0..seen.len() as u32).collect::<Vec<_>>());
+        let at = |needle: &str| seen.iter().find(|s| s.1.contains(needle)).map(|s| s.2);
+        let (first, second) = (at("ok-1").expect("ok-1"), at("ok-2").expect("stderr 也推"));
+        assert!(second > first && second < done, "跑着的时候就推：{seen:?}");
+        for line in ["ok-1", "ok-2", "ok-3"] {
+            assert!(out.contains(line), "结果照常完整：{out}");
+        }
     }
 
     /// 前台命令必须在 `jobs` 里现身，否则 TUI 无处读它的实时输出；

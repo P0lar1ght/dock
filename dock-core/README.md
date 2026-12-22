@@ -60,6 +60,12 @@ dock.1 协议核心：线程事件的类型化契约 + 线程状态 reducer。�
   - `partialJson`：残缺 JSON 前缀尽量补全（没写完的字符串照收、没写到值的键丢掉）；
   - `liveToolCall`：调的是哪颗、参数是什么（经 `use_tool` 的等 `tool_name` 写完才认）。
   - `reduceThread` 不收它：只是实时预览，不进时间线。
+- 工具输出流式（`src/toolOutput.ts`，契约见 `dock-surfaces/dock-gateway/README.md`「工具输出流式」）：
+  - `feedToolOutput`：按 `chunk` 接 `item/tool_output_delta`，只留末尾一截；漏过段记在 `gap`；
+  - 同样不进时间线，跑完看 `item/tool_completed.output`。
+- 每轮改动（`src/turnChanges.ts`，契约见 `dock-surfaces/dock-gateway/README.md`「每轮改动」）：
+  - `turnChangesOf`：这一轮改了哪些文件；只有 git 换了一批的也算有；
+  - `changesOfCall` / `changesOfAgent`：某次调用、某个子代理改了哪些，行数只算它自己那几笔。
 - **不猜**：一轮的结果看 `turn/completed.status`，工具的结果看 `item/tool_completed.status`，都由 Dock 给出。
 
 ## 用法

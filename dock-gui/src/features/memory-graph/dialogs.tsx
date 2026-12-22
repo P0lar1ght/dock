@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeftRight, Link2, Link2Off, LoaderCircle, Plus } from "lucide-react";
+import { useEscape } from "../../components/escape";
 import { ErrorLine, Modal, primaryButton, secondaryButton, Segmented, smallButton } from "../../components/settings/ui";
 import { imeComposing } from "../../dock/ime";
 import { errorText } from "../../dock/settingsApi";
@@ -309,16 +310,14 @@ export function EdgeCard({
     const top = below + h > box.clientHeight - 8 ? Math.max(8, at.y - 12 - h) : below;
     setPos({ left, top });
   }, [at.x, at.y, insetRight, edge.kind]);
+  useEscape(true, onClose);
   useEffect(() => {
     const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onClose();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     // 这一下点击本身不算「点外面」。
     const timer = window.setTimeout(() => window.addEventListener("mousedown", onDown), 0);
-    window.addEventListener("keydown", onKey);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
     };
   }, [onClose]);
 

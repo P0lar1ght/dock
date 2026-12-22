@@ -69,7 +69,10 @@ export function SessionSearch({
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (imeComposing(e)) return;
-            if (e.key === "Escape") onClose();
+            if (e.key === "Escape") {
+              e.preventDefault();
+              onClose();
+            }
             if (e.key === "Enter" && first) onSelect(first);
           }}
           placeholder="搜索标题和消息"

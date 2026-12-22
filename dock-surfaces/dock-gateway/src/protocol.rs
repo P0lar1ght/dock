@@ -68,6 +68,9 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     // 推送 `item/tool_input_delta`：模型还在写工具调用的参数时，参数一段段推过来（只推不记）。
     // 收尾的 `item/tool_started` 才算数。
     ("toolInputStream", true),
+    // 推送 `item/tool_output_delta`：前台 `bash` 跑着时，输出一段段推过来（只推不记）。
+    // 结果以 `item/tool_completed` 为准。
+    ("toolOutputStream", true),
     // `job/list` / `output` / `kill` + 推送 `job/updated`：一个线程的后台任务（后台 bash、
     // 转入后台的命令、`monitor`，含它派的子代理起的）。只在 Dock 内存里。
     ("jobs", true),

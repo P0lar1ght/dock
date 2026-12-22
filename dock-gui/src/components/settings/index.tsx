@@ -3,6 +3,7 @@
 // ~/.dock/config.toml；GUI 自己的（常规、外观、快捷键）存 localStorage（dock/prefs.ts）。
 
 import { useEffect, useState } from "react";
+import { useEscape } from "../escape";
 import {
   ArrowLeft,
   Cpu,
@@ -156,11 +157,7 @@ export function Settings({
   const [cua, setCua] = useState<CuaStatus | null>(null);
   const version = store.serverInfo().version;
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscape(true, onClose);
 
   // 左栏的 MCP 数和 CUA 圆点：开设置页时读一次，之后各自的页面会回填。
   useEffect(() => {

@@ -90,6 +90,17 @@ pub fn diff_stat(before: Option<&str>, after: Option<&str>) -> DiffStat {
     stat
 }
 
+/// 改名 / 挪地方的 diff：文件头写明从哪来，正文是和原来那个文件比的（没改内容就只有文件头）。
+pub fn renamed_diff(old: &str, new: &str, before: Option<&str>, after: Option<&str>) -> String {
+    let mut out = format!("diff --git a/{old} b/{new}\nrename from {old}\nrename to {new}\n");
+    let (body, _) = unified_diff(new, before, after);
+    if let Some(hunks) = body.find("\n@@ ") {
+        out.push_str(&format!("--- a/{old}\n+++ b/{new}\n"));
+        out.push_str(&body[hunks + 1..]);
+    }
+    out
+}
+
 /// `label` 一个文件从 `before` 到 `after` 的统一 diff；`None` = 那一边文件不存在。
 /// 两边一样回空串。
 pub fn unified_diff(label: &str, before: Option<&str>, after: Option<&str>) -> (String, DiffStat) {

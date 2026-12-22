@@ -54,13 +54,12 @@ export const PAPER = ex("#f8f9fa");
 /** 卡片里的小按钮悬停：浅紫底 + 主色字（Tailwind 类，整串写在这里才扫得到）。 */
 export const HOVER = "hover:bg-[#f1f0ff] hover:text-[#6965db]";
 
-// ---- 字（只有三种字体：手写 / 正文 / 等宽；字号只用这几档） ----
+// ---- 字（全是手写的：说话用手写体，代码用手写等宽体；字号只用这几档） ----
 
 /**
- * 字的档位（Tailwind 类）：
- * - 手写（Excalifont）：只给「名字」——短名、分组标题、画布标题、小标签；不写长句。
- * - 正文（系统字体）：标题、内容、说明；长句一律用正文，读得快。
- * - 等宽：路径、命令、参数。
+ * 字的档位（Tailwind 类）。字体不在这里定：spatial.css 在 .sw-type 上换了字体变量，
+ * 里面的字（含借来的经典组件）默认就是手写体，`font-mono` 是手写等宽体（路径、命令、代码）。
+ * `sw-hand` 只再加一点字距，给名字和节点上的短字。
  */
 export const TYPE = {
   /** 画布标题「Spatial Workspace」。 */
@@ -70,19 +69,19 @@ export const TYPE = {
   /** 小标签（分组、角标）。 */
   handLabel: "sw-hand text-[14px] leading-none text-ink-4",
   /** 卡片 / 节点标题。 */
-  title: "text-[14.5px] font-semibold text-ink",
+  title: "text-[15.5px] font-semibold text-ink",
   /** 内容（一行动作、TODO 一项）。 */
-  body: "text-[12px] leading-[1.45] text-ink-2",
+  body: "text-[13px] leading-[1.45] text-ink-2",
   /** 内容里的动词 / 强调。 */
-  bodyStrong: "text-[12px] font-medium text-ink",
+  bodyStrong: "text-[13px] font-medium text-ink",
   /** 说明、时间、计数。 */
-  meta: "text-[11.5px] text-ink-4",
+  meta: "text-[12.5px] text-ink-4",
   /** 路径、命令。 */
-  mono: "font-mono text-[11px] text-ink-3",
+  mono: "font-mono text-[12px] text-ink-3",
   /** 卡片里的地址、输入（等宽，颜色由用的地方定）。 */
-  monoBare: "font-mono text-[11px]",
+  monoBare: "font-mono text-[12px]",
   /** 卡片里的小按钮、状态胶囊的字。 */
-  action: "text-[11.5px] font-medium",
+  action: "text-[12.5px] font-medium",
   /** 气泡里手写出来的动词（回复、思考、请求批准；见 handwrite.tsx）。 */
   handVerb: "text-[16px] leading-none",
   /** 会话节点的字全用手写（Excalidraw 那样：拉丁 Excalifont、中文 Xiaolai）：名字、说明、气泡内容、注脚、按钮。 */

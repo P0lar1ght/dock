@@ -8833,7 +8833,7 @@ async fn side_chat_forks_answers_and_merges_back() {
 }
 
 /// 用户说「改」：先 `search_replace` 把 a.txt 里的 hello 改成 HELLO（相对路径，按线程目录展开），
-/// 工具结果回来后收尾。
+/// 工具结果回来后收尾。说「用命令改」：跑一条命令，搬走 a.txt、新建一个文件。
 struct EditHello;
 
 impl Sampler for EditHello {
@@ -8849,7 +8849,22 @@ impl Sampler for EditHello {
             .rev()
             .take_while(|e| !matches!(e, LogEvent::ToolExecute { .. }))
             .any(|e| matches!(e, LogEvent::User(t) if t.contains("改")));
+        let by_command = request
+            .history
+            .iter()
+            .any(|e| matches!(e, LogEvent::User(t) if t.contains("用命令改")));
         Box::pin(async move {
+            if asked && by_command {
+                return LlmOutput {
+                    tool_calls: vec![ToolCall {
+                        id: "run-1".into(),
+                        name: "bash".into(),
+                        arguments: json!({ "command": "mv a.txt b.txt && echo x > made.txt" })
+                            .to_string(),
+                    }],
+                    ..LlmOutput::default()
+                };
+            }
             if asked {
                 return LlmOutput {
                     tool_calls: vec![ToolCall {
@@ -9041,6 +9056,39 @@ async fn turn_changes_project_list_diff_and_revert() {
         missing["error"]["details"]["code"], "not_found",
         "{missing}"
     );
+
+    // 命令改的也推，每个文件写明是哪次调用（`itemId` 同对话流里那次调用的）；搬走的是改名。
+    let turn = gui
+        .call(
+            "turn/start",
+            json!({ "threadId": id, "message": "用命令改" }),
+        )
+        .await;
+    let turn_id = turn["result"]["turnId"].as_str().unwrap().to_string();
+    let notes = notes_until(&mut gui, Duration::from_secs(20), |n| {
+        n["method"] == "turn/completed"
+    })
+    .await;
+    let pushed = notes
+        .iter()
+        .rfind(|n| {
+            n["method"] == "turn/changes/updated" && n["params"]["turnId"] == turn_id.as_str()
+        })
+        .unwrap_or_else(|| panic!("命令改了文件要推改动：{notes:#?}"));
+    let changes = &pushed["params"]["changes"];
+    let files = changes["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{changes}");
+    let moved = files.iter().find(|f| f["path"] == "b.txt").unwrap();
+    assert_eq!(moved["renamedFrom"], "a.txt", "{changes}");
+    let made = files.iter().find(|f| f["path"] == "made.txt").unwrap();
+    assert_eq!(made["status"], "added");
+    assert_eq!(
+        made["calls"],
+        json!([{ "itemId": "run-1", "toolName": "bash", "via": "command", "added": 1, "removed": 0 }])
+    );
+    assert!(notes
+        .iter()
+        .any(|n| n["method"] == "item/tool_started" && n["params"]["itemId"] == "run-1"));
 }
 
 /// 用户说「改外面」就用绝对路径改工作区外的那个文件（`hello` → `HELLO`）。

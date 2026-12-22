@@ -1,7 +1,7 @@
 // 中间会话区：会话头、对话流、权限条、输入框。
 // 设计：wonder-ui/shell/{SessionHeader,SessionHeaderRunning}、chat/PermissionStrip。
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AppWindow, CornerDownRight, Ellipsis, PanelBottom, SquareSplitHorizontal, X } from "lucide-react";
 import { isRunning } from "dock-core";
 import type { SessionSummary } from "../model";
@@ -16,7 +16,7 @@ import { Pending } from "./Pending";
 import { DeleteConfirm, RenameInput, SessionMenu } from "./SessionMenu";
 import { Queued } from "./Queued";
 import { presetIcon } from "./presetIcon";
-import { COMPOSER_WIDTH, Transcript } from "./Transcript";
+import { COMPOSER_WIDTH, Transcript, TranscriptOptionsContext } from "./Transcript";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { WindowControls, type SidebarProps } from "./Sidebar";
 
@@ -214,7 +214,7 @@ export function SessionPane(props: SessionPaneProps) {
 export function SessionInput({
   session,
   onOpenSlot,
-  className = `mx-auto flex max-h-[75%] min-h-0 w-full flex-col ${COMPOSER_WIDTH}`,
+  className,
 }: {
   session: SessionSummary;
   onOpenSlot?: (slot: string) => void;
@@ -228,8 +228,14 @@ export function SessionInput({
   const running = useThreadSelector(id, isRunning);
   const subagents = useSubagents(id);
   const pending = useThreadSelector(id, firstPending);
+  // 对话流换了画法（Spatial 的 1D 舞台）：输入区跟着正文列走；已经画在对话流里的那条请求不在这里再放一张。
+  const { stage } = useContext(TranscriptOptionsContext);
+  const shown = useSyncExternalStore(stage?.claims.subscribe ?? noSubscribe, stage?.claims.getShown ?? noClaim);
   return (
-    <div className={className}>
+    <div
+      className={className ?? `flex max-h-[75%] min-h-0 flex-col ${stage ? "" : `mx-auto w-full ${COMPOSER_WIDTH}`}`}
+      style={className === undefined ? stage?.composer : undefined}
+    >
       {app.queued.get(id) && (
         <Queued
           threadId={id}
@@ -240,7 +246,7 @@ export function SessionInput({
         />
       )}
 
-      {pending && (
+      {pending && pending.id !== shown && (
         <Pending
           key={pending.id}
           item={pending}
@@ -282,6 +288,9 @@ export function SessionInput({
     </div>
   );
 }
+
+const noSubscribe = () => () => {};
+const noClaim = () => null;
 
 /** 对话流自己订阅整个会话：流式增量只让它重渲染。 */
 function SessionTranscript({ id, loading, onRetry }: { id: string; loading: boolean; onRetry?: (text: string) => void }) {

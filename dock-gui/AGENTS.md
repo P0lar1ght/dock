@@ -90,14 +90,28 @@
 - 数据只来自 gateways.ts（`gatewayStore` 取每台的 store），不改 dock.1。
 - 分层：2D 会话节点（小人 + 名字 + 一个最新的气泡，不套卡片；能拉大小，拉大了气泡多露几行）→ 点它进 1D 聊天（直接画在画布上），Esc 退回。
 - 分叉：子代理（小一号的小孩 + 气泡，虚线牵着，线上写发给它的话）在会话下面，TODO + 桌面 / 通用 MCP 卡在右边一列
-  （从会话或子代理那一排的右边缘之后开始），浏览器卡再右一列；应用卡能在连线中点折叠成小标签；
+  （会话右边固定留着），浏览器卡再右一列；应用卡能在连线中点折叠成小标签；
 - 浏览器卡是画布自己的外壳（spatial-workspace/browser.tsx），机制和经典面板共用 `useBrowserView`；
   卡片里不放窗口拖手（经典的标签栏是拖手，挂进来一拖就拖动窗口）。
   分叉卡能拖、能拉大小、能关（位置 / 大小 / 关掉记在 localStorage 的 branches，进撤销栈）；新的分叉照这个样子。
 - MCP App 界面在 Spatial 里画在画布卡片里：工具调用 → 面板 kind 走 registry 的 registerToolPanelResolver；
-  工作区模式开着时宿主开面板先问 `workspaceTakesPanel`（模式用 setWorkspacePanelHandler 接管）。
+  同一扇窗里一个界面只能挂一份，所以它只进画布卡片，不进右侧栏（1D 里打开就并排摆出来、飞过去）。
+- 任何「打开…」（面板、文件、子代理、别的会话）都先问 registry 的 `openInWorkspace(what)`：
+  工作区模式开着就由模式打开（模式用 `setWorkspaceOpener` 登记），返回 `false` 才归经典界面。
+  - 盖住的经典界面是 `inert` 的：东西开在那里，用户看不见、也关不掉。新加入口别绕过它。
+  - 经典里有、模式里没有的（终端、侧栏）按了要给一句提示，不许在底下悄悄开。
+  - 盖住的那层套了 `isolate`，里面的 z-index 钻不上来；新的全窗盖层照做。
+- 右侧面板的画法只有一份：`components/SidePanels.tsx` + `panes.ts`，经典和 Spatial 共用；
+  Spatial 那一栏开着什么在 `spatial-workspace/side.ts`（纯函数，测试 `test/side.test.ts`）。
+- 浮在上面的东西（菜单、浮卡、对话框、设置页）的 Esc 一律用 `components/escape.ts` 的 `useEscape`：
+  一次只退最上面一层。别各自往 window 上挂 Escape。
+- 快捷键默认值按 Control / Alt / Shift / Meta 的顺序写（`Shift+Meta+C`），写反了永远按不出来（有测试守着）。
 - 画布上的字、颜色、线都走 `theme.ts`，规则在 `features/spatial-workspace/STYLE.md`；不在组件里另写一套。
 - 子代理（会话下面的小孩）也在画布的 1D 里开（`SubagentPage`），不切回经典。
+- 1D 是「舞台」（spatial-workspace/one-d/）：经典对话流 + `TranscriptOptionsContext` 的 `stage` 换画法，规则见 STYLE.md「1D 舞台」。
+  - 改对话流（Transcript / ToolCard / Pending）时两边都看一眼：舞台复用它们的正文和行为。
+  - 每帧动的东西写进 `director.ts`，别放进 React state。
+  - 还在写的参数、还在滚的输出从 `src/dock/liveTools.ts` 取（按 `DockClient` 存），跑完以时间线里那条为准。
 - 画布上新出现的线条、图形、字都由全局的笔画出来（pen.tsx / handwrite.tsx），规则见 STYLE.md。
 - 别的主机上的会话不切前台：输入区、1D、浏览器 / MCP App 卡都包 `GatewayScope`；
   离开 Spatial 回经典（`openClassic(id, host)`）、或别台会话要开经典面板时，宿主才切前台。
@@ -105,7 +119,9 @@
 - 输入框复用经典的 Composer / NewChat，Spatial 里只换皮：spatial.css 认 `data-composer*` 钩子，手绘外框由 frames.tsx 挂进去；
   `@` 补全走 registry 的 `ComposerMentionsContext`（谁包了谁给候选，没包就没有）；
   选中的提及高亮留在输入框，发送时去掉提及、经那台的连接发过去（`send` 回没发出去的）。
-- 画布初次铺全景要等视口就绪（onInit）+ 节点量完；用户拖过 / 缩放过就不再自动挪。
+- 画布初次铺全景要等视口就绪（onInit）+ 节点量完；用户拖过 / 缩放过就不再自动挪，视口存着下次还在那。
+- 会话卡和分叉的位置只定一次（layout.ts 的 `settle`），不在重画时现算；规则见 STYLE.md「位置」。
+- 摆放是纯函数，改它先跑 `npm test`（`test/spatial-layout.test.ts`、`test/one-d.test.ts`）。
 - 登记都在启动时完成：工具卡的 `useIcon` 是 hook，宿主按固定顺序调。
 - 老组件碰到再迁，不搬家式重构。
 - 登记的面板 `poppable: true` 才能弹出：Rust 侧 open_panel_window 也要认那种 kind。

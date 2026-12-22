@@ -16,9 +16,45 @@
     U+2122, U+2212;
 }
 
-.sw-hand {
+/* Excalidraw 的手写代码体 Comic Shanns（MIT，见 fonts/README.md）：等宽，diff、表格一样的输出照样对得齐。 */
+@font-face {
+  font-family: "Comic Shanns";
+  src: url("./fonts/ComicShanns-Latin.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+20-7E, U+A1-A6, U+A8, U+AB-AC, U+AF-B1, U+B4, U+B8, U+BB-BC, U+BF-CF, U+D1-D7, U+D9-DE, U+E0-EF, U+F1-F7,
+    U+F9-FF, U+131, U+152-153, U+2C6, U+2DA, U+2DC, U+2013-2014, U+2018-201A, U+201C-201D, U+2020-2022, U+2026,
+    U+2039-203A, U+2044, U+20AC, U+2191, U+2193, U+2212;
+}
+@font-face {
+  font-family: "Comic Shanns";
+  src: url("./fonts/ComicShanns-Symbols.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+2190, U+2192, U+2200, U+2203-2204, U+2264-2265;
+}
+
+:root {
   /* 和 Excalidraw 一样：拉丁字母 Excalifont，中文 Xiaolai（fonts/xiaolai.css），生僻字落到楷体。 */
-  font-family: "Excalifont", "Xiaolai", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  --sw-hand: "Excalifont", "Xiaolai", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  --sw-code: "Comic Shanns", "SF Mono", ui-monospace, Menlo, "Xiaolai", monospace;
+}
+
+/* Spatial 里的字全是手写的：换掉整块的字体变量，消息、思考、回复、工具卡、输入框（经典那几份组件）一起变，
+   不用一个个加类。代码、路径、终端输出要对齐，用手写的等宽体。 */
+.sw-type {
+  --font-sans: var(--sw-hand);
+  --font-chat: var(--sw-hand);
+  --font-mono: var(--sw-code);
+  /* 裸的 <code> / <pre> 用 Tailwind 的默认等宽，那个变量在 :root 上就算好了，这里要一起换。 */
+  --default-mono-font-family: var(--sw-code);
+  /* 手写体的字面比系统字体小一圈：对话正文、输入框里的字（15 → 17）和展开的思考（13 → 15）都放大两号。 */
+  --chat-text: 17px;
+  --thought-text: 15px;
+  --composer-text: 17px;
+  font-family: var(--sw-hand);
+}
+
+.sw-hand {
+  font-family: var(--sw-hand);
   letter-spacing: 0.01em;
 }
 
@@ -88,6 +124,9 @@
 
 .sw-flow.sw-focus .react-flow__node,
 .sw-flow.sw-focus .react-flow__edge,
+/* 连线上的字、画布上的笔各在自己一层，不跟着节点和连线淡。 */
+.sw-flow.sw-focus .react-flow__edgelabel-renderer,
+.sw-flow.sw-focus .sw-pens,
 .sw-flow.sw-focus [data-sw-chrome],
 .sw-flow.sw-focus-split [data-sw-chrome] {
   opacity: 0;
@@ -136,9 +175,6 @@
 }
 
 .sw-flow [data-composer] textarea::placeholder {
-  /* 和 Excalidraw 一样：拉丁字母 Excalifont，中文 Xiaolai（fonts/xiaolai.css），生僻字落到楷体。 */
-  font-family: "Excalifont", "Xiaolai", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
-  font-size: 17px;
   color: light-dark(#b0b0bb, #5c5c66);
 }
 
@@ -203,8 +239,7 @@
 }
 
 .sw-flow [data-composer-group] {
-  /* 和 Excalidraw 一样：拉丁字母 Excalifont，中文 Xiaolai（fonts/xiaolai.css），生僻字落到楷体。 */
-  font-family: "Excalifont", "Xiaolai", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  font-family: var(--sw-hand);
   font-size: 14px;
   font-weight: 400;
   color: light-dark(#868e96, #9a9aa5);
@@ -221,8 +256,7 @@
 
 /* 命令名用手写体（提及的名字自己带了手写体和主机色）。 */
 .sw-flow [data-composer-option] [data-composer-label].font-mono {
-  /* 和 Excalidraw 一样：拉丁字母 Excalifont，中文 Xiaolai（fonts/xiaolai.css），生僻字落到楷体。 */
-  font-family: "Excalifont", "Xiaolai", "Kaiti SC", "STKaiti", ui-rounded, system-ui, sans-serif;
+  font-family: var(--sw-hand);
   font-size: 16px;
   line-height: 1.2;
   color: light-dark(#1e1e1e, #e3e3e8);
@@ -252,7 +286,9 @@
   opacity: 1;
 }
 
+/* 手柄压在卡片内容上面：不然靠里的半边被说明文字盖住，抓下去变成拖卡片。 */
 .sw-flow .react-flow__resize-control.handle.sw-resize-handle {
+  z-index: 11;
   width: 9px;
   height: 9px;
   border-radius: 2px;

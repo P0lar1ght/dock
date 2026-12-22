@@ -18,6 +18,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { ArrowUp, ChevronDown, Goal, Hand, Mic, Plus, X } from "lucide-react";
+import { useEscape } from "./escape";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ComposerSettings, ContextBreakdown, ImageInput, SlashCommand, SlashResult } from "../model";
 import { useGatewayId, type SendMode, useDockStore } from "../dock/store";
@@ -377,16 +378,14 @@ export function Composer({
   }, [pick, slashOpen]);
 
   // 浮卡：Esc / 点外面收起；短回执（没标题、一行话）三秒后自己收。
+  useEscape(!!notice, () => setNotice(null));
   useEffect(() => {
     if (!notice) return;
-    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && setNotice(null);
     const onDown = (e: MouseEvent) => !noticeRef.current?.contains(e.target as Node) && setNotice(null);
-    window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onDown);
     const short = !notice.title && notice.body.length <= 60 && !notice.body.includes("\n");
     const timer = short ? window.setTimeout(() => setNotice(null), 3000) : undefined;
     return () => {
-      window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onDown);
       window.clearTimeout(timer);
     };
@@ -687,7 +686,7 @@ export function Composer({
         <div
           ref={mirrorRef}
           aria-hidden
-          className="thin-scroll pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[15px] leading-snug text-transparent [scrollbar-gutter:stable]"
+          className="thin-scroll pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[length:var(--composer-text,15px)] leading-snug text-transparent [scrollbar-gutter:stable]"
         >
           {mentionHits.map((h, i) => (
             <Fragment key={`${h.start}`}>
@@ -729,7 +728,7 @@ export function Composer({
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         // 有提及高亮（Spatial）时两边都留出同样的滚动条位置：出现滚动条时可视宽度一样，高亮不错位。
-        className={`thin-scroll relative min-w-0 resize-none bg-transparent text-[15px] leading-snug text-ink outline-none placeholder:text-ink-5 select-text ${
+        className={`thin-scroll relative min-w-0 resize-none bg-transparent text-[length:var(--composer-text,15px)] leading-snug text-ink outline-none placeholder:text-ink-5 select-text ${
           mentions ? "[scrollbar-gutter:stable]" : ""
         }`}
       />

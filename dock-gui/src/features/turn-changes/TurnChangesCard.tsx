@@ -1,16 +1,19 @@
 // 一轮结束后的改动卡：「已编辑 N 个文件 +x -y · 查看文件 … 撤销 审查」（用户给的设计图）。
-// 数据是 Dock 的每轮改动（`turn/changes/*`，只认 agent 的 search_replace / write_file）。
+// 数据是 Dock 的每轮改动（`turn/changes/*`：编辑工具改的，加上命令、别的工具跑的时候盘上变了的）；
+// 不是编辑工具改的在行尾注明是怎么改的。换了一套画法的对话流（1D 舞台）用它自己的卡，逻辑还是这里的。
 // 「查看文件」展开文件列表：行首箭头在卡里展开这个文件的 diff，点文件名在右侧「审查」里定位到它，
 // 行尾按钮在文件面板打开（工作区外的文件按绝对路径开，要 Dock 有 `workspaceFilesOutside`）；
 // 「审查」在右侧开这一轮的 diff；「撤销」点两下才动手，之后又被改过的文件不动、在卡里说明。
 
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { ChevronRight, Diff, FileMinus, FilePen, FilePlus, FolderOpen, LoaderCircle } from "lucide-react";
 import { parseUnifiedDiff, turnChangesOf, type DiffFile, type TurnChanges, type TurnFileChange } from "dock-core";
 
 import { useTurnChanges, useDockStore, useDockClient } from "../../dock/store";
 import { DiffBody } from "../../components/review/ReviewDiff";
-import { useFeatureHost, type TurnFooterProps } from "../registry";
+import { TranscriptOptionsContext } from "../../components/Transcript";
+import { useFeatureHost, type FileDiff, type TurnFooterProps } from "../registry";
+import { changesTitle, gitMoveText, viaText } from "./words";
 import { changesSignature, focusChangedFile } from "./focus";
 
 const STATUS_ICON = { added: FilePlus, modified: FilePen, deleted: FileMinus } as const;
@@ -20,6 +23,7 @@ export function TurnChangesCard({ threadId, turnId }: TurnFooterProps) {
   const store = useDockStore();
   const changes = turnChangesOf(useTurnChanges(threadId), turnId);
   const host = useFeatureHost();
+  const { stage } = useContext(TranscriptOptionsContext);
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -59,6 +63,22 @@ export function TurnChangesCard({ threadId, turnId }: TurnFooterProps) {
     }
   };
 
+  if (stage) {
+    return (
+      <stage.Changes
+        threadId={threadId}
+        turnId={turnId}
+        changes={changes}
+        diffOf={diff.of}
+        loadDiff={diff.load}
+        revert={() => void revert()}
+        confirming={confirming}
+        busy={busy}
+        note={note}
+      />
+    );
+  }
+
   return (
     <div className="md-surface enter-up flex shrink-0 flex-col rounded-[14px] border border-line-strong bg-white">
       <div className="flex items-center gap-3 px-3 py-2.5">
@@ -66,23 +86,25 @@ export function TurnChangesCard({ threadId, turnId }: TurnFooterProps) {
           <Diff size={16} strokeWidth={1.75} />
         </span>
         <span className={`shrink-0 text-[13.5px] font-medium ${changes.reverted ? "text-ink-4" : "text-ink"}`}>
-          {changes.reverted ? `已撤销 · 编辑过 ${n} 个文件` : `已编辑 ${n} 个文件`}
+          {changes.reverted ? `已撤销 · 编辑过 ${n} 个文件` : changesTitle(changes, "已编辑")}
         </span>
-        <span className="flex shrink-0 items-center gap-1.5 font-mono text-[12px]">
-          <span className="text-[#15803d]">+{changes.added}</span>
-          <span className="text-[#c0392b]">-{changes.removed}</span>
-        </span>
+        {n > 0 && (
+          <span className="flex shrink-0 items-center gap-1.5 font-mono text-[12px]">
+            <span className="text-[#15803d]">+{changes.added}</span>
+            <span className="text-[#c0392b]">-{changes.removed}</span>
+          </span>
+        )}
         <span className="h-4 w-px shrink-0 bg-line" />
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
           className="motion-colors flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[13px] font-medium text-ink-2 hover:bg-hover"
         >
-          查看文件
+          {n > 0 ? "查看文件" : "看看是哪些"}
           <ChevronRight size={13} className="rotate-open text-ink-4" data-open={open} />
         </button>
         <div className="min-w-0 flex-1" />
-        {!changes.reverted && (
+        {!changes.reverted && n > 0 && (
           <button
             type="button"
             disabled={busy}
@@ -96,14 +118,16 @@ export function TurnChangesCard({ threadId, turnId }: TurnFooterProps) {
             {confirming ? "确认撤销？" : "撤销"}
           </button>
         )}
-        <button
-          type="button"
-          title="在右侧看这一轮的 diff"
-          onClick={() => host.openPanel(`changes:turn:${turnId}`)}
-          className="motion-colors flex h-7 shrink-0 items-center rounded-lg border border-line-strong bg-white px-3 text-[13px] font-medium text-ink hover:bg-hover active:scale-[0.97]"
-        >
-          审查
-        </button>
+        {n > 0 && (
+          <button
+            type="button"
+            title="在右侧看这一轮的 diff"
+            onClick={() => host.openPanel(`changes:turn:${turnId}`)}
+            className="motion-colors flex h-7 shrink-0 items-center rounded-lg border border-line-strong bg-white px-3 text-[13px] font-medium text-ink hover:bg-hover active:scale-[0.97]"
+          >
+            审查
+          </button>
+        )}
       </div>
       <div className="fold" data-open={open} aria-hidden={!open}>
         <div>
@@ -121,6 +145,14 @@ export function TurnChangesCard({ threadId, turnId }: TurnFooterProps) {
                 }}
               />
             ))}
+            {(changes.omitted > 0 || changes.git.length > 0) && (
+              <div className="flex flex-col gap-0.5 px-2 pb-1 pt-1.5 text-[11.5px] text-ink-4">
+                {changes.omitted > 0 && <span>改得太多，还有 {changes.omitted} 个文件没列出来</span>}
+                {changes.git.map((g, i) => (
+                  <span key={i}>{gitMoveText(g)}</span>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -128,8 +160,6 @@ export function TurnChangesCard({ threadId, turnId }: TurnFooterProps) {
     </div>
   );
 }
-
-type FileDiff = { kind: "loading" } | { kind: "ok"; file: DiffFile | null } | { kind: "error"; message: string };
 
 /** 这一轮的 diff：第一次展开某个文件时才取，改动变了（又改了、撤销了）作废重取。 */
 function useTurnDiff(threadId: string, turnId: string, changes: TurnChanges | null) {
@@ -180,6 +210,7 @@ function FileRow({
   const [open, setOpen] = useState(false);
   const Icon = STATUS_ICON[file.status];
   const gone = file.status === "deleted";
+  const via = viaText(file);
   // 工作区外的文件（路径是绝对的）要 Dock 认 `fs/read` 的绝对路径才打得开。
   const outside = file.path.startsWith("/");
   const canOpen = !gone && (!outside || !!dock.capabilities.workspaceFilesOutside);
@@ -205,7 +236,11 @@ function FileRow({
           className="flex h-full min-w-0 flex-1 items-center gap-2 text-left"
         >
           <Icon size={14} className={`shrink-0 ${STATUS_COLOR[file.status]}`} />
-          <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink-2">{file.path}</span>
+          <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink-2">
+            {file.renamedFrom && <span className="text-ink-4">{file.renamedFrom} → </span>}
+            {file.path}
+          </span>
+          {via && <span className="shrink-0 text-[11px] text-ink-4">{via}</span>}
           {file.skipped ? (
             <span className="shrink-0 text-[11px] text-ink-4">{file.skipped}</span>
           ) : (

@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex};
 
 use cordis::Context;
 use dock_spine::{
-    Ask, ChildLogEvent, Mcp, PageCompaction, PageLogEvent, PageRetry, PageToolInput, Permissions,
-    Sessions, SubagentChanged, Subagents, ASK, ASK_EVENT, MCP, MCP_ELICIT_EVENT, PERMISSIONS,
-    PERMISSION_EVENT, ROOT_IDENTITY, SESSIONS, SESSION_CHILD_EVENT, SESSION_COMPACTION,
-    SESSION_PAGE_EVENT, SESSION_RETRY, SESSION_TOOL_INPUT, SUBAGENTS, SUBAGENT_CHANGED,
-    WORKFLOW_CHANGED,
+    Ask, ChildLogEvent, Mcp, PageCompaction, PageLogEvent, PageRetry, PageToolInput,
+    PageToolOutput, Permissions, Sessions, SubagentChanged, Subagents, ASK, ASK_EVENT, MCP,
+    MCP_ELICIT_EVENT, PERMISSIONS, PERMISSION_EVENT, ROOT_IDENTITY, SESSIONS, SESSION_CHILD_EVENT,
+    SESSION_COMPACTION, SESSION_PAGE_EVENT, SESSION_RETRY, SESSION_TOOL_INPUT, SESSION_TOOL_OUTPUT,
+    SUBAGENTS, SUBAGENT_CHANGED, WORKFLOW_CHANGED,
 };
 use dock_spine::{
     CompanionStatus, GatewayPort, GatewayRef, PairingBinding, PairingError, PairingPrompt,
@@ -703,6 +703,19 @@ fn listen_events(inner: &Arc<GatewayInner>) {
                 .map(|p| p.thread_id());
             with_transcript(&for_tool_input, &input.page, thread_id, |t| {
                 t.tool_input(input)
+            });
+        });
+    // 前台命令跑着时的输出片段：只推不记，按页路由。
+    let for_tool_output = inner.clone();
+    let _ = inner
+        .ctx
+        .on(SESSION_TOOL_OUTPUT, move |output: &PageToolOutput| {
+            let thread_id = pages(&for_tool_output)
+                .into_iter()
+                .find(|p| p.identity == *output.page)
+                .map(|p| p.thread_id());
+            with_transcript(&for_tool_output, &output.page, thread_id, |t| {
+                t.tool_output(output)
             });
         });
     // 采样重试 / 自愈状态同样只推不记，按页实时更新 GUI 的等待提示。

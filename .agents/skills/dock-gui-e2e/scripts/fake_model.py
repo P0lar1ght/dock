@@ -4,18 +4,23 @@
     SAY 我来跑一下              流一段正文（`\\n` = 换行）
     CALL bash {"command":"ls"}  调一次工具；拿到结果后从下一行接着走
     WAIT 3                      停 3 秒再继续（让这一轮一直在跑）
+    PACE 40                     之后每小段之间停 40 毫秒（默认 10）：看流式动画、录演示用
     ERROR 500 炸了              这次请求回 HTTP 错误
 
+剧本也可以走旁路：消息原文在 `scripts/` 里登记过的，照登记的走（`g.send(…, say=)`）。
 没有剧本的消息回一句「好的。」。子代理同理：CALL task 的 prompt 里也能写剧本。
 走到第几步看「这条消息之后有几条工具结果」，所以重试、重连都不会乱。
 """
+import hashlib
 import json
 import re
 import sys
 import time
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
-LINE = re.compile(r"^\s*(THINK|SAY|CALL|WAIT|ERROR)\s+(.*?)\s*$", re.M)
+LINE = re.compile(r"^\s*(THINK|SAY|CALL|WAIT|PACE|ERROR)\s+(.*?)\s*$", re.M)
 
 
 def text_of(message):
@@ -26,12 +31,19 @@ def text_of(message):
     return re.sub(r"<system-reminder>.*?</system-reminder>", "", content or "", flags=re.S)
 
 
+def script_of(text):
+    """这条消息的剧本：先看有没有登记在旁路里，没有就是它自己。"""
+    with suppress(OSError, ValueError, IndexError):
+        return (Path(sys.argv[2]) / f"{hashlib.sha256(text.strip().encode()).hexdigest()}.txt").read_text()
+    return text
+
+
 def plan(messages):
     """这次请求该做的几行：[(动作, 参数)…]，最多以一个 CALL 结尾。"""
     at, lines, before = -1, [], None
     for i, m in enumerate(messages):
         if m.get("role") == "user" and text_of(m).strip():
-            found = LINE.findall(text_of(m))
+            found = LINE.findall(script_of(text_of(m)))
             # 紧跟在工具结果后面、又没有剧本的，是 Dock 在步骤之间插的提醒：不能顶掉正在走的那一条。
             if found or before != "tool":
                 at, lines = i, found
@@ -40,19 +52,21 @@ def plan(messages):
     done = sum(1 for m in messages[at + 1:] if m.get("role") == "tool")
     step, out = 0, []
     for kind, arg in lines:
+        if kind == "PACE" and step < done:
+            out = [(kind, arg)]
         if step == done:
             out.append((kind, arg))
         if kind == "CALL":
             if step == done:
                 break
             step += 1
-    return out or [("SAY", "好的。")]
+    return out if any(kind != "PACE" for kind, _ in out) else [("SAY", "好的。")]
 
 
 def is_side_request(messages, offered):
     """起标题、压缩这类旁路请求：不带工具，用户的话被包在别的提示词里。不带工具的预设不算——它最后一条就是剧本原文。"""
     last = next((text_of(m) for m in reversed(messages) if m.get("role") == "user" and text_of(m).strip()), "")
-    return not offered and not LINE.match(last.lstrip())
+    return not offered and not LINE.match(script_of(last).lstrip())
 
 
 def call_of(arg, offered):
@@ -100,21 +114,28 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
-        finish = "stop"
+        finish, pace = "stop", 0.01
         for kind, arg in todo:
             if kind == "WAIT":
                 time.sleep(float(arg))
+            elif kind == "PACE":
+                pace = float(arg) / 1000
             elif kind in ("SAY", "THINK"):
                 key = "content" if kind == "SAY" else "reasoning_content"
                 text = arg.replace("\\n", "\n")
                 for i in range(0, len(text), 4):
                     self.chunk({key: text[i:i + 4]})
-                    time.sleep(0.01)
+                    time.sleep(pace)
             elif kind == "CALL":
                 name, args = call_of(arg, offered)
                 n = sum(1 for m in body["messages"] if m.get("role") == "tool")
+                raw = json.dumps(args, ensure_ascii=False)
                 self.chunk({"tool_calls": [{"index": 0, "id": f"call_{len(body['messages'])}_{n}", "type": "function",
-                                            "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}]})
+                                            "function": {"name": name, "arguments": ""}}]})
+                # 参数也一小段一小段吐：界面有边写边画的（MCP App、Spatial 的 1D）。
+                for i in range(0, len(raw), 16):
+                    self.chunk({"tool_calls": [{"index": 0, "function": {"arguments": raw[i:i + 16]}}]})
+                    time.sleep(pace)
                 finish = "tool_calls"
         self.chunk({}, finish)
         self.wfile.write(b"data: [DONE]\n\n")
