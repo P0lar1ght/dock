@@ -479,6 +479,8 @@ function Board() {
   const speedRef = useRef(1);
   const voiceOnRef = useRef(false);
   const dubRef = useRef<string | null>(null);
+  /** 地址 + 模型 + 音色的摘要：变了，之前合成的就不能用。 */
+  const dubId = useRef("");
   /** 配音到了 / 出错了：交给下面的 onNarration（它要用到后面定义的东西）。 */
   const onNarration = useRef<() => void>(() => {});
   const narration = useRef<Narration>(null as never);
@@ -707,19 +709,26 @@ function Board() {
     retime();
   };
 
-  /** 问服务器配了语音没有（config.toml 改了不用重启）。 */
-  const refreshDub = async () => {
+  /** 问服务器配了语音没有（config.toml 改了不用重启）。回 `[tts]` 写错的原因；没写错（或没配）回 null。 */
+  const refreshDub = async (): Promise<string | null> => {
     let now: string | null = null;
+    let id = "";
+    let wrong: string | null = null;
     try {
       const r = await tool("canvas_speech");
-      if (r.enabled === true) now = `${r.voice ?? ""} · ${r.model ?? ""}`;
+      if (r.enabled === true) {
+        now = `${r.voice ?? ""} · ${r.model ?? ""}`;
+        id = String(r.id ?? now);
+      } else if (typeof r.error === "string") wrong = r.error;
     } catch (e) {
-      // 旧的服务器没有这个工具，或者 [tts] 写错了：当没配。
+      // 旧的服务器没有这个工具：当没配。
       console.warn("配音不可用", e);
     }
-    if (now !== dubRef.current) narration.current.reset();
+    if (id !== dubId.current) narration.current.reset();
+    dubId.current = id;
     dubRef.current = now;
     setDub(now);
+    return wrong;
   };
 
   /** 画布的可视区（扣掉工具条和字幕）。 */
@@ -947,8 +956,9 @@ function Board() {
       voice.current.unlock();
       narration.current.retry();
       setError(null);
-      await refreshDub();
+      const wrong = await refreshDub();
       if (!voiceOnRef.current) return;
+      if (wrong) setError(`配音没开，${voiceSupported() ? "先用系统语音" : "先不出声"}：${wrong}`);
     }
     spokenStep.current = -1;
     hud.current.set({ waiting: false });
@@ -966,9 +976,8 @@ function Board() {
     try {
       const run = timelineRun.current;
       const lines = spokenLines(run);
-      await refreshDub();
       // 配了语音服务就带配音导出：先把每一句备齐，画面按真实长度排。缺一句都不带，免得念一半没声了。
-      let why: string | null = null;
+      let why = await refreshDub();
       if (dubRef.current && lines.length) {
         const total = new Set(lines).size;
         narration.current.retry();

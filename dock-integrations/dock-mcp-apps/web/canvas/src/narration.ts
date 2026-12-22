@@ -22,6 +22,8 @@ export class Narration {
   private queue: string[] = [];
   private busy = false;
   private waiters: (() => void)[] = [];
+  /** 换一次配置加一：之前发出去的请求回来就作废。 */
+  private epoch = 0;
   /** 合成不了的原因。出过错就整段不再要（换系统语音），直到 `retry`：半路换人念更难听。 */
   error: string | null = null;
 
@@ -45,6 +47,8 @@ export class Narration {
 
   /** 换了音色 / 地址：旧的声音不能接着用。 */
   reset() {
+    this.epoch++;
+    this.queue = [];
     this.clips.clear();
     this.retry();
   }
@@ -79,16 +83,23 @@ export class Narration {
       while (this.queue.length) {
         const text = this.queue.shift()!;
         if (this.settled(text)) continue;
-        try {
-          this.clips.set(text, await this.fetchClip(text));
-        } catch {
-          // 偶发的失败再试一次；还不行就当服务不可用。
+        const epoch = this.epoch;
+        let clip: Clip | null = null;
+        let why: unknown;
+        // 偶发的失败再试一次；还不行就当服务不可用。
+        for (let i = 0; i < 2 && !clip && epoch === this.epoch; i++) {
           try {
-            this.clips.set(text, await this.fetchClip(text));
+            clip = await this.fetchClip(text);
           } catch (e) {
-            this.error = String((e as Error)?.message ?? e);
-            this.queue = [];
+            why = e;
           }
+        }
+        // 等的时候换了配置：这个结果（好的坏的）都不算，还要的话 want 已经重新排上了。
+        if (epoch !== this.epoch) continue;
+        if (clip) this.clips.set(text, clip);
+        else {
+          this.error = String((why as Error)?.message ?? why);
+          this.queue = [];
         }
         this.changed();
       }

@@ -345,15 +345,23 @@ impl Canvas {
     /// （合成一句要好几秒，画布这时得照样能改）。
     async fn speech(&self, args: &Value) -> Value {
         // 每次现读：改了 config.toml 不用重启。
+        let text = args.get("text").and_then(Value::as_str);
         let config = match dock_tts::TtsConfig::load(&self.dock_home) {
             Ok(c) => c,
+            // 问开没开：写错了和没配要分得清，界面才说得出原因。
+            Err(e) if text.is_none() => {
+                let sc = json!({ "enabled": false, "error": e });
+                return tool_result(e, Some(sc), false);
+            }
             Err(e) => return tool_result(e, None, true),
         };
-        let Some(text) = args.get("text").and_then(Value::as_str) else {
+        let Some(text) = text else {
             return match config {
                 Some(c) => tool_result(
                     "配音开着",
-                    Some(json!({ "enabled": true, "model": c.model, "voice": c.voice })),
+                    Some(
+                        json!({ "enabled": true, "id": c.id(), "model": c.model, "voice": c.voice }),
+                    ),
                     false,
                 ),
                 None => tool_result("没配语音服务", Some(json!({ "enabled": false })), false),

@@ -49,6 +49,11 @@ fn filled(v: Option<String>) -> Option<String> {
 }
 
 impl TtsConfig {
+    /// 地址 + 模型 + 音色的摘要，不含密钥：变了，之前合成的声音就不能接着用。
+    pub fn id(&self) -> String {
+        crate::cache::key(&[&self.api_base_url, &self.model, &self.voice])[..16].to_string()
+    }
+
     /// 没有配置文件、没有 `[tts]`、没写地址：`None`（没开）。写了但不对：报错。
     pub fn load(dock_home: &Path) -> Result<Option<Self>, String> {
         let text = match std::fs::read_to_string(dock_home.join("config.toml")) {
@@ -116,6 +121,10 @@ mod tests {
         assert_eq!(c.api_base_url, "http://127.0.0.1:1/v1");
         assert_eq!((c.model.as_str(), c.voice.as_str()), ("tts-1", "alloy"));
         assert_eq!(c.api_key, None);
+        let moved = parse("[tts]\napi_base_url = \"http://127.0.0.1:2/v1\"")
+            .unwrap()
+            .unwrap();
+        assert_ne!(c.id(), moved.id(), "只换地址也算换了");
     }
 
     #[test]

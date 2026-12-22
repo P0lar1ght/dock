@@ -85,3 +85,24 @@ test("出错后已经合成好的也不用：重播时不会前几句配音、�
   await n.all(["一", "二"], () => {});
   assert.equal(n.get("二")?.seconds, 1);
 });
+
+test("换配置时还在路上的请求作废：旧声音不放回来，旧错误也不算到新配置头上", async () => {
+  for (const oldFails of [false, true]) {
+    const open: { ok: (c: Clip) => void; no: (e: Error) => void }[] = [];
+    const n = new Narration(() => new Promise((ok, no) => open.push({ ok, no })), () => {});
+    n.want(["一"]);
+    await tick();
+    n.reset();
+    n.want(["一"]);
+    const old = open.shift()!;
+    if (oldFails) old.no(new Error("旧服务挂了"));
+    else old.ok(clip(1));
+    await tick();
+    assert.equal(n.get("一"), undefined);
+    assert.equal(n.error, null);
+    assert.equal(open.length, 1, "按新配置重新要一次");
+    open.shift()!.ok(clip(2));
+    await tick();
+    assert.equal(n.get("一")?.seconds, 2);
+  }
+});

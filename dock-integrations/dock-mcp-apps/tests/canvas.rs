@@ -1150,6 +1150,16 @@ async fn speech_follows_the_config_and_does_not_hold_the_board() {
         .tool("canvas_speech", json!({ "text": "你好" }), cwd)
         .await;
     assert_eq!(no["isError"], true);
+    // 写错了和没配分得清：带着原因
+    std::fs::write(
+        home.join("config.toml"),
+        "[tts]\napi_base_url = \"没有协议\"\n",
+    )
+    .unwrap();
+    let wrong = c.tool("canvas_speech", json!({}), cwd).await;
+    assert_eq!(wrong["structuredContent"]["enabled"], false, "{wrong}");
+    let why = wrong["structuredContent"]["error"].as_str().unwrap();
+    assert!(why.contains("api_base_url"), "{why}");
 
     // 假的语音服务：收到请求后压着，等放行才回。
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1173,6 +1183,7 @@ async fn speech_follows_the_config_and_does_not_hold_the_board() {
     let on = c.tool("canvas_speech", json!({}), cwd).await;
     assert_eq!(on["structuredContent"]["enabled"], true, "{on}");
     assert_eq!(on["structuredContent"]["voice"], "me");
+    assert_eq!(on["structuredContent"]["id"].as_str().unwrap().len(), 16);
 
     let ask = json!({ "jsonrpc": "2.0", "id": "speech", "method": "tools/call",
         "params": { "name": "canvas_speech", "arguments": { "text": "你好" } } });

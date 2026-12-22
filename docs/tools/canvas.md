@@ -80,7 +80,7 @@
 `canvas_load { page?, sinceRev?, sincePage?, sinceManifestRev? }`、`canvas_save { page?, elements, consumed, appState, files, order? }`、
 `canvas_card { card, version? }`（卡片的页面、数据、版本表）、`canvas_card_data { card, data }`（页面里 `dock.setData` 存回来，不出新版）、
 `canvas_card_rollback { card, version, page? }`（把旧版拷成新的最新版，历史不丢）/
-`canvas_speech { text? }`（一句旁白的 WAV；不带 `text` 问配了语音服务没有）（都是 `visibility: ["app"]`，不进模型工具表）。
+`canvas_speech { text? }`（一句旁白的 WAV；不带 `text` 问配了语音服务没有，写错了带 `error`）（都是 `visibility: ["app"]`，不进模型工具表）。
 
 ### HTML 卡片
 
@@ -154,7 +154,8 @@
   导出 MP4、⏭ 回到可编辑的画布（清掉补间出来的半成品再载入最新场景）。旧格式（每步整板快照）的记录照样能放。
 - 配音（crate `dock-tts`，界面 `web/canvas/src/narration.ts` / `voice.ts`）：用户级 `config.toml` 写了 `[tts]`（任何 OpenAI 兼容的 `/audio/speech`）就用它，没写用浏览器语音合成。
   - 一句一句合成，从正在看的那一步起排队；播到还没合成好的一步就停在开头等，进度条旁写「配音合成中…」。合成好一句，时间轴按真实长度重排，停在原来那一步的原处。
-  - 合成失败重试一次，再失败整段换系统语音并说明原因（不会一半一个声音）；关掉再打开朗读就重新试。
+  - 合成失败重试一次，再失败整段换系统语音并说明原因（不会一半一个声音）；关掉再打开朗读就重新试。`[tts]` 写错了也说明原因，不当成没配。
+  - 换了地址、模型或音色，打开朗读 / 导出时按新的重新合成，之前的不再用。
   - 导出 MP4 时先备齐每一句再逐帧画，音轨是 AAC（不支持时 Opus）。有一句合成不了，就导出无声的并说明。
   - 同一句话只合成一次，缓存在 `$DOCK_HOME/cache/tts/`。同名音色换了录音，Dock 不知道，要删掉这个目录才会重新合成。
   - 合成不占项目锁：等声音的时候画布照样能改。旁白文字会发给 `[tts]` 指的服务，所以只认用户级配置，项目里的不算。
