@@ -38,7 +38,7 @@ body:
         - dock-spine（循环 / 工具 / MCP）
         - dock-tui（终端 UI）
         - dock-gateway（回环网关）
-        - cordis-render（Markdown / Mermaid）
+        - dock-render（Markdown / Mermaid）
         - embed-sdk（宿主页）
         - 文档 / 流程
     validations:

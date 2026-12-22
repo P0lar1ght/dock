@@ -1,0 +1,13 @@
+# 本仓所有 cargo 工程共用（根 workspace 和 dock-gui/src-tauri 都从这里往上找到它）。
+#
+# macOS 上 dev 默认是 "unpacked"：测试 / 二进制的 .o 留在 target/debug/deps 给调试信息用，
+# 而 rustc 每次编译都用新文件名，旧的不覆盖也不删——重编一次漏一整套，几天就几十 GB。
+# "off" 不留 .o。代价：backtrace 里「正在编的那个测试 / 二进制自己」的帧只剩函数名、没有行号；
+# 依赖 crate 的帧和 panic 的「文件:行」不变。"packed" 行号全在，但每个测试二进制多链 10 秒、多占近 300MB。
+# 要完整符号：`cargo build --profile dev-debug`。Linux 上默认本来就是 "off"。
+[profile.dev]
+split-debuginfo = "off"
+
+[profile.dev-debug]
+inherits = "dev"
+split-debuginfo = "packed"
