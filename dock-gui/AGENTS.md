@@ -270,6 +270,7 @@
 
 - 前端：`npx tsc --noEmit`、`npm run build`。
 - 看样子：`preview.html`（假数据，不连 Dock）+ 无头 Chrome `--screenshot`。
+- 走真链路：技能 `.agents/skills/dock-gui-e2e`（隔离 Dock + 假模型 + 无头 Chrome，约 5 秒）。
 - 用户在用 GUI 窗口时别动它；截图走 preview。
 - 协议核心：`cd ../dock-core && npm test`。
 - Rust：在 `src-tauri/` 下 `cargo build`。
