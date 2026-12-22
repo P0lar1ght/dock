@@ -20,7 +20,7 @@
   一件事只有一条路：排版是 `canvas_edit` 的 `ops`，查找是 `canvas_read` 的 `find`，卡片的建 / 改 / 换数据 / 打开都是 `canvas_html`。
   描述里同时带结构图谱（diagram / architecture / flowchart / whiteboard / sketch）与交互网页（chart / dashboard / table / html / prototype / UI）两类词，`search_tool` 按这些词稳定命中（`tests/canvas.rs` 守着）。
 - **内置资源**：`ui://canvas/board.html`（界面）、`skill://canvas-mcp/SKILL.md` 及 `references/{film,cast,cards,steps,elements,practice,patterns,layout,palette,library}.md`（`cast.md` 是全部名单，由 `web/canvas/scripts/cast.mjs` 从 `dock-core/src/sketch` 生成）（技能正文是仓库里的文件 `dock-integrations/dock-mcp-apps/skills/canvas-mcp/`，编进二进制；`canvas_guide { topics }` 按主题返回同样的内容）。
-- **源码**：服务 `dock-integrations/dock-mcp-apps/src/canvas/`（`card.rs` HTML 卡片落盘与场景元素、`scene.rs` 场景与排版操作、`steps.rs` 分步施工与时间轴、`acts.rs` 场景 / 走位 / 气泡 / 特效、`figures.rs` 人物 / 物件 / 布景与名字校验、`film.rs` 出片、`charts.rs` 图片 / 公式 / 函数图像 / 扇区 / 坐标轴、`lint.rs` 版面检查）；界面 `dock-integrations/dock-mcp-apps/web/canvas/`（`cards.tsx` 卡片、`cardDoc.ts` 卡片页面装配与桥、`cardSnap.ts` 卡片自截图、`timeline.ts` 回放时间轴、`stage.ts` / `show.ts` 舞台画法（播放、看板、出片同一份）、`host.ts` 主持、`companion.ts` 平时陪着的小搭档、`film.ts` 无头出片、`exportVideo.ts` 编码、`math.ts` 公式排版）；人物、物件、布景、特效怎么画在 `dock-core/src/sketch/`（桌面端的 Spatial 也用它），构建产物 `dock-integrations/dock-mcp-apps/assets/canvas.html`；开源素材与图鉴 `dock-integrations/dock-mcp-apps/assets/{stamps.json,catalog_*.png}`
+- **源码**：服务 `dock-integrations/dock-mcp-apps/src/canvas/`（`card.rs` HTML 卡片落盘与场景元素、`scene.rs` 场景与排版操作、`steps.rs` 分步施工与时间轴、`direct.rs` 演出提示、`acts.rs` 场景 / 走位 / 气泡 / 特效、`figures.rs` 人物 / 物件 / 布景与名字校验、`film.rs` 出片、`charts.rs` 图片 / 公式 / 函数图像 / 扇区 / 坐标轴、`lint.rs` 版面检查）；界面 `dock-integrations/dock-mcp-apps/web/canvas/`（`cards.tsx` 卡片、`cardDoc.ts` 卡片页面装配与桥、`cardSnap.ts` 卡片自截图、`timeline.ts` 回放时间轴、`stage.ts` / `show.ts` 舞台画法（播放、看板、出片同一份）、`host.ts` 主持、`companion.ts` 平时陪着的小搭档、`film.ts` 无头出片、`exportVideo.ts` 编码、`math.ts` 公式排版）；人物、物件、布景、特效怎么画在 `dock-core/src/sketch/`（桌面端的 Spatial 也用它），构建产物 `dock-integrations/dock-mcp-apps/assets/canvas.html`；开源素材与图鉴 `dock-integrations/dock-mcp-apps/assets/{stamps.json,catalog_*.png}`
 - 分步讲解的写法、逐帧动画、版面检查参考 [Drawcast](https://github.com/drawcast-org/drawcast.me)（MIT），移植的代码在文件头注明出处。
 
 项目画布：支持**真正的多页 / Tab**（按项目目录隔离，每个页独立场景、独立撤销栈与跨页隔离的流式草稿）。
@@ -32,7 +32,7 @@
 | `canvas_read { page?, overview?, ids?, related?, find?, limit?, card?, version? }` | 每个图形一行：id、类型（`stamp` 折叠为 `stamp[<id>]`，公式 / 函数图像 / 扇区 / 坐标轴 / 卡片显示成 `math` / `plot` / `slice` / `axes` / `html`）、标签、位置、尺寸、颜色、箭头两端；另给 `structuredContent.shapes` 与可复用的 `patches`（可直接拷进 edit 的 update/add）。`overview` 只给总数（`count`、待画 `pending`）与画板范围（`bounds`）；`ids` 只给这几个；`related` 给某个图形和它的容器 / 标签 / 箭头两端 / 指向它的箭头 / 同组；`find`（`[{ text?, type?, stroke?, fill?, near?, radius? }]`）按文字（整段相等、前缀、包含）、类型、颜色、距离排序找图形，回 `structuredContent.found`（`near` 必须是板上已有的 id，找不到整次失败）；`card` 给这张卡片的 HTML（默认最新，`version` 指定）、数据（含用户在页面里改的）和版本历史 |
 | `canvas_edit { clear?, delete?, update?, add?, ops?, page? }` | 先清空，再删、改、加，最后按顺序做 `ops` 里的排版操作；任何一条不合法整次不改。`ops` 每项 `{ "op": …, … }`：`align { ids, align }`、`distribute { ids, direction }`（≥3 个，两端不动中间均分）、`layout { ids, columns, gap_x?, gap_y? }`（网格，默认间距 60/80）、`place { id, ref, where, gap? }`、`style { ids, color?, stroke?, fill?, strokeStyle?, strokeWidth?, opacity?, roundness?, startArrowhead?, endArrowhead? }`、`layer { ids, to }`（front / back / forward / backward，`stamp` 整组联动）、`group { ids, ungroup? }`、`fit_text { ids }`（按文字把框调到够用，菱形 height 只抬下限）、`duplicate { ids, count?, texts?, place?, dx?, dy? }`（连同 `stamp` 子元素、组、两端都在里面的箭头；`texts` 第 k 份用第 k 条；新 id 进 `added`）、`graph { nodes, edges?, layout?, … }`（同 `canvas_graph`）。卡片只能挪位置、改大小和样式，内容字段（`html` / `data` / `title` / `note`）报错让去用 `canvas_html`，`add` 不收 `type: "html"` |
 | `canvas_graph { nodes, edges?, layout?, page?, … }` | 用 nodes+edges 画流程图，自动算坐标；节点支持 `type`、`stamp`、`actor`、`prop` 混合排布；`layout` ∈ `layered`（自上而下）/ `layered_lr`（自左向右）/ `row` / `column` / `grid`（默认 layered，带标签边默认行距 108/列距 88，`layered_lr` 默认列距 128）；新图排在现有内容右边 |
-| `canvas_run_steps { steps, append?, page? }` | 边讲边演（`steps: [{ scene?, say?, who?, host?, do?, pause?, duration? }]`，最多 40 步；`append: true` 接着上一段往下演）：服务端原子执行，界面像动画短片一样播放。写法见下面「表演」。`at` 在 say 里找不到或顺序不对：不拦，接在上一个动作后面，结果里一句「提示」（`structuredContent.notes`）。结果里说界面大约播多久 |
+| `canvas_run_steps { steps, append?, page? }` | 边讲边演（`steps: [{ scene?, say?, who?, host?, do?, pause?, duration? }]`，最多 40 步；`append: true` 接着上一段往下演）：服务端原子执行，界面像动画短片一样播放。写法见下面「表演」。`at` 在 say 里找不到或顺序不对：不拦，接在上一个动作后面，结果里一句「提示」（`structuredContent.notes`）。沿用上一遍的 id 再讲一次会换掉上一遍；长的讲解附「演出提示」。结果里说界面大约播多久 |
 | `canvas_film { preview?, steps?, title?, path?, music?, voice?, host?, width?, height? }` | 把这一页最近一次讲解做成成片：1080p MP4，配音（`[tts]`，角色各有嗓门）、字幕、音效、配乐（`bright` / `calm` / `curious` / `none`）。`preview: true` 只出分镜图（每步一格，几秒钟；带 `steps` 只看这几步、每步多格），看完改好再出片。存到 `~/Movies/Dock/<标题>.mp4`（或 `path`，相对项目），重名加序号不覆盖；结果带路径和封面。要本机有 Chrome / Edge / Chromium（环境变量 `CANVAS_BROWSER` 可指定）。一次调用最多等约 50 秒就回进度，同样的参数再调一次接着等，不会重新开始 |
 | `canvas_html { id?, title?, html?, old_string?, new_string?, data?, note?, x?, y?, width?, height?, on?, open?, page? }` | HTML 卡片的唯一入口：没有这个 `id` 就新建（要 `html` + `title`，默认 720×480 放在空地）；有就改——`old_string` → `new_string`（在最新版里恰好一处）或整页 `html` 出新版，`data` 只换数据（不出新版，页面经 `dock.onData` 就地重绘），`title` / 位置顺带；只给 `{ id, open }` 是打开看（不存盘、不出新版）。`open: "full"` 铺满面板；结果带 `focus`，卡片不在视野里界面就把画面移过去 |
 | `canvas_pages { action?, page?, id?, title?, switch? }` | 管理多页 Tab（`list` / `create` / `switch` / `rename` / `delete`），支持通过名称或 `id` 定位页面（至少保留 1 页） |
@@ -43,16 +43,24 @@
 
 - **一场** `scene`：布景名，或 `{ id?, title?, backdrop, transition? }`（`page` / `pan` / `wipe` / `iris` / `fade` / `cut`）。每场是画板上 1600×900 的一格，三格一行，像连环画；
   场里的坐标从这一格的左上角算。之后的步骤都在这场里，再写同一个 `id` 就回到那一场，人还站在原处。不写 `scene` 就在整块画板上讲。
-- **谁在说** `who`：场上某个人（或有 `mood` 的物件）的 id——冒气泡、张嘴、用自己的嗓门；不写是主持说，出字幕。`host`：`false` 不出场，或指定姿势 / 情绪。
+- **谁在说** `who`：场上某个人（或有 `mood` 的物件）的 id——冒气泡、张嘴、用自己的嗓门；这一步才登场、说完就退场都行（退场后剩下的半句走字幕）；不写是主持说，出字幕。`host`：`false` 不出场，或指定姿势 / 情绪。
 - **动作**：每个可带 `at`（say 里的一个词，或秒数）、`duration`、`enter`（draw / pop / drop / grow / fly / walk / fade / none）、`exit`（erase / pop / poof / fly / walk / fade）。
   - 上场：`{ actor }`、`{ prop }`、`{ title, sub? }`、`{ text, pos }`、任何图形、`{ nodes, edges }`、`{ op: "html" }`；位置写 `pos`（列 far-left…far-right + 行 floor / lower / middle / upper / top）、`beside` / `above` / `below` / `on` 或坐标。
   - 表演：`{ act, pose | mood | hold | emote | state | level … }`、`{ move, to | along | dx/dy, how }`（walk / run / jump / fly / slide / sneak）、`{ motion, id }`、`{ exit, how }`。
-  - 指给人看：`{ send: { from, to }, as? }`（把东西抛过去；`along` 是光点沿箭头跑）、`{ bubble, text | prop, style }`、`{ fx, id | pos }`、`{ mark, how }`（手画圈、叉、勾、下划线…）、`{ point }`、`{ pulse }`、`{ camera }`。
+  - 指给人看：`{ send: { from, to }, as? }`（把东西抛过去，`as` 写物件名或 `{ prop, text, color, mood }`；`along` 是光点沿箭头跑）、`{ bubble, text | prop, style }`、`{ fx, id | pos }`、`{ mark, how }`（手画圈、叉、勾、下划线…）、`{ point }`、`{ pulse }`、`{ camera }`。
   - 改图形：`update` / `delete` / `clear`（只清这一场）和 `ops` 的那几种。
-- **名字**：53 个角色、54 种姿势、28 种情绪、171 样物件、18 种布景、18 种特效、16 种动作；常见同义词和中文名都认，认不出报错并给最像的几个。
+- **换色**：物件写 `color`（色名或 `#rrggbb`）就换掉它占地最大的那一块颜色，每样都有效（太阳写 `red` 就是夕阳），彩虹除外。
+- **布景**：`night` / `space` 是真的黑，前面的字和线自动换浅色、人描一圈浅边；布景自带的太阳、月亮、地球，台上另外放了一个就让位；
+  `sunset` 里没写颜色的太阳是红的；写在布景上的字外面垫一圈底色；`paper` 是带淡方格和桌边的白纸。
+- **重讲**：不带 `append`、又沿用上一遍的 id，就当成改了剧本从头讲：上一遍画的先收走，再演新的，`notes` 里说一句。用户自己画的不动。
+- **演出提示**：六步以上、分了场的讲解，结果里另附几条量出来的「好不好看」（`structuredContent.direction`，最多 4 条，`direct.rs`）：
+  全程没人开口、台上没有脸、东西只画箭头不真的递过去、画面停太久、表情从头到尾一个样。只提示，不拦。
+- **主持走位**：边走边画，绕开字幕、人和字；赶路要路过谁，就从那人身后绕过去；梯子架在谁跟前，也站到他身后。
+- **名字**：53 个角色、54 种姿势、28 种情绪、171 样物件、19 种布景、18 种特效、16 种动作；常见同义词和中文名都认，认不出报错并给最像的几个。
   名单在 `assets/cast.json`（从 `dock-core/src/sketch` 生成），全表见 `canvas_guide { topics: ["cast"] }`。
 - **存成什么**：人物、物件、布景是画板上的 `image` 元素，`customData` 带 `dockActor` / `dockProp` / `dockBackdrop`，图片是静止的样子；播放、看板、出片时由 `stage.ts` 逐帧画活的。能选中、拖动、连箭头。
 - **边写边演**：模型还在写参数时，界面把写完的几步发给 `canvas_draft` 试算并立刻开演；追上了，主持就原地琢磨、头上冒出正在写的那句；写完无缝接到存下来的那份（试算和真跑用同一颗随机种子，结果逐字节一样）。
+- **看板**：演完退后一步，整页分镜正好放满（不按 10% 取整）；深浅色跟着宿主走，画板里存的旧主题不算数。
 - 平时直接 `canvas_edit` / `canvas_graph` 改图：先出淡淡的草稿，结果到了由主持几秒内一笔笔描实；用户一动手立刻全部显示。
 - 宿主可以在 `hostContext.dockActivity`（`{ kind, text? }`）里告诉画布 Agent 正在干什么（listen / think / plan / recall / search / got / read / browse / write / draw / run / delegate / talk / wait / oops / done / error；怎么演在 `dock-core/src/sketch/acting.ts`，和桌面端 Spatial 的小人同一份），小搭档跟着做动作，不认识的当它不在；桌面端会送。
 

@@ -3,6 +3,7 @@
 import { Host, drawHost } from "./host.ts";
 import { drawBubbleOn, drawStage, isPicture, viewRect, wrapText, type Body, type ImageBank } from "./stage.ts";
 import { measure, night } from "./shapes.ts";
+import { isNightPlace } from "./actors.ts";
 import { minJerk } from "./motion.ts";
 import { actorOf, boxOf, cameraAt, resolveCamera, transitionAt, type Cam, type CamSeg, type El, type Frame, type Timeline, type Viewport } from "./timeline.ts";
 
@@ -61,6 +62,11 @@ export class Show {
     const frame = this.tl.frameAt(t);
     if (this.opt.mapElements) frame.elements = this.opt.mapElements(frame.elements);
     const look = this.look(frame, t);
+    const change = cam ? null : transitionAt(this.segs, t);
+    const h = cam ? null : (this.host?.at(t, clock, look ? this.screen(look, t) : null, idle) ?? null);
+    const host = () => h && drawHost(ctx, h, clock, this.opt.still, this.nightAt(t));
+    // 翻页时他一直在最前面。
+    const tucked = !!h?.behind && !change;
     const board = (c: Cam) => {
       // 镜头在哪一场里，就只画那一场（和场外的板）。
       const place = this.tl.scenes.length ? this.placeOf(c) : null;
@@ -69,22 +75,20 @@ export class Show {
       ctx.fillRect(0, 0, W, H);
       if (this.opt.paper) dots(ctx, c, W, H, this.opt.dark);
       return drawStage(ctx, {
-        width: W, height: H, cam: c, clock, now: t, elements, live: frame.live, cues: frame.cues, speaking: frame.speaking, images: this.images, dark: this.opt.dark, still: this.opt.still, look, bleed: !!place,
+        width: W, height: H, cam: c, clock, now: t, elements, live: frame.live, cues: frame.cues, speaking: frame.speaking, images: this.images, dark: this.opt.dark, still: this.opt.still, look, bleed: !!place, placed: this.tl.placed, ...(tucked ? { behind: host } : {}),
         ...(this.opt.skip ? { skip: new Set(frame.elements.filter(this.opt.skip).map((e) => e.id)) } : {}),
       });
     };
-    const change = cam ? null : transitionAt(this.segs, t);
     if (change) transition(ctx, change, W, H, board, this.opt.background);
     else board(cam ?? this.cam(t));
-    if (!cam) {
-      const h = this.host?.at(t, clock, look ? this.screen(look, t) : null, idle);
-      if (h) {
-        const at = drawHost(ctx, h, clock, this.opt.still, !!this.opt.dark && !isPicture(this.sceneAt(t)));
+    if (h && !tucked) {
+      const at = host();
+      if (at) {
         const said = pause?.thought?.trim();
         if (said && idle > 0.5) drawBubbleOn(ctx, { style: "thought", text: said, u: Math.min(1, (idle - 0.5) / 0.3), size: Math.max(14, Math.min(24, 15 * h.k)) }, { ...at, hand: at.mouth }, { x: 12, y: 12, width: W - 24, height: H - 24 }, clock, [], 1, this.opt.still);
       }
     }
-    if (this.opt.caption && !(this.tl.hosts[frame.step]?.who)) drawCaption(ctx, frame.caption, W, H);
+    if (this.opt.caption && !inBubble(this.tl, frame)) drawCaption(ctx, frame.caption, W, H);
     return frame;
   }
 
@@ -93,6 +97,12 @@ export class Show {
     let hit: string | null = null;
     for (const s of this.tl.scenes) if (s.t <= t) hit = s.scene.backdrop ?? null;
     return hit;
+  }
+
+  /** 主持站的地方底是不是黑的：在布景里看布景，不在就看主题。 */
+  private nightAt(t: number): boolean {
+    const place = this.sceneAt(t);
+    return isPicture(place) ? isNightPlace(place) : !!this.opt.dark;
   }
 
   private placeOf(c: Cam): string | null {
@@ -129,6 +139,14 @@ export class Show {
     }
     return null;
   }
+}
+
+/** 这句话在说话人的气泡里（不用出字幕）。他说到一半退场了，剩下的半句改走字幕。 */
+export function inBubble(tl: Timeline, frame: Frame): boolean {
+  const h = tl.hosts[frame.step];
+  if (!h?.who) return false;
+  const on = (f: Frame) => f.elements.some((e) => e.id === h.who && !e.isDeleted);
+  return on(frame) || on(tl.frameAt(h.t1 - 0.01));
 }
 
 function dots(ctx: CanvasRenderingContext2D, cam: Cam, W: number, H: number, dark = false): void {

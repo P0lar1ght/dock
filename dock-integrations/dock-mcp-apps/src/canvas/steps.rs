@@ -13,7 +13,7 @@
 //! 界面据此算出任意时刻的画面（补间、画进来、淡出、镜头），时间按字幕估算的朗读时长对齐。
 //! `at` 的写法与时间估算参考 Drawcast（MIT，Copyright (c) 2026 Jude Gao）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
@@ -48,6 +48,8 @@ pub struct RunStepsReport {
     /// 用了场：每一步的画面单独量过，(第几步, 提示)。
     pub layout: Vec<(usize, super::lint::Warning)>,
     pub staged: bool,
+    /// 有没有在演：量出来的几条（见 `direct.rs`）。
+    pub direction: Vec<String>,
 }
 
 // ---- 字幕：分词、估时、找词 ----
@@ -134,6 +136,13 @@ fn find_phrase(phrase: &[String], hay: &[String], from: usize) -> Option<usize> 
         return None;
     }
     (from..=hay.len() - phrase.len()).find(|&i| phrase.iter().zip(&hay[i..]).all(|(a, b)| a == b))
+}
+
+/// 这个词在这句话里说到几成的地方（0–1）；找不到是 None。
+pub fn phrase_at(say: &str, phrase: &str) -> Option<f64> {
+    let hay = tokens(say);
+    let i = find_phrase(&tokens(phrase), &hay, 0)?;
+    Some(i as f64 / hay.len() as f64)
 }
 
 // ---- 动作：认 op ----
@@ -723,6 +732,65 @@ fn last_run(trace: &[Value]) -> Vec<Value> {
     }
 }
 
+/// 这份剧本里要新放上去的 id：开的场、上场的人和东西、加的图形。
+fn new_ids(steps: &[Value]) -> HashSet<&str> {
+    let mut out = HashSet::new();
+    for step in steps {
+        out.extend(step.pointer("/scene/id").and_then(Value::as_str));
+        let actions = step.get("do").and_then(Value::as_array);
+        for a in actions.into_iter().flatten() {
+            if a.get("actor").is_some() || a.get("prop").is_some() {
+                out.extend(a.get("id").and_then(Value::as_str));
+            }
+            let added = a.get("add").and_then(Value::as_array);
+            out.extend(added.into_iter().flatten().filter_map(id_of));
+        }
+    }
+    out
+}
+
+/// 改好剧本重讲一遍：还用上次的 id，就先把上一遍画的收走再演，不用模型自己清场。
+/// 一个 id 都没撞上的是另一段讲解，上一段留在板上。返回收走了没有。
+fn retell(next: &mut Scene, steps: &[Value]) -> bool {
+    let old = last_run(&next.trace);
+    let before: HashSet<&str> = old
+        .first()
+        .and_then(|r| r.get("base"))
+        .into_iter()
+        .flat_map(|b| [&b["elements"], &b["pending"]])
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(id_of)
+        .collect();
+    let drawn: Vec<&str> = old
+        .iter()
+        .filter_map(|r| r.get("beats").and_then(Value::as_array))
+        .flatten()
+        .flat_map(|b| [&b["set"], &b["setPending"]])
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(id_of)
+        .filter(|id| !before.contains(id))
+        .collect();
+    let scenes: HashSet<&str> = old
+        .iter()
+        .filter_map(|r| r.pointer("/scene/id").and_then(Value::as_str))
+        .collect();
+    let again = new_ids(steps)
+        .into_iter()
+        .any(|id| drawn.contains(&id) || scenes.contains(id));
+    if !again {
+        return false;
+    }
+    // 走正经的删除：界面给框和箭头排出来的标签字、画在身上的圈也一起收走。
+    // 早就擦掉的、跟着别人一起收走的会报「没有图形」，不用管。
+    let drawn: Vec<String> = drawn.into_iter().map(str::to_string).collect();
+    for id in drawn {
+        let _ = delete_one(next, &id);
+    }
+    true
+}
+
 // ---- 主流程 ----
 
 /// 试算：参数还没写完，已经写好的几步先演给用户看。不改 `scene`；末尾的步骤跑不通就先少算几步。
@@ -790,7 +858,14 @@ pub fn apply_run_steps(scene: &mut Scene, args: &Value) -> Result<RunStepsReport
             }
             old
         }
-        _ => Vec::new(),
+        _ => {
+            if retell(&mut next, steps) {
+                report
+                    .notes
+                    .push("沿用了上一遍的 id，当成重讲：上一遍画的已经收走，从头演".into());
+            }
+            Vec::new()
+        }
     };
     if earlier.len() + steps.len() > MAX_RUN_STEPS {
         return Err(format!(
@@ -896,7 +971,12 @@ pub fn apply_run_steps(scene: &mut Scene, args: &Value) -> Result<RunStepsReport
             }
         }
 
+        let who_raw = obj.get("who").filter(|v| !v.is_null());
+        let mut seen_who: Option<Option<String>> = None;
         for (ai, action) in actions.iter().enumerate() {
+            if let Some(w) = who_raw {
+                seen_who = acts::speaker(&next, w).ok().or(seen_who);
+            }
             let where_ = format!("第 {n} 步第 {} 个动作", ai + 1);
             let (op, mut payload) = detect_step_op(action).map_err(|e| format!("{where_}：{e}"))?;
             if let Some(st) = &next.stage {
@@ -1174,9 +1254,11 @@ pub fn apply_run_steps(scene: &mut Scene, args: &Value) -> Result<RunStepsReport
             beats.push(Value::Object(beat));
         }
 
-        // 谁在说、主持怎么站：等这一步的动作都做完再认（说话的人可能这一步才登场）。
-        let who = match obj.get("who").filter(|v| !v.is_null()) {
-            Some(w) => acts::speaker(&next, w).map_err(|e| format!("第 {n} 步：{e}"))?,
+        // 谁在说、主持怎么站：说话的人可能这一步才登场，等动作都做完再认；说完就退场的，在场过就算。
+        let who = match who_raw {
+            Some(w) => acts::speaker(&next, w)
+                .or_else(|e| seen_who.ok_or(e))
+                .map_err(|e| format!("第 {n} 步：{e}"))?,
             None => None,
         };
         let host = match obj.get("host") {
@@ -1255,6 +1337,7 @@ pub fn apply_run_steps(scene: &mut Scene, args: &Value) -> Result<RunStepsReport
     if let Some(first) = trace.first_mut() {
         first["order"] = json!(order);
     }
+    report.direction = super::direct::notes(&trace);
     // 界面只回放最新一次施工：整份换掉，旧 run 不留，也不会被条数上限截掉这次的开头几步。
     next.trace = trace;
     report.total_steps = total;
@@ -1269,6 +1352,123 @@ mod tests {
 
     fn run(s: &mut Scene, steps: Value) -> Result<RunStepsReport, String> {
         apply_run_steps(s, &json!({ "steps": steps }))
+    }
+
+    /// 按提示改好剧本整段重讲：上一遍画的自动收走；另一段讲解、用户自己画的不动。
+    #[test]
+    fn retelling_with_the_same_ids_replaces_the_last_telling() {
+        let mut s = Scene::default();
+        apply_edit(
+            &mut s,
+            &json!({ "add": [{ "type": "text", "id": "mine", "text": "我写的", "x": 0, "y": 2000 }] }),
+        )
+        .unwrap();
+        let script = |label: &str| {
+            json!([
+                { "scene": { "id": "a", "backdrop": "room", "title": "开场" }, "say": "你来了。", "do": [
+                    { "actor": "me", "id": "u", "pos": "left", "label": label },
+                ] },
+                { "say": "写一个字。", "do": [{ "add": [{ "type": "text", "id": "t", "text": label, "x": 700, "y": 100 }] }] },
+            ])
+        };
+        run(&mut s, script("你")).unwrap();
+        let more = json!({ "append": true, "steps": [{ "say": "再来一只猫。", "do": [{ "actor": "cat", "id": "cat", "pos": "right" }] }] });
+        apply_run_steps(&mut s, &more).unwrap();
+        let before = s.live().count() + s.pending.len();
+
+        let r = run(&mut s, script("新的你")).unwrap();
+        assert!(r.notes.iter().any(|n| n.contains("重讲")), "{:?}", r.notes);
+        let ids: Vec<&str> = s.live().chain(s.pending.iter()).filter_map(id_of).collect();
+        assert!(ids.contains(&"mine") && ids.contains(&"u") && ids.contains(&"t"));
+        assert!(!ids.contains(&"cat"), "接着演的那几章也收走：{ids:?}");
+        assert!(ids.len() < before);
+        assert_eq!(ids.iter().filter(|i| **i == "u").count(), 1);
+        assert_eq!(last_run(&s.trace).len(), 2);
+
+        // 换了 id 的是另一段：上一段留着。
+        let r = run(
+            &mut s,
+            json!([{ "say": "另一件事。", "do": [{ "actor": "dog", "id": "dog" }] }]),
+        )
+        .unwrap();
+        assert!(r.notes.is_empty(), "{:?}", r.notes);
+        let ids: Vec<&str> = s.live().chain(s.pending.iter()).filter_map(id_of).collect();
+        assert!(ids.contains(&"u") && ids.contains(&"dog"));
+    }
+
+    /// 界面已经把上一遍排成真图形（带自己生成的标签字）之后再重讲：标签一起收走，场景回到原位、
+    /// 名字不变；重用的 id 都记下要压过删除记录的版本，不然界面合并时删除记录赢，名字和标题就没了。
+    /// 回归：以前框里的字留在板上，新一遍被挤到右边，场景叫 park-2、park-3。
+    #[test]
+    fn retelling_after_the_ui_has_drawn_leaves_nothing_behind() {
+        let script = json!([
+            { "scene": { "id": "park", "backdrop": "park", "title": "天" }, "say": "你好。", "do": [
+                { "actor": "me", "id": "u", "pos": "left", "label": "小满" },
+                { "title": "为什么天是蓝的", "id": "t", "sub": "瑞利散射" },
+            ] },
+            { "say": "红光走直线。", "do": [
+                { "add": [{ "type": "rectangle", "id": "red", "x": 900, "y": 500, "width": 200, "height": 90, "text": "红光" }] },
+            ] },
+        ]);
+        let mut s = Scene::default();
+        run(&mut s, script.clone()).unwrap();
+        let first: Vec<(String, f64, f64)> = s
+            .pending
+            .iter()
+            .map(|e| (id_of(e).unwrap().to_string(), num(e, "x"), num(e, "y")))
+            .collect();
+        for _ in 0..2 {
+            // 界面排好版存回来：骨架变成完整元素，框里的字是界面生成的。
+            let mut drawn: Vec<Value> = std::mem::take(&mut s.pending);
+            for e in drawn.iter_mut() {
+                e["version"] = json!(num(e, "version").max(1.0) as u64 + 3);
+            }
+            let red = drawn.iter().find(|e| id_of(e) == Some("red")).unwrap();
+            let mut label = json!({ "type": "text", "id": "red-label", "containerId": "red", "text": "红光", "width": 60, "height": 40, "version": 4 });
+            label["x"] = json!(num(red, "x") + 60.0);
+            label["y"] = json!(num(red, "y") + 20.0);
+            drawn.push(label);
+            s.elements.extend(drawn);
+
+            run(&mut s, script.clone()).unwrap();
+            let left: Vec<&str> = s.live().filter_map(id_of).collect();
+            assert!(left.is_empty(), "上一遍的没收干净：{left:?}");
+            let now: Vec<(String, f64, f64)> = s
+                .pending
+                .iter()
+                .map(|e| (id_of(e).unwrap().to_string(), num(e, "x"), num(e, "y")))
+                .collect();
+            assert_eq!(now, first, "重讲回到原来的位置，id 不变");
+            for id in ["scene:park", "u", "u__name", "t", "t__p1", "t__p2", "red"] {
+                let e = s.pending.iter().find(|e| id_of(e) == Some(id)).unwrap();
+                let min = e
+                    .pointer("/customData/dockMinVersion")
+                    .and_then(Value::as_u64);
+                assert!(
+                    min.is_some_and(|v| v > 1000),
+                    "{id} 要压过删除记录：{min:?}"
+                );
+                assert!(s.index_of(id).is_none(), "{id} 的删除记录要让位");
+            }
+        }
+    }
+
+    /// 说完就退场（跳进钱堆里、挥挥手走了）：说话的人在这一步里在场过就算。
+    /// 回归：以前等动作做完才认人，报「不在画板上」。
+    #[test]
+    fn a_speaker_may_leave_within_the_same_step() {
+        let mut s = Scene::default();
+        run(
+            &mut s,
+            json!([
+                { "scene": "paper", "say": "利息来了。", "do": [{ "prop": "coin", "id": "gain", "pos": "left", "mood": "happy" }] },
+                { "who": "gain", "say": "我也能赚钱啦！", "do": [{ "exit": "gain", "how": "poof", "at": "啦" }] },
+            ]),
+        )
+        .unwrap();
+        assert_eq!(last_run(&s.trace)[1]["who"], "gain");
+        let e = run(&mut s, json!([{ "who": "nobody", "say": "喂？" }])).unwrap_err();
+        assert!(e.contains("不在画板上"), "{e}");
     }
 
     /// 边写边演：写到一半时试算的前几步，和写完真跑的一模一样（线条种子、id、回放号），场景不动。

@@ -64,15 +64,19 @@ engine, a sort), show the thing, cut open; no metaphor.
 - **Space**: people stand on the floor; keep `top` free for titles and big words; a speaker needs air above the head for
   the bubble. Don't put two things on the same `pos`; use `far-left … far-right`. `size` 1.3–1.6 for the star of a scene.
 - **Different place, different backdrop.** Never the same backdrop for two different places. `paper` when a diagram, a
-  formula or a chart is the subject: then let the narrator draw it.
+  formula or a chart is the subject: then let the narrator draw it. `night` and `space` are truly dark: a change of
+  light is a change of mood. Backdrops bring their own sun, moon or Earth; add yours only when it acts (theirs steps aside).
 - **Change the shot**: `{ "camera": { "fit": ["id"] } }` for a face or a detail, back out with the next scene.
 - **One big moment**: `boom`, `confetti`, `fireworks`, `wipe` / `iris` transitions once or twice, not every scene.
+- **`color` works on everything**: a red sun, a blue atom, a server that turns red. Change it with `act` when the state changes.
 - **Numbers become sizes**: piles of `coins` with `level`, a `gauge`, a tall bar against a short one, a long run against a step.
 
 ## 6. Preview, fix, render
 
 1. `canvas_run_steps { "steps": [chapter 1] }`, then `{ "append": true, "steps": [chapter 2] }` … Fix the hints
-   (`版面提示`, `at` words that were not found) by sending the script again; the first call without `append` starts over.
+   by sending the whole script again with the same ids: that replaces the last telling, no need to clear anything.
+   `版面提示` = something is hard to see. `演出提示` = nobody is acting: who should speak, which steps have an empty
+   stage, where the picture stands still. A film with `演出提示` left in it is a slide show; rewrite those steps first.
 2. `canvas_film { "preview": true }`: one frame per step. Look at each frame and ask: *what is happening here?* If you
    cannot tell without the caption, the step needs a better picture. `"steps": [4, 5]` gives several frames of those.
 3. Check: nobody covers anybody, nothing cut off at the edge, faces fit the words, no empty stage, big words readable.

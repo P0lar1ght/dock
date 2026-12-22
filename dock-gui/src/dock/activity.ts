@@ -53,6 +53,28 @@ export function lastLine(text: string): string {
   return [...last].length < 6 && parts.length > 1 ? parts[parts.length - 2] : last;
 }
 
+const WORDS = /[a-z']+/gi;
+/** 像一句人话：够长、不是一串参数坐标。 */
+function speakable(s: string, whole: boolean): boolean {
+  const han = (s.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g) ?? []).length;
+  const words = (s.match(WORDS) ?? []).length;
+  const odd = (s.match(/[[\]{}<>=|\\/_"“”:()→+\d]/g) ?? []).length;
+  if (odd > s.length * 0.18) return false;
+  // 还没说完的半句再长一点才拿出来。
+  return han >= (whole ? 4 : 8) || (han === 0 && words >= (whole ? 4 : 6));
+}
+/** 正在想的那一句：最近的一句整话。只有碎片（列的坐标、参数、「Let's run」）就不出字，光看他在想。 */
+export function thoughtLine(text: string): string {
+  const flat = text.replace(/```[\s\S]*?(```|$)/g, "\n").replace(/[`*#]+/g, "");
+  const parts = flat
+    .split(/\n+|(?<=[。！？!?；;])|(?<=[a-z)]\.)\s/)
+    .map((p) => p.replace(/^\s*(?:[-•>]|\d+[.)、])\s*/, "").replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  const done = /[。！？!?；;.\n]\s*$/.test(flat);
+  for (let k = parts.length - 1; k >= Math.max(0, parts.length - 8); k--) if (speakable(parts[k], done || k < parts.length - 1)) return parts[k];
+  return "";
+}
+
 /** 找到了东西：灵光一闪。别的步骤做完只是接着想。 */
 const AHA = new Set<ActivityKind>(["search", "recall", "browse"]);
 
@@ -80,7 +102,7 @@ export function doingOf(thread: ThreadState, extra: readonly TurnItem[] = []): D
     const { name, args } = calledTool(first);
     return { ...none, kind: activityOfTool(name), text: objectOf(name, args), since: first.startedAt, at: first.id };
   }
-  if (last.kind === "reasoning") return { ...none, kind: "think", text: lastLine(visibleReasoningText(last.text)), at };
+  if (last.kind === "reasoning") return { ...none, kind: "think", text: thoughtLine(visibleReasoningText(last.text)), at };
   if (last.kind === "text") return { ...none, kind: "talk", text: lastLine(last.text), said: last.text.length, at };
   if (last.status === "failed") return { ...none, kind: "oops", since: last.endedAt, at };
   return { ...none, kind: AHA.has(activityOfTool(calledTool(last).name)) ? "got" : "think", since: last.endedAt, at };

@@ -455,3 +455,35 @@ fn mistakes_say_what_to_write_instead() {
     let e = fail(&mut s, json!([{ "do": [{ "foo": 1 }] }]));
     assert!(e.contains("bubble"), "{e}");
 }
+
+/// 抛出去的东西能有颜色、有表情：红光蓝光都是同一颗星，靠颜色分。回归：以前写了颜色没人接，全是黄的。
+#[test]
+fn a_thrown_thing_keeps_its_color_and_mood() {
+    let mut s = Scene::default();
+    run(
+        &mut s,
+        json!([
+            { "scene": "sunset", "say": "蓝光被弹走了", "do": [
+                { "actor": "kid", "id": "k", "pos": "right" },
+                { "prop": "atom", "id": "m", "pos": "center" },
+                { "send": { "from": "m", "to": "k" }, "as": { "prop": "star", "color": "#1971c2", "mood": "scared" } },
+                { "send": { "from": "m", "to": "k" }, "as": { "prop": "star", "color": "red" } },
+            ] },
+        ]),
+    );
+    let beats = step(&s, 0)["beats"].clone();
+    let sent: Vec<&Value> = beats
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["cue"]["kind"] == "send")
+        .map(|b| &b["cue"]["as"])
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            &json!({ "kind": "star", "color": "#1971c2", "mood": "scared" }),
+            &json!({ "kind": "star", "color": "#ff8787" }),
+        ]
+    );
+}

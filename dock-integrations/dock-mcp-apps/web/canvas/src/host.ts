@@ -19,6 +19,8 @@ export const PEN: Pt = [28, -72];
 const SLACK: Pt = [15, 26];
 /** 笔杆最多伸这么长：笔跑得比人快时，人被笔拽着走。 */
 const REACH = 118;
+/** 走位每一格记几个数：x、y、朝向、步子、速度、在画、地面、走在别人身后。 */
+const COLS = 8;
 /** 梯子最矮多高：差一点点就踮脚，不搬梯子。 */
 const STEP = 26;
 
@@ -37,6 +39,8 @@ export interface HostNow {
   tip: Point | null;
   /** 地面（屏幕坐标）：脚比它高就是踩在梯子上。 */
   floor?: number;
+  /** 正从别人身后走过去：先画他，再画台上的人。 */
+  behind?: boolean;
   alpha: number;
 }
 
@@ -55,6 +59,10 @@ export function grip(tip: Pt, dir: number): Pt {
 
 /** 笔的路线：每一笔预先取 48 个点。 */
 interface PenRun { t0: number; t1: number; pts: Point[]; el: El }
+
+/** 白纸底下也有一条桌边可以站。 */
+const PAPER_FLOOR = 790;
+const standable = (place: string) => place === "paper" || isBackdrop(place);
 
 export class Host {
   private readonly tl: Timeline;
@@ -82,7 +90,7 @@ export class Host {
       return { t0: p.t0, t1: p.t1, el: p.el, pts: Array.from({ length: n + 1 }, (_, i) => penAt(p.el, i / n)) };
     });
     this.n = Math.ceil((tl.duration + 3) * HZ);
-    this.data = new Float32Array(this.n * 7);
+    this.data = new Float32Array(this.n * COLS);
     this.plan();
     this.act();
   }
@@ -140,15 +148,16 @@ export class Host {
     const { height: H } = this.view;
     const bottom = H - Math.max(8, this.view.pad?.bottom ?? 0);
     const place = this.placeAt(t);
-    if (!place?.backdrop || !isBackdrop(place.backdrop)) return bottom;
+    if (!place?.backdrop || !standable(place.backdrop)) return bottom;
     const cam = cameraAt(this.segs, t);
-    return Math.min(bottom, (place.y + (backdropFloor(place.backdrop) * place.height) / 900 + 34 - cam.cy) * cam.zoom + H / 2);
+    const line = isBackdrop(place.backdrop) ? backdropFloor(place.backdrop) : PAPER_FLOOR;
+    return Math.min(bottom, (place.y + (line * place.height) / 900 + 34 - cam.cy) * cam.zoom + H / 2);
   }
 
   /** 屏幕上别挡住的东西（屏幕坐标），`w` 是有多不该挡。 */
-  private obstacles(t: number): { r: Rect; w: number }[] {
+  private obstacles(t: number): { r: Rect; w: number; id?: string }[] {
     const { width: W, height: H } = this.view;
-    const out: { r: Rect; w: number }[] = [];
+    const out: { r: Rect; w: number; id?: string }[] = [];
     const cam = cameraAt(this.segs, t);
     const place = this.placeAt(t);
     for (const e of this.tl.frameAt(t).elements) {
@@ -160,7 +169,7 @@ export class Host {
       const r = { x: (b.x - m - cam.cx) * cam.zoom + W / 2, y: (b.y - m - cam.cy) * cam.zoom + H / 2, width: (b.width + m * 2) * cam.zoom, height: (b.height + m * 2) * cam.zoom };
       // 大背景框（几乎铺满）不算挡。
       if (r.width * r.height > W * H * 0.55) continue;
-      out.push({ r, w: actorOf(e) ? 3 : e.type === "text" ? 2.4 : 1.4 });
+      out.push({ r, id: e.id, w: actorOf(e) ? 3 : e.type === "text" ? 2.4 : 1.4 });
     }
     return out;
   }
@@ -195,7 +204,7 @@ export class Host {
     // 有背景就站在它的地面上，没有就靠下站；没空地就先退到场外。
     const floor = this.floorAt(t);
     let best = { x: W - w, y: floor, c: Infinity };
-    if (place?.backdrop && isBackdrop(place.backdrop)) for (const x of [-90 * this.k, W + 90 * this.k]) {
+    if (place?.backdrop && standable(place.backdrop)) for (const x of [-90 * this.k, W + 90 * this.k]) {
       const c = 1.5 + (Math.abs(x - from.x) / W) * 0.3;
       if (c < best.c) best = { x, y: floor, c };
     }
@@ -330,7 +339,62 @@ export class Host {
       const to = r ? dir : speed > 60 && Math.abs(vel.x) > 30 * k ? Math.sign(vel.x) : pos.x > W / 2 ? -1 : 1;
       if (!r) dir = to;
       face += clamp(to - face, -10 / HZ, 10 / HZ);
-      d.set([pos.x, pos.y, face, phase, speed, r && pen && t >= r.t0 ? 1 : 0, floor], i * 7);
+      d.set([pos.x, pos.y, face, phase, speed, r && pen && t >= r.t0 ? 1 : 0, floor, 0], i * COLS);
+    }
+    this.tuck();
+  }
+
+  /** 赶路时路过谁，从身后绕过去，不从人家脸前穿。只在没挡着谁的那一格换前后，看不出跳。 */
+  private tuck(): void {
+    const d = this.data;
+    const [w, h] = [84 * this.k, 200 * this.k];
+    const moving = (i: number) => d[i * COLS + 5] === 0 && d[i * COLS + 4] > 40;
+    for (let a = 0; a < this.n; a++) {
+      if (!moving(a)) continue;
+      let b = a;
+      while (b + 1 < this.n && moving(b + 1)) b++;
+      // 走得远才会路过谁；挪一两步不用查。
+      if (Math.abs(d[b * COLS] - d[a * COLS]) > w) {
+        const crossing = (i: number) => {
+          const [x, y] = [d[i * COLS], d[i * COLS + 1]];
+          return this.obstacles(Math.min(i / HZ, this.tl.duration)).some(({ r, w: heavy }) => heavy !== 2.4 && overlap({ x: x - w / 2, y: y - h, width: w, height: h }, r) > 0);
+        };
+        const clear: number[] = [];
+        for (let i = a; i <= b; i += 3) if (!crossing(i)) clear.push(i);
+        // 出发时就挨着刚画完的那个：第一格就换，他正转身走开。
+        const from = clear[0] !== undefined && clear[0] - a < 9 ? clear[0] : a;
+        for (let i = from; i <= b; i++) d[i * COLS + 7] = 1;
+      }
+      a = b;
+    }
+    this.climb();
+  }
+
+  /** 梯子架在谁跟前：人和梯子都到他身后去，不挡脸。正画着的那一个不算（总得站在它前面画）。 */
+  private climb(): void {
+    const d = this.data;
+    const [w, h] = [84 * this.k, 200 * this.k];
+    const up = (i: number) => d[i * COLS + 6] - d[i * COLS + 1] > 50 * this.k;
+    const meets = (i: number, mine: ReadonlySet<string>) => {
+      const [x, y, floor] = [d[i * COLS], d[i * COLS + 1], d[i * COLS + 6]];
+      const me = { x: x - w / 2, y: y - h, width: w, height: Math.max(h, floor - y + h) };
+      return this.obstacles(Math.min(i / HZ, this.tl.duration)).some((o) => o.w !== 2.4 && !mine.has(o.id ?? "") && overlap(me, o.r) > 0);
+    };
+    for (let a = 0; a < this.n; a++) {
+      if (!up(a)) continue;
+      let b = a;
+      while (b + 1 < this.n && up(b + 1)) b++;
+      const mine = new Set(this.runs.filter((r) => r.t0 < b / HZ && r.t1 > a / HZ).map((r) => r.el.id));
+      let hit = false;
+      for (let i = a; i <= b && !hit; i += 3) hit = meets(i, mine);
+      if (hit) {
+        // 换前后的那一格挪到没挨着谁的地方，看不出跳。
+        const free = (i: number) => d[i * COLS + 5] === 0 && meets(i, mine);
+        while (a > 0 && free(a - 1)) a--;
+        while (b + 1 < this.n && free(b + 1)) b++;
+        for (let i = a; i <= b; i++) d[i * COLS + 7] = 1;
+      }
+      a = b;
     }
   }
 
@@ -369,7 +433,7 @@ export class Host {
   private spot(t: number, clock: number): Point {
     const i = Math.round(clamp(t, 0, (this.n - 2) / HZ) * HZ);
     const c = this.lag(clock);
-    return { x: this.data[i * 7] + c.x, y: this.data[i * 7 + 1] + c.y };
+    return { x: this.data[i * COLS] + c.x, y: this.data[i * COLS + 1] + c.y };
   }
   private lag(clock: number): Point {
     if (!this.carry) return { x: 0, y: 0 };
@@ -383,12 +447,12 @@ export class Host {
     const f = clamp(t, 0, (this.n - 2) / HZ) * HZ;
     const i = Math.floor(f);
     const u = f - i;
-    const g = (j: number) => mix(this.data[i * 7 + j], this.data[(i + 1) * 7 + j], u);
+    const g = (j: number) => mix(this.data[i * COLS + j], this.data[(i + 1) * COLS + j], u);
     const late = this.lag(clock);
     const [x, y, face, phase, speed] = [g(0) + late.x, g(1) + late.y, g(2), g(3), idle ? 0 : g(4)];
     const k = this.k;
     if (x < -100 * k || x > this.view.width + 100 * k) return null;
-    const drawing = this.data[i * 7 + 5] > 0;
+    const drawing = this.data[i * COLS + 5] > 0;
     const tip = drawing ? this.tip(t) : null;
     let pi = 0;
     for (let j = 0; j < this.poses.length; j++) if (this.poses[j].t <= t) pi = j;
@@ -439,7 +503,7 @@ export class Host {
     }
     if (moving > 0 && state.pose !== "run") state.walk = { phase, amount: moving };
     // 转身：侧过来一下，不缩成一条线。
-    return { x: px, y: py, k, dir: mix(0.55, 1, Math.min(1, Math.abs(face))), state, tip, floor: g(6), alpha: 1 };
+    return { x: px, y: py, k, dir: mix(0.55, 1, Math.min(1, Math.abs(face))), state, tip, floor: g(6), behind: !idle && this.data[i * COLS + 7] > 0, alpha: 1 };
   }
 }
 

@@ -964,6 +964,13 @@ function Items({ items }: { items: TurnItem[] }) {
   const out: ReactNode[] = [];
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
+    // 舞台上一轮开头连着来的几条提醒并成一行：那是给模型看的，别占住小人干活的地方。
+    if (stage && item.kind === "systemReminder") {
+      const run = [item];
+      while (items[i + 1]?.kind === "systemReminder") run.push(items[++i] as typeof item);
+      out.push(<SystemReminderRow key={item.id} items={run} />);
+      continue;
+    }
     if (stage || !isSubagentCall(item)) {
       out.push(<Item key={item.id} item={item} />);
       continue;
@@ -1047,7 +1054,7 @@ const Item = memo(function Item({ item }: { item: TurnItem }) {
     case "agentMessage":
       return <AgentMessageItem item={item} />;
     case "systemReminder":
-      return <SystemReminderRow text={item.text} truncated={item.truncated} chars={item.chars} />;
+      return <SystemReminderRow items={[item]} />;
     case "compaction":
       // 设计：wonder-ui/chat/FeedCompressedNote（his.grow）+ FeedCompaction 的完成格。
       // 前后占用、用时只有实时看着压完才有。

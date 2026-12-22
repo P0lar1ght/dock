@@ -10,7 +10,9 @@ const H = 900;
 const L = -400;
 const R = W + 400;
 
-interface Def { note: string; floor: number; draw: (p: Pen, t: number) => void }
+/** `dark`：天是黑的，前面的字和线要换成浅色；`own`：布景自带的东西，台上另外放了一个就让位（天上不会有两个太阳）；
+ *  `dye`：在这里放什么，没写颜色时该是什么色（夕阳是红的）。 */
+interface Def { note: string; floor: number; dark?: true; own?: readonly string[]; dye?: Readonly<Record<string, string>>; draw: (p: Pen, t: number, own: boolean) => void }
 
 const flat = (fill: string) => ({ fill, ink: false as const });
 const soft = (fill: string, w = 2.4) => ({ fill, ink: LINE, w });
@@ -74,8 +76,8 @@ const DEFS = {
     windowAt(p, 150, 150, 250, 300, t);
     p.rect(1180, 260, 280, 14, 3, soft("#e9d5bf"));
     for (let i = 0; i < 7; i++) p.rect(1196 + i * 30, 260 - (56 + rnd(i + 2) * 30), 22, 56 + rnd(i + 2) * 30, 2, soft(["#d0ebff", "#ffe3e3", "#fff3bf", "#d3f9d8", "#e5dbff", "#ffe8cc", "#c5f6fa"][i]));
-    p.rect(470, 250, 150, 112, 4, soft("#ffffff", 3));
-    p.poly([[485, 342], [522, 294], [548, 320], [572, 286], [606, 342]], flat("#d3f9d8"));
+    p.rect(1250, 372, 150, 112, 4, soft("#ffffff", 3));
+    p.poly([[1265, 464], [1302, 416], [1328, 442], [1352, 408], [1386, 464]], flat("#d3f9d8"));
   } },
   office: { note: "an office: big windows with the city behind", floor: 800, draw: (p, t) => {
     band(p, -200, "#f4f8fc", 800);
@@ -104,10 +106,10 @@ const DEFS = {
     ground(p, 800);
     for (let i = 0; i < 9; i++) p.rect(L + 60 + i * 270, 858, 130, 8, 3, flat("#ffffff"));
   } },
-  nature: { note: "green hills, clouds, a sun", floor: 800, draw: (p, t) => {
+  nature: { note: "green hills, clouds, a sun (its own: don't add another)", floor: 800, own: ["sun"], draw: (p, t, own) => {
     band(p, -200, "#eef8ff");
-    p.ellipse(1320, 190, 74, 74, { fill: "#fff3bf", ink: "#ffe066", w: 3 });
-    for (let i = 0; i < 12; i++) { const a = (i / 12) * Math.PI * 2 + t * 0.12; p.line([[1320 + Math.cos(a) * 94, 190 + S(a) * 94], [1320 + Math.cos(a) * 118, 190 + S(a) * 118]], { ink: "#ffe066", w: 4 }); }
+    if (own) p.ellipse(1320, 190, 74, 74, { fill: "#fff3bf", ink: "#ffe066", w: 3 });
+    if (own) for (let i = 0; i < 12; i++) { const a = (i / 12) * Math.PI * 2 + t * 0.12; p.line([[1320 + Math.cos(a) * 94, 190 + S(a) * 94], [1320 + Math.cos(a) * 118, 190 + S(a) * 118]], { ink: "#ffe066", w: 4 }); }
     clouds(p, t);
     ridge(p, 600, 70, 260, "#e6f9e9", 3);
     ridge(p, 700, 50, 210, "#d3f4d8", 8);
@@ -115,30 +117,50 @@ const DEFS = {
     ground(p, 800, "#9fd6a8");
     for (let i = 0; i < 26; i++) { const x = L + rnd(i * 4.1) * (R - L); const y = 822 + rnd(i * 2.2) * 60; const w = S(t * 1.6 + i) * 2.4; p.curve([[x, y], [x - 3 + w, y - 12]], { ink: "#9fd6a8", w: 3 }); p.curve([[x + 6, y], [x + 9 + w, y - 14]], { ink: "#9fd6a8", w: 3 }); }
   } },
+  sunset: { note: "evening: red sky, its own big red sun going down behind the hills", floor: 800, own: ["sun"], dye: { sun: "#ff7a45" }, draw: (p, t, own) => {
+    for (const [y, c] of [[-200, "#f6dbe4"], [130, "#fadbd8"], [270, "#fddccb"], [400, "#ffe0bf"], [510, "#ffe6b8"]] as const) band(p, y, c);
+    if (own) {
+      p.ellipse(800, 640, 250, 250, flat("#ffdba6"));
+      p.ellipse(800, 640, 188, 188, flat("#ffc98a"));
+      p.ellipse(800, 640 + S(t * 0.2) * 3, 126, 126, { fill: "#ffa94d", ink: "#ff922b", w: 3 });
+    }
+    clouds(p, t * 0.7, "#fdeef0");
+    for (const [x, y, w] of [[260, 330, 300], [1240, 380, 360], [900, 250, 220]] as const) p.blob([[x - w / 2, y], [x - w / 4, y - 13], [x + w / 4, y - 10], [x + w / 2, y + 2], [x + w / 5, y + 11], [x - w / 4, y + 10]], flat("#fff1e6"));
+    ridge(p, 690, 50, 260, "#e9b8b3", 4, 0, "#d79d9b");
+    band(p, 800, "#d9a5a8");
+    ground(p, 800, "#c08a90");
+  } },
   sky: { note: "up in the clouds", floor: 780, draw: (p, t) => {
     band(p, -200, "#e7f5ff");
     clouds(p, t);
     clouds(p, t * 0.6 + 90, "#f8fcff", 300);
     for (let i = 0; i < 12; i++) puff(p, L + 60 + i * 200 + S(t * 0.3 + i) * 12, 880 + rnd(i) * 40, 1.7);
   } },
-  night: { note: "night: moon, stars, dark hills", floor: 800, draw: (p, t) => {
-    band(p, -200, "#dfe4f3");
-    p.ellipse(1300, 190, 70, 70, { fill: "#fff9db", ink: "#ffe8a3", w: 3 });
-    p.ellipse(1278, 172, 12, 12, flat("#ffefb8"));
-    p.ellipse(1322, 214, 8, 8, flat("#ffefb8"));
+  night: { note: "a dark night: bright moon (its own), stars, black hills", floor: 800, dark: true, own: ["moon"], draw: (p, t, own) => {
+    for (const [y, c] of [[-200, "#232a4d"], [180, "#2a3259"], [400, "#323c68"], [560, "#3c4778"]] as const) band(p, y, c);
+    if (own) {
+      p.ellipse(1300, 190, 150, 150, { fill: "#39446f", ink: false });
+      p.ellipse(1300, 190, 108, 108, { fill: "#4a5684", ink: false });
+      p.ellipse(1300, 190, 70, 70, { fill: "#fff3bf", ink: "#ffe08a", w: 3 });
+      p.ellipse(1278, 172, 12, 12, flat("#ffe59a"));
+      p.ellipse(1322, 214, 8, 8, flat("#ffe59a"));
+    }
     stars(p, t, 60, "#ffffff", 520);
-    ridge(p, 660, 60, 240, "#cbd3ea", 5);
-    band(p, 800, "#b9c4e0");
-    ground(p, 800, "#98a6cc");
+    ridge(p, 660, 60, 240, "#262e54", 5, 0, "#4a5684");
+    band(p, 800, "#1d2342");
+    ground(p, 800, "#4a5684");
   } },
-  space: { note: "outer space: stars, planets", floor: 800, draw: (p, t) => {
-    band(p, -200, "#e4e2f7");
-    stars(p, t, 90, "#ffffff", 860);
-    p.ellipse(220, 210, 86, 86, { fill: "#ffe3c4", ink: "#f0c8a0", w: 3 });
-    p.curve([[95, 238], [150, 262], [250, 236], [350, 172]], { ink: "#e8b98c", w: 7 });
-    p.ellipse(1420, 640, 130, 130, { fill: "#d0e7ff", ink: "#a9c9ec", w: 3 });
-    p.blob([[1340, 590], [1400, 560], [1440, 600], [1390, 640]], flat("#c3efd0"));
-    p.ellipse(1240, 150, 30, 30, { fill: "#f8d7e8", ink: "#e3b2cb", w: 3 });
+  space: { note: "outer space: black sky, stars, a ringed planet, the Earth far away", floor: 800, dark: true, own: ["globe"], draw: (p, t, own) => {
+    band(p, -200, "#191c36");
+    for (const [x, y, w, h, c] of [[420, 560, 620, 210, "#20244a"], [1180, 300, 700, 230, "#23264f"], [1000, 700, 520, 130, "#1f2346"]] as const) p.ellipse(x, y, w, h, flat(c));
+    stars(p, t, 110, "#ffffff", 860);
+    p.ellipse(220, 210, 86, 86, { fill: "#f2b880", ink: "#c98d56", w: 3 });
+    p.curve([[95, 238], [150, 262], [250, 236], [350, 172]], { ink: "#ffd8a8", w: 7 });
+    if (own) {
+      p.ellipse(1420, 640, 130, 130, { fill: "#6fb3ee", ink: "#a5d8ff", w: 3 });
+      p.blob([[1340, 590], [1400, 560], [1440, 600], [1390, 640]], flat("#8fdca8"));
+    }
+    p.ellipse(1240, 150, 30, 30, { fill: "#d9a0c0", ink: "#f3c4dc", w: 3 });
   } },
   sea: { note: "the sea with rolling waves", floor: 740, draw: (p, t) => {
     band(p, -200, "#f0faff");
@@ -195,8 +217,8 @@ const DEFS = {
     band(p, -200, "#fffaf0", 800);
     for (let y = 330; y < 560; y += 58) p.line([[L, y], [R, y]], { ink: "#efe4d2", w: 2.4 });
     for (let x = L; x < R; x += 88) p.line([[x, 330], [x, 560]], { ink: "#efe4d2", w: 2.4 });
-    p.rect(980, 96, 460, 12, 3, soft("#e9d5bf"));
-    for (let i = 0; i < 4; i++) p.at(1050 + i * 108, 108, () => {
+    p.rect(1190, 96, 380, 12, 3, soft("#e9d5bf"));
+    for (let i = 0; i < 4; i++) p.at(1238 + i * 94, 108, () => {
       p.line([[0, 0], [0, 40]], { ink: LINE, w: 3 });
       p.ellipse(0, 72, 34 - i * 3, 30 - i * 2, soft(["#ffe3e3", "#e9ecef", "#fff3bf", "#d0ebff"][i], 3));
     }, { rot: S(t * 0.9 + i) * 2 });
@@ -291,9 +313,9 @@ const DEFS = {
       p.ellipse(L + rnd(i * 5) * (R - L) + S(t + i) * 8, 830 - ((t * (26 + rnd(i) * 30) + rnd(i * 9) * 900) % 900), r, r, soft("#f4fcff", 2.2));
     }
   } },
-  desert: { note: "a desert: dunes and a hot sun", floor: 800, draw: (p, t) => {
+  desert: { note: "a desert: dunes and a hot sun (its own)", floor: 800, own: ["sun"], draw: (p, t, own) => {
     band(p, -200, "#fff8ec");
-    p.ellipse(300, 190, 80, 80, { fill: "#ffe3a8", ink: "#ffd27a", w: 3 });
+    if (own) p.ellipse(300, 190, 80, 80, { fill: "#ffe3a8", ink: "#ffd27a", w: 3 });
     ridge(p, 640, 60, 330, "#ffefd2", 2);
     ridge(p, 730, 40, 280, "#fde4bb", 7);
     band(p, 800, "#f9d9a5");
@@ -310,9 +332,15 @@ export const backdropNote = (k: Backdrop): string => DEFS[k].note;
 /** 地面有多高：人站在这条线上最自然。 */
 export const backdropFloor = (k: Backdrop): number => DEFS[k].floor;
 
-/** 画一张背景。线条不抖（大片的东西抖起来晃眼），只有云、星星、浪在动。 */
-export function drawBackdrop(kind: Backdrop, t: number): Mark[] {
+/** 天是黑的：前面的字、线要换成浅色，人要描一圈边。 */
+export const backdropDark = (k: Backdrop): boolean => (DEFS[k] as Def).dark === true;
+
+export const backdropDye = (k: Backdrop, prop: string): string | undefined => (DEFS[k] as Def).dye?.[prop];
+
+/** 画一张背景。线条不抖（大片的东西抖起来晃眼），只有云、星星、浪在动。`placed`：台上另外放了哪些物件，布景自带的同一样就不画。 */
+export function drawBackdrop(kind: Backdrop, t: number, placed?: ReadonlySet<string>): Mark[] {
   const p = new Pen(7, 3, 0.8);
-  (DEFS[kind] as Def).draw(p, t);
+  const d = DEFS[kind] as Def;
+  d.draw(p, t, !d.own?.some((o) => placed?.has(o)));
   return p.marks;
 }

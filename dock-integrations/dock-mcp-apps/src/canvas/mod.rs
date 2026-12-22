@@ -14,6 +14,7 @@
 mod acts;
 mod card;
 mod charts;
+mod direct;
 mod expr;
 pub mod figures;
 mod film;
@@ -60,7 +61,7 @@ const INSTRUCTIONS: &str = concat!(
     "- Read before modifying an existing board (`canvas_read`; `find` locates shapes, `card` returns a card's HTML and data).\n",
     "- Arrange diagrams with `canvas_edit` `ops` in the same atomic call as the edit; for node-and-edge topologies use `graph` instead of guessing coordinates.\n",
     "- Draw things, not labelled boxes: `{ \"actor\": \"dev\" }`, `{ \"prop\": \"server\" }`, software logos (`canvas_library`, `{ \"stamp\": \"logo/redis\" }`), LaTeX (`type: \"math\"`), function plots (`line` with `fn`), `axes`, pie `slice`s, small inline SVG (`type: \"image\"`, `svg`).\n",
-    "- Results list layout hints (`版面提示`, `structuredContent.warnings`): fix them before handing the board over.\n",
+    "- Results list layout hints (`版面提示`, `structuredContent.warnings`) and, for performances, direction hints (`演出提示`): fix them before handing the board over. Sending a script again with the same ids replaces the last telling.\n",
     "- Pages: `canvas_pages`; every read/edit tool takes optional `page`.\n",
     "- Playbook: `canvas_guide` (quick start; `topics` for `film`, `cast`, `steps`, `practice`, `patterns`, `cards`, `elements`, `layout`, `palette`, `library`), also as resources `skill://canvas-mcp/SKILL.md` and `references/*.md`. See the rendered pixels with `canvas_film { \"preview\": true }` (the performance) or the UI `snapshot` view tool (`app_canvas__snapshot` in Dock)."
 );
@@ -768,6 +769,12 @@ fn apply(
                         head.push_str(&format!("\n- 还有 {} 条", report.layout.len() - 24));
                     }
                 }
+                if !report.direction.is_empty() {
+                    head.push_str("\n演出提示（量出来的；要拿去出片就先照着改，同样的 id 整段重讲会自动换掉这一遍）：");
+                    for d in &report.direction {
+                        head.push_str(&format!("\n- {d}"));
+                    }
+                }
                 let mut ids = report.added.clone();
                 ids.extend(report.updated.clone());
                 let detail = scene::lines_for(&scene, &ids);
@@ -785,6 +792,7 @@ fn apply(
                         "updated": report.updated,
                         "deleted": report.deleted,
                         "notes": report.notes,
+                        "direction": report.direction,
                         "layout": report.layout.iter().map(|(n, w)| json!({ "step": n, "text": w.hint() })).collect::<Vec<_>>(),
                     })),
                     &lint_ids,

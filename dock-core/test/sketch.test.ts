@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   ACTIVITY_KINDS, ACTOR_H, BACKDROP_NAMES, EMOTE_NAMES, FX_NAMES, MOOD_NAMES, MOTION_NAMES, POSES, PROP_NAMES, Pen, ROLE_NAMES,
-  Performer, actorAt, boundsOf, catalog, drawBackdrop, drawEmote, drawFx, drawProp, inkLength, movedBy, paint, propSize, propState, reveal, svgDoc,
+  Performer, actorAt, backdropDark, backdropDye, boundsOf, catalog, drawBackdrop, drawEmote, drawFx, drawProp, inkLength, movedBy, paint, propSize, propState, reveal, svgDoc,
   type Ctx2D, type Mark,
 } from "../src/sketch/index.ts";
 
@@ -148,4 +148,50 @@ test("表演：早就干完的直接是最后的样子；没地方摆桌子就�
   const kid = new Performer({ desk: false });
   kid.set({ kind: "write" }, 0);
   assert.equal(kid.at(1).pose, "write");
+});
+
+test("每样东西写了颜色都会变色（彩虹、足球除外），别的地方不跟着变", () => {
+  const colors = (kind: (typeof PROP_NAMES)[number], color?: string) => {
+    const p = new Pen(3, 3, 1);
+    drawProp(p, { kind, t: 1, ...propState(kind, undefined, undefined), color });
+    return p.marks.map((m) => `${m.fill}/${m.ink}`);
+  };
+  const same = PROP_NAMES.filter((k) => colors(k).join() === colors(k, "#e03131").join());
+  assert.ok(same.length <= 8, `这些写了颜色也不变：${same.join(" ")}`);
+  assert.ok(!same.includes("sun") && !same.includes("atom") && !same.includes("server"));
+  const [plain, red] = [colors("tv"), colors("tv", "#e03131")];
+  assert.ok(plain.some((c, i) => c !== red[i]) && plain.some((c, i) => c === red[i]), "只换主色");
+});
+
+test("能堆高堆矮的东西，脸长在它身上，不飘在半空", () => {
+  for (const kind of ["coins", "stack", "tree", "wall", "blocks"] as const) for (const level of [0.05, 0.2, 0.5, 1]) {
+    const state = { ...propState(kind, undefined, undefined), level };
+    const bare = new Pen(1);
+    drawProp(bare, { kind, t: 1, ...state });
+    const alive = new Pen(1);
+    drawProp(alive, { kind, t: 1, ...state, mood: "happy" });
+    const b = boundsOf(alive.marks);
+    // 脸是最后画的：最后几笔的中心得落在它自己的身子里（硬币是立在堆顶上的那一枚）。
+    const face = boundsOf(alive.marks.slice(-6));
+    const body = boundsOf(bare.marks);
+    const top = kind === "coins" ? body.y - 42 : Math.min(body.y, kind === "stack" ? -42 : kind === "wall" ? -60 : 0);
+    const cy = face.y + face.h / 2;
+    assert.ok(cy > top && cy < 0, `${kind} ${level}：脸在 ${cy.toFixed(0)}，身子顶在 ${top.toFixed(0)}`);
+    assert.ok(b.y + b.h < 12, `${kind} ${level} 掉到地下去了`);
+  }
+});
+
+test("天上只有一个太阳：台上另外放了，布景自带的那个让位；夜晚和太空是黑的", () => {
+  for (const [place, thing] of [["nature", "sun"], ["sunset", "sun"], ["desert", "sun"], ["night", "moon"], ["space", "globe"]] as const) {
+    const all = drawBackdrop(place, 2).length;
+    assert.ok(drawBackdrop(place, 2, new Set([thing])).length < all, `${place} 自带的 ${thing} 没让位`);
+    assert.equal(drawBackdrop(place, 2, new Set(["cat"])).length, all);
+  }
+  assert.deepEqual(BACKDROP_NAMES.filter(backdropDark), ["night", "space"]);
+});
+
+test("夕阳里的太阳是红的，别处还是黄的", () => {
+  assert.equal(backdropDye("sunset", "sun"), "#ff7a45");
+  assert.equal(backdropDye("sunset", "cat"), undefined);
+  assert.equal(backdropDye("nature", "sun"), undefined);
 });

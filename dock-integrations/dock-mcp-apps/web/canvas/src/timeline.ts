@@ -25,7 +25,7 @@ export interface Cue {
   style?: "speech" | "thought" | "shout" | "whisper";
   text?: string;
   /** send：递的是什么东西（没有 = 一个光点）；抛多高（0 = 沿线走）。 */
-  as?: { kind: string; text?: string };
+  as?: { kind: string; text?: string; color?: string; mood?: string };
   arc?: number;
   ids?: string[];
   id?: string;
@@ -234,6 +234,8 @@ export interface Timeline {
   scenes: { t: number; scene: SceneRef }[];
   /** 这个元素属于哪一场（在哪场里登场的）；场外的没有。 */
   homeOf(id: string): string | null;
+  /** 这一场从头到尾放过哪些物件。 */
+  placed(scene: string): ReadonlySet<string>;
   /** 每一步主持怎么站（没指定的按说的话来）。 */
   hosts: { t0: number; t1: number; host: TraceStep["host"]; who: string | null }[];
   frameAt(t: number): Frame;
@@ -1179,7 +1181,16 @@ export function buildTimeline(run: readonly TraceStep[], materialize: Materializ
     return home;
   };
 
-  return { duration, steps, camera, initial, pens, sounds, scenes, hosts, homeOf, frameAt };
+  const stock = new Map<string, Set<string>>();
+  for (const [id, list] of tracks) for (const s of list) {
+    const kind = s.to ? propOf(s.to)?.kind : undefined;
+    const home = kind ? homeOf(id) : null;
+    if (kind && home) stock.set(home, (stock.get(home) ?? new Set()).add(kind));
+  }
+  const none: ReadonlySet<string> = new Set();
+  const placed = (id: string) => stock.get(id) ?? none;
+
+  return { duration, steps, camera, initial, pens, sounds, scenes, hosts, homeOf, placed, frameAt };
 }
 
 /** 人的身子（不算四周留的空）。 */

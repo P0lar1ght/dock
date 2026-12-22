@@ -1,7 +1,7 @@
 // 画板上的人和物件 → 手绘引擎的输入。静止的那份（SVG 图片，编辑器里显示、导出用）和活的那份都从这里出。
 
 import {
-  ACTOR_H, ACTOR_W, Pen, drawBackdrop, isBackdrop, actorAt, boil, drawProp, isMood, isPose, isProp, isRole, lookOf, poseForMood, propSize, propState, svgDoc, hash,
+  ACTOR_H, ACTOR_W, Pen, backdropDark, backdropDye, drawBackdrop, isBackdrop, actorAt, boil, drawProp, isMood, isPose, isProp, isRole, lookOf, poseForMood, propSize, propState, svgDoc, hash,
   type CastState, type Look, type Mark, type Mood, type PoseName, type PropKind, type Pt,
 } from "dock-core/sketch";
 import { feel } from "./feel.ts";
@@ -91,7 +91,11 @@ export function propSvg(id: string, spec: PropSpec): string {
   const { w, h } = propSize(kind);
   return svgDoc(propMarks(id, spec, { t: 0.4, still: true }), { x: -w / 2, y: -h, w, h: h * 1.03 }, { scale: 3 });
 }
-export const backdropMarks = (kind: string, t: number): Mark[] => (isBackdrop(kind) ? drawBackdrop(kind, t) : []);
+export const backdropMarks = (kind: string, t: number, placed?: ReadonlySet<string>): Mark[] => (isBackdrop(kind) ? drawBackdrop(kind, t, placed) : []);
+/** 这张布景的光里，没写颜色的物件该是什么色（夕阳是红的）。 */
+export const dyeIn = (place: string | null, kind: string): string | undefined => (place && isBackdrop(place) ? backdropDye(place, kind) : undefined);
+/** 这张布景的天是不是黑的（夜晚、太空）。 */
+export const isNightPlace = (kind: string | null | undefined): boolean => !!kind && isBackdrop(kind) && backdropDark(kind);
 export const backdropSvg = (kind: string): string => svgDoc(backdropMarks(kind, 2), { x: 0, y: 0, w: 1600, h: 900 });
 
 /** SVG → data URL。复杂的布景有十几万字节：一次展开进参数里会撑爆调用栈，分段转。 */

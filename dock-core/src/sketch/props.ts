@@ -2,10 +2,11 @@
 // `level` 0–1：开多大、满多少、长多高（门、箱子、电池、温度计……），能过渡；`on` = 开着 / 亮着；`text` = 写在上面的字。
 // 给了表情就活过来：长出脸和一双小手。
 
-import { C, INK, PAPER, Pen, clamp, mix, noise, rnd, type Pt } from "./ink.ts";
+import { C, INK, PAPER, Pen, clamp, mix, noise, rnd, type Mark, type Pt } from "./ink.ts";
 import { drawFace, drop, faceOf, heart, star, type Mood } from "./face.ts";
 
-export interface PropState { t: number; level: number; on: boolean; broken: boolean; color?: string; text?: string }
+type FaceSpot = readonly [x: number, y: number, k: number, armX?: number, armY?: number];
+export interface PropState { t: number; level: number; on: boolean; broken: boolean; color?: string; text?: string; mood?: Mood }
 interface Def {
   w: number; h: number;
   draw: (p: Pen, s: PropState) => void;
@@ -14,8 +15,9 @@ interface Def {
   level?: number;
   /** 拿在手里：握哪一点、多大、转多少度；both = 两只手捧。 */
   grip?: Pt; hs?: number; tilt?: number; both?: boolean;
-  /** 脸长在哪、多大；`plate` = 脸后面垫一块浅底（深色的、上面东西多的）：宽、高、颜色。 */
-  face?: readonly [number, number, number];
+  /** 脸长在哪、多大；`plate` = 脸后面垫一块浅底（深色的、上面东西多的）：宽、高、颜色。
+   *  会变高变矮的给函数，脸跟着长；后两个数是手从哪儿伸出来（离中线多远、多高）。 */
+  face?: FaceSpot | ((s: PropState) => FaceSpot);
   plate?: readonly [number, number, string];
 }
 
@@ -30,6 +32,12 @@ const label = (p: Pen, text: string | undefined, x: number, y: number, w: number
   const units = [...text].reduce((n, c) => n + (c.charCodeAt(0) > 0x2e7f ? 1 : 0.56), 0);
   p.text(x, y, text, Math.min(size, w / Math.max(1, units)), color);
 };
+/** 一摞纸几张、墙砌了几层；有脸的至少够放得下脸。 */
+const sheets = (s: PropState) => Math.max(s.mood ? 6 : 1, Math.round(s.level * 11));
+const courses = (s: PropState) => Math.max(s.mood ? 3 : 1, Math.round(clamp(s.level) * 5));
+const coinsIn = (k: number, s: PropState) => Math.max(1, Math.round(k * s.level * 9));
+/** 中间那摞硬币的顶。 */
+const coinTop = (s: PropState) => 0.6 + coinsIn(1, s) * 7.4;
 const flame = (p: Pen, x: number, y: number, h: number, t: number, k = 0) => {
   const f = (n: number) => S(t * 11 + k + n * 1.9) * h * 0.07;
   p.blob([[x - h * 0.34, y - h * 0.18], [x - h * 0.3 + f(1), y - h * 0.5], [x - h * 0.06 + f(2), y - h * 0.62], [x + f(3), y - h + f(4)], [x + h * 0.2 + f(5), y - h * 0.6], [x + h * 0.34, y - h * 0.3], [x + h * 0.2, y]], { fill: "#ff922b", ink: C.orangeD, w: 2.6 });
@@ -110,7 +118,7 @@ const DEFS = {
   "robot-arm": { w: 118, h: 112, note: "industrial arm, moves when on", draw: (p, s) => { const a = s.on ? S(s.t * 1.8) * 16 : 0; p.poly([[-46, 0], [-38, -20], [-2, -20], [6, 0]], { fill: "#495057" }); p.at(-20, -20, () => { p.tube([[0, 0], [6, -56]], 17, 14, { fill: "#ffa94d" }); p.at(6, -58, () => { p.tube([[0, 0], [52, 8]], 14, 11, { fill: "#ffa94d" }); p.ellipse(0, 0, 9, 9, { fill: "#dee2e6" }); p.at(54, 9, () => { p.line([[0, 0], [0, 12]], { w: 5, taper: 0 }); p.arc(0, 24, 12, 150, 270, { w: 5, taper: 0 }); p.arc(0, 24, 12, -90, 30, { w: 5, taper: 0 }); }, { rot: -a * 0.6 }); }, { rot: a }); }, { rot: a * 0.6 }); } },
   // ---- 纸、文具 ----
   document: { w: 74, h: 96, plate: [60, 52, "#ffffff"], note: "paper with writing (text = title)", grip: [-12, -26], hs: 0.45, face: [0, -44, 0.7], draw: (p, s) => { p.poly([[-36, -95], [17, -95], [36, -76], [36, 0], [-36, 0]], { fill: PAPER }); p.poly([[17, -95], [17, -76], [36, -76]], { fill: "#dee2e6" }); if (s.text) { label(p, s.text, 0, -58, 58, 19); lines(p, -25, -38, 50, 3, 11); } else lines(p, -25, -66, 50, 5, 12); } },
-  stack: { w: 88, h: 80, note: "pile of papers; level = how high", level: 0.6, draw: (p, s) => { const n = Math.max(1, Math.round(s.level * 11)); for (let i = 0; i < n; i++) { const dx = noise(i * 1.7, 3) * 5; p.poly([[-40 + dx, -7 - i * 6.5], [36 + dx, -7 - i * 6.5], [41 + dx, -i * 6.5], [-38 + dx, -i * 6.5]], { fill: i % 4 === 2 ? "#fff3bf" : PAPER, w: 2.2 }); } } },
+  stack: { w: 88, h: 80, plate: [50, 30, "#ffffff"], note: "pile of papers; level = how high", level: 0.6, face: (s) => { const h = sheets(s) * 6.5; return [0, -h / 2 - 1, 0.6, 38, -h * 0.55]; }, draw: (p, s) => { const n = sheets(s); for (let i = 0; i < n; i++) { const dx = noise(i * 1.7, 3) * 5; p.poly([[-40 + dx, -7 - i * 6.5], [36 + dx, -7 - i * 6.5], [41 + dx, -i * 6.5], [-38 + dx, -i * 6.5]], { fill: i % 4 === 2 ? "#fff3bf" : PAPER, w: 2.2 }); } } },
   folder: { w: 98, h: 76, note: "folder; level = open", level: 0, grip: [0, -20], hs: 0.45, face: [0, -30, 0.75], draw: (p, s) => { p.poly([[-48, -72], [-16, -72], [-8, -62], [48, -62], [48, 0], [-48, 0]], { fill: "#ffd43b" }); if (s.level > 0.05) p.poly([[-36, -58 - s.level * 16], [36, -58 - s.level * 16], [36, -10], [-36, -10]], { fill: PAPER, w: 2.2 }); const o = s.level * 12; p.poly([[-48 - o * 0.4, -50 + o], [48 + o * 0.9, -50 + o], [48, 0], [-48, 0]], { fill: "#ffe066" }); label(p, s.text, 0, -23, 80, 22); } },
   book: { w: 78, h: 92, plate: [50, 46, "#ffc9c9"], note: "closed book (text = title)", grip: [0, -34], hs: 0.45, face: [4, -46, 0.75], draw: (p, s) => { p.rect(-36, -91, 72, 90, 5, { fill: s.color ?? "#ff8787" }); p.line([[-24, -91], [-24, -1]], { w: 2.6 }); p.line([[-22, -6], [35, -6]], { w: 4, ink: PAPER }); if (s.text) label(p, s.text, 6, -52, 50, 22); else { p.line([[-10, -68], [24, -68]], { w: 4, ink: PAPER }); p.line([[-10, -56], [14, -56]], { w: 4, ink: PAPER }); } } },
   "open-book": { w: 116, h: 66, note: "open book, pages turn when on", grip: [0, -12], hs: 0.55, both: true, draw: (p, s) => { p.blob([[-57, -52], [-30, -60], [0, -50], [30, -60], [57, -52], [57, -4], [30, -10], [0, 0], [-30, -10], [-57, -4]], { fill: s.color ?? "#74c0fc" }); for (const k of [-1, 1]) { p.raw([[0, -48], [k * 16, -56], [k * 34, -58], [k * 52, -52], [k * 52, -10], [k * 34, -16], [k * 16, -14], [0, -6]], true, { fill: PAPER, w: 2.4 }); for (const y of [-42, -32, -22]) p.line([[k * 10, y], [k * 42, y - 4]], { w: 2.2, ink: "#adb5bd" }); } if (s.on) { const u = (s.t * 0.7) % 1; if (u < 0.5) { const a = Math.cos(u * 2 * Math.PI) * 46; p.raw([[0, -48], [a * 0.5, -66], [a, -60], [a, -18], [a * 0.5, -24], [0, -6]], true, { fill: "#f8f9fa", w: 2.2 }); } } } },
@@ -156,7 +164,7 @@ const DEFS = {
   factory: { w: 158, h: 132, plate: [74, 48, "#f1f3f5"], note: "factory, smokes when on", face: [-6, -36, 0.8], draw: (p, s) => { p.poly([[34, -60], [40, -118], [58, -118], [64, -60]], { fill: "#ff8787" }); if (s.on) for (let i = 0; i < 3; i++) { const u = (s.t * 0.45 + i / 3) % 1; p.at(49 + u * 16, -120 - u * 34, () => cloudShape(p, 24 + u * 24, 16 + u * 14, { fill: "#e9ecef", w: 2.2 }), { alpha: 1 - u * u }); } p.poly([[-76, 0], [-76, -66], [-40, -86], [-40, -66], [-4, -86], [-4, -66], [32, -86], [32, -62], [76, -62], [76, 0]], { fill: s.color ?? "#dee2e6" }); for (let i = 0; i < 4; i++) p.rect(-62 + i * 32, -46, 20, 15, 1, { fill: s.on ? "#ffe066" : "#adb5bd", w: 2.2 }); p.rect(-14, -24, 28, 24, 1, { fill: "#868e96" }); } },
   shop: { w: 142, h: 120, plate: [70, 50, "#fff3bf"], note: "shop with an awning (text = name)", face: [0, -40, 0.8], draw: (p, s) => { p.rect(-62, -92, 124, 92, 2, { fill: "#fff3bf" }); p.rect(-50, -52, 60, 36, 2, { fill: "#a5d8ff" }); p.rect(22, -54, 28, 54, 2, { fill: "#a8743f" }); for (let i = 0; i < 6; i++) p.raw([[-69 + i * 23, -92], [-46 + i * 23, -92], [-46 + i * 23, -70], [-52 + i * 23, -63], [-63 + i * 23, -63], [-69 + i * 23, -70]], true, { fill: i % 2 ? PAPER : s.color ?? "#ff8787" }); p.rect(-48, -118, 96, 24, 5, { fill: PAPER }); label(p, s.text ?? "SHOP", 0, -106, 86, 18); } },
   bank: { w: 140, h: 122, note: "bank / institution", face: [0, -40, 0.8], draw: (p, s) => { p.poly([[-68, -82], [0, -121], [68, -82]], { fill: "#f1f3f5" }); p.dot(0, -94, 7.5, "#ffd43b"); for (let i = 0; i < 4; i++) p.rect(-54 + i * 31, -78, 15, 60, 2, { fill: PAPER }); p.rect(-66, -84, 132, 9, 2, { fill: "#ced4da" }); p.rect(-66, -18, 132, 9, 1, { fill: "#ced4da" }); p.rect(-72, -10, 144, 10, 1, { fill: "#adb5bd" }); label(p, s.text, 0, -66, 100, 16); } },
-  tree: { w: 104, h: 142, note: "tree; level = grown", level: 1, face: [0, -88, 0.9], draw: (p, s) => p.at(0, 0, () => { p.poly([[-9, 0], [-7, -52], [7, -52], [10, 0]], { fill: "#a8743f" }); const w = S(s.t * 1.4) * 2; p.blob([[-30, -40], [-50, -66], [-42 + w, -100], [-18 + w, -128], [14 + w, -138], [42 + w, -112], [50, -78], [34, -44], [0, -36]], { fill: s.color ?? "#8ce99a" }); p.curve([[-28, -84], [-18, -96], [-6, -92]], { w: 2.4, ink: C.greenD }); p.curve([[10, -108], [22, -114], [30, -104]], { w: 2.4, ink: C.greenD }); }, { sx: mix(0.18, 1, clamp(s.level)) }) },
+  tree: { w: 104, h: 142, note: "tree; level = grown", level: 1, face: (s) => { const k = mix(0.18, 1, clamp(s.level)); return [0, -88 * k, 0.9 * k, 47 * k, -60 * k]; }, draw: (p, s) => p.at(0, 0, () => { p.poly([[-9, 0], [-7, -52], [7, -52], [10, 0]], { fill: "#a8743f" }); const w = S(s.t * 1.4) * 2; p.blob([[-30, -40], [-50, -66], [-42 + w, -100], [-18 + w, -128], [14 + w, -138], [42 + w, -112], [50, -78], [34, -44], [0, -36]], { fill: s.color ?? "#8ce99a" }); p.curve([[-28, -84], [-18, -96], [-6, -92]], { w: 2.4, ink: C.greenD }); p.curve([[10, -108], [22, -114], [30, -104]], { w: 2.4, ink: C.greenD }); }, { sx: mix(0.18, 1, clamp(s.level)) }) },
   plant: { w: 62, h: 92, note: "potted plant; level = grown", level: 0.8, grip: [0, -14], hs: 0.55, face: [0, -15, 0.45], draw: (p, s) => { const h = clamp(s.level) * 52; const w = S(s.t * 1.8) * 3; if (h > 3) { p.curve([[0, -28], [w * 0.4, -28 - h * 0.5], [w, -30 - h]], { w: 4.4, ink: C.greenD }); for (const [k, y] of [[-1, 0.45], [1, 0.68], [-1, 0.9], [1, 1]] as const) if (h > y * 26) p.blob([[w * y, -28 - h * y], [k * 13 + w * y, -38 - h * y], [k * 27 * Math.min(1, h / 34) + w, -34 - h * y], [k * 13 + w * y, -25 - h * y]], { fill: "#69db7c", w: 2.4 }); } p.raw([[-24, -31], [24, -31], [18, 0], [-18, 0]], true, { fill: "#e6875c" }); p.rect(-27, -36, 54, 10, 2, { fill: "#f0a07c" }); } },
   flower: { w: 48, h: 90, note: "flower", grip: [0, -24], hs: 0.55, face: [0, -66, 0.42], draw: (p, s) => { const w = S(s.t * 1.8) * 2.5; p.curve([[0, 0], [2, -26], [w, -52]], { w: 4.4, ink: C.greenD }); p.blob([[1, -18], [15, -30], [24, -24], [12, -14]], { fill: "#69db7c", w: 2.2 }); p.at(w, -66, () => { for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2; p.ellipse(Math.cos(a) * 15, S(a) * 15, 9.5, 9.5, { fill: s.color ?? "#ff8fab" }); } p.ellipse(0, 0, 10, 10, { fill: "#ffd43b" }); }, { rot: w * 2 }); } },
   mountain: { w: 176, h: 122, note: "mountain with snow", face: [6, -46, 0.95], draw: (p) => { p.raw([[-88, 0], [-46, -58], [-32, -46], [14, -120], [48, -62], [58, -70], [88, 0]], true, { fill: "#adb5bd" }); p.poly([[-12, -78], [14, -120], [36, -83], [24, -74], [14, -84], [2, -72]], { fill: PAPER }); } },
@@ -174,8 +182,8 @@ const DEFS = {
   map: { w: 112, h: 78, note: "treasure map", grip: [0, -20], hs: 0.55, both: true, draw: (p) => { p.raw([[-55, -70], [-19, -76], [19, -68], [55, -76], [55, -6], [19, 0], [-19, -8], [-55, 0]], true, { fill: "#fff3bf" }); p.line([[-19, -76], [-19, -8]], fine); p.line([[19, -68], [19, 0]], fine); for (const [x, y] of [[-42, -20], [-30, -30], [-14, -32], [0, -42], [12, -52]] as const) p.line([[x, y], [x + 7, y - 4]], { w: 3.4, ink: C.redD }); p.line([[27, -62], [41, -48]], { w: 5, ink: C.redD }); p.line([[41, -62], [27, -48]], { w: 5, ink: C.redD }); } },
   pin: { w: 56, h: 84, note: "map pin", face: [0, -54, 0.55], draw: (p, s) => { p.ellipse(0, -1, 15, 4, { fill: "#dee2e6", ink: false }); p.at(0, s.on ? -Math.abs(S(s.t * 3)) * 6 : 0, () => { p.raw([[0, 0], [-20, -34], [-27, -54], [-18, -75], [0, -83], [18, -75], [27, -54], [20, -34]], true, { fill: s.color ?? "#ff6b6b" }); p.ellipse(0, -54, 11, 11, { fill: PAPER }); }); } },
   // ---- 钱、安全 ----
-  coin: { w: 58, h: 58, plate: [38, 34, "#ffe066"], note: "gold coin", grip: [0, -26], hs: 0.5, face: [0, -29, 0.55], draw: (p, s) => p.at(0, -29, () => { p.ellipse(0, 0, 28, 28, { fill: "#ffd43b" }); p.ellipse(0, 0, 20, 20, { w: 2.2, ink: C.yellowD }); p.text(0, 1, s.text ?? "$", 28, C.orangeD); }, { sx: s.on ? Math.max(0.12, Math.abs(Math.cos(s.t * 4))) : 1, sy: 1 }) },
-  coins: { w: 88, h: 74, note: "piles of coins; level = how many", level: 0.6, draw: (p, s) => { [[-26, 0.6], [2, 1], [28, 0.4]].forEach(([x, k]) => { const n = Math.max(1, Math.round(k * s.level * 9)); for (let i = 0; i < n; i++) p.rect(x - 15, -8 - i * 7.4, 30, 8, 4, { fill: "#ffd43b", w: 2.2 }); }); } },
+  coin: { w: 58, h: 58, plate: [38, 34, "#ffe066"], note: "gold coin", grip: [0, -26], hs: 0.5, face: [0, -29, 0.55], draw: (p, s) => p.at(0, -29, () => { p.ellipse(0, 0, 28, 28, { fill: "#ffd43b" }); p.ellipse(0, 0, 20, 20, { w: 2.2, ink: C.yellowD }); p.text(0, 1, s.text ?? "$", 28, C.orangeD); }, { sx: s.on && !s.mood ? Math.max(0.12, Math.abs(Math.cos(s.t * 4))) : 1, sy: 1 }) },
+  coins: { w: 88, h: 74, note: "piles of coins; level = how many", level: 0.6, face: (s) => { const y = -coinTop(s) - 19; return [2, y, 0.46, 18, y + 6]; }, draw: (p, s) => { if (s.mood) p.ellipse(2, -coinTop(s) - 19, 20, 20, { fill: "#ffe066" }); [[-26, 0.6], [2, 1], [28, 0.4]].forEach(([x, k]) => { const n = coinsIn(k, s); for (let i = 0; i < n; i++) p.rect(x - 15, -8 - i * 7.4, 30, 8, 4, { fill: "#ffd43b", w: 2.2 }); }); } },
   "money-bag": { w: 78, h: 88, plate: [54, 42, "#f3d1ad"], note: "sack of money", grip: [0, -66], hs: 0.5, face: [0, -30, 0.7], draw: (p, s) => { p.blob([[-10, -66], [-30, -50], [-38, -22], [-26, -2], [26, -2], [38, -22], [30, -50], [10, -66]], { fill: "#e6b588" }); p.blob([[-10, -66], [-18, -85], [-4, -80], [6, -87], [18, -82], [10, -66]], { fill: "#e6b588" }); p.line([[-13, -66], [13, -66]], { w: 6, ink: "#8a5a2b", taper: 0 }); p.text(0, -30, s.text ?? "$", 36, INK); } },
   cash: { w: 92, h: 48, note: "banknote", grip: [0, -14], hs: 0.5, draw: (p) => { p.rect(-45, -47, 90, 46, 3, { fill: "#b2f2bb" }); p.ellipse(0, -24, 14, 14, { fill: PAPER, w: 2.2 }); p.text(0, -23, "$", 20, C.greenD); for (const k of [-1, 1]) p.dot(k * 33, -24, 4, C.greenD); } },
   card: { w: 92, h: 60, note: "credit / id card", grip: [0, -14], hs: 0.45, draw: (p, s) => { p.rect(-45, -59, 90, 58, 7, { fill: s.color ?? "#74c0fc" }); p.rect(-36, -46, 17, 13, 2, { fill: "#ffd43b", w: 2 }); if (s.text) label(p, s.text, 0, -20, 74, 17); else lines(p, -36, -20, 60, 2, 9, PAPER); } },
@@ -189,7 +197,7 @@ const DEFS = {
   "stop-sign": { w: 66, h: 112, note: "stop paddle", grip: [0, -14], hs: 0.55, face: [0, -78, 0.6], draw: (p, s) => { p.line([[0, 0], [0, -48]], { w: 7, taper: 0, ink: "#868e96" }); const o: Pt[] = []; for (let i = 0; i < 8; i++) { const a = ((22.5 + i * 45) * Math.PI) / 180; o.push([Math.cos(a) * 33, -79 + S(a) * 33]); } p.poly(o, { fill: "#ff6b6b" }); label(p, s.text ?? "STOP", 0, -78, 52, 24, PAPER); } },
   "traffic-light": { w: 46, h: 124, note: "traffic light; level 0 red, .5 yellow, 1 green", level: 0, draw: (p, s) => { p.line([[0, 0], [0, -34]], { w: 8, taper: 0, ink: "#868e96" }); p.rect(-21, -122, 42, 90, 9, { fill: "#495057" }); const on = s.level < 0.34 ? 0 : s.level < 0.67 ? 1 : 2; ["#ff6b6b", "#ffd43b", "#69db7c"].forEach((c, i) => p.ellipse(0, -105 + i * 28, 11, 11, { fill: i === on ? c : "#868e96", w: 2.2 })); } },
   fence: { w: 132, h: 66, note: "fence / barrier", draw: (p) => { for (const y of [-46, -20]) p.rect(-64, y, 128, 9, 1, { fill: "#d9a873" }); for (let i = 0; i < 5; i++) p.poly([[-58 + i * 26, 0], [-58 + i * 26, -54], [-51 + i * 26, -64], [-44 + i * 26, -54], [-44 + i * 26, 0]], { fill: "#e6b588" }); } },
-  wall: { w: 132, h: 102, plate: [76, 60, "#ffe3e3"], note: "brick wall (firewall when on)", level: 1, face: [0, -52, 0.9], draw: (p, s) => { if (s.on) for (const x of [-44, -14, 18, 46]) flame(p, x, -94, 26, s.t, x); const n = Math.max(1, Math.round(clamp(s.level) * 5)); for (let r = 0; r < n; r++) for (let c = 0; c < 5; c++) { const x0 = -65 + c * 26 - (r % 2 ? 13 : 0); const x = Math.max(-65, x0); const w = Math.min(65, x0 + 26) - x; if (w > 4 && !(s.broken && r > 0 && r < 4 && c > 1 && c < 4)) p.rect(x, -19 - r * 19, w, 19, 1, { fill: (r + c) % 3 ? "#ff8787" : "#ffa8a8", w: 2.2 }); } } },
+  wall: { w: 132, h: 102, plate: [76, 60, "#ffe3e3"], note: "brick wall (firewall when on)", level: 1, face: (s) => { const h = courses(s) * 19; return [0, -Math.min(52, h / 2 + 2), Math.min(0.9, 0.2 + h / 120), 61, -Math.min(43, h * 0.5)]; }, draw: (p, s) => { if (s.on) for (const x of [-44, -14, 18, 46]) flame(p, x, -94, 26, s.t, x); const n = courses(s); for (let r = 0; r < n; r++) for (let c = 0; c < 5; c++) { const x0 = -65 + c * 26 - (r % 2 ? 13 : 0); const x = Math.max(-65, x0); const w = Math.min(65, x0 + 26) - x; if (w > 4 && !(s.broken && r > 0 && r < 4 && c > 1 && c < 4)) p.rect(x, -19 - r * 19, w, 19, 1, { fill: (r + c) % 3 ? "#ff8787" : "#ffa8a8", w: 2.2 }); } } },
   chest: { w: 104, h: 84, plate: [54, 34, "#e6b588"], note: "treasure chest; level = open", level: 0, face: [0, -22, 0.6], draw: (p, s) => { if (s.level > 0.05) { p.raw([[-48, -44], [-50, -56 - s.level * 18], [-30, -72 - s.level * 10], [30, -72 - s.level * 10], [50, -56 - s.level * 18], [48, -44]], true, { fill: "#a8743f" }); p.blob([[-40, -40], [-22, -56], [0, -50], [20, -58], [40, -40]], { fill: "#ffd43b" }); } else p.raw([[-50, -40], [-48, -58], [-32, -70], [32, -70], [48, -58], [50, -40]], true, { fill: "#c9925e" }); p.rect(-50, -43, 100, 42, 3, { fill: "#c9925e" }); for (const x of [-34, 34]) p.rect(x - 5, -43, 10, 42, 0, { fill: "#ffd43b", w: 2.2 }); p.rect(-9, -50, 18, 17, 3, { fill: "#ffd43b" }); } },
   // ---- 工具、仪表 ----
   hammer: { w: 58, h: 96, note: "hammer", grip: [0, -12], hs: 0.6, tilt: 22, draw: (p) => { p.poly([[-5, 0], [5, 0], [4, -72], [-4, -72]], { fill: "#d9a873" }); p.raw([[-17, -92], [17, -92], [28, -84], [30, -70], [17, -73], [-17, -72]], true, { fill: "#868e96" }); } },
@@ -224,7 +232,7 @@ const DEFS = {
   heart: { w: 84, h: 78, note: "heart; beats when on, broken = cracked", face: [0, -42, 0.7], grip: [0, -30], hs: 0.45, draw: (p, s) => { const k = s.on ? 1 + Math.max(0, S(s.t * 7)) * 0.07 : 1; p.at(0, -38, () => { heart(p, 0, 0, 40, { fill: s.color ?? "#ff6b6b" }); if (s.broken) p.line([[0, -14], [8, -2], [-7, 10], [2, 30]], { w: 5, ink: PAPER }); else p.curve([[-25, -12], [-21, -20], [-13, -22]], { w: 4, ink: PAPER }); }, { sx: k }); } },
   eye: { w: 104, h: 64, note: "eye: watches, monitors", draw: (p, s) => { p.raw([[-50, -32], [-26, -54], [0, -61], [26, -54], [50, -32], [26, -11], [0, -4], [-26, -11]], true, { fill: PAPER }); const x = S(s.t * 1.2) * 12; p.ellipse(x, -32, 20, 20, { fill: s.color ?? "#74c0fc" }); p.dot(x, -32, 10); p.dot(x + 5, -38, 4, PAPER); } },
   puzzle: { w: 78, h: 78, note: "puzzle piece", grip: [0, -30], hs: 0.45, face: [-4, -34, 0.65], draw: (p, s) => p.raw([[-36, -60], [-14, -60], [-15, -70], [-4, -77], [7, -70], [6, -60], [26, -60], [26, -40], [35, -41], [41, -30], [35, -20], [26, -21], [26, 0], [-36, 0], [-36, -21], [-26, -20], [-21, -30], [-26, -40], [-36, -39]], true, { fill: s.color ?? "#8ce99a" }) },
-  blocks: { w: 98, h: 92, note: "toy blocks; level = how many stacked", level: 1, draw: (p, s) => { const all: [number, number, string][] = [[-25, 0, "#ff8787"], [22, 0, "#74c0fc"], [-2, -44, "#ffd43b"]]; all.slice(0, Math.max(1, Math.round(s.level * 3))).forEach(([x, y, c]) => p.rect(x - 22, y - 44, 44, 44, 4, { fill: c })); } },
+  blocks: { w: 98, h: 92, note: "toy blocks; level = how many stacked", level: 1, face: (s) => (s.level > 0.84 ? [-2, -66, 0.48, 44, -30] : [-25, -22, 0.48, 44, -20]), draw: (p, s) => { const all: [number, number, string][] = [[-25, 0, "#ff8787"], [22, 0, "#74c0fc"], [-2, -44, "#ffd43b"]]; all.slice(0, Math.max(s.mood ? 2 : 1, Math.round(s.level * 3))).forEach(([x, y, c]) => p.rect(x - 22, y - 44, 44, 44, 4, { fill: c })); } },
   dice: { w: 64, h: 64, note: "dice: random, luck", grip: [0, -30], hs: 0.45, draw: (p, s) => { const k = s.on ? Math.floor(s.t * 6) % 6 : 4; p.at(0, -32, () => { p.rect(-29, -29, 58, 58, 9, { fill: PAPER }); const on = [[4], [0, 8], [0, 4, 8], [0, 2, 6, 8], [0, 2, 4, 6, 8], [0, 2, 3, 5, 6, 8]][k]; for (const i of on) p.dot(-15 + (i % 3) * 15, -15 + Math.floor(i / 3) * 15, 5, k === 0 ? "#e03131" : INK); }, { rot: s.on ? s.t * 90 : 8 }); } },
   atom: { w: 98, h: 98, note: "atom", draw: (p, s) => p.at(0, -49, () => { for (const a of [0, 60, 120]) p.at(0, 0, () => { p.ellipse(0, 0, 46, 17, { w: 3, ink: C.blueD }); const q = s.t * 3.4 + a; p.dot(Math.cos(q) * 46, S(q) * 17, 5, "#ff922b"); }, { rot: a }); p.dot(0, 0, 9, "#ff6b6b"); }) },
   dna: { w: 46, h: 112, note: "DNA", draw: (p, s) => { const a: Pt[] = []; const b: Pt[] = []; for (let i = 0; i <= 28; i++) { const y = -4 - i * 3.75; const q = i * 0.36 + (s.on ? s.t * 2 : 0); a.push([S(q) * 19, y]); b.push([-S(q) * 19, y]); if (i % 4 === 2) p.line([a[i], b[i]], { w: 3, ink: "#adb5bd" }); } p.raw(a, false, { w: 5.4, ink: "#339af0" }); p.raw(b, false, { w: 5.4, ink: "#f06595" }); } },
@@ -284,13 +292,84 @@ export const PROP_STATES = ["on", "off", "open", "closed", "full", "half", "low"
 
 export interface PropInput { kind: PropKind; t: number; level: number; on: boolean; broken: boolean; color?: string; text?: string; mood?: Mood; gaze?: Pt; talk?: number; seed?: number; still?: boolean }
 
+// ---- 换颜色 ----
+
+type Hsl = [h: number, s: number, l: number];
+function hsl(hex: string): Hsl | null {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  if (!m) return null;
+  const [r, g, b] = m.slice(1).map((x) => parseInt(x, 16) / 255);
+  const [hi, lo] = [Math.max(r, g, b), Math.min(r, g, b)];
+  const l = (hi + lo) / 2;
+  const d = hi - lo;
+  if (d < 1e-6) return [0, 0, l];
+  const h = hi === r ? ((g - b) / d + 6) % 6 : hi === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, d / (1 - Math.abs(2 * l - 1)), l];
+}
+function hexOf([h, s, l]: Hsl): string {
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => { const k = (n + h / 30) % 12; return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, "0"); };
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+const near = (a: number, b: number) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
+/** 每样东西的主色：占地最大的那种颜色（纸白、墨黑不算）。画法自己认 `color` 的是 null。 */
+const mains = new Map<PropKind, Hsl | null>();
+function mainOf(kind: PropKind): Hsl | null {
+  const hit = mains.get(kind);
+  if (hit !== undefined) return hit;
+  const d = def(kind);
+  const probe = "#01fe02";
+  const state = { t: 1, level: d.level ?? 1, on: true, broken: false };
+  const own = new Pen(3, 3, 0);
+  d.draw(own, { ...state, color: probe });
+  const area = new Map<string, number>();
+  // 彩虹少一种颜色就不是彩虹了。
+  if (kind !== "rainbow" && !own.marks.some((m) => m.fill === probe || m.ink === probe)) {
+    for (const m of own.marks) {
+      // 光用线画的（雪花、原子的轨道）：按线有多长算。
+      const line = !m.fill && m.ink ? hsl(m.ink) : null;
+      if (line && line[1] > 0.3 && !m.text) area.set(m.ink!, (area.get(m.ink!) ?? 0) + m.len * m.width);
+      const c = m.fill ? hsl(m.fill) : null;
+      if (!c || m.text || c[2] < 0.24 || (c[2] > 0.95 && c[1] < 0.6)) continue;
+      const pts = m.caps ? m.caps.flatMap((q) => q.c) : m.pts;
+      const [x, y] = [pts.map((q) => q[0]), pts.map((q) => q[1])];
+      const size = Math.max(4, Math.max(...x) - Math.min(...x)) * Math.max(4, Math.max(...y) - Math.min(...y)) * m.alpha;
+      // 灰的多半是壳子、杆子：有彩色的就换彩色的。
+      area.set(m.fill!, (area.get(m.fill!) ?? 0) + size * (c[1] < 0.2 ? 0.35 : 1));
+    }
+  }
+  const top = [...area].sort((a, b) => b[1] - a[1])[0];
+  const out = top ? hsl(top[0]) : null;
+  mains.set(kind, out);
+  return out;
+}
+/** 主色和它的深浅一起换成 `color`，别的颜色不动。 */
+function tint(marks: Mark[], main: Hsl, color: string): void {
+  const to = hsl(color);
+  if (!to) return;
+  const swap = (hex: string | null) => {
+    const c = hex ? hsl(hex) : null;
+    if (!c || c[2] < 0.2) return hex;
+    const same = main[1] < 0.2 ? c[1] < 0.25 && Math.abs(c[2] - main[2]) < 0.16 : c[1] > 0.25 && near(c[0], main[0]) < 26;
+    return same ? hexOf([to[0], to[1], clamp(to[2] + (c[2] - main[2]) * 0.8, 0.2, 0.95)]) : hex;
+  };
+  for (const m of marks) {
+    if (m.text) continue;
+    m.fill = swap(m.fill);
+    m.ink = swap(m.ink);
+  }
+}
+
 /** 画一样东西（底边中点在原点）。 */
 export function drawProp(p: Pen, i: PropInput): void {
   const d = def(i.kind);
   if (i.mood) propArms(p, d, i);
+  const from = p.marks.length;
   d.draw(p, i);
+  const main = i.color ? mainOf(i.kind) : null;
+  if (main) tint(p.marks.slice(from), main, i.color!);
   if (i.mood) {
-    const [x, y, k] = d.face ?? [0, -d.h / 2, Math.min(d.w, d.h) / 110];
+    const [x, y, k] = spotOf(d, i);
     const t = i.t;
     const slot = Math.floor(t / 2.9);
     const at = slot * 2.9 + 0.6 + rnd(slot * 2.3 + i.kind.length) * 1.7;
@@ -299,10 +378,10 @@ export function drawProp(p: Pen, i: PropInput): void {
     p.at(x, y - 3 * k, () => drawFace(p, faceOf(i.mood!), { look: i.gaze ?? [0, 0], talk: i.talk ?? 0, blink, t }), { sx: k * 1.12 });
   }
 }
+const spotOf = (d: Def, s: PropState): FaceSpot => (typeof d.face === "function" ? d.face(s) : d.face) ?? [0, -d.h / 2, Math.min(d.w, d.h) / 110];
 /** 活过来的东西有一双小手，姿势跟着情绪。 */
 function propArms(p: Pen, d: Def, i: PropInput): void {
-  const x = d.w / 2 - 5;
-  const y = -d.h * 0.42;
+  const [, , , x = d.w / 2 - 5, y = -d.h * 0.42] = spotOf(d, i);
   const t = i.t;
   const up: Partial<Record<Mood, [number, number]>> = { joy: [20, -34], star: [20, -32], love: [15, -20], surprised: [22, -20], shocked: [16, -36], scared: [12, -36], furious: [22, -24], silly: [22, -28], happy: [22, -8], proud: [12, 16], angry: [12, 16], determined: [12, 16], wink: [22, -14], dizzy: [22, 6] };
   const [ax, ay] = up[i.mood!] ?? [15, 21];

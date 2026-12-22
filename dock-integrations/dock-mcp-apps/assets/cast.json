@@ -1268,7 +1268,11 @@
    "floor": 800
   },
   "nature": {
-   "note": "green hills, clouds, a sun",
+   "note": "green hills, clouds, a sun (its own: don't add another)",
+   "floor": 800
+  },
+  "sunset": {
+   "note": "evening: red sky, its own big red sun going down behind the hills",
    "floor": 800
   },
   "sky": {
@@ -1276,11 +1280,11 @@
    "floor": 780
   },
   "night": {
-   "note": "night: moon, stars, dark hills",
+   "note": "a dark night: bright moon (its own), stars, black hills",
    "floor": 800
   },
   "space": {
-   "note": "outer space: stars, planets",
+   "note": "outer space: black sky, stars, a ringed planet, the Earth far away",
    "floor": 800
   },
   "sea": {
@@ -1320,7 +1324,7 @@
    "floor": 810
   },
   "desert": {
-   "note": "a desert: dunes and a hot sun",
+   "note": "a desert: dunes and a hot sun (its own)",
    "floor": 800
   }
  },

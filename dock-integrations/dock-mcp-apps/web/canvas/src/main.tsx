@@ -25,7 +25,7 @@ import {
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import { App, applyHostStyleVariables, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
-import { sortByRemoteOrder, viewportOf, within } from "./geometry";
+import { sortByRemoteOrder, viewportOf, wholeView, within } from "./geometry";
 import { loadMergedLibraryItems, savePersonalLibraryItems } from "./library";
 import { INK_SECONDS, inkRun } from "./inkIn";
 import { isLive, LIVE_PREFIX, livePlan, matchesPageQuery, stepsWritten } from "./live";
@@ -34,6 +34,7 @@ import { BoardCard, CARD_CSS, CardFull, CardLayer, cardInfo, cardShots, cards, i
 import { loadFonts, makeFilm, preview, runFilm, voiceOf, wordsOf } from "./film";
 import { figureFile, materialize, syncFigures } from "./materialize";
 import { Player, PLAYER_CSS, SPEEDS, type Chapter, type PlayerProps, type PlayMode } from "./player";
+import { minJerk } from "./motion";
 import { Show } from "./show";
 import { Soundtrack } from "./soundtrack";
 import { camOf, StageView } from "./stageView";
@@ -92,6 +93,34 @@ const LIVE_OPACITY = 45;
 const CURSOR_LINGER_MS = 1500;
 /** 画布上下盖着的工具条（屏幕像素）：Agent 画的东西要落在这圈里面才算看得见。 */
 const VIEW_PAD = { top: 72, right: 40, bottom: 80, left: 40 };
+let gliding = 0;
+/** 整页都看得到，正好放满（Excalidraw 自己的按 10% 一档取整，一行分镜会缩成一小条）。`glide`：滑过去几毫秒；手一碰就停。 */
+function showWhole(a: Api, glide = 0): void {
+  cancelAnimationFrame(gliding);
+  const s = a.getAppState();
+  const view = { width: s.width as number, height: s.height as number };
+  const to = wholeView(a.getSceneElements(), view, VIEW_PAD);
+  if (!to) return;
+  const put = (cam: Cam) => a.updateScene({ appState: camToAppState(cam, view), captureUpdate: CaptureUpdateAction.NEVER });
+  if (!glide || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return put(to);
+  const from = camOf(s);
+  const t0 = performance.now();
+  const stop = () => {
+    cancelAnimationFrame(gliding);
+    for (const k of ["wheel", "pointerdown", "keydown"]) window.removeEventListener(k, stop, true);
+  };
+  for (const k of ["wheel", "pointerdown", "keydown"]) window.addEventListener(k, stop, { capture: true, passive: true });
+  const tick = (now: number) => {
+    const u = minJerk(Math.min(1, (now - t0) / glide));
+    const zoom = from.zoom * (to.zoom / from.zoom) ** u;
+    // 缩放和平移一起走时盯着的那一点走直线：按 1/zoom 混合，不会先甩出去再回来。
+    const k = Math.abs(to.zoom - from.zoom) < 1e-4 ? u : (1 / zoom - 1 / from.zoom) / (1 / to.zoom - 1 / from.zoom);
+    put({ cx: from.cx + (to.cx - from.cx) * k, cy: from.cy + (to.cy - from.cy) * k, zoom });
+    if (u < 1) gliding = requestAnimationFrame(tick);
+    else stop();
+  };
+  gliding = requestAnimationFrame(tick);
+}
 
 /** 这些元素整个看得见（不被工具条挡住）。 */
 function inView(a: { getAppState: () => Record<string, any> }, els: readonly El[]): boolean {
@@ -191,6 +220,15 @@ function pickAppPrefs(s: Record<string, any> | undefined | null): Record<string,
   if (typeof s.gridModeEnabled === "boolean") out.gridModeEnabled = s.gridModeEnabled;
   if (typeof s.objectsSnapModeEnabled === "boolean") out.objectsSnapModeEnabled = s.objectsSnapModeEnabled;
   return out;
+}
+
+/** 宿主说了现在是浅色还是深色：画板跟着它走，存在画板里的那个（上次打开时的）不算数。 */
+let hostTheme: "light" | "dark" | null = null;
+const noteTheme = (t: unknown) => void (hostTheme = t === "dark" || t === "light" ? t : hostTheme);
+function savedPrefs(s: Record<string, any> | undefined | null): Record<string, any> {
+  const p = pickAppPrefs(s);
+  if (hostTheme) delete p.theme;
+  return p;
 }
 
 interface HudState {
@@ -452,7 +490,7 @@ function Board() {
     if (figures.files.length) a.addFiles(figures.files);
     merged.splice(0, merged.length, ...figures.elements);
     applying.current = true;
-    const remotePrefs = pickAppPrefs(r.appState);
+    const remotePrefs = savedPrefs(r.appState);
     if (remotePrefs.theme === "dark" || remotePrefs.theme === "light") setBoardTheme(remotePrefs.theme);
     a.updateScene({
       elements: merged,
@@ -468,7 +506,7 @@ function Board() {
     for (const id of Object.keys(r.files ?? {})) syncedFiles.current.add(id);
     if (made.length || touched.length) {
       await save(r.pending.map((p) => p.id));
-      if (made.length && !followed) a.scrollToContent(undefined, { fitToContent: true, animate: true });
+      if (made.length && !followed) showWhole(a, 500);
       else if (made.length && !inView(a, made)) {
         const zoom = (a.getAppState().zoom?.value as number | undefined) ?? 1;
         a.scrollToContent(made as never, { fitToContent: true, viewportZoomFactor: 0.95, canvasOffsets: VIEW_PAD, maxZoom: zoom, animate: true });
@@ -751,7 +789,7 @@ function Board() {
     if (t >= tl.duration && !draft.current?.runId) {
       // 自己放完的（没被挪过视图）：退后一步，整页分镜都看得到。
       const whole = tl.scenes.length > 0 && !hud.current.get().free;
-      void finishPlayback().then(() => whole && api.current?.scrollToContent(undefined, { fitToContent: true, animate: true, duration: 700 }));
+      void finishPlayback().then(() => whole && api.current && showWhole(api.current, 700));
       return;
     }
     c.raf = window.requestAnimationFrame(tick);
@@ -1103,7 +1141,7 @@ function Board() {
 
       setReplayRun(latestRun(r.trace));
 
-      const remotePrefs = pickAppPrefs(r.appState);
+      const remotePrefs = savedPrefs(r.appState);
       if (remotePrefs.theme === "dark" || remotePrefs.theme === "light") setBoardTheme(remotePrefs.theme);
       const fresh = freshRun(r.trace, r.rev);
       if (fresh && fresh.length > 0 && (r.pending?.length ?? 0) > 0 && playedRunId.current !== fresh[0].runId) {
@@ -1144,7 +1182,7 @@ function Board() {
       if (made.length || touched.length) {
         await save(r.pending.map((p) => p.id), [], loadedPage);
       }
-      if (nextEls.length) a.scrollToContent(undefined, { fitToContent: true });
+      if (nextEls.length) showWhole(a);
       scheduleContext(true);
       return;
     }
@@ -1346,6 +1384,7 @@ function Board() {
     app.onhostcontextchanged = (p) => {
       setCtx((c) => ({ ...c, ...p }));
       if (p.theme === "dark" || p.theme === "light") {
+        noteTheme(p.theme);
         setBoardTheme(p.theme);
         if (api.current) {
           applying.current = true;
@@ -1404,6 +1443,7 @@ function Board() {
       .then(() => (firstLoad ??= tool("canvas_load")))
       .then(async (loaded) => {
         const c = app.getHostContext();
+        noteTheme(c?.theme);
         setCtx(c);
         if (c?.styles?.variables) applyHostStyleVariables(c.styles.variables);
         if (isReadOnlyPreview(c)) {
@@ -1425,7 +1465,7 @@ function Board() {
           setPages(scene.pages);
         }
         if (typeof scene.manifestRev === "number") manifestRev.current = scene.manifestRev;
-        const initPrefs = pickAppPrefs(scene.appState);
+        const initPrefs = savedPrefs(scene.appState);
         const startTheme = initPrefs.theme === "dark" || initPrefs.theme === "light" ? initPrefs.theme : c?.theme === "dark" ? "dark" : "light";
         setBoardTheme(startTheme);
         syncedPrefs.current = JSON.stringify({ ...initPrefs, theme: startTheme });
@@ -1702,7 +1742,7 @@ function Board() {
               resultBeforeMount.current = false;
               void refresh(false, true).finally(() => clearLive(true));
             } else if (live) showLive(live.args, live.final);
-            if (!agentFramed.current && !bootPlay) api.current?.scrollToContent(undefined, { fitToContent: true });
+            if (!agentFramed.current && !bootPlay && api.current) showWhole(api.current);
           }, 50);
         }}
         initialData={initialExcalidrawData}

@@ -134,7 +134,8 @@ pub fn open_scene(
     let backdrop = backdrop.unwrap_or_else(|| PAPER.into());
     let mut own = key.clone();
     let mut n = 2;
-    while scene.id_taken(&backdrop_id(&own)) {
+    // 上一遍讲完收走的那一场不占名字：重讲还叫原来的。
+    while scene.shape(&backdrop_id(&own)).is_some() {
         own = format!("{key}-{n}");
         n += 1;
     }
@@ -709,12 +710,12 @@ pub fn send_extra(inner: &Value, payload: &Value, cue: &mut Value) -> Result<(),
     let text = str_of(inner, "text").or_else(|| str_of(payload, "text"));
     let kind = match what {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some((pick(List::Props, s)?, None)),
+        Some(Value::String(s)) => Some((pick(List::Props, s)?, None, None)),
         Some(o @ Value::Object(_)) => {
             let k = str_of(o, "prop")
                 .or_else(|| str_of(o, "kind"))
                 .ok_or("send.as 要写物件名，或 { prop, text }")?;
-            Some((pick(List::Props, k)?, str_of(o, "text")))
+            Some((pick(List::Props, k)?, str_of(o, "text"), Some(o)))
         }
         Some(o) => {
             return Err(format!(
@@ -724,8 +725,16 @@ pub fn send_extra(inner: &Value, payload: &Value, cue: &mut Value) -> Result<(),
         }
     };
     let thrown = kind.is_some();
-    if let Some((k, t)) = kind {
+    if let Some((k, t, spec)) = kind {
         let mut a = json!({ "kind": k });
+        let given = |key: &str| spec.and_then(|o| str_of(o, key));
+        // 红的光、蓝的光：同一样东西靠颜色分。
+        if let Some(c) = given("color").or_else(|| str_of(inner, "color")) {
+            a["color"] = json!(figures::prop_color(c)?);
+        }
+        if let Some(m) = given("mood") {
+            a["mood"] = json!(pick(List::Moods, m)?);
+        }
         if let Some(t) = t.or(text) {
             a["text"] = json!(t);
         }

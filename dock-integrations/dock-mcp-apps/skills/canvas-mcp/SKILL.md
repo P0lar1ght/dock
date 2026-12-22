@@ -70,7 +70,8 @@ What makes it work, and what every script needs:
 - **Few words on the board**: names and numbers. The caption carries the sentence.
 - **Change scene** when the place or the question changes, every 2–4 steps. 2–4 characters or things at a time.
 
-Then look at the hints in the result (`版面提示`): they are measured and usually right. Fix them. See the pixels with
+Then look at the hints in the result (`版面提示`: hard to see; `演出提示`: nobody is acting): they are measured and
+usually right. Fix them and send the script again with the same ids; it replaces the last telling. See the pixels with
 `canvas_film { "preview": true }`, or the UI `snapshot` view tool (`app_canvas__snapshot` in Dock) for a diagram.
 
 ## Topics

@@ -3,10 +3,10 @@
 // 画的是「画布坐标」里的东西；镜头（cam）把它们换到屏幕上。不碰 Excalidraw，也不管时间从哪来。
 
 import {
-  Pen, boil, clamp, drawBubble, drawFx, drawProp, hash, isFx, isMotion, isProp, mix, movedBy, noise, paint, propSize, propState, reveal, smooth, spring,
+  Pen, boil, clamp, drawBubble, drawFx, drawProp, hash, isFx, isMood, isMotion, isProp, mix, movedBy, noise, paint, propSize, propState, reveal, smooth, spring,
   type BubbleKind, type Mark, type Moved, type Pt,
 } from "dock-core/sketch";
-import { actorBox, actorMarks, backdropMarks, castOf, propMarks } from "./actors.ts";
+import { actorBox, actorMarks, backdropMarks, castOf, dyeIn, isNightPlace, propMarks } from "./actors.ts";
 import { drawInk, drawText, inkOf, measure, night, textInk, textTip, tipOf, HAND_FONT, type P } from "./shapes.ts";
 import { minJerk, pointAt, type Pt as Point } from "./motion.ts";
 import { actorOf, backdropOf, boxOf, propOf, type ActiveCue, type Cam, type El, type Live, type Rect, type Speaking } from "./timeline.ts";
@@ -69,6 +69,10 @@ export interface StageInput {
   /** 大家的目光往哪看。 */
   look?: Point | null;
   skip?: ReadonlySet<string>;
+  /** 主持正从大家身后走过：画在布景和字的上面、人和东西的下面（在屏幕坐标里画）。 */
+  behind?: () => void;
+  /** 这一场从头到尾放过哪些物件：布景自带的同一样（太阳、月亮）一直让位，不会中途消失。不给就看眼前台上有什么。 */
+  placed?: (scene: string) => ReadonlySet<string>;
 }
 
 const center = (r: Rect): Point => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
@@ -262,11 +266,55 @@ export function penAt(e: El, u: number, clock = 0): Point {
 
 /** 深色主题里人物外面那圈边。 */
 export const HALO = { color: "#efe9dc", w: 3.4 };
-/** 黑纸上直接画的东西才换色；画在布景（一张完整的彩色画）里的不换。 */
-function onNight(e: El, i: StageInput): boolean {
-  if (!i.dark) return false;
+const pictures = new WeakMap<StageInput, El[]>();
+/** 这个元素画在哪张布景（一张完整的彩色画）里。 */
+function pictureOf(e: El, i: StageInput): string | null {
+  let all = pictures.get(i);
+  if (!all) pictures.set(i, (all = i.elements.filter((b) => !b.isDeleted && isPicture(backdropOf(b)))));
+  if (!all.length) return null;
   const c = center(boxOf(e));
-  return !i.elements.some((b) => !b.isDeleted && isPicture(backdropOf(b)) && c.x >= b.x && c.x <= b.x + b.width && c.y >= b.y && c.y <= b.y + b.height);
+  const b = all.find((b) => c.x >= b.x && c.x <= b.x + b.width && c.y >= b.y && c.y <= b.y + b.height);
+  return b ? backdropOf(b) : null;
+}
+/** 底是黑的：直接画在黑纸上，或者画在夜晚、太空里。白天的布景在深色主题里也不变。 */
+function onNight(e: El, i: StageInput): boolean {
+  const pic = pictureOf(e, i);
+  return pic ? isNightPlace(pic) : !!i.dark;
+}
+/** 布景上的字外面垫一圈：浅的垫白，黑的垫夜色。写在框里的不用。 */
+function rimOf(e: El, i: StageInput, all: ReadonlyMap<string, El>): string | undefined {
+  const box = e.containerId ? all.get(e.containerId) : undefined;
+  if (box && box.type !== "arrow" && box.type !== "line") return undefined;
+  const pic = pictureOf(e, i);
+  return !pic ? undefined : isNightPlace(pic) ? "rgba(25, 28, 54, 0.82)" : "rgba(255, 255, 255, 0.82)";
+}
+/** 台上另外放了哪些物件。 */
+function placedIn(e: El, i: StageInput): ReadonlySet<string> {
+  const id = e.customData?.dockScene?.id;
+  if (i.placed && typeof id === "string") return i.placed(id);
+  const out = new Set<string>();
+  for (const x of i.elements) {
+    const kind = x.isDeleted ? undefined : propOf(x)?.kind;
+    if (!kind) continue;
+    const c = center(boxOf(x));
+    if (c.x >= e.x && c.x <= e.x + e.width && c.y >= e.y && c.y <= e.y + e.height) out.add(kind);
+  }
+  return out;
+}
+/** 白纸：淡淡的方格，底下一条桌边，人不至于站在半空里。 */
+function sheet(ctx: Ctx, tint: (c: string) => string): void {
+  const [L, R, T, B] = [-400, 2000, -200, 1100];
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = tint("#e9eef3");
+  ctx.beginPath();
+  for (let x = L; x <= R; x += 80) { ctx.moveTo(x, T); ctx.lineTo(x, 790); }
+  for (let y = T; y <= 790; y += 80) { ctx.moveTo(L, y); ctx.lineTo(R, y); }
+  ctx.stroke();
+  ctx.fillStyle = tint("#f6f0e4");
+  ctx.fillRect(L, 790, R - L, B - 790);
+  const p = new Pen(7, 3, 0.8);
+  p.curve(Array.from({ length: 15 }, (_, i): Pt => [L + ((R - L) * i) / 14, 790 + noise(i * 0.7, 4) * 3]), { ink: tint("#d9cdb8"), w: 3 });
+  paint(ctx as never, p.marks);
 }
 export const isPicture = (place: string | null | undefined): boolean => !!place && place !== "paper";
 const flips = new WeakMap<HTMLImageElement, HTMLCanvasElement>();
@@ -345,7 +393,7 @@ function body(ctx: Ctx, e: El, l: Live | undefined, i: StageInput, bodies: Map<s
   if (prop) {
     const { x, y, k } = standOf(e);
     const talking = i.speaking?.who === e.id;
-    const marks = propMarks(e.id, prop, { t: i.clock, still: i.still || u !== undefined, talk: talking ? i.speaking!.level : 0, gaze: prop.mood ? gazeTo({ x, y: y - e.height / 2 }, i.look, i.clock, hash(e.id)) : undefined });
+    const marks = propMarks(e.id, prop.color ? prop : { ...prop, color: dyeIn(pictureOf(e, i), prop.kind) }, { t: i.clock, still: i.still || u !== undefined, talk: talking ? i.speaking!.level : 0, gaze: prop.mood ? gazeTo({ x, y: y - e.height / 2 }, i.look, i.clock, hash(e.id)) : undefined });
     ctx.translate(x, y);
     // 有脸的东西也是活的：呼吸，说话时一鼓一鼓。
     const puff = prop.mood && !i.still && u === undefined ? Math.sin(i.clock * 2.3 + (hash(e.id) % 7)) * 0.012 + (talking ? i.speaking!.level * 0.045 : 0) : 0;
@@ -371,7 +419,8 @@ function body(ctx: Ctx, e: El, l: Live | undefined, i: StageInput, bodies: Map<s
     }
     ctx.translate(e.x, e.y);
     ctx.scale(e.width / 1600, e.height / 900);
-    paint(ctx as never, backdropMarks(place, i.still ? 2 : i.clock));
+    if (place === "paper") sheet(ctx, tint);
+    else paint(ctx as never, backdropMarks(place, i.still ? 2 : i.clock, placedIn(e, i)));
     ctx.restore();
     if (!i.bleed) {
       // 看板时一场就是一格漫画：描一圈边，左上角写着这一场叫什么。
@@ -423,7 +472,7 @@ function body(ctx: Ctx, e: El, l: Live | undefined, i: StageInput, bodies: Map<s
   }
   if (e.type === "text") {
     ctx.translate(e.x, e.y);
-    drawText(ctx, textInk(e), u ?? 1, tint);
+    drawText(ctx, textInk(e), u ?? 1, tint, rimOf(e, i, all));
     return;
   }
   const ink = inkOf(e);
@@ -598,7 +647,7 @@ function drawCue(ctx: Ctx, a: ActiveCue, i: StageInput, all: ReadonlyMap<string,
           const [t0, t1] = [at(Math.max(0, e - 0.13)), at(Math.max(0, e - 0.05))];
           if (a.p > 0.12 && a.p < 0.9) p.line([[t0.x, t0.y + o * k * 1.6], [t1.x, t1.y + o * k * 1.6]], { ink: "#adb5bd", w: 2.6, alpha: 0.8 });
         }
-        p.at(head.x, head.y + (size.h * k) / 2, () => p.at(0, -size.h / 2, () => p.at(0, size.h / 2, () => drawProp(p, { kind: a.cue.as!.kind as never, t: i.clock, ...propState(a.cue.as!.kind as never, undefined, undefined), text: a.cue.as!.text })), { rot: lean }), { sx: k });
+        p.at(head.x, head.y + (size.h * k) / 2, () => p.at(0, -size.h / 2, () => p.at(0, size.h / 2, () => drawProp(p, { kind: a.cue.as!.kind as never, t: i.clock, ...propState(a.cue.as!.kind as never, undefined, undefined), text: a.cue.as!.text, color: a.cue.as!.color, ...(a.cue.as!.mood && isMood(a.cue.as!.mood) ? { mood: a.cue.as!.mood } : {}) })), { rot: lean }), { sx: k });
       } else {
         // 一颗墨点拖着尾巴跑。
         const n = 9;
@@ -643,13 +692,25 @@ export function drawStage(ctx: Ctx, i: StageInput): Map<string, Body> {
   ctx.scale(i.cam.zoom, i.cam.zoom);
   ctx.translate(-i.cam.cx, -i.cam.cy);
   const lower = nameShifts(i.elements);
+  let tucked = i.behind;
+  const pass = () => {
+    ctx.save();
+    ctx.translate(i.cam.cx, i.cam.cy);
+    ctx.scale(1 / i.cam.zoom, 1 / i.cam.zoom);
+    ctx.translate(-i.width / 2, -i.height / 2);
+    tucked?.();
+    ctx.restore();
+    tucked = undefined;
+  };
   for (let e of i.elements) {
+    if (tucked && !e.isDeleted && (actorOf(e) || propOf(e))) pass();
     if (e.isDeleted || i.skip?.has(e.id)) continue;
     const l = i.live?.get(e.id);
     if (lower.has(e.id)) e = { ...e, y: e.y + lower.get(e.id)! } as El;
     if (!meets(boxOf(e), view, backdropOf(e) ? (i.bleed ? 400 : 0) : l ? 700 : 60)) continue;
     drawElement(ctx, e, l, i, bodies, all);
   }
+  if (tucked) pass();
   for (const a of i.cues ?? []) if (a.cue.kind !== "bubble") drawCue(ctx, a, i, all);
   const taken: Rect[] = i.elements.filter((e) => actorOf(e) && meets(boxOf(e), view, 0)).map((e) => {
     const b = boxOf(e);

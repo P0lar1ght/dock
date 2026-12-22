@@ -1044,7 +1044,7 @@ fn flip_of(shape: &Value) -> Result<Option<bool>, String> {
     }
 }
 
-fn prop_color(raw: &str) -> Result<String, String> {
+pub fn prop_color(raw: &str) -> Result<String, String> {
     // 物件用中间调：比线条色淡、比底色深。
     let mid = match normal(raw).as_str() {
         "blue" => "#74c0fc",
@@ -1354,6 +1354,11 @@ fn set_label(scene: &mut Scene, id: &str, text: &str) {
     if text.trim().is_empty() {
         return;
     }
+    // 人和名字是一起删、一起重画的：人记着的下限，名字也要压过。
+    let floor = scene
+        .shape(id)
+        .and_then(|e| e.pointer("/customData/dockMinVersion"))
+        .and_then(Value::as_u64);
     let font = if scene.stage.is_some() { 34.0 } else { 20.0 };
     let part = charts::raw_text(
         charts::TextPart {
@@ -1368,7 +1373,7 @@ fn set_label(scene: &mut Scene, id: &str, text: &str) {
         &format!("{id}-g"),
         id,
     );
-    scene.pending.push(part);
+    push_reborn(scene, part, floor);
 }
 
 /// 模型给的 `x` / `y`（站的位置）换成元素的左上角；内部的挪动（对齐、排布）直接给左上角，不走这里。
@@ -1491,6 +1496,20 @@ pub fn add_backdrop(scene: &mut Scene, stage: &Stage) {
         custom,
     );
     e["locked"] = json!(true);
+    push_reborn(scene, e, None);
+}
+
+/// 放进待画的骨架。同一个 id 上一遍用过又删了：删除记录让位，新的记下要压过它的版本
+/// （界面合并时版本高的赢）。`floor`：别处已经清掉的删除记录算出来的下限。
+fn push_reborn(scene: &mut Scene, mut e: Value, floor: Option<u64>) {
+    let mut min = floor;
+    if let Some(i) = id_of(&e).and_then(|id| scene.index_of(id)) {
+        let old = scene.elements.remove(i);
+        min = min.max(Some(num(&old, "version") as u64 + 1));
+    }
+    if let Some(v) = min {
+        e["customData"]["dockMinVersion"] = json!(v);
+    }
     scene.pending.push(e);
 }
 
@@ -1586,13 +1605,14 @@ fn raw_freedraw(id: &str, pts: &[(f64, f64)], ink: &Ink<'_>, custom: Value) -> V
     })
 }
 
+/// 没人占着的 id。删掉的不算占着（放进去时用 [`push_reborn`]）。
 fn free_id(scene: &Scene, base: &str) -> String {
-    if !scene.id_taken(base) {
+    if scene.shape(base).is_none() {
         return base.to_string();
     }
     (2..)
         .map(|n| format!("{base}-{n}"))
-        .find(|i| !scene.id_taken(i))
+        .find(|i| scene.shape(i).is_none())
         .expect("unbounded")
 }
 
@@ -1772,18 +1792,17 @@ pub fn add_mark(scene: &mut Scene, payload: &Value) -> Result<Vec<String>, Strin
             }
         }
         for (i, pts) in strokes.iter().enumerate() {
-            if i == 0 {
-                scene
-                    .pending
-                    .push(raw_freedraw(&id, pts, &own, custom.clone()));
+            let e = if i == 0 {
+                raw_freedraw(&id, pts, &own, custom.clone())
             } else {
-                scene.pending.push(raw_freedraw(
+                raw_freedraw(
                     &format!("{id}__p{i}"),
                     pts,
                     &own,
                     json!({ "dockMark": target, "dockStampPart": id }),
-                ));
-            }
+                )
+            };
+            push_reborn(scene, e, None);
         }
         made.push(id);
     }
@@ -1834,16 +1853,19 @@ pub fn add_title(scene: &mut Scene, payload: &Value) -> Result<String, String> {
         },
         None => "#1e1e1e".into(),
     };
-    let id = match text_field(payload, "id")? {
+    let (id, floor) = match text_field(payload, "id")? {
         Some(i) if !i.is_empty() => {
-            claim_id_and_clear_tombstones(scene, &json!({ "id": i }), "title", 0)?.0
+            claim_id_and_clear_tombstones(scene, &json!({ "id": i }), "title", 0)?
         }
-        _ => free_id(
-            scene,
-            &match &scene.stage {
-                Some(s) => format!("title-{}", s.id),
-                None => "title".into(),
-            },
+        _ => (
+            free_id(
+                scene,
+                &match &scene.stage {
+                    Some(s) => format!("title-{}", s.id),
+                    None => "title".into(),
+                },
+            ),
+            None,
         ),
     };
     let group = format!("{id}-g");
@@ -1852,10 +1874,10 @@ pub fn add_title(scene: &mut Scene, payload: &Value) -> Result<String, String> {
         "fontFamily": 5, "textAlign": "center", "strokeColor": stroke,
         "customData": { "dockAnchor": { "x": cx, "align": "center" } },
     });
-    scene.pending.push(main);
+    push_reborn(scene, main, floor);
     if payload.get("underline").and_then(super::scene::bool_arg) != Some(false) {
         let y = top + h + font * 0.04;
-        scene.pending.push(raw_freedraw(
+        let line = raw_freedraw(
             &format!("{id}__p1"),
             &wavy(cx - w * 0.46, cx + w * 0.46, y, font * 0.05),
             &Ink {
@@ -1864,10 +1886,11 @@ pub fn add_title(scene: &mut Scene, payload: &Value) -> Result<String, String> {
                 opacity: 100.0,
             },
             json!({ "dockStampPart": id }),
-        ));
+        );
+        push_reborn(scene, line, floor);
     }
     if let Some(sub) = sub {
-        scene.pending.push(charts::raw_text(
+        let part = charts::raw_text(
             charts::TextPart {
                 id: format!("{id}__p2"),
                 text: &sub,
@@ -1879,7 +1902,8 @@ pub fn add_title(scene: &mut Scene, payload: &Value) -> Result<String, String> {
             },
             &group,
             &id,
-        ));
+        );
+        push_reborn(scene, part, floor);
     }
     Ok(id)
 }

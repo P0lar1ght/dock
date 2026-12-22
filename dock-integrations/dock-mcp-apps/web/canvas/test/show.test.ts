@@ -4,6 +4,7 @@ import { BACKDROP_NAMES, backdropFloor, PROP_NAMES, ROLE_NAMES } from "dock-core
 import { actorSvg, backdropSvg, propSvg, svgUrl } from "../src/actors.ts";
 import { Host } from "../src/host.ts";
 import { inkRun } from "../src/inkIn.ts";
+import { inBubble } from "../src/show.ts";
 import { nameShifts } from "../src/stage.ts";
 import { buildTimeline, cameraAt, resolveCamera, type El, type TraceStep } from "../src/timeline.ts";
 
@@ -146,4 +147,68 @@ test("台上没空地了，主持从底边探头也不站在字幕里", () => {
     assert.ok(gap > 0, `t=${t.toFixed(1)} 站进字幕里 ${(-gap).toFixed(0)}px`);
   }
   assert.ok(peeked > 5, `这场戏得真的探头才算数：${peeked}`);
+});
+
+test("赶路时从人身后绕过去，画画时在最前面", () => {
+  const at = (id: string, x: number) => actor(id, x - 123, 382);
+  const { tl, host } = play([
+    step(1, "左边有一个人。", [at("a", 300)], { scene: room, base: { elements: [], pending: [] } }),
+    step(2, "中间又来了一个人，他站着听。", [at("b", 800)]),
+    step(3, "最右边还有一台机器。", [box("srv", 1250, 500, 200, 280)]),
+  ]);
+  const segs = resolveCamera(tl, VIEW);
+  let crossed = 0;
+  for (let t = 0; t < tl.duration; t += 1 / 30) {
+    const h = host.at(t, t, null);
+    if (!h) continue;
+    if (h.tip) assert.ok(!h.behind, `t=${t.toFixed(2)} 在画画却躲在人后面`);
+    if (h.tip || h.floor! - h.y > 8 * h.k || h.state.pose !== "run") continue;
+    const cam = cameraAt(segs, t);
+    for (const e of tl.frameAt(t).elements.filter((q) => q.id === "a" || q.id === "b")) {
+      const x = (e.x + e.width / 2 - cam.cx) * cam.zoom + VIEW.width / 2;
+      if (Math.abs(x - h.x) > 20) continue;
+      crossed++;
+      assert.ok(h.behind, `t=${t.toFixed(2)} 从 ${e.id} 脸前穿过去了`);
+    }
+  }
+  assert.ok(crossed > 0, "这场戏里他得真的路过谁");
+});
+
+test("说话的人说到一半退场，剩下的半句改走字幕，关掉声音也不缺话", () => {
+  const { tl } = play([
+    film[0],
+    { ...step(2, "明年开始，我也能赚钱啦，回头见。", []), who: "cat", beats: [{ op: "exit", at: "赚钱", exit: "poof", drop: ["cat"] }] } as TraceStep,
+  ]);
+  const at = (t: number) => inBubble(tl, tl.frameAt(t));
+  const { start, end } = tl.steps[1];
+  assert.equal(at(start + 0.2), true);
+  assert.equal(at(end - 0.1), false);
+  assert.equal(inBubble(tl, tl.frameAt(tl.steps[0].end - 0.1)), false, "主持说的一直走字幕");
+});
+
+test("梯子架在谁跟前，主持连人带梯子都在他身后，不挡脸", () => {
+  const cast = [actor("kid", 520, 382)];
+  const { tl, host } = play([
+    step(1, "小满抬头看着天。", cast, { scene: room, base: { elements: [], pending: [] } }),
+    step(2, "他想知道一件事，写在最上面。", [box("title", 480, 70, 420, 110)]),
+  ]);
+  const segs = resolveCamera(tl, VIEW);
+  let hid = 0;
+  for (let t = 0; t < tl.duration; t += 1 / 30) {
+    const h = host.at(t, t, null);
+    if (!h || h.floor! - h.y < 60 * h.k) continue;
+    const cam = cameraAt(segs, t);
+    const [l, r] = [520 + 70, 520 + 177].map((x) => (x - cam.cx) * cam.zoom + VIEW.width / 2);
+    if (h.x < l || h.x > r) continue;
+    hid++;
+    assert.ok(h.behind, `t=${t.toFixed(2)} 站在梯子上挡着小满`);
+  }
+  assert.ok(hid > 0, "这场戏里梯子得真的架在他跟前");
+});
+
+test("这一场放过太阳，布景自带的从第一格起就让位", () => {
+  const sun = { type: "image", id: "sun", x: 900, y: 300, width: 200, height: 200, version: 1, opacity: 100, customData: { dockProp: { kind: "sun" } } } as unknown as El;
+  const { tl } = play([film[0], step(2, "太阳出来了。", [sun])]);
+  assert.ok(tl.placed("s1").has("sun"));
+  assert.ok(!tl.placed("别的场").has("sun"));
 });

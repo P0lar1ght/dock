@@ -535,29 +535,42 @@ export function textInk(e: El): TextInk {
 }
 
 /** 写字：前面的字写完了，正在写的那个从左往右露出来。 */
-export function drawText(ctx: CanvasRenderingContext2D, ink: TextInk, u = 1, tint: Tint = same): void {
-  ctx.font = ink.font;
+/** `rim`：字外面垫一圈底色，写在花哨的布景上也看得清。 */
+export function drawText(ctx: CanvasRenderingContext2D, ink: TextInk, u = 1, tint: Tint = same, rim?: string): void {
+  if (rim) {
+    ctx.save();
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = Math.max(4, ink.size * 0.2);
+    ctx.lineJoin = "round";
+    writeText(ctx, ink, u, (s, x, y) => ctx.strokeText(s, x, y));
+    ctx.restore();
+  }
   ctx.fillStyle = tint(ink.color);
+  writeText(ctx, ink, u, (s, x, y) => ctx.fillText(s, x, y));
+}
+
+function writeText(ctx: CanvasRenderingContext2D, ink: TextInk, u: number, put: (s: string, x: number, y: number) => void): void {
+  ctx.font = ink.font;
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
   let left = u >= 1 ? Infinity : u * ink.count;
   for (const l of ink.lines) {
     if (left <= 0) return;
     if (left >= l.chars.length) {
-      ctx.fillText(l.chars.join(""), l.x[0], l.y);
+      put(l.chars.join(""), l.x[0], l.y);
       left -= l.chars.length;
       continue;
     }
     const n = Math.floor(left);
     const f = left - n;
-    if (n) ctx.fillText(l.chars.slice(0, n).join(""), l.x[0], l.y);
+    if (n) put(l.chars.slice(0, n).join(""), l.x[0], l.y);
     if (f > 0) {
       ctx.save();
       ctx.beginPath();
       const w = l.x[n + 1] - l.x[n];
       ctx.rect(l.x[n] - 1, l.y - ink.size * 1.1, w * f + 1, ink.size * 1.6);
       ctx.clip();
-      ctx.fillText(l.chars[n], l.x[n], l.y);
+      put(l.chars[n], l.x[n], l.y);
       ctx.restore();
     }
     return;

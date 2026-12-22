@@ -664,8 +664,7 @@ function mcpSpec(server: string, name: string, args: Record<string, unknown>, ou
     return {
       icon: Brush,
       verb: drawing.verb,
-      detail: "",
-      summary: drawing.about,
+      detail: drawing.about,
       note: <Badge tone="blue">画布</Badge>,
       body: (o) => <DrawingBody drawing={drawing} output={o} />,
     };

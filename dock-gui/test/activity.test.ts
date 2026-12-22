@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { EMPTY_THREAD, type ThreadState, type Turn, type TurnItem } from "dock-core";
 
-import { activityOfTool, doingOf, lastLine } from "../src/dock/activity.ts";
+import { activityOfTool, doingOf, lastLine, thoughtLine } from "../src/dock/activity.ts";
 import { agentPerson, personOf, sessionPerson } from "../src/features/spatial-workspace/figure.ts";
 
 const turn = (items: TurnItem[], over: Partial<Turn> = {}): Turn => ({ id: "t1", status: "running", error: null, startedAt: 100, endedAt: null, items, ...over });
@@ -55,6 +55,14 @@ test("最后一句：去掉代码块和记号，刚起头的先看上一句", ()
   assert.equal(lastLine("先看 **这里**。\n```ts\nlet a = 1;\n```\n原来是漏了数量！"), "原来是漏了数量！");
   assert.equal(lastLine("总价算错了。现在"), "总价算错了。");
   assert.equal(lastLine(""), "");
+});
+
+test("正在想的那一句：要整话，参数和碎片不拿出来", () => {
+  assert.equal(thoughtLine("先看看结算页的代码。\n- text \"斜着走\" pos \"center upper\" fontSize 42"), "先看看结算页的代码。");
+  assert.equal(thoughtLine("The hint says two labels overlap, so move the first one up.\nLet's run"), "The hint says two labels overlap, so move the first one up.");
+  assert.equal(thoughtLine("- b1 → left [520, 470]\n- b2 [540,300]"), "");
+  assert.equal(thoughtLine("1. 先找到算总价的地方\n2. 再看"), "先找到算总价的地方");
+  assert.equal(thoughtLine("这个函数还有三个地方在用，得一起改"), "这个函数还有三个地方在用，得一起改");
 });
 
 test("谁是谁：同一个会话永远是同一个人，同一种预设的几个分得清", () => {
