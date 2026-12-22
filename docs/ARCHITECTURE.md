@@ -215,7 +215,11 @@ cwd。系统提示照样按页组装：`SystemPrompt::assemble_on(exec)` 收的�
 整份实时日志被换掉（`Sessions::clear` / `restore`，不管是终端 `/new` 还是网关 `thread/start`）发 `session/reset`（载荷是页身份），网关据此重建那一页的投影。压缩进展另走 `session/compaction`（`PageCompaction { page, progress }`），不是
 `LogEvent`、不落盘：TUI 每帧直接读 `Sessions::compaction()`，网关推成 `context/compacted`。
 工具参数的流式片段同理走 `session/tool-input`（`PageToolInput { page, call_id, name, chunk, delta }`），
-不进日志：收尾时 `LlmStream` 里的 `tool_calls` 才算数；网关推成 `item/tool_input_delta`。网关的
+不进日志：收尾时 `LlmStream` 里的 `tool_calls` 才算数；网关推成 `item/tool_input_delta`。
+前台命令跑着时打印的东西走 `session/tool-output`（`PageToolOutput { page, call_id, name, chunk, delta, skipped }`），
+也不进日志：工具结果才算数；网关推成 `item/tool_output_delta`。
+一次调用过了所有关卡、马上要跑时发 `tools/start`（`ToolStart { call_id, name, arguments, alive }`，同步事件，只通知、改不了什么；
+要拦、要改走 `tools/pre-execute`）：`turn-changes` 靠它和 `tools/execute` 夹出这次调用在盘上改了什么。网关的
 `turn/completed` 只由这条事件触发，实时和回放同一条路，一轮一次，`status` 随之是
 completed / cancelled / failed（failed 带 `error`）；更早的会话没有这一行，回放时按旧规则补。
 

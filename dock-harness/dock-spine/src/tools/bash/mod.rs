@@ -1,12 +1,13 @@
 //! `bash` workspace tool (alias `run_terminal_cmd`).
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::tools::fs_common::{bool_field, int_field, parse_args, resolve, str_field};
-use crate::tools::jobs::Jobs;
+use crate::tools::jobs::{Jobs, LiveOutput};
 use dock_base::types::ToolSpec;
 
 const BASH_PARAMS: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"The bash command to run."},"description":{"type":"string","description":"5-10 word active-voice summary shown to the user, e.g. \"Show working tree status\"."},"workdir":{"type":"string","description":"Directory to run in, instead of a leading cd. Defaults to the session cwd; relative paths resolve against it, and paths in command then resolve against workdir."},"timeout_ms":{"type":"integer","description":"Foreground wait in ms. Default and cap 300000 (5 min)."},"is_background":{"type":"boolean","description":"Return a job id immediately (dev servers, long builds). You are notified when it exits, so do not poll it."},"sandbox":{"type":"boolean","description":"Leave unset. Set false only to rerun a command the result says the sandbox blocked; that asks the user first."}},"required":["command"]}"#;
@@ -81,16 +82,49 @@ pub(crate) async fn run(
     is_cancelled: &(dyn Fn() -> bool + Send + Sync),
     jobs: Option<&Jobs>,
 ) -> String {
-    run_with_yield(args, is_cancelled, &|| false, jobs).await
+    run_with_yield(args, is_cancelled, &|| false, jobs, None).await
+}
+
+/// 命令跑着时，输出推给界面的间隔。
+const LIVE_EVERY: Duration = Duration::from_millis(100);
+
+/// 把前台命令刚产出的输出推给界面（[`crate::SESSION_TOOL_OUTPUT`]）。只推不记：结果照常
+/// 由工具返回。
+pub(crate) struct LiveSink<'a> {
+    /// 收 `(第几段, 正文, 它前面丢了多少字节)`。
+    pub push: &'a (dyn Fn(u32, String, u64) + Send + Sync),
+}
+
+/// 一次前台命令推输出的进度。
+struct LivePush<'a> {
+    sink: LiveSink<'a>,
+    held: Arc<LiveOutput>,
+    chunk: u32,
+    last: Option<Instant>,
+}
+
+impl LivePush<'_> {
+    fn tick(&mut self) {
+        if self.last.is_some_and(|t| t.elapsed() < LIVE_EVERY) {
+            return;
+        }
+        if let Some((text, skipped)) = self.held.take() {
+            (self.sink.push)(self.chunk, text, skipped);
+            self.chunk += 1;
+            self.last = Some(Instant::now());
+        }
+    }
 }
 
 /// `should_yield`：插话在等下一个步骤边界。不杀命令——过了 [`STEER_GRACE`] 还没
 /// 跑完就转后台（和前台预算到点同一条路），没有可查的任务表就照常等它跑完。
+/// `live`：命令跑着时把输出一段段推出去；转后台、停止之后不再推。
 pub(crate) async fn run_with_yield(
     args: &str,
     is_cancelled: &(dyn Fn() -> bool + Send + Sync),
     should_yield: &(dyn Fn() -> bool + Send + Sync),
     jobs: Option<&Jobs>,
+    live: Option<LiveSink<'_>>,
 ) -> String {
     let v = parse_args(args);
     let Some(command) = str_field(&v, &["command"]) else {
@@ -144,13 +178,17 @@ pub(crate) async fn run_with_yield(
             &local
         }
     };
-    let id = match sandbox.take() {
-        Some(run) => jobs.start_sandboxed(&command, description, false, true, workdir, run),
-        None => jobs.start_foreground_ex(&command, description, workdir),
-    };
+    let held = Arc::new(LiveOutput::default());
+    let id = jobs.start_live(&command, description, workdir, sandbox.take(), held.clone());
+    let mut live = live.map(|sink| LivePush {
+        sink,
+        held,
+        chunk: 0,
+        last: None,
+    });
     let budget = call_budget(&v);
-    let start = std::time::Instant::now();
-    let mut yield_seen: Option<std::time::Instant> = None;
+    let start = Instant::now();
+    let mut yield_seen: Option<Instant> = None;
     loop {
         // 轮询只读完成位；输出只在真正要返回时取一次，避免每 20ms 白拼一个
         // 最大 20KB 的 String。
@@ -167,13 +205,16 @@ pub(crate) async fn run_with_yield(
             None => return "(no output)".into(),
             Some(false) => {}
         }
+        if let Some(live) = &mut live {
+            live.tick();
+        }
         if is_cancelled() {
             // 用户停止了这一轮：杀掉（这是明确要它停），带回已产出的输出。
             let partial = finish_early(jobs, &id, String::new()).await;
             return dock_base::types::interrupted_tool_result(start.elapsed(), &partial);
         }
         if collectable && should_yield() {
-            let seen = *yield_seen.get_or_insert_with(std::time::Instant::now);
+            let seen = *yield_seen.get_or_insert_with(Instant::now);
             if seen.elapsed() >= STEER_GRACE {
                 return detach_to_background(
                     jobs,

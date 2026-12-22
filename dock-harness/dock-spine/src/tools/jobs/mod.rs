@@ -626,6 +626,7 @@ impl Jobs {
             cwd,
             sandbox,
             monitor: Some(MonitorRun { timeout, events }),
+            live: None,
         };
         self.spawn_job(command, description, true, false, launch)
     }
@@ -653,21 +654,7 @@ impl Jobs {
         self.spawn_job(command, None, false, true, Launch::default())
     }
 
-    /// `start_foreground` 加描述与工作目录。
-    pub fn start_foreground_ex(
-        &self,
-        command: impl Into<String>,
-        description: Option<String>,
-        cwd: Option<PathBuf>,
-    ) -> String {
-        let launch = Launch {
-            cwd,
-            ..Launch::default()
-        };
-        self.spawn_job(command, description, false, true, launch)
-    }
-
-    /// 同 [`Self::start_foreground_ex`]（`foreground`）/ [`Self::start_ex_in`]，但命令按
+    /// 同 [`Self::start_foreground`]（`foreground`）/ [`Self::start_ex_in`]，但命令按
     /// `sandbox` 包好的样子在系统沙箱里跑（见 `host::sandbox`）。跑完还会把受保护路径的
     /// 比对结果、以及「像是被沙箱拦了」的提示接在输出后面。
     pub fn start_sandboxed(
@@ -682,9 +669,27 @@ impl Jobs {
         let launch = Launch {
             cwd,
             sandbox: Some(sandbox),
-            monitor: None,
+            ..Launch::default()
         };
         self.spawn_job(command, description, is_monitor, foreground, launch)
+    }
+
+    /// 起一条前台命令（`sandbox` 给了就在沙箱里跑），输出另抄一份到 `live` 给界面实时看。
+    pub(crate) fn start_live(
+        &self,
+        command: impl Into<String>,
+        description: Option<String>,
+        cwd: Option<PathBuf>,
+        sandbox: Option<SandboxRun>,
+        live: Arc<LiveOutput>,
+    ) -> String {
+        let launch = Launch {
+            cwd,
+            sandbox,
+            monitor: None,
+            live: Some(live),
+        };
+        self.spawn_job(command, description, false, true, launch)
     }
 
     /// Drop a finished foreground command from the table so it stops holding
@@ -929,12 +934,82 @@ impl Jobs {
     }
 }
 
-/// 起一条任务时除了命令本身的几样：在哪跑、沙箱、是不是 monitor。
+/// 起一条任务时除了命令本身的几样：在哪跑、沙箱、是不是 monitor、要不要抄一份输出出去。
 #[derive(Default)]
 struct Launch {
     cwd: Option<PathBuf>,
     sandbox: Option<SandboxRun>,
     monitor: Option<MonitorRun>,
+    live: Option<Arc<LiveOutput>>,
+}
+
+/// 开头多少字节里没有被切断的字：末尾那个 UTF-8 序列还没收全就停在它前面。本来就不是
+/// UTF-8 的字节算完整（交给 lossy 换成替换字符），不会卡在它前面等。
+fn whole_chars(bytes: &[u8]) -> usize {
+    let tail = bytes.len().saturating_sub(3);
+    for at in (tail..bytes.len()).rev() {
+        let need = match bytes[at] {
+            0b1100_0000..=0b1101_1111 => 2,
+            0b1110_0000..=0b1110_1111 => 3,
+            0b1111_0000..=0b1111_0111 => 4,
+            0b1000_0000..=0b1011_1111 => continue,
+            _ => 1,
+        };
+        return if at + need > bytes.len() {
+            at
+        } else {
+            bytes.len()
+        };
+    }
+    bytes.len()
+}
+
+/// 前台命令还没推给界面的输出最多攒这么多字节，再多只留结尾。
+pub(crate) const LIVE_BYTES: usize = 16 * 1024;
+
+/// 前台命令的输出另抄一份给界面实时看：两个读端往里写，[`LiveOutput::take`] 取走。
+/// 界面跟不上（`yes`、刷屏的构建）时只留结尾 [`LIVE_BYTES`]，丢了多少字节记下来。
+#[derive(Default)]
+pub(crate) struct LiveOutput {
+    held: Mutex<HeldOutput>,
+}
+
+#[derive(Default)]
+struct HeldOutput {
+    buf: Vec<u8>,
+    skipped: u64,
+}
+
+impl LiveOutput {
+    fn push(&self, bytes: &[u8]) {
+        let mut held = self.held.lock().unwrap();
+        held.buf.extend_from_slice(bytes);
+        if held.buf.len() > LIVE_BYTES {
+            // 从一行的开头留起；整段没有换行（进度条）就从字节数截，别把一个字切开。
+            let cut = held.buf.len() - LIVE_BYTES;
+            let cut = match held.buf[cut..].iter().position(|b| *b == b'\n') {
+                Some(nl) if cut + nl + 1 < held.buf.len() => cut + nl + 1,
+                _ => {
+                    cut + held.buf[cut..].len() - trim_leading_continuation(&held.buf[cut..]).len()
+                }
+            };
+            held.buf.drain(..cut);
+            held.skipped += cut as u64;
+        }
+    }
+
+    /// 取走攒着的：`(正文, 它前面丢了多少字节)`。末尾那个还没收全的字留到下次。
+    pub(crate) fn take(&self) -> Option<(String, u64)> {
+        let mut held = self.held.lock().unwrap();
+        let whole = whole_chars(&held.buf);
+        if whole == 0 {
+            return None;
+        }
+        let rest = held.buf.split_off(whole);
+        let text = String::from_utf8_lossy(&held.buf).into_owned();
+        held.buf = rest;
+        Some((text, std::mem::take(&mut held.skipped)))
+    }
 }
 
 /// `monitor` 多出来的两样：到期时间，和 stdout 的事件出口。
@@ -949,6 +1024,7 @@ async fn pump<R: AsyncRead + Unpin>(
     reader: Option<R>,
     job: Arc<Job>,
     events: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    live: Option<Arc<LiveOutput>>,
 ) {
     let Some(mut reader) = reader else { return };
     let mut chunk = [0u8; 8192];
@@ -959,6 +1035,12 @@ async fn pump<R: AsyncRead + Unpin>(
                 job.output.lock().unwrap().push(&chunk[..n]);
                 if let Some(tx) = &events {
                     let _ = tx.send(chunk[..n].to_vec());
+                }
+                // 转了后台就不再抄：那次工具调用已经交回，没人来取了。
+                if let Some(live) = &live {
+                    if job.foreground.load(Ordering::Relaxed) {
+                        live.push(&chunk[..n]);
+                    }
                 }
             }
         }
@@ -1082,6 +1164,7 @@ async fn run_job(
         cwd,
         sandbox,
         monitor,
+        live,
     } = launch;
     let (timeout, events) = match monitor {
         Some(m) => (Some(m.timeout), Some(m.events)),
@@ -1153,8 +1236,8 @@ async fn run_job(
     // stdout 与 stderr 必须并发抽干。任一侧写满管道缓冲（64KB）子进程就会阻塞，
     // 而子进程不退出另一侧永远读不到 EOF —— 旧实现顺序 `read_to_end` 正是这样
     // 把 `cargo build` 这类往 stderr 猛写的命令永久挂死的。
-    let out = tokio::spawn(pump(child.stdout.take(), job.clone(), events));
-    let err = tokio::spawn(pump(child.stderr.take(), job.clone(), None));
+    let out = tokio::spawn(pump(child.stdout.take(), job.clone(), events, live.clone()));
+    let err = tokio::spawn(pump(child.stderr.take(), job.clone(), None, live));
     let (abort_out, abort_err) = (out.abort_handle(), err.abort_handle());
 
     let mut killed = false;
@@ -1746,6 +1829,40 @@ mod tests {
         );
         assert!(!jobs.info(&fg).unwrap().foreground);
         jobs.kill(&fg).await;
+    }
+
+    /// 给界面看的那份输出：一个字被两次读切开时等收全了再给；不是 UTF-8 的不卡住；
+    /// 攒多了只留结尾、从一行开头起，并说清丢了多少。
+    #[test]
+    fn live_output_hands_over_whole_characters_and_only_the_tail() {
+        let live = LiveOutput::default();
+        let word = "过".as_bytes();
+        live.push(b"14 ");
+        live.push(&word[..1]);
+        assert_eq!(live.take(), Some(("14 ".into(), 0)));
+        assert_eq!(live.take(), None, "半个字先留着");
+        live.push(&word[1..]);
+        assert_eq!(live.take(), Some(("过".into(), 0)));
+        live.push(b"a\xffb");
+        assert_eq!(live.take(), Some(("a\u{fffd}b".into(), 0)));
+
+        let line = "0123456789abcde\n";
+        let total = LIVE_BYTES / line.len() + 100;
+        for _ in 0..total {
+            live.push(line.as_bytes());
+        }
+        let (text, skipped) = live.take().unwrap();
+        assert!(
+            text.len() <= LIVE_BYTES && text.starts_with("0123"),
+            "{}",
+            text.len()
+        );
+        assert_eq!(text.len() as u64 + skipped, (total * line.len()) as u64);
+        // 一整段没有换行：按字节截，不切开字。
+        live.push("好".repeat(LIVE_BYTES).as_bytes());
+        let (text, skipped) = live.take().unwrap();
+        assert!(!text.contains('\u{fffd}'), "没有切开字");
+        assert!(skipped > 0);
     }
 
     /// 前台命令照常跑完不报：结果随那次调用交回了。

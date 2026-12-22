@@ -129,6 +129,28 @@ pub fn parallel_safe(tool: &str, arguments: &str) -> bool {
         || matches!(class_of(tool), Class::Read | Class::Search | Class::Inspect)
 }
 
+/// 这次调用可能动工作区的文件，又看不出要动哪个：跑之前、跑完要各看一眼盘上变了什么
+/// （`host::turn_changes`）。只列**肯定不会**的，认不出来的（MCP、插件工具）都算可能。
+/// 编辑工具不在这里管：改哪个文件写在参数里。
+pub fn may_touch_files(tool: &str, arguments: &str) -> bool {
+    if parallel_safe(tool, arguments) {
+        return false;
+    }
+    // 只是转手：派出去的子代理、按需工具自己的每次调用各看各的。
+    let hands_over = matches!(
+        tool,
+        "task" | "workflow" | "project_task" | "interrupt_agent" | "kill_task"
+    ) || tool.starts_with("scheduler_");
+    // 写的是 Dock 自己的记忆，界面另有地方看。
+    let own_store = tool == "memory_write";
+    !hands_over
+        && !own_store
+        && !matches!(
+            class_of(tool),
+            Class::Meta | Class::Read | Class::Search | Class::Inspect | Class::Dispatch
+        )
+}
+
 enum Class {
     Meta,
     Read,
@@ -227,6 +249,37 @@ mod tests {
         assert_eq!(CapabilityMode::covering(["search_replace", "bash"]), All);
         assert_eq!(CapabilityMode::covering(["mcp_x__do_it"]), All);
         assert_eq!(CapabilityMode::covering([]), ReadOnly);
+    }
+
+    /// 认不出来的工具按「可能动文件」算；只读的命令、转手的、问人的不算。
+    #[test]
+    fn anything_not_known_to_be_harmless_may_touch_files() {
+        for yes in [
+            "mcp_fs__write",
+            "my_plugin_tool",
+            "browser_js",
+            "cordis_plugin",
+        ] {
+            assert!(may_touch_files(yes, "{}"), "{yes}");
+        }
+        assert!(may_touch_files("bash", r#"{"command":"cargo fmt"}"#));
+        assert!(may_touch_files(
+            "bash",
+            r#"{"command":"ls","is_background":true}"#
+        ));
+        for no in [
+            "read_file",
+            "grep",
+            "task",
+            "use_tool",
+            "todo_write",
+            "ask_user_question",
+            "scheduler_create",
+            "browser_snapshot",
+        ] {
+            assert!(!may_touch_files(no, "{}"), "{no}");
+        }
+        assert!(!may_touch_files("bash", r#"{"command":"git status"}"#));
     }
 
     #[test]

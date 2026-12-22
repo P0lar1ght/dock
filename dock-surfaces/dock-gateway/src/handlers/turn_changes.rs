@@ -1,5 +1,5 @@
-//! `turn/changes/*`：一个线程每轮改了哪些文件（Dock 的 [`dock_spine::TurnChanges`]，只认
-//! `search_replace` / `write_file`）。轮次用投影里的 `turnId`（`t3`），和 `item/user_message`
+//! `turn/changes/*`：一个线程每轮改了哪些文件、是哪次调用改的（Dock 的
+//! [`dock_spine::TurnChanges`]：编辑工具按参数认，命令和别的工具按盘上变了什么认）。轮次用投影里的 `turnId`（`t3`），和 `item/user_message`
 //! 的 `turnId` 是同一个。
 //!
 //! - `list { threadId }` → `{ turns: [Changes] }`：有改动的轮次，先发生的在前。
@@ -10,7 +10,7 @@
 use serde_json::{json, Value};
 
 use cordis::{plugin, Inject, Plugin};
-use dock_spine::{record_user_edit, TurnChanges, TurnSummary, TURN_CHANGES};
+use dock_spine::{record_user_edit, Touch, TurnChanges, TurnSummary, TURN_CHANGES};
 
 use crate::handle::GatewayHandle;
 use crate::methods::{method, register_methods, MethodPolicy, GATEWAY_METHODS};
@@ -73,6 +73,27 @@ pub fn changes_json(turn_id: &str, summary: Option<&TurnSummary>) -> Value {
                     if let Some(reason) = &f.skipped {
                         v["skipped"] = json!(reason);
                     }
+                    if let Some(from) = &f.renamed_from {
+                        v["renamedFrom"] = json!(from);
+                    }
+                    if f.unsure {
+                        v["unsure"] = json!(true);
+                    }
+                    v["calls"] = f.touches.iter().map(call_json).collect();
+                    v
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let git: Vec<Value> = summary
+        .map(|s| {
+            s.git
+                .iter()
+                .map(|g| {
+                    let mut v = json!({ "itemId": g.call, "op": g.op, "files": g.files });
+                    if let Some(dir) = &g.dir {
+                        v["dir"] = json!(dir);
+                    }
                     v
                 })
                 .collect()
@@ -84,7 +105,25 @@ pub fn changes_json(turn_id: &str, summary: Option<&TurnSummary>) -> Value {
         "added": summary.map_or(0, |s| s.added),
         "removed": summary.map_or(0, |s| s.removed),
         "reverted": summary.is_some_and(|s| s.reverted),
+        "git": git,
+        "omitted": summary.map_or(0, |s| s.omitted),
     })
+}
+
+/// 一次调用对一个文件的改动。`itemId` 就是对话流里那次调用的 `itemId`（子代理的在它自己的
+/// 对话里，带着 `agentId`）。
+fn call_json(touch: &Touch) -> Value {
+    let mut v = json!({
+        "itemId": touch.call,
+        "toolName": touch.tool,
+        "via": touch.via.as_str(),
+        "added": touch.added,
+        "removed": touch.removed,
+    });
+    if let Some(agent) = &touch.agent {
+        v["agentId"] = json!(agent);
+    }
+    v
 }
 
 fn list(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {

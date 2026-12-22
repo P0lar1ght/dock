@@ -111,8 +111,8 @@ pub use host::turn_cards::{
     turn_cards, CardHandler, CardSpec, CardView, TurnCards, TurnCardsChanged,
 };
 pub use host::turn_changes::{
-    turn_changes, unified_diff, FileChange, RevertOutcome, Snapshot, TurnChanges,
-    TurnChangesChanged, TurnSummary,
+    turn_changes, unified_diff, FileChange, GitMove, RevertOutcome, Snapshot, Touch, TurnChanges,
+    TurnChangesChanged, TurnSummary, Via,
 };
 pub use host::user_edits::{record_user_edit, user_edits, UserEdits};
 pub use host::views::{views, Views};
@@ -131,12 +131,12 @@ pub use names::{
     PERMISSIONS, PERMISSION_EVENT, PLUGIN_SETTINGS, PLUGIN_SETTINGS_CHANGED, PRE_STEP,
     PROMPT_ASSEMBLE, REQUEST_ERROR, RHAI_BAGS, RHAI_EXTENSIONS, ROSTER, SCHEDULE_CHANGED, SESSION,
     SESSIONS, SESSION_CHILD_EVENT, SESSION_COMPACTION, SESSION_EVENT, SESSION_PAGE_EVENT,
-    SESSION_PORT, SESSION_RESET, SESSION_RETRY, SESSION_TOOL_INPUT, SESSION_TURN_END, SETTINGS,
-    SKILLS, SLASH, STATUS_CHANGED, STATUS_ITEMS, STEP_END, STEP_START, SUBAGENTS, SUBAGENT_CHANGED,
-    SYSTEM_PROMPT, TABS, TABS_PAGE_CLOSED, TABS_PAGE_OPENED, TODOS, TOOLS, TOOLS_EXECUTE,
-    TOOLS_PRE_EXECUTE, TOOL_VIEWS, TOOL_VIEWS_CHANGED, TUI_SLOTS, TUI_SLOTS_CHANGED, TURN,
-    TURN_CARDS, TURN_CARDS_CHANGED, TURN_CHANGES, TURN_CHANGES_CHANGED, TURN_END, USER_EDITS,
-    VIEWS, WORKFLOWS, WORKFLOW_CHANGED,
+    SESSION_PORT, SESSION_RESET, SESSION_RETRY, SESSION_TOOL_INPUT, SESSION_TOOL_OUTPUT,
+    SESSION_TURN_END, SETTINGS, SKILLS, SLASH, STATUS_CHANGED, STATUS_ITEMS, STEP_END, STEP_START,
+    SUBAGENTS, SUBAGENT_CHANGED, SYSTEM_PROMPT, TABS, TABS_PAGE_CLOSED, TABS_PAGE_OPENED, TODOS,
+    TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TOOLS_START, TOOL_VIEWS, TOOL_VIEWS_CHANGED,
+    TUI_SLOTS, TUI_SLOTS_CHANGED, TURN, TURN_CARDS, TURN_CARDS_CHANGED, TURN_CHANGES,
+    TURN_CHANGES_CHANGED, TURN_END, USER_EDITS, VIEWS, WORKFLOWS, WORKFLOW_CHANGED,
 };
 pub use prompt::assemble::{system_prompt, PromptAssembly, PromptPart, SystemPrompt};
 pub use prompt::context_book::{context, own_sections, ContextBook};
@@ -166,8 +166,8 @@ pub use session::cwd::{
 pub use session::lineage;
 pub use session::log::{
     sessions, ArchivedSession, ChildLogEvent, ForkSnapshot, LlmFinished, PageLogEvent, PageRetry,
-    PageToolInput, PageTurnEnd, Place, Sampling, Sessions, Steer, TokenUsage, TurnEndStatus,
-    ROOT_IDENTITY,
+    PageToolInput, PageToolOutput, PageTurnEnd, Place, Sampling, Sessions, Steer, TokenUsage,
+    TurnEndStatus, ROOT_IDENTITY,
 };
 pub use session::page::{page_service, page_sessions, Page};
 pub use session::persist::{
@@ -232,7 +232,7 @@ pub use tools::memory::{
 pub use tools::monitor::tool_monitor;
 pub use tools::registry::{
     exec_ctx, own_registered, simulate_pre_execute, tools, workspace_tools, PermissionFn,
-    PreExecuteVerdict, ToolBody, Tools,
+    PreExecuteVerdict, ToolBody, ToolStart, Tools,
 };
 pub use tools::sched::{
     expired_task_notice, format_fire_note, format_scheduled_fire_reminder,

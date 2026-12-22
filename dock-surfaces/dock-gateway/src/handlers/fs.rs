@@ -39,6 +39,8 @@ use base64::Engine;
 use dock_base::workspace_files::{self as files, Content, EditError};
 use serde_json::{json, Value};
 
+use dock_spine::{TurnChanges, TURN_CHANGES};
+
 use crate::handle::GatewayHandle;
 use crate::protocol::{self, RpcError};
 use crate::threads;
@@ -85,9 +87,14 @@ pub async fn edit(gateway: &GatewayHandle, method: &str, params: Value) -> Resul
     if method == protocol::FS_WRITE {
         if let Some(abs) = unscoped_path(path_param(&params))? {
             let thread = explicit_thread(&params).map(str::to_string);
-            let (out, note) = tokio::task::spawn_blocking(move || write_unscoped(&abs, &params))
-                .await
-                .map_err(|e| RpcError::app("internal", format!("写文件的任务没跑完：{e}")))??;
+            let changes = gateway.ctx().get::<TurnChanges>(TURN_CHANGES);
+            let (out, note) = tokio::task::spawn_blocking(move || {
+                let done = write_unscoped(&abs, &params)?;
+                tell_changes(changes.as_deref(), &done, vec![abs]);
+                Ok::<_, RpcError>(done)
+            })
+            .await
+            .map_err(|e| RpcError::app("internal", format!("写文件的任务没跑完：{e}")))??;
             if let (Some(note), Some(thread)) = (note, thread) {
                 if let Ok(page) = threads::resolve(gateway, &thread) {
                     dock_spine::record_user_edit(&page.ctx, note);
@@ -99,13 +106,30 @@ pub async fn edit(gateway: &GatewayHandle, method: &str, params: Value) -> Resul
     let page = threads::resolve_param(gateway, &params)?;
     let root = dock_spine::session_cwd(&page.ctx);
     let method = method.to_string();
-    let (out, note) = tokio::task::spawn_blocking(move || edit_blocking(&root, &method, &params))
-        .await
-        .map_err(|e| RpcError::app("internal", format!("写文件的任务没跑完：{e}")))??;
+    let changes = page.ctx.get::<TurnChanges>(TURN_CHANGES);
+    let (out, note) = tokio::task::spawn_blocking(move || {
+        let done = edit_blocking(&root, &method, &params)?;
+        let paths = [&params["path"], &params["from"], &done.0["path"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .map(|p| root.join(p))
+            .collect();
+        tell_changes(changes.as_deref(), &done, paths);
+        Ok::<_, RpcError>(done)
+    })
+    .await
+    .map_err(|e| RpcError::app("internal", format!("写文件的任务没跑完：{e}")))??;
     if let Some(note) = note {
         dock_spine::record_user_edit(&page.ctx, note);
     }
     Ok(out)
+}
+
+/// 用户改的：正跑着的命令别把它认成自己的（见 [`TurnChanges::user_wrote`]）。
+fn tell_changes(changes: Option<&TurnChanges>, done: &Edited, paths: Vec<PathBuf>) {
+    if let (Some(changes), Some(_)) = (changes, &done.1) {
+        changes.user_wrote(&paths);
+    }
 }
 
 /// 调用方写了 `threadId` 才记给那一页。省略时不绑会话（`live` 不是调用方点名的）。

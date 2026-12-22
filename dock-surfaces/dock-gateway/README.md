@@ -702,6 +702,23 @@ MCP 服务器给工具挂的 `ui://` 界面（见 `docs/tools/mcp.md`「MCP Apps
   Responses / Anthropic）的参数增量都转成它。
 - 拼接、补全残缺 JSON 见 `dock-core/src/toolInput.ts`。
 
+### 工具输出流式（能力 `toolOutputStream`）
+
+命令还在跑时，它的输出一段段推过来。桌面端 Spatial 的 1D 舞台用它让终端卡实时滚、测试一格格打勾。
+
+| 推送 | 作用 |
+|---|---|
+| `item/tool_output_delta { toolCallId, itemId, toolName, chunk, delta, skipped }` | 又打印出来一段（原样的文字，含颜色码和 `\r`） |
+
+- 现在只有前台的 `bash` 有；转到后台之后不再推（看 `job/output`）。
+- 同一个 `toolCallId` 的 `delta` 按 `chunk`（从 0 起）接起来；stdout 和 stderr 按到达的先后混在一起。
+- 最多 100ms 一段。两段之间打印得太多只留末尾 16KB，丢了多少字节在 `skipped`。
+- 不会切断一个字：没收全的 UTF-8 字节留到下一段。
+- 只推不记：`seq` 为 0、不进 `thread/history`；中途接入的从收到的那段看起。
+- `item/tool_completed` 的 `output` 才算数，和推过的可能不一样（截断、加了说明）。
+- 子代理的页不推。
+- 来源：spine 的 `session/tool-output`（`PageToolOutput`）。拼接见 `dock-core/src/toolOutput.ts`。
+
 ### 子代理（能力 `subagents`）
 
 模型用 `task` 派的子代理，挂在启动它的那一页：只有那一页的订阅者收到推送，
@@ -857,8 +874,8 @@ run 只在 Dock 内存里（不落盘），Dock 重启后 `workflow/list` 是空
 
 ### 每轮改动（能力 `turnChanges`，`handlers/turn_changes.rs`）
 
-agent 一轮里用 `search_replace` / `write_file` 改了哪些文件（Dock 的 `TurnChanges`，见 `docs/tools/workspace.md`「每轮改动」）。
-bash 里改的不算。轮次用投影里的 `turnId`（和 `item/user_message` 的同一个）；落盘在会话目录，重开会话还在。
+agent 一轮里改了哪些文件，不管用的是编辑工具、命令、插件工具还是后台任务（Dock 的 `TurnChanges`，见 `docs/tools/workspace.md`「每轮改动」）。
+轮次用投影里的 `turnId`（和 `item/user_message` 的同一个）；落盘在会话目录，重开会话还在。
 
 | 方法 / 推送 | 作用 |
 |---|---|
@@ -870,10 +887,20 @@ bash 里改的不算。轮次用投影里的 `turnId`（和 `item/user_message` 
 | `turn/cards/action { threadId, cardId, action }` | 只认受信连接。点卡片上的按钮：在那一页上跑插件的回调，`{ toast }` |
 | 推送 `turn/cards/updated { turnId, cards }` | 这一轮的卡片变了（发了、改了、摘了、插件停了）；整轮换掉，只推不记 |
 
-- `Changes`：`turnId`、`files: [{ path, absPath, status, added, removed, skipped? }]`、`added`、`removed`、`reverted`。
+- `Changes`：`turnId`、`files`、`added`、`removed`、`reverted`、`git`、`omitted`。
+- `files: [{ path, absPath, status, added, removed, skipped?, renamedFrom?, unsure?, calls }]`：
   - `status`：`added` / `modified` / `deleted`；`skipped`：没存原文的原因（超过 1MB、不是文本），行数不算、撤销不了；
-  - 改了又改回原样的文件不列；`files` 为空就是这一轮没有要看的改动。
-- 撤销只动「现在还是这一轮改完样子」的文件；之后又被改过的（用户、后面的轮次）列进 `conflicts`。
+  - `renamedFrom`：改了名 / 挪了地方，原来的路径；行数是和原来那个文件比的；
+  - `unsure`：说不准是不是这一轮改的（别的会话那时也在这里跑着命令），撤销不动它；
+  - `calls: [{ itemId, toolName, via, agentId?, added, removed }]`：哪几次调用改的。
+    `itemId` 和 `item/tool_call` 的是同一个（子代理的在它自己的对话里）；`via`：`edit` / `command` / `background`；
+  - 改了又改回原样的文件不列。
+- `git: [{ itemId, op, files, dir? }]`：整批进出的文件，只数个数。
+  - `op`：`checkout` / `pull` / `merge` / `rebase` / `reset` / `clone` / `worktree` / `add`（现成的仓库挪了进来）/ `remove`（整个仓库删了）；
+  - `dir`：哪个仓库，省略 = 会话所在的那个。
+- `omitted`：改得太多、没记下来的文件数。
+- `files` 和 `git` 都空就是这一轮没有要看的改动。
+- 撤销只动「现在还是这一轮改完样子」的文件；之后又被改过的（用户、后面的轮次）、中间夹着别人改动的、`unsure` 的列进 `conflicts`。
   恢复了的文件下一步提醒 agent（同文件面板里的用户改动）。撤过的再撤回 `revert_failed`。
 - 子代理改的算进派它那一页当时这一轮。撤回（`thread/rewind`）切掉的轮次作废。
 - 关着的会话先开页再做；没有这一轮回 `not_found`。

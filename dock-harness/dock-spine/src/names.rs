@@ -96,6 +96,10 @@ pub const TOOLS_PRE_EXECUTE: &str = "tools/pre-execute";
 /// After the tool body. Payload [`dock_base::types::ToolResult`] — inspect or
 /// replace what already happened.
 pub const TOOLS_EXECUTE: &str = "tools/execute";
+/// 一次调用过了所有关卡（允许名单、`tools/pre-execute`、权限）、工具体马上要跑，载荷
+/// [`crate::ToolStart`]。同步发、发完才跑：要记「跑之前是什么样」的接这一条——`tools/pre-execute`
+/// 在权限门之前，那时离真跑可能还隔着用户十分钟才点的「允许」。只是通知，改不了调用。
+pub const TOOLS_START: &str = "tools/start";
 /// 分出一个 agent（子代理 / 独立会话）之前问策略：要不要隔离工作树、给什么提醒。
 /// 载荷 [`crate::session::spawn_plan::SpawnPlan`]（docs/SUBAGENT-FORK.md 7.4）。
 pub const SESSION_SPAWN: &str = "session/spawn";
@@ -118,6 +122,9 @@ pub const SESSION_COMPACTION: &str = "session/compaction";
 /// 一页的模型正在写某次工具调用的参数，又流进来一段，载荷 [`crate::PageToolInput`]。
 /// 只推不记：收尾时日志里的 `tool_calls` 才算数。子代理的页不发。
 pub const SESSION_TOOL_INPUT: &str = "session/tool-input";
+/// 一页的前台命令跑着时又产出一段输出，载荷 [`crate::PageToolOutput`]。只推不记：结果
+/// 以工具返回的为准。子代理的页不发。
+pub const SESSION_TOOL_OUTPUT: &str = "session/tool-output";
 /// 一页的采样进入退避重试 / 自愈切换状态，载荷 [`crate::PageRetry`]。只推不记。
 pub const SESSION_RETRY: &str = "session/retry";
 /// 子代理会话发了一条事件，载荷 [`crate::ChildLogEvent`]。子代理的会话不发

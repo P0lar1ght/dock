@@ -11,7 +11,8 @@ use crate::host::permissions::RunApproval;
 use crate::host::settings::AppSettings;
 use crate::names::{
     SESSIONS, SESSION_CHILD_EVENT, SESSION_COMPACTION, SESSION_EVENT, SESSION_PAGE_EVENT,
-    SESSION_RESET, SESSION_RETRY, SESSION_TOOL_INPUT, SESSION_TURN_END, SETTINGS,
+    SESSION_RESET, SESSION_RETRY, SESSION_TOOL_INPUT, SESSION_TOOL_OUTPUT, SESSION_TURN_END,
+    SETTINGS,
 };
 use crate::session::compaction::{
     CompactPhase, CompactProgress, CompactStatus, CompactTrigger, PageCompaction,
@@ -384,6 +385,21 @@ pub struct PageToolInput {
     pub chunk: u32,
     /// 原样的 JSON 片段：按 `chunk` 依次拼起来是参数的一个前缀。
     pub delta: String,
+}
+
+/// [`SESSION_TOOL_OUTPUT`] 的载荷：哪一页的哪次工具调用（现在只有前台 `bash`）又产出了
+/// 一段输出。只推不记：给界面在命令跑着时看的，结果以工具返回的为准。
+#[derive(Clone, Debug)]
+pub struct PageToolOutput {
+    pub page: Arc<str>,
+    pub call_id: String,
+    pub name: String,
+    /// 这次调用的第几段（从 0 起）。
+    pub chunk: u32,
+    /// 原样的输出（stdout / stderr 按到达顺序混在一起，带 ANSI 转义）。
+    pub delta: String,
+    /// 上一段和这一段之间丢掉的字节数：命令刷屏、一次攒得太多时只留结尾。
+    pub skipped: u64,
 }
 
 /// [`SESSION_CHILD_EVENT`] 的载荷：哪个子代理（`child` 是它的 agent id）的会话
@@ -1766,6 +1782,32 @@ impl Sessions {
                 );
             }
         }
+    }
+
+    /// 前台命令跑着时又产出了一段输出：推给界面，不进日志（见 [`PageToolOutput`]）。
+    /// 子代理的页不推，和工具参数片段一样。
+    pub fn push_tool_output(
+        &self,
+        call_id: &str,
+        name: &str,
+        chunk: u32,
+        delta: String,
+        skipped: u64,
+    ) {
+        if !self.emit || delta.is_empty() {
+            return;
+        }
+        self.ctx.emit(
+            SESSION_TOOL_OUTPUT,
+            PageToolOutput {
+                page: self.identity.clone(),
+                call_id: call_id.to_string(),
+                name: name.to_string(),
+                chunk,
+                delta,
+                skipped,
+            },
+        );
     }
 
     pub fn finish_llm(&self, output: &dock_base::types::LlmOutput) {

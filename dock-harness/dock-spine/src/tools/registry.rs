@@ -15,7 +15,7 @@ use crate::host::sandbox::Gate as SandboxGate;
 use crate::host::settings::PermissionMode;
 use crate::names::{
     AGENT_PRESETS, CAPABILITY, CRON, JOBS, PERMISSIONS, SESSIONS, TOOLS, TOOLS_EXECUTE,
-    TOOLS_PRE_EXECUTE, TURN,
+    TOOLS_PRE_EXECUTE, TOOLS_START, TURN,
 };
 use crate::session::log::Sessions;
 use crate::tools::cron::Cron;
@@ -28,6 +28,16 @@ tokio::task_local! {
     static EXEC_CTX: Context;
     static CALL_ARGUMENTS: String;
     static CALL_ID: String;
+}
+
+/// [`crate::TOOLS_START`] 的载荷：这次调用真要跑了。名字和参数是改写、改道之后的。
+#[derive(Clone, Debug)]
+pub struct ToolStart {
+    pub call_id: String,
+    pub name: String,
+    pub arguments: String,
+    /// 还在跑吗。停止时等不及它收尾就扔下的调用不会有 `tools/execute`，这里断了就是没了。
+    pub alive: std::sync::Weak<()>,
 }
 
 /// 正在跑的工具体属于哪一次调用（`ToolCall::id`）。工具体里起的东西（后台命令、出网）要
@@ -805,6 +815,20 @@ impl Tools {
             }
         }
 
+        let alive = Arc::new(());
+        with_exec_ctx(exec, || {
+            CALL_ID.sync_scope(call.id.clone(), || {
+                exec.emit(
+                    TOOLS_START,
+                    ToolStart {
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        arguments: call.arguments.clone(),
+                        alive: Arc::downgrade(&alive),
+                    },
+                )
+            })
+        });
         let body = self
             .extra
             .lock()

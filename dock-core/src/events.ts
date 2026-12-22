@@ -273,6 +273,37 @@ export interface TurnFileChange {
   removed: number;
   /** 没存原文（太大、不是文本）：行数不算、撤销不了。 */
   skipped: string | null;
+  /** 改了名 / 挪了地方：原来的路径。行数是和原来那个文件比的。 */
+  renamedFrom: string | null;
+  /** 说不准是不是这一轮改的（别的会话那时也在这里跑着命令），撤销不动它。 */
+  unsure: boolean;
+  /** 哪几次调用改的它，先发生的在前。旧版 Dock 不给，是空的。 */
+  calls: TurnFileCall[];
+}
+
+/** 一次调用对一个文件的改动。 */
+export interface TurnFileCall {
+  /** 对话流里那次调用的 `itemId`；子代理的在它自己的对话里（看 `agentId`）。 */
+  itemId: string;
+  toolName: string;
+  /** 编辑工具改的 / 别的调用跑的时候变的 / 后台任务跑的时候变的。 */
+  via: 'edit' | 'command' | 'background';
+  agentId: string | null;
+  added: number;
+  removed: number;
+}
+
+/** 整批进出的文件（切分支、拉取、克隆、删掉整个仓库）：只数个数。 */
+export interface TurnGitMove {
+  itemId: string;
+  /**
+   * `checkout` / `pull` / `merge` / `rebase` / `reset`；`clone` / `worktree`（新检出的）、
+   * `add`（现成的仓库挪了进来）、`remove`（整个仓库删了）。
+   */
+  op: string;
+  files: number;
+  /** 哪个仓库；`null` = 会话所在的那个。 */
+  dir: string | null;
 }
 
 /** 一轮的文件改动：`turn/changes/updated` 的 `changes`、`turn/changes/list` 的一项。 */
@@ -283,6 +314,9 @@ export interface TurnChanges {
   added: number;
   removed: number;
   reverted: boolean;
+  git: TurnGitMove[];
+  /** 改得太多、没列出来的文件数。 */
+  omitted: number;
 }
 
 /** `turn/changes/updated` 的 `changes`（或 `turn/changes/list` 的一项）→ 改动。没有 turnId 返回 `null`。 */
@@ -301,11 +335,29 @@ export function parseTurnChanges(raw: Record<string, unknown>): TurnChanges | nu
         added: num(o.added),
         removed: num(o.removed),
         skipped: str(o.skipped) || null,
+        renamedFrom: str(o.renamedFrom) || null,
+        unsure: o.unsure === true,
+        calls: (Array.isArray(o.calls) ? o.calls : []).map((c) => {
+          const call = obj(c);
+          return {
+            itemId: str(call.itemId),
+            toolName: str(call.toolName),
+            via: oneOf(call.via, ['edit', 'command', 'background'] as const, 'edit'),
+            agentId: str(call.agentId) || null,
+            added: num(call.added),
+            removed: num(call.removed),
+          };
+        }),
       };
     }),
     added: num(raw.added),
     removed: num(raw.removed),
     reverted: raw.reverted === true,
+    git: (Array.isArray(raw.git) ? raw.git : []).map((g) => {
+      const o = obj(g);
+      return { itemId: str(o.itemId), op: str(o.op), files: num(o.files), dir: typeof o.dir === 'string' ? o.dir : null };
+    }),
+    omitted: num(raw.omitted),
   };
 }
 
@@ -469,6 +521,11 @@ export type DockEvent = EventBase &
      * 拼接与补全见 toolInput.ts。
      */
     | { method: 'item/tool_input_delta'; toolCallId: string; toolName: string; chunk: number; delta: string }
+    /**
+     * 前台命令跑着时又产出一段输出（能力 `toolOutputStream`，现在只有 `bash`）。只推不记
+     * （`seq` 为 0），原样带 ANSI 转义；随后的 `item/tool_completed` 才是结果。拼接见 toolOutput.ts。
+     */
+    | { method: 'item/tool_output_delta'; toolCallId: string; toolName: string; chunk: number; delta: string; skipped: number }
     | {
         method: 'item/tool_completed';
         toolCallId: string;
@@ -652,6 +709,16 @@ export function parseEvent(method: string, params: Raw): DockEvent | null {
         toolName: str(params.toolName),
         chunk: num(params.chunk),
         delta: str(params.delta),
+      };
+    case 'item/tool_output_delta':
+      return {
+        ...base,
+        method,
+        toolCallId: str(params.toolCallId),
+        toolName: str(params.toolName),
+        chunk: num(params.chunk),
+        delta: str(params.delta),
+        skipped: num(params.skipped),
       };
     case 'item/tool_approval':
       return {

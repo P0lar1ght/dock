@@ -8,9 +8,10 @@ use tokio::sync::broadcast;
 
 use dock_spine::{
     agent_message_note, approval_note, side_note_text, Ask, CompactProgress, CompactStatus,
-    ElicitPrompt, LogEvent, NoticeKind, PageToolInput, PermissionOptionKind, PermissionPrompt,
-    Sessions, TurnEndStatus, UserImage, AUTO_COMPACT_FAILED_PREFIX, COMPACT_NOTICE,
-    INTERRUPTED_TOOL_RESULT, PERMISSION_DENIED_TOOL_RESULT, ROOT_IDENTITY, STEER_REMINDER,
+    ElicitPrompt, LogEvent, NoticeKind, PageToolInput, PageToolOutput, PermissionOptionKind,
+    PermissionPrompt, Sessions, TurnEndStatus, UserImage, AUTO_COMPACT_FAILED_PREFIX,
+    COMPACT_NOTICE, INTERRUPTED_TOOL_RESULT, PERMISSION_DENIED_TOOL_RESULT, ROOT_IDENTITY,
+    STEER_REMINDER,
 };
 
 use crate::protocol::LIVE_THREAD_ID;
@@ -850,6 +851,32 @@ impl Transcript {
                 "toolName": input.name,
                 "chunk": input.chunk,
                 "delta": input.delta,
+            }),
+        });
+    }
+
+    /// 前台命令跑着时又产出了一段输出（`item/tool_output_delta`）。和参数片段一样只推不记：
+    /// 随后的 `item/tool_completed` 才是结果。没开始的、不认识的调用不推。
+    pub fn tool_output(&mut self, output: &PageToolOutput) {
+        if !self.projector.seen_tools.contains(&output.call_id) {
+            return;
+        }
+        let _ = self.tx.send(ProjectedEvent {
+            seq: 0,
+            method: "item/tool_output_delta".into(),
+            page: self.page.clone(),
+            thread_id: self.thread_id.clone(),
+            turn_id: self.projector.turn_id.clone(),
+            timestamp: iso_now(),
+            payload: json!({
+                "threadId": self.thread_id,
+                "turnId": self.projector.turn_id,
+                "toolCallId": output.call_id,
+                "itemId": output.call_id,
+                "toolName": output.name,
+                "chunk": output.chunk,
+                "delta": output.delta,
+                "skipped": output.skipped,
             }),
         });
     }
@@ -2155,6 +2182,47 @@ mod tests {
         assert!(
             !std::iter::from_fn(|| rx.try_recv().ok()).any(|e| e.method == "item/tool_input_delta")
         );
+    }
+
+    /// 命令跑着时的输出片段只推不记；没开始的调用不推。
+    #[test]
+    fn tool_output_deltas_are_pushed_but_not_recorded() {
+        let mut t = Transcript::new();
+        let mut rx = t.tx.subscribe();
+        t.ingest_log(LogEvent::User("hi".into()));
+        let output = |id: &str, chunk: u32, delta: &str, skipped: u64| PageToolOutput {
+            page: std::sync::Arc::from(ROOT_IDENTITY),
+            call_id: id.into(),
+            name: "bash".into(),
+            chunk,
+            delta: delta.into(),
+            skipped,
+        };
+        t.tool_output(&output("c1", 0, "太早了\n", 0));
+        t.ingest_log(LogEvent::LlmStream(LlmOutput {
+            tool_calls: vec![dock_spine::ToolCall {
+                id: "c1".into(),
+                name: "bash".into(),
+                arguments: r#"{"command":"npm test"}"#.into(),
+            }],
+            ..LlmOutput::default()
+        }));
+        let before = t.latest_seq();
+        t.tool_output(&output("c1", 0, "ok 1\n", 0));
+        t.tool_output(&output("c1", 1, "ok 9\n", 4096));
+        assert_eq!(t.latest_seq(), before, "不占序号");
+        assert!(!methods(&t).iter().any(|m| m == "item/tool_output_delta"));
+        let pushed: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|e| e.method == "item/tool_output_delta")
+            .map(|e| e.as_notification()["params"].clone())
+            .collect();
+        assert_eq!(pushed.len(), 2, "没开始的那段不推：{pushed:?}");
+        assert_eq!(pushed[0]["seq"], 0);
+        assert_eq!(pushed[0]["toolCallId"], "c1");
+        assert_eq!(pushed[0]["delta"], "ok 1\n");
+        assert_eq!(pushed[1]["chunk"], 1);
+        assert_eq!(pushed[1]["skipped"], 4096);
+        assert_eq!(pushed[1]["turnId"], "t1");
     }
 
     /// 同组子代理之间直接发的一条（父会话里的 `Notice`）投成带 `to` 的
