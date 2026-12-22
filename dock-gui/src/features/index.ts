@@ -3,6 +3,7 @@
 import "./plugins";
 import "./side-chat";
 import "./file-preview";
+import "./chat-media";
 import "./file-edit";
 import "./mcp-apps";
 import "./project-task";

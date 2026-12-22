@@ -13,9 +13,11 @@ import "katex/dist/katex.min.css";
 import { CodeBlock, type CodeSize } from "./markdown/CodeBlock";
 import { Mermaid } from "./markdown/Mermaid";
 import { normalizeMath, splitBlocks } from "./markdown/blocks";
+import { holdBackMedia, remarkMedia, type MediaItem, type MediaLayout } from "./markdown/media";
 import { PathLinkContext } from "./markdown/pathLink";
+import { replyMediaEntry } from "../features/registry";
 
-const REMARK = [remarkGfm, remarkMath];
+const REMARK = [remarkGfm, remarkMath, remarkMedia];
 const REHYPE = [[rehypeKatex, { throwOnError: false, strict: "ignore" }]] as never;
 
 function textOf(node: ElementContent): string {
@@ -63,6 +65,19 @@ function InlineCode({ children }: { children?: ReactNode }) {
       {children}
     </code>
   );
+}
+
+/** `![说明](路径)`：图、视频、语音、表格（features/chat-media 画）。没登记就只写说明，不自己去加载。 */
+function Media({ items, layout }: { items: MediaItem[]; layout: MediaLayout }) {
+  const Entry = replyMediaEntry();
+  if (Entry) return <Entry items={items} layout={layout} />;
+  return <span className="text-ink-3">{items.map((i) => i.alt || i.src).join(" · ")}</span>;
+}
+
+/** remarkMedia 换出来的节点：条目写在属性里（字符串），解一次。 */
+function MediaNode({ items, layout }: { items?: string; layout?: MediaLayout }) {
+  const list = useMemo(() => JSON.parse(items ?? "[]") as MediaItem[], [items]);
+  return <Media items={list} layout={layout ?? "block"} />;
 }
 
 const align = (style?: CSSProperties) => (style?.textAlign ? { textAlign: style.textAlign } : undefined);
@@ -139,7 +154,9 @@ const components: Components = {
     </td>
   ),
   hr: () => <hr className="my-6 border-0 border-t border-line" />,
-  img: ({ src, alt }) => <img src={typeof src === "string" ? src : undefined} alt={alt ?? ""} className="my-2 max-w-full rounded-lg border border-line" />,
+  // 只有引用式的（`![说明][ref]`）还会走到这里。
+  img: ({ src, alt }) => <Media items={[{ src: typeof src === "string" ? src : "", alt: alt ?? "" }]} layout="inline" />,
+  ...({ "dock-media": MediaNode } as Components),
   pre: pre("body"),
   code: ({ children, className }) =>
     className ? <code className={className}>{children}</code> : <InlineCode>{children}</InlineCode>,
@@ -224,7 +241,7 @@ export function Markdown({
   /** 还在流：末尾挂一根闪烁的光标。 */
   live?: boolean;
 }) {
-  const blocks = useMemo(() => splitBlocks(normalizeMath(text)), [text]);
+  const blocks = useMemo(() => splitBlocks(normalizeMath(live ? holdBackMedia(text) : text)), [text, live]);
   return (
     <div className={`${SIZES[size].className} ${live ? "md-live" : ""}`}>
       {blocks.map((block, i) => (

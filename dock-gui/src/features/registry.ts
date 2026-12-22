@@ -10,6 +10,7 @@
 // - 输入框输入源：发送键左边的按钮 + 输入框下方的空位，能读写输入框的字（语音输入）。
 // - 轮次脚注：一轮结束后、回复操作行上面的卡片（这一轮改了哪些文件）。
 // - 文件预览：文件面板按文件名找预览器（表格、文档）。
+// - 回复里的媒体：`![说明](路径)` 画成图 / 视频 / 语音 / 表格（只有一个）。
 // - 文件编辑器：文件面板里改文本文件用的编辑器（只有一个）。
 // - 侧栏整页：导航里多一项，点开盖住会话区的一整页（记忆图谱）。
 // - 独立窗口：按 URL 查询参数认领一扇窗整页画什么（CUA 悬浮画中画）。
@@ -23,6 +24,7 @@ import type { DiffFile, ToolStatus, TurnChanges } from "dock-core";
 import type { ImageInput, SessionSummary } from "../model";
 import type { SendMode } from "../dock/store";
 import type { PathTarget } from "../components/markdown/pathLink";
+import type { MediaItem, MediaLayout } from "../components/markdown/media";
 import { prefs } from "../dock/prefs.ts";
 
 /** 宿主给功能用的能力（App 提供）。 */
@@ -492,6 +494,23 @@ export function filePreviewFor(name: string): FilePreviewEntry | undefined {
   const lower = name.toLowerCase();
   return filePreviews.find((p) => p.match(lower));
 }
+
+// ---- 回复里的媒体 ----
+
+export interface ReplyMediaProps {
+  /** 挨着写的一组；行内、表格里的通常只有一条。 */
+  items: MediaItem[];
+  layout: MediaLayout;
+}
+
+let replyMedia: ComponentType<ReplyMediaProps> | null = null;
+
+export function registerReplyMedia(Media: ComponentType<ReplyMediaProps>) {
+  replyMedia = Media;
+}
+
+/** 没登记时宿主只写说明文字，不去加载。 */
+export const replyMediaEntry = () => replyMedia;
 
 // ---- 文件编辑器 ----
 

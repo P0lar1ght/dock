@@ -55,7 +55,8 @@ import { PanelHeader } from "./PanelHeader";
 import { TreeResizer, treeIndent, treePaneProps, useTreeLayout } from "./files/TreeLayout";
 import { Markdown } from "./Markdown";
 import { imeComposing } from "../dock/ime";
-import type { PathTarget } from "./markdown/pathLink";
+import { PathLinkContext, type PathTarget } from "./markdown/pathLink";
+import { usePathLinker } from "./markdown/usePathLinker";
 import { Tokens } from "./markdown/CodeBlock";
 import { useCodeTheme, useHighlight } from "./markdown/highlight";
 import { FOLDER_COLOR, fileType } from "./fileType";
@@ -1091,6 +1092,8 @@ function Preview({
     const el = codeRef.current;
     if (el) el.scrollTop = Math.max(0, CODE_TOP_PX + (jumpLine - 1) * LINE_PX - el.clientHeight / 3);
   }, [jumpLine, jump?.seq, mode]);
+  // 文档里引的图从文档自己的目录算（`../assets/a.png`）。
+  const docLinker = usePathLinker(sessionId, selected ? selected.slice(0, Math.max(0, selected.lastIndexOf("/"))) : "");
   if (!selected || !file)
     return <Empty icon={FileText} title="选一个文件" text="左边点文件看内容，或按 ⌘P 按名字找。" />;
   const slash = selected.lastIndexOf("/");
@@ -1290,7 +1293,9 @@ function Preview({
       ) : canPreview && mode === "preview" && previewKind === "markdown" ? (
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-8 py-6 [--chat-text:14.5px]">
           <div className="mx-auto max-w-[760px]">
-            <Markdown text={file.text} />
+            <PathLinkContext.Provider value={docLinker}>
+              <Markdown text={file.text} />
+            </PathLinkContext.Provider>
           </div>
         </div>
       ) : canPreview && mode === "preview" && previewKind === "svg" ? (
