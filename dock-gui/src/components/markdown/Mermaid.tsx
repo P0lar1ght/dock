@@ -1,11 +1,12 @@
 // ```mermaid 代码块画成图。Mermaid 很大，第一次用到才加载；渲染串行（它内部共用临时节点）。
 // 流式时代码没写完、语法暂时不对：保留上一张画好的图；一张都没画出来就先显示源码。
-// securityLevel strict：图里的 HTML 标签会被清掉，点击回调不生效。
+// securityLevel strict：图里的脚本会被清掉，点击回调不生效；外部图片它不拦，见 mermaidGuard。
 
-import { useEffect, useState } from "react";
-import { Code2, Workflow } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Code2, Globe, Workflow } from "lucide-react";
 import { useDarkTheme } from "../../dock/prefs";
 import { CodeBlock, HeaderButton, type CodeSize } from "./CodeBlock";
+import { mayLoadExternal } from "./mermaidGuard";
 
 type MermaidApi = (typeof import("mermaid"))["default"];
 
@@ -50,8 +51,12 @@ export function Mermaid({ code, size }: { code: string; size: CodeSize }) {
   const [svg, setSvg] = useState<string | null>(null);
   const [broken, setBroken] = useState(false);
   const [source, setSource] = useState(false);
+  // 用户点过「画图」的那份源码；改了就要重新点。
+  const [approved, setApproved] = useState<string | null>(null);
+  const held = useMemo(() => mayLoadExternal(code), [code]) && approved !== code;
 
   useEffect(() => {
+    if (held) return setSvg(null);
     let alive = true;
     // 流式时攒一下再画；语法错先不报，停下来 1.5 秒还错才提示。
     const timer = window.setTimeout(() => {
@@ -74,7 +79,7 @@ export function Mermaid({ code, size }: { code: string; size: CodeSize }) {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [code, dark]);
+  }, [code, dark, held]);
 
   const showDiagram = svg !== null && !source;
   return (
@@ -84,7 +89,13 @@ export function Mermaid({ code, size }: { code: string; size: CodeSize }) {
       size={size}
       actions={
         <>
-          {broken && <span className="mr-1 text-[#c0392b]">{svg ? "最新版本有语法错误，显示的是上一版" : "语法有误，没画出图"}</span>}
+          {held && (
+            <HeaderButton title="图里引了外部地址，画出来会去加载它" onClick={() => setApproved(code)}>
+              <Globe size={13} />
+              <span>有外部地址，点了再画</span>
+            </HeaderButton>
+          )}
+          {!held && broken && <span className="mr-1 text-[#c0392b]">{svg ? "最新版本有语法错误，显示的是上一版" : "语法有误，没画出图"}</span>}
           {svg !== null && (
             <HeaderButton title={source ? "看图" : "看源码"} onClick={() => setSource((s) => !s)}>
               {source ? <Workflow size={13} /> : <Code2 size={13} />}

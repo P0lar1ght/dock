@@ -52,6 +52,10 @@
 - 回复渲染在 Markdown.tsx + components/markdown/（Shiki 高亮、Mermaid、KaTeX）。
 - Shiki / Mermaid 第一次用到才 import：别在启动路径上静态引入。
 - 对话字体 / 代码字体 / 高亮配色是 GUI 偏好（prefs.ts），走 CSS 变量 --font-chat / --font-mono。
+- 回复里的 `![说明](路径)` 按类型画成图 / 视频 / 语音 / 表格：认类型、排版在 markdown/media.ts，画法在 features/chat-media。
+- 外部地址（图、Mermaid 里引的）点了才加载，只放行那一个地址：地址是模型写的，自动加载等于能把会话内容带出去。
+- 所以回复里别直接写 `<img src>`；新的渲染器先想清楚它会不会自己联网（Mermaid 见 mermaidGuard.ts）。
+- 媒体的字节走 `fs/read { raw }` 拼 Blob（chat-media/load.ts）：本机远程同一条路；读出来会变高的块用 useHoldScroll。
 - 回复里路径可点要有 PathLinkContext（Transcript / 子代理面板给）；没给就是普通行内代码。
 - 工具卡画法在 components/tools/specs.tsx：按 Dock 实际输出写，认不出就退回原文，别丢信息。
 - 工作流流程图在 components/workflow/（插件页、运行卡共用）：节点来自 Dock 的 rhai/outline，GUI 只排版。

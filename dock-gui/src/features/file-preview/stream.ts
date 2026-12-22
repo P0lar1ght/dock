@@ -1,7 +1,7 @@
 // 分块拉文件字节（dock.1 `fs/read { raw }`）：先拉一小块让首屏快出来，后面的块越拉越大，
 // 同时挂两个请求把往返藏起来。字节不在这里解码：base64 原样交给 Worker。
 
-import { dock } from "../../dock/client";
+import { dock, type DockClient } from "../../dock/client";
 import { base64Bytes, decodeBase64 } from "./bytes";
 
 export interface RawChunk {
@@ -39,6 +39,8 @@ export async function pumpFile(opts: {
   limit?: number;
   /** 连的是远程 Dock（`useApp().remote`）。 */
   remote: boolean;
+  /** 从哪台读（`useDockClient()`）；不给就是前台那台。 */
+  client?: DockClient;
   signal: AbortSignal;
   onChunk: (chunk: RawChunk) => void;
 }): Promise<{ size: number; end: number }> {
@@ -46,7 +48,7 @@ export async function pumpFile(opts: {
   const from = opts.from ?? 0;
   const stop = from + (opts.limit ?? Number.POSITIVE_INFINITY);
   const read = (offset: number, length: number) =>
-    dock.call<RawChunk>("fs/read", { threadId, path, raw: true, offset, length });
+    (opts.client ?? dock).call<RawChunk>("fs/read", { threadId, path, raw: true, offset, length });
 
   // 第一块单独拉：拿到文件大小才知道后面要几块。
   const first = await read(from, Math.min(FIRST, stop - from));

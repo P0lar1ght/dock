@@ -13,6 +13,10 @@ export interface PathTarget {
 
 /** 对话流给 Markdown 的「打开文件」：`resolve` 判断这串能不能开（渲染时调），`open` 去开。 */
 export interface PathLinker {
+  /** 路径属于哪个会话（读文件用）。 */
+  threadId: string;
+  /** 回复里 `![说明](路径)` 写的路径换成能读的：会话目录里的给相对的，外面的给绝对的。 */
+  locate: (path: string) => string | null;
   resolve: (code: string) => PathTarget | null;
   open: (target: PathTarget) => void;
 }
@@ -24,7 +28,8 @@ const FILE_EXT = new Set(
   (
     "rs ts tsx js jsx mjs cjs json jsonl md mdx toml yaml yml py go java kt kts swift c h cc cpp hpp cs rb php " +
     "sh zsh bash fish css scss less html htm vue svelte sql txt lock xml ini cfg conf gradle proto graphql " +
-    "lua dart ex exs zig r mm plist csv tsv svg png jpg jpeg gif webp pdf ipynb dockerfile"
+    "lua dart ex exs zig r mm plist csv tsv svg png jpg jpeg gif webp pdf ipynb dockerfile " +
+    "mp4 m4v mov webm mp3 m4a wav aac ogg flac opus avif"
   ).split(" "),
 );
 /** 没有扩展名、但一眼是文件的名字。 */
@@ -86,4 +91,32 @@ export function relativeTo(path: string, cwd: string): string | null {
   p = p.replace(/^(\.\/)+/, "");
   if (!p || p.split("/").some((part) => part === "..")) return null;
   return p;
+}
+
+/** 去掉 `.` / `..`；相对路径翻出头了回 `null`。 */
+function collapse(path: string): string | null {
+  const abs = path.startsWith("/");
+  const out: string[] = [];
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue;
+    if (part !== "..") out.push(part);
+    else if (out.length) out.pop();
+    else if (!abs) return null;
+  }
+  return (abs ? "/" : "") + out.join("/");
+}
+
+/**
+ * 回复里的媒体路径换成 `fs/read` 认的：在 `cwd` 里的给相对路径，外面的给绝对路径。
+ * 和 {@link relativeTo} 不同：`..` 照样算（文档里引 `../assets/a.png` 很常见），`base` 是
+ * 相对路径从哪算起（看一份文档时是它所在的目录）。
+ */
+export function locatePath(path: string, cwd: string | null, base = ""): string | null {
+  if (path.startsWith("~/") && !cwd) return null;
+  if (path.startsWith("~/")) return relativeTo(collapse(path.slice(2)) === null ? "" : `~/${collapse(path.slice(2))}`, cwd!);
+  if (path.startsWith("/")) return cwd ? relativeTo(collapse(path)!, cwd) : collapse(path);
+  if (base.startsWith("/")) return locatePath(`${base}/${path}`, cwd);
+  const inside = collapse(`${base}/${path}`.replace(/^\/+/, ""));
+  if (inside !== null) return inside || null;
+  return cwd ? collapse(`${cwd}/${base}/${path}`) : null;
 }
