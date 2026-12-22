@@ -39,6 +39,8 @@ version = "0.3.1"
 # 165MB，链接时间也随之走高。`line-tables-only` 保留 backtrace 的「文件:行」
 # （测试和 panic 定位要的就是它），砍掉类型与局部变量的 DWARF。
 #
+# `split-debuginfo` 在 `.cargo/config.toml`（和 dock-gui/src-tauri 共用一处）。
+#
 # 要用 lldb 看局部变量时临时改回 `debug = true`，或跑 `--profile dev-debug`。
 [profile.dev]
 debug = "line-tables-only"

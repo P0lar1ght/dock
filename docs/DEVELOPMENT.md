@@ -105,7 +105,19 @@ cargo test -p dock-spine --test instructions          # 只链这一个集成二
 **测试里建 HTTP 客户端**用 `dock_base::http::client_builder()`（spine 内是 `crate::net::client_builder()`），
 不要直接 `reqwest::Client::new()`：前者在测试进程里不读系统代理，后者每次都要找 configd。
 
-**定期清。** `target/debug/incremental` 与 `deps` 会堆到几十上百 GB（本仓库见过 254 GiB），磁盘压力本身在拖慢构建。改 `[profile.*]` 会让**所有** crate 的指纹失效（依赖也算），那时正是 `cargo clean` 的时机；平时用 `cargo clean -p <crate>` 或 `cargo-sweep`。
+**target 为什么会涨到上百 GB**（本仓库见过 254 GiB），两个来源：
+
+- **每次重编漏一套 `.o`**（大头，只在 macOS）。dev 默认的 `split-debuginfo = "unpacked"` 把测试 / 二进制的 `.o` 留在 `deps`，
+  rustc 每次编译换新文件名，旧的从不删。`.cargo/config.toml` 已设成 `"off"`，不再留。代价是 backtrace 里
+  正在编的那个测试 / 二进制自己的帧没有行号；要完整符号用 `--profile dev-debug`。
+- **旧变体**。换分支、worktree、`-p` 组合都会编出新哈希的一套，cargo 不删旧的。用脚本清：
+
+```bash
+scripts/clean-target.py --dry-run     # 看能清多少
+scripts/clean-target.py               # 清 3 天没重编过的第一方产物和 incremental（--days N 改天数）
+```
+
+第三方依赖和 `target/debug/dock` 不动；有 cargo / rustc 在跑就跳过。改 `[profile.*]` 或换工具链会让**所有** crate 的指纹失效（依赖也算），那时直接 `cargo clean`。
 
 ## CI
 
