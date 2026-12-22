@@ -30,6 +30,8 @@ const UNTRACKED_MAX: usize = 20_000;
 const PLAIN_MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// 一次最多给出这么多个文件的内容，再多的只数个数。
 const DELTAS_MAX: usize = 2000;
+/// 一次最多读回多少原文：整批在内存里，超出的只记「改过」。
+const BATCH_BYTES_MAX: u64 = 64 * 1024 * 1024;
 /// 不是 git 仓库的项目没有 `.gitignore` 可依，这些目录里的一律不看。
 const PLAIN_EXCLUDE: &str = "node_modules/\ntarget/\ndist/\nbuild/\n.venv/\nvenv/\n__pycache__/\n.cache/\n.next/\n.gradle/\nPods/\n";
 const TEMP_PREFIX: &str = "dock-ledger-";
@@ -595,25 +597,37 @@ impl Ledger {
             Some(ask.into_bytes()),
             SCAN_LIMIT,
         )?;
-        let sizes: Vec<u64> = String::from_utf8_lossy(&sizes)
+        // 对象没了的那行是「<对象> missing」，解析不出大小。
+        let sizes: Vec<Option<u64>> = String::from_utf8_lossy(&sizes)
             .lines()
-            .map(|l| l.trim().parse().unwrap_or(u64::MAX))
+            .map(|l| l.trim().parse().ok())
             .collect();
         let mut out = Vec::with_capacity(want.len());
         let mut read = Vec::new();
+        let mut total = 0;
         for (i, (rel, oid)) in want.into_iter().enumerate() {
-            match sizes.get(i) {
-                Some(len) if *len <= MAX_FILE_BYTES => read.push((rel, oid)),
-                len => out.push((
-                    rel,
-                    Snapshot::Skipped {
-                        reason: TOO_BIG.into(),
-                        len: len.copied().unwrap_or(0),
-                        modified_ms: 0,
-                    },
-                )),
+            match sizes.get(i).copied().flatten() {
+                Some(len) if len > MAX_FILE_BYTES => out.push((rel, unread(TOO_BIG, len))),
+                Some(len) if total + len > BATCH_BYTES_MAX => {
+                    out.push((rel, unread(TOO_MANY, len)))
+                }
+                Some(len) => {
+                    total += len;
+                    read.push((rel, oid));
+                }
+                None => out.push((rel, unread(LOST, 0))),
             }
         }
+        out.extend(self.bodies(read)?);
+        Ok(out)
+    }
+
+    /// 读对象的内容（`(路径, 对象)`）。
+    fn bodies(&self, read: Vec<(String, String)>) -> Result<Vec<(String, Snapshot)>, String> {
+        if read.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(read.len());
         // `--filters` 报的长度是过滤前的，不能按它切：每个对象后面问一个不存在的名字，
         // 拿它那句「missing」当分隔。
         let nonce = SystemTime::now()
@@ -636,9 +650,12 @@ impl Ledger {
             let Some(at) = find(rest, end.as_bytes()) else {
                 return Err("git cat-file 的输出对不上".into());
             };
-            // 空格式也占一行：内容前面是一个换行。
-            let body = rest[..at].strip_prefix(b"\n").unwrap_or(&rest[..at]);
-            out.push((rel, snapshot_of(body)));
+            // 空格式也占一行：内容前面是一个换行。没有这个换行的是 git 说「<对象> missing」
+            // （问过大小之后被 gc 掉了），不是内容。
+            let was = rest[..at]
+                .strip_prefix(b"\n")
+                .map_or_else(|| unread(LOST, 0), snapshot_of);
+            out.push((rel, was));
             rest = &rest[at + end.len()..];
         }
         Ok(out)
@@ -721,6 +738,16 @@ impl Ledger {
 const LINK: &str = "是符号链接";
 const TOO_BIG: &str = "文件太大";
 const UNREADABLE: &str = "读不了";
+const LOST: &str = "原来的内容找不到了";
+const TOO_MANY: &str = "一次变了太多，没留原来的内容";
+
+fn unread(reason: &str, len: u64) -> Snapshot {
+    Snapshot::Skipped {
+        reason: reason.into(),
+        len,
+        modified_ms: 0,
+    }
+}
 
 impl Stamp {
     fn of(path: &Path, meta: &std::fs::Metadata) -> Self {
@@ -1185,5 +1212,34 @@ mod tests {
         ledger.know(&file, Snapshot::Missing);
         assert!(ledger.scan().unwrap().is_empty());
         assert!(ledger.ignores(&p.join("out/x")) && !ledger.ignores(&file));
+    }
+
+    /// 对象在问过大小之后没了（中途 `git gc`）：记成跳过。git 那句「<对象> missing」不是文件内容，
+    /// 当成原文存下来的话，撤销会把它写回文件。
+    #[test]
+    fn an_object_that_vanished_is_not_mistaken_for_contents() {
+        let dir = repo();
+        let ledger = Ledger::open(dir.path(), true).unwrap();
+        let oid = |rel: &str| {
+            ledger.entries(&["ls-files", "-s", "-z"], true).unwrap()[rel]
+                .oid
+                .clone()
+        };
+        let gone = "1234567890123456789012345678901234567890".to_string();
+        let got = ledger
+            .bodies(vec![
+                ("same.txt".into(), oid("same.txt")),
+                ("lost.txt".into(), gone),
+                ("src/a b.txt".into(), oid("src/a b.txt")),
+            ])
+            .unwrap();
+        assert_eq!(got[0].1, text("same\n"));
+        assert!(
+            matches!(got[1].1, Snapshot::Skipped { .. }),
+            "{:?}",
+            got[1].1
+        );
+        assert_eq!(got[2].1, text("one\ntwo\n"));
+        assert!(ledger.bodies(Vec::new()).unwrap().is_empty());
     }
 }
