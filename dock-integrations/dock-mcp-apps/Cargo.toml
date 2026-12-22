@@ -13,6 +13,8 @@ path = "src/bin/canvas_mcp.rs"
 [dependencies]
 base64 = "0.22"
 dock-tts = { path = "../../dock-infra/dock-tts" }
+# 内联 SVG 先查一遍能不能解析：写坏了的浏览器会一声不吭地不画。
+quick-xml = "0.41"
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "sync", "macros", "time", "io-std", "io-util", "net", "process", "fs"] }
 

@@ -1455,6 +1455,40 @@ mod tests {
 
     /// 说完就退场（跳进钱堆里、挥挥手走了）：说话的人在这一步里在场过就算。
     /// 回归：以前等动作做完才认人，报「不在画板上」。
+    /// 说话的人写成了上一场的那个：这一场正好站着一个同样角色的，就是他。没有的照原样（走字幕）。
+    #[test]
+    fn a_speaker_from_another_scene_hands_over_to_the_same_role_here() {
+        let mut s = Scene::default();
+        run(
+            &mut s,
+            json!([
+                { "scene": { "id": "lab", "backdrop": "lab" }, "who": "doc", "say": "看好了。", "do": [{ "actor": "doctor", "id": "doc", "pos": "left" }] },
+                { "scene": { "id": "note", "backdrop": "paper" }, "who": "doc", "say": "它会换脸。", "do": [{ "actor": "doctor", "id": "doc2", "pos": "center" }] },
+                { "scene": { "id": "end", "backdrop": "park" }, "who": "doc", "say": "回头见。", "do": [{ "actor": "cat", "id": "cat" }] },
+            ]),
+        )
+        .unwrap();
+        let who: Vec<&str> = s.trace.iter().filter_map(|r| r["who"].as_str()).collect();
+        assert_eq!(who, ["doc", "doc2", "doc"]);
+    }
+
+    /// 人物直接写 `color` 也认，和 `look.color` 一样；别的打扮不动。
+    #[test]
+    fn an_actor_takes_a_plain_color() {
+        let mut s = Scene::default();
+        run(
+            &mut s,
+            json!([{ "do": [
+                { "actor": "virus", "id": "new", "color": "red" },
+                { "actor": "dev", "id": "d", "color": "#74c0fc", "look": { "hair": "long" } },
+            ] }]),
+        )
+        .unwrap();
+        let look = |id: &str| s.shape(id).unwrap()["customData"]["dockActor"]["look"].clone();
+        assert_eq!(look("new"), json!({ "color": "#ff8787" }));
+        assert_eq!(look("d"), json!({ "hair": "long", "color": "#74c0fc" }));
+    }
+
     #[test]
     fn a_speaker_may_leave_within_the_same_step() {
         let mut s = Scene::default();

@@ -6,6 +6,8 @@ Don't ask how they want it: decide, make it, deliver it. (Ask only when the topi
 ## 1. Know it, then boil it down
 
 - Get the facts right first: read the code, the docs, the web if you have it. Numbers in a film look like facts.
+- True for some is not true for all. Before a line says "no", "never", "always" or "every", think of the exception; if
+  there is one, say "most" or name the kind you mean ("this kind of vaccine only carries the poster").
 - Finish this sentence: *"After watching, they can say: …"* One sentence. That is the film; cut everything else.
 - Pick the viewer: someone clever who has never heard of it.
 

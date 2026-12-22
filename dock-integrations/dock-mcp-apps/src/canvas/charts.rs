@@ -392,6 +392,57 @@ fn svg_natural_size(svg: &str) -> Option<(f64, f64)> {
     }
 }
 
+/// 内联 SVG 是不是写对了的 XML。不对的浏览器整张不画、也不报错，画面上就是空的。回错在哪。
+fn svg_broken(svg: &str) -> Option<String> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(svg);
+    let near = |at: u64| -> String {
+        let at = (at as usize).min(svg.len());
+        let from = (0..=at.saturating_sub(30))
+            .rev()
+            .find(|i| svg.is_char_boundary(*i))
+            .unwrap_or(0);
+        svg[from..].chars().take(50).collect()
+    };
+    let mut open = 0usize;
+    loop {
+        let at = reader.buffer_position();
+        let why = match reader.read_event() {
+            Err(e) => e.to_string(),
+            Ok(Event::Eof) if open > 0 => "有标签没关上".into(),
+            Ok(Event::Eof) => return None,
+            Ok(e) => {
+                let bad = match &e {
+                    Event::Start(t) | Event::Empty(t) => t.attributes().find_map(|a| match a {
+                        Err(e) => Some(e.to_string()),
+                        Ok(a) => a
+                            .value
+                            .contains(&b'<')
+                            .then(|| "属性里的 < 要写成 &lt;".to_string()),
+                    }),
+                    Event::GeneralRef(r) => {
+                        let name = String::from_utf8_lossy(r).into_owned();
+                        let known = name.starts_with('#')
+                            || ["lt", "gt", "amp", "quot", "apos"].contains(&name.as_str());
+                        (!known).then(|| format!("不认识 &{name};（SVG 里直接写那个字符）"))
+                    }
+                    _ => None,
+                };
+                match e {
+                    Event::Start(_) => open += 1,
+                    Event::End(_) => open = open.saturating_sub(1),
+                    _ => {}
+                }
+                match bad {
+                    Some(b) => b,
+                    None => continue,
+                }
+            }
+        };
+        return Some(format!("{why}，在「{}」附近", near(at)));
+    }
+}
+
 pub fn add_image(scene: &mut Scene, shape: &Value, index: usize) -> Result<String, String> {
     let where_ = format!("add[{index}]");
     let svg = shape
@@ -423,6 +474,12 @@ pub fn add_image(scene: &mut Scene, shape: &Value, index: usize) -> Result<Strin
     if lower.contains("<script") || lower.contains("<foreignobject") {
         return Err(format!(
             "第 {} 个图片的 svg 不能带 <script> 或 <foreignObject>（{where_}）",
+            index + 1
+        ));
+    }
+    if let Some(why) = svg_broken(svg) {
+        return Err(format!(
+            "第 {} 个图片的 svg 写坏了，画不出来（{where_}）：{why}",
             index + 1
         ));
     }
@@ -1526,6 +1583,36 @@ mod tests {
             .pending
             .iter()
             .any(|p| p["id"] == "a__label" && p["customData"]["dockStampPart"] == "a"));
+    }
+
+    /// 写坏了的 SVG 浏览器一声不吭地不画：当场退回，说清错在哪；写对的别误伤。
+    #[test]
+    fn a_broken_svg_is_refused_with_the_place() {
+        let add = |svg: &str| {
+            apply_edit(
+                &mut Scene::default(),
+                &json!({ "add": [{ "type": "image", "svg": svg }] }),
+            )
+        };
+        for (svg, word) in [
+            ("<svg viewBox='0 0 9 9'><g><circle r='3'/></svg>", "写坏了"),
+            (
+                "<svg viewBox='0 0 9 9'><text>锁 & 钥匙</text></svg>",
+                "钥匙",
+            ),
+            ("<svg viewBox='0 0 9 9'><text>a&nbsp;b</text></svg>", "nbsp"),
+            ("<svg viewBox='0 0 9 9'><rect x='1' x='2'/></svg>", "写坏了"),
+            ("<svg viewBox='0 0 9 9'><rect width=10 /></svg>", "写坏了"),
+        ] {
+            let e = add(svg).expect_err(svg);
+            assert!(e.contains(word), "{svg} → {e}");
+        }
+        for svg in [
+            "<svg viewBox='0 0 9 9'><!-- 说明 --><text>A &amp; B &#x4e2d; 通缉令</text><path d='M0 0h9'/></svg>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 9 9\"><style>.a{fill:red}</style><g class=\"a\"><circle r=\"3\"/></g></svg>",
+        ] {
+            add(svg).unwrap_or_else(|e| panic!("{svg} → {e}"));
+        }
     }
 
     #[test]

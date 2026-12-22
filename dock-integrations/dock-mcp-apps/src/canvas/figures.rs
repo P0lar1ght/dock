@@ -1116,6 +1116,17 @@ fn dress(meta: &mut Map<String, Value>, shape: &Value, actor: bool) -> Result<bo
                 }
             }
         }
+        // 直接写 `color` 也认：和物件一样，就是 `look.color`。
+        if let Some(c) = text_field(shape, "color")? {
+            let mut look = shape
+                .get("look")
+                .or_else(|| before.get("look"))
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            look.insert("color".into(), json!(prop_color(c)?));
+            set("look", Some(Value::Object(look)));
+        }
     } else {
         if let Some(k) = text_field(shape, "kind")? {
             set("kind", Some(json!(pick(List::Props, k)?)));

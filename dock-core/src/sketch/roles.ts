@@ -101,7 +101,11 @@ export type Role = keyof typeof ROLES;
 export const ROLE_NAMES = Object.keys(ROLES) as Role[];
 export const isRole = (r: string): r is Role => r in ROLES;
 export const roleNote = (r: Role): string => ROLES[r].note;
+/** 整只一个颜色的：换色换的是整只，不是边角。 */
+const BLOBS: readonly Creature[] = ["ghost", "bug", "virus", "slime"];
+const deeper = (hex: string): string => /^#[0-9a-f]{6}$/i.test(hex) ? `#${[1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * 0.72).toString(16).padStart(2, "0")).join("")}` : hex;
 export const lookOf = (r: Role, over: Partial<Look> = {}): Look => {
   const look: Partial<Look> = ROLES[r].look;
-  return { ...BASE, ...(look.kind && look.kind !== "human" ? { hair: "none" as const } : {}), ...look, ...over };
+  const dyed = look.kind && BLOBS.includes(look.kind) && over.color && !over.skin ? { skin: over.color, color: deeper(over.color), legs: deeper(over.color) } : {};
+  return { ...BASE, ...(look.kind && look.kind !== "human" ? { hair: "none" as const } : {}), ...look, ...over, ...dyed };
 };

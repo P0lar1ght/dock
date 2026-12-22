@@ -43,7 +43,7 @@
 
 - **一场** `scene`：布景名，或 `{ id?, title?, backdrop, transition? }`（`page` / `pan` / `wipe` / `iris` / `fade` / `cut`）。每场是画板上 1600×900 的一格，三格一行，像连环画；
   场里的坐标从这一格的左上角算。之后的步骤都在这场里，再写同一个 `id` 就回到那一场，人还站在原处。不写 `scene` 就在整块画板上讲。
-- **谁在说** `who`：场上某个人（或有 `mood` 的物件）的 id——冒气泡、张嘴、用自己的嗓门；这一步才登场、说完就退场都行（退场后剩下的半句走字幕）；不写是主持说，出字幕。`host`：`false` 不出场，或指定姿势 / 情绪。
+- **谁在说** `who`：场上某个人（或有 `mood` 的物件）的 id——冒气泡、张嘴、用自己的嗓门；这一步才登场、说完就退场都行（退场后剩下的半句走字幕）；写成了别的场景里的人，这一场正好有一个同角色的就由他说，没有就走字幕；不写是主持说，出字幕。`host`：`false` 不出场，或指定姿势 / 情绪。
 - **动作**：每个可带 `at`（say 里的一个词，或秒数）、`duration`、`enter`（draw / pop / drop / grow / fly / walk / fade / none）、`exit`（erase / pop / poof / fly / walk / fade）。
   - 上场：`{ actor }`、`{ prop }`、`{ title, sub? }`、`{ text, pos }`、任何图形、`{ nodes, edges }`、`{ op: "html" }`；位置写 `pos`（列 far-left…far-right + 行 floor / lower / middle / upper / top）、`beside` / `above` / `below` / `on` 或坐标。
   - 表演：`{ act, pose | mood | hold | emote | state | level … }`、`{ move, to | along | dx/dy, how }`（walk / run / jump / fly / slide / sneak）、`{ motion, id }`、`{ exit, how }`。
@@ -53,6 +53,7 @@
 - **布景**：`night` / `space` 是真的黑，前面的字和线自动换浅色、人描一圈浅边；布景自带的太阳、月亮、地球，台上另外放了一个就让位；
   `sunset` 里没写颜色的太阳是红的；写在布景上的字外面垫一圈底色；`paper` 是带淡方格和桌边的白纸。
 - **重讲**：不带 `append`、又沿用上一遍的 id，就当成改了剧本从头讲：上一遍画的先收走，再演新的，`notes` 里说一句。用户自己画的不动。
+  上一遍界面还没画完也可以重讲：收走的骨架同样留删除记录（版本往上走），界面晚到的旧存盘不认，没把图形交回来的骨架不算画好。
 - **演出提示**：六步以上、分了场的讲解，结果里另附几条量出来的「好不好看」（`structuredContent.direction`，最多 4 条，`direct.rs`）：
   全程没人开口、台上没有脸、东西只画箭头不真的递过去、画面停太久、表情从头到尾一个样。只提示，不拦。
 - **主持走位**：边走边画，绕开字幕、人和字；赶路要路过谁，就从那人身后绕过去；梯子架在谁跟前，也站到他身后。
@@ -65,7 +66,7 @@
 - 宿主可以在 `hostContext.dockActivity`（`{ kind, text? }`）里告诉画布 Agent 正在干什么（listen / think / plan / recall / search / got / read / browse / write / draw / run / delegate / talk / wait / oops / done / error；怎么演在 `dock-core/src/sketch/acting.ts`，和桌面端 Spatial 的小人同一份），小搭档跟着做动作，不认识的当它不在；桌面端会送。
 
 - 图形 `type`：`rectangle` `ellipse` `diamond` `text` `arrow` `line` `stamp` `image` `math` `slice` `axes`，以及 `{ "actor": … }` / `{ "prop": … }`（HTML 卡片走 `canvas_html`，见下面「HTML 卡片」）。
-  - `image`：`svg` 内联 `<svg>` 标记（≤ 200 KB，不许 `<script>` / `<foreignObject>`），按 `viewBox` 保持比例；存进场景 `files`（`dock-svg-<哈希>`，骨架引用的文件不被回收）。
+  - `image`：`svg` 内联 `<svg>` 标记（≤ 200 KB，不许 `<script>` / `<foreignObject>`；写坏了的——标签没关、裸的 `&`——当场退回并说在哪，不然浏览器不声不响地不画），按 `viewBox` 保持比例；存进场景 `files`（`dock-svg-<哈希>`，骨架引用的文件不被回收）。
   - `math`：`tex`（LaTeX，不带 `$`）、`fontSize`（默认 28）、`color` / `stroke`、`textAlign`；服务端先按估算尺寸存成骨架，界面用 MathJax 排成 SVG 图片（`dock-math-*` 文件）再存回；排不了的显示成红字 TeX。改 `tex` / 字号 / 颜色时已画好的退回骨架重排（同 id）。
   - 函数图像：`line` 带 `fn`（`x^2/4`、`sin(x+p)`；函数 `sin cos tan … sigmoid relu`，常数 `pi` `e`）、`domain`、`range?`、`p?`、`samples?`（默认 96），框 `x/y/width/height`；出了 `range` 的点不画，断成几段时多出来的段是子元素。`update` 改 `p` / `fn` / `domain` / `range` 重新采样；界面按函数逐帧求值做补间。
   - `slice`：饼图扇区，`center` + `radius` 或 `after`（接在上一个扇区后面），`share`（百分比）、`start?`，`text` 是标签（子元素）。

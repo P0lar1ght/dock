@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   ACTIVITY_KINDS, ACTOR_H, BACKDROP_NAMES, EMOTE_NAMES, FX_NAMES, MOOD_NAMES, MOTION_NAMES, POSES, PROP_NAMES, Pen, ROLE_NAMES,
-  Performer, actorAt, backdropDark, backdropDye, boundsOf, catalog, drawBackdrop, drawEmote, drawFx, drawProp, inkLength, movedBy, paint, propSize, propState, reveal, svgDoc,
+  Performer, actorAt, backdropDark, backdropDye, boundsOf, catalog, drawBackdrop, drawEmote, drawFx, drawProp, inkLength, lookOf, movedBy, paint, propSize, propState, reveal, svgDoc,
   type Ctx2D, type Mark,
 } from "../src/sketch/index.ts";
 
@@ -194,4 +194,13 @@ test("夕阳里的太阳是红的，别处还是黄的", () => {
   assert.equal(backdropDye("sunset", "sun"), "#ff7a45");
   assert.equal(backdropDye("sunset", "cat"), undefined);
   assert.equal(backdropDye("nature", "sun"), undefined);
+});
+
+test("a blob creature changes colour as a whole, people only change clothes", () => {
+  const red = lookOf("virus", { color: "#ff8787" });
+  assert.equal(red.skin, "#ff8787");
+  assert.notEqual(red.color, "#ff8787", "边角深一点，看得出层次");
+  assert.equal(lookOf("virus", { color: "#ff8787", skin: "#ffffff" }).skin, "#ffffff", "自己写了身体颜色的照写的来");
+  assert.equal(lookOf("dev", { color: "#ff8787" }).skin, lookOf("dev").skin);
+  assert.equal(lookOf("cat", { color: "#ff8787" }).skin, lookOf("cat").skin);
 });

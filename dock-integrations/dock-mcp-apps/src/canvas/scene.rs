@@ -486,7 +486,9 @@ pub fn apply_edit(scene: &mut Scene, args: &Value) -> Result<EditReport, String>
         for e in next.elements.iter_mut().filter(|e| !is_deleted(e)) {
             tombstone(e);
         }
-        next.pending.clear();
+        for p in std::mem::take(&mut next.pending) {
+            bury(&mut next, &p);
+        }
         next.trace.clear();
         report.cleared = true;
     }
@@ -2038,6 +2040,32 @@ pub(super) fn tombstone(e: &mut Value) {
     e["version"] = json!(num(e, "version") as u64 + 1000);
 }
 
+/// 骨架记着的版本下限：重用了删掉的 id，画出来的要压过删除记录。
+fn min_version(p: &Value) -> Option<u64> {
+    p.pointer("/customData/dockMinVersion")
+        .and_then(Value::as_u64)
+}
+
+/// 收走一个还没画出来的骨架：和画好的一样留删除记录。界面手上可能有它（正在画、上一遍存过），
+/// 不留的话旧的会被当成最新的，或者重画时版本对不上、界面当成存过了不再存。
+fn bury(scene: &mut Scene, p: &Value) {
+    let Some(id) = id_of(p).filter(|id| scene.index_of(id).is_none()) else {
+        return;
+    };
+    let mut t = json!({
+        "id": id,
+        "type": "rectangle",
+        "x": num(p, "x"), "y": num(p, "y"),
+        "width": num(p, "width"), "height": num(p, "height"),
+        "version": min_version(p).unwrap_or(0).max(num(p, "version") as u64).max(1),
+    });
+    if let Some(parent) = stamp_parent_of(p) {
+        t["customData"] = json!({ "dockStampPart": parent });
+    }
+    tombstone(&mut t);
+    scene.elements.push(t);
+}
+
 pub(super) fn delete_one(scene: &mut Scene, id: &str) -> Result<(), String> {
     // 画在它身上的圈、下划线一起去掉。
     let marks: Vec<String> = scene
@@ -2051,8 +2079,15 @@ pub(super) fn delete_one(scene: &mut Scene, id: &str) -> Result<(), String> {
         delete_one(scene, &m)?;
     }
     if let Some(i) = scene.pending_index(id) {
-        scene.pending.remove(i);
-        scene.pending.retain(|p| stamp_parent_of(p) != Some(id));
+        let mut gone = vec![scene.pending.remove(i)];
+        let (parts, rest) = std::mem::take(&mut scene.pending)
+            .into_iter()
+            .partition(|p| stamp_parent_of(p) == Some(id));
+        scene.pending = rest;
+        gone.extend::<Vec<Value>>(parts);
+        for p in &gone {
+            bury(scene, p);
+        }
         return Ok(());
     }
     let i = scene
@@ -2194,12 +2229,32 @@ fn bound_text(id: &str, container: &Value, text: &str) -> Value {
 
 // ---- 界面存回来的 ----
 
-/// 界面存回来的：`elements` 按版本合并，`consumed` 是它画好的骨架 id，`appState` / `files` 覆盖 / 合并。
+/// 界面存回来的：`elements` 按版本合并，`consumed` 是它画好的骨架 id（要连图形一起交），
+/// `appState` / `files` 覆盖 / 合并。
 /// 回有没有变。
 pub fn merge_save(scene: &mut Scene, args: &Value) -> Result<bool, String> {
     let mut changed = false;
     if let Some(list) = args.get("elements").and_then(Value::as_array) {
+        // 界面画的是上一遍：这个 id 已经换成新的骨架在等着画，旧的（连同框里的字）不要。
+        let outdated: std::collections::HashSet<&str> = list
+            .iter()
+            .filter(|e| {
+                id_of(e)
+                    .and_then(|id| scene.pending_index(id))
+                    .and_then(|i| min_version(&scene.pending[i]))
+                    .is_some_and(|min| (num(e, "version") as u64) < min)
+            })
+            .filter_map(id_of)
+            .collect();
         for incoming in list {
+            let inside = incoming.get("containerId").and_then(Value::as_str);
+            if [id_of(incoming), inside]
+                .into_iter()
+                .flatten()
+                .any(|id| outdated.contains(id))
+            {
+                continue;
+            }
             // 最低限度的形状：有 id、type、数字版本。别的不认（缺字段会被当成版本 0 乱赢乱输）。
             let valid = incoming.get("type").and_then(Value::as_str).is_some()
                 && incoming.get("version").and_then(Value::as_f64).is_some();
@@ -2230,10 +2285,14 @@ pub fn merge_save(scene: &mut Scene, args: &Value) -> Result<bool, String> {
         }
     }
     if let Some(ids) = args.get("consumed").and_then(Value::as_array) {
+        // 图形真的交回来了才算画好：没交的留着骨架，下次再画，别两头都没有。
+        let drawn: std::collections::HashSet<&str> =
+            scene.elements.iter().filter_map(id_of).collect();
         let before = scene.pending.len();
-        scene
-            .pending
-            .retain(|p| !ids.iter().any(|id| id.as_str() == id_of(p)));
+        scene.pending.retain(|p| {
+            id_of(p)
+                .is_none_or(|id| !drawn.contains(id) || !ids.iter().any(|x| x.as_str() == Some(id)))
+        });
         changed |= scene.pending.len() != before;
     }
     if let Some(state) = args.get("appState").filter(|s| s.is_object()) {
@@ -5766,6 +5825,81 @@ mod tests {
         apply_edit(&mut s, &json!({ "clear": true })).unwrap();
         assert!(s.elements.iter().all(|e| e["isDeleted"] == true));
         assert!(summary(&s).0.contains("空的"));
+    }
+
+    /// 同一批 id 连着重画、界面每次都没来得及画：每一遍的版本下限都要压过上一遍。
+    /// 回归：收走还没画的骨架时不留记录，第二次重画就没有下限了，界面拿它和自己存过的旧版本比，
+    /// 一样，当成存过了——图形和它引用的图片一起从盘上消失。
+    #[test]
+    fn replacing_undrawn_shapes_keeps_raising_the_version_floor() {
+        let add = json!({ "add": [{ "type": "rectangle", "id": "a" }, { "type": "image", "id": "p", "svg": "<svg viewBox='0 0 9 9'><circle r='3'/></svg>" }] });
+        let floor = |s: &Scene, id: &str| {
+            let p = &s.pending[s.pending_index(id).unwrap()];
+            p.pointer("/customData/dockMinVersion")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        };
+        let mut s = Scene::default();
+        apply_edit(&mut s, &add).unwrap();
+        merge_save(
+            &mut s,
+            &json!({ "elements": [full("a", "rectangle", 0.0, 1), full("p", "image", 0.0, 1)], "consumed": ["a", "p"] }),
+        )
+        .unwrap();
+        let mut last = 1;
+        for clear in [false, false, true, true] {
+            if clear {
+                apply_edit(&mut s, &json!({ "clear": true })).unwrap();
+            } else {
+                apply_edit(&mut s, &json!({ "delete": ["a", "p"] })).unwrap();
+            }
+            assert_eq!(s.live().count() + s.pending.len(), 0);
+            apply_edit(&mut s, &add).unwrap();
+            for id in ["a", "p"] {
+                assert!(
+                    floor(&s, id) > last,
+                    "{id}：{} 没压过 {last}",
+                    floor(&s, id)
+                );
+            }
+            assert_eq!(s.elements.len(), 0, "重用了 id，删除记录让位，不越攒越多");
+            last = floor(&s, "a");
+        }
+    }
+
+    /// 界面存回来的是上一遍画的：这一遍的骨架不能被顶掉，也不能当成画好了。
+    /// 界面说画好了却没交回图形：骨架留着，下次再画。
+    #[test]
+    fn a_late_save_of_the_previous_drawing_does_not_replace_the_new_one() {
+        let mut s = Scene::default();
+        let add =
+            |x: i32| json!({ "add": [{ "type": "rectangle", "id": "a", "x": x, "text": "字" }] });
+        apply_edit(&mut s, &add(0)).unwrap();
+        apply_edit(&mut s, &json!({ "delete": ["a"] })).unwrap();
+        apply_edit(&mut s, &add(500)).unwrap();
+        let mut label = full("a-label", "text", 0.0, 1);
+        label["containerId"] = json!("a");
+        merge_save(
+            &mut s,
+            &json!({ "elements": [full("a", "rectangle", 0.0, 1), label], "consumed": ["a"] }),
+        )
+        .unwrap();
+        assert_eq!(s.pending.len(), 1, "新的一遍还等着画");
+        assert_eq!(num(&s.pending[0], "x"), 500.0);
+        assert_eq!(s.live().count(), 0, "旧的那遍不回来：{:?}", s.elements);
+
+        merge_save(&mut s, &json!({ "elements": [], "consumed": ["a"] })).unwrap();
+        assert_eq!(s.pending.len(), 1, "没交回图形就不算画好");
+        let v = s.pending[0]["customData"]["dockMinVersion"]
+            .as_u64()
+            .unwrap();
+        merge_save(
+            &mut s,
+            &json!({ "elements": [full("a", "rectangle", 500.0, v)], "consumed": ["a"] }),
+        )
+        .unwrap();
+        assert!(s.pending.is_empty());
+        assert_eq!(s.live().count(), 1);
     }
 
     #[test]

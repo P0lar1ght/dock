@@ -13,7 +13,8 @@ searches this list.
 
 Fields: `id`, `pos` (or `x` / `y` of the feet, or `beside` an id), `pose`, `mood`, `hold` (any prop), `emote`
 (a sign over the head), `label` (name under the feet), `size` (1 = normal; 0.6 small, 1.4 big), `flip: true` (face
-left; people turn to whoever is talking by themselves), `look` (dress them yourself, e.g.
+left; people turn to whoever is talking by themselves), `color` (recolour: clothes, or the whole body of a virus, bug,
+ghost or slime), `look` (dress them yourself, e.g.
 `{ "hair": "long", "hairColor": "#c92a2a", "top": "dress", "color": "#ffd43b", "glasses": "round", "hat": "crown" }`:
 two people of the same role should not look alike). `host` is you, the narrator: never add it, it is always there.
 

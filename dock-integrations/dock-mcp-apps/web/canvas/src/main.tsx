@@ -35,7 +35,8 @@ import { loadFonts, makeFilm, preview, runFilm, voiceOf, wordsOf } from "./film"
 import { figureFile, materialize, syncFigures } from "./materialize";
 import { Player, PLAYER_CSS, SPEEDS, type Chapter, type PlayerProps, type PlayMode } from "./player";
 import { minJerk } from "./motion";
-import { Show } from "./show";
+import { unsaved } from "./skeleton";
+import { inBubble, Show } from "./show";
 import { Soundtrack } from "./soundtrack";
 import { camOf, StageView } from "./stageView";
 import type { Activity } from "./companion";
@@ -381,7 +382,7 @@ function Board() {
     const pageId = targetPage ?? currentPage.current;
     // Agent 还在写时的草稿不存。
     const all = a.getSceneElementsIncludingDeleted().filter((e) => !isLive(e));
-    const changed = [...all.filter((e) => synced.current.get(e.id) !== e.version), ...extra];
+    const changed = [...unsaved(all, synced.current, consumed), ...extra];
     // 顺序变了才带 order：服务端按它重排数组（z 序）。没变就别带，免得盖掉服务端刚排好的。
     const order = all.filter((e) => !e.isDeleted).map((e) => e.id);
     const orderChanged = order.join(",") !== syncedOrder.current.join(",");
@@ -663,7 +664,7 @@ function Board() {
       applying.current = false;
       cardsOnBoard.current = key;
     }
-    hud.current.set({ t, caption: timelineRef.current?.hosts[frame.step]?.who ? null : frame.caption, step: frame.step });
+    hud.current.set({ t, caption: timelineRef.current && inBubble(timelineRef.current, frame) ? null : frame.caption, step: frame.step });
   };
 
   /** 正在往板上描新画的东西：`stop` 立刻露出终态。 */
@@ -899,6 +900,8 @@ function Board() {
         });
         const run = latestRun(r?.trace as TraceStep[] | undefined);
         if (!run.length || d.dropped || draft.current !== d || r?.page !== currentPage.current) continue;
+        // 试算排在定稿后面才跑：它是在定稿上又讲了一遍，不要；定稿的结果马上就到。
+        if (typeof r?.rev === "number" && r.rev > rev.current) continue;
         if (d.runId === run[0].runId) extendRun(run, r?.files);
         else {
           const seen = playedRunId.current === run[0].runId ? playedSteps.current : 0;
@@ -936,9 +939,14 @@ function Board() {
       extendRun(run);
       return true;
     }
+    // 定稿不是演着的这一份：不用收场，接下来直接从头演定稿。
+    if (run?.length) return false;
     // 没成：演过的那几步没存，别留着让人重播。
     setReplayRun(latestRun(latestScene.current?.trace));
+    const tl = timelineRef.current;
     void finishPlayback().then(() => {
+      // 收场要等存盘：这中间新的一遍可能已经开演，别把它的时间轴清了（清了就定在那一帧）。
+      if (timelineRef.current !== tl) return;
       timelineRef.current = null;
       hud.current.set({ duration: 0 });
     });
@@ -1190,7 +1198,8 @@ function Board() {
     const run = latestRun(r.trace);
     const fresh = freshRun(r.trace, r.rev);
     if (draft.current?.runId || draft.current?.dropped) {
-      if (settleDraft(fresh)) {
+      // 定稿写下之后又存过别的（版本号往前走了）：它还是演着的这一份，接着演。
+      if (settleDraft(run[0]?.runId && run[0].runId === draft.current.runId ? run : fresh)) {
         rev.current = r.rev;
         if (playModeRef.current === "idle") {
           // 用户看到一半关掉了：直接给他成品，不再从头放。

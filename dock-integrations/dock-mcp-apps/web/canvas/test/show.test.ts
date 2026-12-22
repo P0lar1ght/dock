@@ -186,6 +186,17 @@ test("说话的人说到一半退场，剩下的半句改走字幕，关掉声�
   assert.equal(inBubble(tl, tl.frameAt(tl.steps[0].end - 0.1)), false, "主持说的一直走字幕");
 });
 
+test("说话的人站在别的场景里，气泡在镜头外：这一步走字幕", () => {
+  const lab = { ...room, id: "s2", backdrop: "lab", x: 1800 };
+  const { tl } = play([
+    { ...film[0], who: "cat" },
+    step(2, "通缉令只认这张脸，流感疫苗每年都要更新。", [actor("other", 2300, 382)], { scene: lab, who: "cat" }),
+    step(3, "我站在这儿说。", [], { who: "other" }),
+  ]);
+  const during = (i: number) => (tl.steps[i].start + tl.steps[i].end) / 2;
+  assert.deepEqual([0, 1, 2].map((i) => inBubble(tl, tl.frameAt(during(i)))), [true, false, true]);
+});
+
 test("梯子架在谁跟前，主持连人带梯子都在他身后，不挡脸", () => {
   const cast = [actor("kid", 520, 382)];
   const { tl, host } = play([

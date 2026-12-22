@@ -41,3 +41,17 @@ export function splitArrowEnds(
   });
   return { skeletons, manual };
 }
+
+/**
+ * 要存回服务器的元素：版本变过的，加上这次刚从骨架（`drawn`）画出来的，连同框里的字。
+ * 刚画的不看版本：同一个 id 以前存过、又被收走重画，版本可能正好一样；不交回去，
+ * 服务器那边骨架算画好了、图形却没有，两头都丢。
+ */
+export function unsaved<E extends { id: string; version: number; containerId?: string | null }>(
+  all: readonly E[],
+  synced: ReadonlyMap<string, number>,
+  drawn: readonly string[],
+): E[] {
+  const fresh = new Set(drawn);
+  return all.filter((e) => fresh.has(e.id) || (!!e.containerId && fresh.has(e.containerId)) || synced.get(e.id) !== e.version);
+}

@@ -141,11 +141,16 @@ export class Show {
   }
 }
 
-/** 这句话在说话人的气泡里（不用出字幕）。他说到一半退场了，剩下的半句改走字幕。 */
+/** 这句话在说话人的气泡里（不用出字幕）。他说到一半退场了，剩下的半句改走字幕；人在别的场景里，气泡在镜头外，也走字幕。 */
 export function inBubble(tl: Timeline, frame: Frame): boolean {
   const h = tl.hosts[frame.step];
   if (!h?.who) return false;
-  const on = (f: Frame) => f.elements.some((e) => e.id === h.who && !e.isDeleted);
+  const here = tl.scenes.filter((s) => s.t <= tl.steps[frame.step].start).at(-1)?.scene;
+  const inside = (b: { x: number; y: number; width: number; height: number }) => {
+    const [x, y] = [b.x + b.width / 2, b.y + b.height / 2];
+    return !here || (x >= here.x && x <= here.x + here.width && y >= here.y && y <= here.y + here.height);
+  };
+  const on = (f: Frame) => f.elements.some((e) => e.id === h.who && !e.isDeleted && inside(boxOf(e)));
   return on(frame) || on(tl.frameAt(h.t1 - 0.01));
 }
 

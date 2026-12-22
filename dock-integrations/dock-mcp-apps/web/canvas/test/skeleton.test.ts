@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { splitArrowEnds } from "../src/skeleton.ts";
+import { splitArrowEnds, unsaved } from "../src/skeleton.ts";
 
 test("arrow ends on images (same batch or already drawn) are bound by hand, not by convertToExcalidrawElements", () => {
   const pending = [
@@ -23,4 +23,16 @@ test("arrow ends on images (same batch or already drawn) are bound by hand, not 
   ]);
   // 原骨架不被改
   assert.deepEqual(pending[2].start, { id: "laptop" });
+});
+
+test("shapes just drawn from skeletons are always sent back, even when an earlier drawing had the same version", () => {
+  const all = [
+    { id: "poster", version: 1 },
+    { id: "poster-label", version: 1, containerId: "poster" },
+    { id: "kept", version: 3 },
+    { id: "moved", version: 4 },
+  ];
+  const synced = new Map([["poster", 1], ["poster-label", 1], ["kept", 3], ["moved", 3]]);
+  assert.deepEqual(unsaved(all, synced, []).map((e) => e.id), ["moved"]);
+  assert.deepEqual(unsaved(all, synced, ["poster"]).map((e) => e.id), ["poster", "poster-label", "moved"]);
 });

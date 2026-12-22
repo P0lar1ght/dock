@@ -15,7 +15,7 @@ a long piece). All names (roles, poses, moods, things, backdrops, effects): topi
 | --- | --- |
 | `scene` | Where it plays: a backdrop name, or `{ "id", "title", "backdrop", "transition" }`. Later steps stay there until the next `scene`. Naming the `id` again goes back to it, with everybody still standing where they were. `transition`: `page` (default, a page turn), `pan`, `wipe`, `iris`, `fade`, `cut`. `title` is the chapter name in the player. Leave `scene` out altogether to work on the open board |
 | `say` | The caption, read aloud when there is a voice. English, Chinese or mixed. Leave it out for a silent step |
-| `who` | The id of the person or thing (with a `mood`) who says it: speech bubble, moving mouth, their own voice. They may enter or leave during the same step. Without it the narrator speaks |
+| `who` | The id of the person or thing (with a `mood`) who says it: speech bubble, moving mouth, their own voice. They may enter or leave during the same step. Pick someone who is in this scene; from anywhere else the line becomes a caption (or goes to the one person here with the same role). Without `who` the narrator speaks |
 | `host` | What the narrator does: `false` hides them, or a pose / `{ "pose", "mood" }`. Left out, they walk to what they talk about, draw, point, and put on a face that fits the sentence |
 | `do` | The actions, in the order they happen |
 | `pause` | Seconds of stillness after the step (0–10). About 1 at the very end |

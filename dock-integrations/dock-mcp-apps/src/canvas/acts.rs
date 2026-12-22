@@ -345,6 +345,7 @@ pub fn clear_stage(scene: &mut Scene) -> Result<Vec<String>, String> {
 // ---- 谁在说、主持怎么站 ----
 
 /// `who`：板上某个人的 id；写成角色名、而这个角色只有一个，也认。
+/// 指的人在别的场景里：这一场正好有一个同样角色的，就是他（换场后重新登场的同一个人）。
 pub fn speaker(scene: &Scene, raw: &Value) -> Result<Option<String>, String> {
     let Some(name) = raw.as_str().map(str::trim) else {
         return Err(format!(
@@ -355,9 +356,13 @@ pub fn speaker(scene: &Scene, raw: &Value) -> Result<Option<String>, String> {
     if name.is_empty() || matches!(name, "host" | "narrator" | "旁白") {
         return Ok(None);
     }
-    if scene.shape(name).is_some_and(figures::is_figure) {
-        return Ok(Some(name.to_string()));
-    }
+    let role_of = |e: &Value| {
+        figures::actor_meta(e)
+            .and_then(|m| m.get("role"))
+            .or_else(|| figures::prop_meta(e).and_then(|m| m.get("kind")))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
     let here = |e: &&Value| {
         scene
             .stage
@@ -370,19 +375,21 @@ pub fn speaker(scene: &Scene, raw: &Value) -> Result<Option<String>, String> {
         .filter(|e| figures::is_figure(e))
         .filter(here)
         .collect();
+    let named = scene.shape(name).filter(|e| figures::is_figure(e));
+    if named.is_some_and(|e| here(&e)) {
+        return Ok(Some(name.to_string()));
+    }
+    let role = named.and_then(role_of).unwrap_or_else(|| name.to_string());
     let same: Vec<&str> = people
         .iter()
-        .filter(|e| {
-            figures::actor_meta(e)
-                .and_then(|m| m.get("role"))
-                .or_else(|| figures::prop_meta(e).and_then(|m| m.get("kind")))
-                .and_then(Value::as_str)
-                == Some(name)
-        })
+        .filter(|e| role_of(e).as_deref() == Some(&role))
         .filter_map(|e| id_of(e))
         .collect();
     if let [one] = same.as_slice() {
         return Ok(Some(one.to_string()));
+    }
+    if named.is_some() {
+        return Ok(Some(name.to_string()));
     }
     let ids: Vec<&str> = people.iter().filter_map(|e| id_of(e)).collect();
     Err(format!(

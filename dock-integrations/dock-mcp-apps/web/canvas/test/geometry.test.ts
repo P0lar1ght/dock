@@ -90,4 +90,8 @@ test("整页正好放满：三格分镜不按 10% 取整，让开工具条；小
   assert.ok(at(0, 0)[1] >= 72 && at(0, 900)[1] <= 770);
   assert.equal(wholeView([frames[0]].map((e) => ({ ...e, width: 200, height: 100 })), view, pad)!.zoom, 1);
   assert.equal(wholeView([], view, pad), null);
+  // 场景的名字写在框外面：也要露在工具条底下。
+  const named = wholeView(frames.map((e) => ({ ...e, customData: { dockScene: { id: "a", title: "名字" } } })), view, pad)!;
+  const top = Math.min(...frames.map((e) => e.y)) - 50;
+  assert.ok((top - named.cy) * named.zoom + view.height / 2 >= pad.top, "名字被工具条压住了");
 });
