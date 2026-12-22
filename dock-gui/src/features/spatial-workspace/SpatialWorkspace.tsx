@@ -43,7 +43,7 @@ import {
   type MentionItem,
   type WorkspaceModeProps,
 } from "../registry";
-import { statusOf, useAgents, useHosts, visibleSessions, type AgentChip, type CardStatus, type Host } from "./hosts";
+import { AGENT_RANK, statusOf, useAgents, useHosts, visibleSessions, type AgentChip, type CardStatus, type Host } from "./hosts";
 import {
   AGENT_GAP,
   AGENT_MAX,
@@ -51,7 +51,20 @@ import {
   CARD_H,
   CARD_W,
   cardKey,
+  cardNeed,
   cardSize,
+  dropForks,
+  fillLayout,
+  GAP_X,
+  LABEL_H,
+  needOf,
+  reseat,
+  reservedRects,
+  resizeTo,
+  settle,
+  spotFor,
+  takenRects,
+  tidyAll,
   TODO_GAP,
   AGENT_H,
   APP_GAP,
@@ -72,12 +85,14 @@ import {
   loadMinimap,
   loadNotes,
   loadOpened,
+  loadView,
   loadZones,
   saveBranches,
   saveHudCollapsed,
   saveMinimap,
   saveNotes,
   saveOpened,
+  saveView,
   saveZones,
   TODO_W,
   ZOOM_MAX,
@@ -91,8 +106,8 @@ import {
   NOTE_MIN_H,
   NOTE_MIN_W,
   insideZone,
-  resolveCollisions,
   tidySelection,
+  type Block,
   type Branches as BranchState,
   type NoteItem,
   type ZoneItem,
@@ -105,7 +120,6 @@ import {
   loadLayout,
   loadMembers,
   mention,
-  placeCards,
   saveHidden,
   saveLayout,
   saveMembers,
@@ -113,6 +127,9 @@ import {
   type Hidden,
   type Layout,
   type Members,
+  type Rect,
+  type SettleCard,
+  type XY,
 } from "./layout";
 import {
   ActionsContext,
@@ -138,6 +155,7 @@ import {
   type SessionNode,
   type WorkspaceActions,
 } from "./nodes";
+import { OneDStage } from "./one-d/stage";
 import { RoughEdge, type RoughEdgeType } from "./edges";
 import { roughLine, seedOf } from "./rough";
 import { NoteCard, ZoneCard, type NoteNode, type ZoneNode } from "./annotations";
@@ -171,7 +189,6 @@ import {
 } from "./chrome";
 
 const NODE_TYPES = { session: SessionCard, todo: TodoCard, app: AppCard, agent: AgentCard, zone: ZoneCard, note: NoteCard };
-const NO_FORKS: Forks = { todos: new Map(), apps: new Map() };
 const EDGE_TYPES = { rough: RoughEdge };
 type AnyNode = SessionNode | TodoNode | AppNode | AgentNode | ZoneNode | NoteNode;
 
@@ -191,6 +208,9 @@ export function SpatialWorkspace(props: WorkspaceModeProps) {
 }
 
 const sessionNodeId = (host: string, id: string) => `session:${host}:${id}`;
+
+/** 点在这些东西上是在用它们自己，不是在点会话。 */
+const CONTROLS = "button, a, input, textarea, select, [role='button']";
 
 /** 正在敲字（输入框、可编辑区）时快捷键归它们自己。 */
 const editing = (t: EventTarget | null) =>
@@ -234,44 +254,58 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   }));
   const [past, setPast] = useState<Snapshot[]>([]);
   const [future, setFuture] = useState<Snapshot[]>([]);
-  const commit = useCallback((next: (s: Snapshot) => Snapshot, undoable = true) => {
-    setSnap((cur) => {
+  const snapRef = useRef(snap);
+  /** 换成另一份：只存变了的那几样。 */
+  const put = useCallback((n: Snapshot) => {
+    const cur = snapRef.current;
+    if (n === cur) return;
+    snapRef.current = n;
+    if (n.layout !== cur.layout) saveLayout(n.layout);
+    if (n.members !== cur.members) saveMembers(n.members);
+    if (n.hidden !== cur.hidden) saveHidden(n.hidden);
+    if (n.branches !== cur.branches) saveBranches(n.branches);
+    if (n.zones !== cur.zones) saveZones(n.zones);
+    if (n.notes !== cur.notes) saveNotes(n.notes);
+    setSnap(n);
+  }, []);
+  /**
+   * 改摆放。`undoable = false` 是画布自己做的（给新卡定位置、放进新会话）：不占撤销的一格，
+   * 但撤销栈里的每一格也照样补上——不然一撤销，刚放好的卡就没了位置、甚至不见了。
+   */
+  const commit = useCallback(
+    (next: (s: Snapshot) => Snapshot, undoable = true) => {
+      const cur = snapRef.current;
       const n = next(cur);
-      if (n === cur) return cur;
       if (undoable) {
+        if (n === cur) return;
         setPast((p) => [...p.slice(-49), cur]);
         setFuture([]);
+      } else {
+        const carry = (list: Snapshot[]) => {
+          const out = list.map(next);
+          return out.every((x, i) => x === list[i]) ? list : out;
+        };
+        setPast(carry);
+        setFuture(carry);
       }
-      if (n.layout !== cur.layout) saveLayout(n.layout);
-      if (n.members !== cur.members) saveMembers(n.members);
-      if (n.hidden !== cur.hidden) saveHidden(n.hidden);
-      if (n.branches !== cur.branches) saveBranches(n.branches);
-      if (n.zones !== cur.zones) saveZones(n.zones);
-      if (n.notes !== cur.notes) saveNotes(n.notes);
-      return n;
-    });
-  }, []);
-  const restore = useCallback((to: Snapshot) => {
-    saveLayout(to.layout);
-    saveMembers(to.members);
-    saveHidden(to.hidden);
-    saveBranches(to.branches);
-    saveZones(to.zones);
-    saveNotes(to.notes);
-    setSnap(to);
-  }, []);
+      put(n);
+    },
+    [put],
+  );
   const undo = useCallback(() => {
     if (!past.length) return;
-    setFuture((f) => [snap, ...f]);
+    const cur = snapRef.current;
+    setFuture((f) => [cur, ...f]);
     setPast((p) => p.slice(0, -1));
-    restore(past[past.length - 1]);
-  }, [past, snap, restore]);
+    put(past[past.length - 1]);
+  }, [past, put]);
   const redo = useCallback(() => {
     if (!future.length) return;
-    setPast((p) => [...p, snap]);
+    const cur = snapRef.current;
+    setPast((p) => [...p, cur]);
     setFuture((f) => f.slice(1));
-    restore(future[0]);
-  }, [future, snap, restore]);
+    put(future[0]);
+  }, [future, put]);
 
   // 第一次进空间（没存过成员）：拿各台当时开着的会话垫一次底，之后就各管各的。
   const seeded = useRef(loadMembers() !== null);
@@ -355,32 +389,72 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   const panelVersion = useToolPanelVersion();
   const [autoEditZone, setAutoEditZone] = useState<string | null>(null);
   const [autoEditNote, setAutoEditNote] = useState<string | null>(null);
-  // 缩远了卡片只剩字：TODO 和子代理两个分叉先收起来，画面只留会话和来源箭头。
+  // 缩远了卡片只剩字：TODO 和子代理两个分叉先收起来，画面只留会话和来源箭头（位置照样按有它们算）。
   const far = useViewportStore((v) => v.transform[2] < FAR_ZOOM);
-  const built = useMemo(
-    () =>
-      buildNodes(
-        groups,
-        snap.layout,
-        target,
-        far ? new Map() : agents,
-        far ? NO_FORKS : forks,
-        filter,
-        snap.branches,
-        opened,
-        snap.zones,
-        snap.notes,
-        autoEditZone,
-        autoEditNote,
-        expandedForks,
-        returningKeys,
-        snap.members,
-      ),
+  const plans = useMemo(
+    () => planCards(groups, snap.layout, agents, forks, filter, snap.branches, opened, expandedForks, snap.members),
     // panelVersion：MCP App 的工具表到了 / 变了，哪些调用有界面跟着变。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [groups, snap.layout, target, agents, forks, filter, far, snap.branches, opened, panelVersion, snap.zones, snap.notes, autoEditZone, autoEditNote, expandedForks, returningKeys, snap.members],
+    [groups, snap.layout, agents, forks, filter, snap.branches, opened, panelVersion, expandedForks, snap.members],
   );
-  const desired = built.nodes;
+
+  // ---- 视口：自己动过没有、正在看哪 ----
+  // 没动过 = 一直看全景：卡片数一变就重新铺全景。动过（拖、缩放、跳到某张卡）就不再替他挪，
+  // 看到哪、放多大记下来，下次打开还在那；按「全景」回到没动过。
+  const [savedView] = useState(() => loadView());
+  const userMoved = useRef(savedView !== null);
+  const [viewportReady, setViewportReady] = useState(false);
+  const moved = useCallback(() => {
+    userMoved.current = true;
+  }, []);
+  /** 没被顶栏和输入框挡住的那块（容器里的像素）。 */
+  const clearArea = useCallback(() => {
+    const el = containerRef.current;
+    const hud = hudRef.current?.offsetHeight ?? 0;
+    return { left: 24, top: 64, right: (el?.clientWidth || 1200) - 24, bottom: (el?.clientHeight || 800) - (hud ? hud + 16 : 72) };
+  }, []);
+
+  // ---- 定位：每张会话、每块分叉第一次出现时定一个位置并存下来，之后只有拖动 / 拉大小 / 整理会动 ----
+  /** 上一次画布上有哪些（按主机；会话列表还没到的主机不算）：用来认「又回来」的会话。 */
+  const shown = useRef<Map<string, Set<string>>>(new Map());
+  const settled = useMemo(() => {
+    const back = plans.filter((p) => shown.current.get(p.host.id)?.has(p.key) === false).map((p) => p.key);
+    const base = back.length
+      ? reseat(plans, snap.layout, back, extraRects(plans.filter((p) => !back.includes(p.key)), snap.layout, snap.notes))
+      : snap.layout;
+    // 正在看某处时来的新会话放在那附近；一下来一批（刚连上一台主机）还是按行排。
+    const fresh = plans.filter((p) => base[p.key]?.x === undefined);
+    let prefer: XY | null = null;
+    if (userMoved.current && fresh.length > 0 && fresh.length <= 2) {
+      const { x, y, zoom } = viewportReady ? flow.getViewport() : (savedView ?? { x: 0, y: 0, zoom: 1 });
+      const a = clearArea();
+      prefer = {
+        x: Math.round(((a.left + a.right) / 2 - x) / zoom - CARD_W / 2),
+        y: Math.round(((a.top + a.bottom) / 2 - y) / zoom - CARD_H / 2),
+      };
+    }
+    return settle(plans, base, extraRects(plans, base, snap.notes), prefer);
+  }, [plans, snap.layout, snap.notes, flow, clearArea, viewportReady, savedView]);
+  useEffect(() => {
+    shown.current = new Map(
+      groups.filter((g) => g.host.app!.sessions.length > 0).map((g) => [g.host.id, new Set(g.sessions.map((s) => cardKey(g.host.id, s.id)))]),
+    );
+    if (settled === snap.layout) return;
+    commit((cur) => {
+      const layout = cur.layout === snap.layout ? settled : fillLayout(cur.layout, settled);
+      return layout === cur.layout ? cur : { ...cur, layout };
+    }, false);
+  }, [groups, settled, snap.layout, commit]);
+
+  const desired = useMemo(
+    () => buildNodes(plans, settled, target, far, snap.branches, snap.zones, snap.notes, autoEditZone, autoEditNote, returningKeys),
+    [plans, settled, target, far, snap.branches, snap.zones, snap.notes, autoEditZone, autoEditNote, returningKeys],
+  );
+  // 动作里读最新的一份，不用因为流式更新频繁换引用、让子节点跟着重渲染。
+  const plansRef = useRef(plans);
+  plansRef.current = plans;
+  const settledRef = useRef(settled);
+  settledRef.current = settled;
   const edges = useMemo(() => buildEdges(desired), [desired]);
   const [nodes, setNodes] = useState<AnyNode[]>(() => desired);
   // ---- Zone 拖动协同：拖动分区框时连带框内的会话与便签一起走 ----
@@ -404,31 +478,6 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     });
   }, [desired]);
   const onNodesChange = useCallback((changes: NodeChangeset<AnyNode>) => setNodes((ns) => changes.applyTo(ns)), []);
-
-  // ---- 用户展开分叉弹出大卡导致 footprint 变大时：自动轻推重叠的邻居避让 ----
-  // 只认刚被用户展开的那几张（nudgeKeys）：缩远再拉近、启动后分叉数据陆续到，footprint 也会变大，
-  // 那时候替用户挪卡、还写进存盘的摆放（撤销不回来）就是乱动了。
-  const prevFootprints = useRef<Map<string, Footprint>>(new Map());
-  const nudgeKeys = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    const prev = prevFootprints.current;
-    prevFootprints.current = built.footprints;
-    if (!nudgeKeys.current.size) return;
-    const expanded: string[] = [];
-    for (const k of nudgeKeys.current) {
-      const fp = built.footprints.get(k);
-      const old = prev.get(k);
-      if (fp && old && (fp.w > old.w + 40 || fp.h > old.h + 40)) expanded.push(k);
-    }
-    nudgeKeys.current.clear();
-    if (!expanded.length) return;
-    const allKeys = built.allKeys;
-    commit((cur) => {
-      let nextLayout = cur.layout;
-      for (const anchor of expanded) nextLayout = resolveCollisions(allKeys, nextLayout, (k) => built.footprints.get(k) ?? cardSize(nextLayout, k), anchor);
-      return nextLayout === cur.layout ? cur : { ...cur, layout: nextLayout };
-    }, false);
-  }, [built.footprints, built.allKeys, commit]);
 
   const onNodeDragStart: OnNodeDrag<AnyNode> = useCallback(
     (_e, node) => {
@@ -488,7 +537,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           layout = { ...layout };
           for (const n of moved) {
             const k = cardKey(n.data.host, n.data.sessionId);
-            layout[k] = { ...layout[k], x: Math.round(n.position.x), y: Math.round(n.position.y) };
+            // 分叉跟到新地方重新找位置：原来被邻居挤开的，挪到空处就回到会话身边。
+            layout[k] = { ...dropForks(layout, k)[k], x: Math.round(n.position.x), y: Math.round(n.position.y) };
           }
           for (const f of followers) {
             if (f.type !== "session") continue;
@@ -533,13 +583,10 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
 
   // 全景：把全部放进视野，上下给标题和输入框让出来。
   const fitAll = useCallback((duration = 280) => void flow.fitView({ ...FIT, duration }), [flow]);
-  // 自己没动过视口之前，卡片数一变就重新铺全景（刚连上时会话列表还没到）。
-  // 用户拖过 / 缩放过（带事件的 move）就不再替他挪。视口没就绪（onInit 之前）调了也不生效。
+  // 自己没动过视口之前，卡片数一变就重新铺全景（刚连上时会话列表还没到）。视口没就绪（onInit 之前）调了也不生效。
   const initialized = useNodesInitialized();
-  const [viewportReady, setViewportReady] = useState(false);
-  const userMoved = useRef(false);
   const fittedCount = useRef(-1);
-  const cardCount = nodes.filter((n) => n.type === "session").length;
+  const cardCount = plans.length;
   useEffect(() => {
     if (!viewportReady || !initialized || userMoved.current || cardCount === fittedCount.current) return;
     const t = window.setTimeout(() => {
@@ -549,6 +596,58 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     }, 50);
     return () => window.clearTimeout(t);
   }, [viewportReady, initialized, cardCount, fitAll]);
+  const viewChecked = useRef(savedView === null);
+  /** 「全景」：之后来新会话也自动放进视野，直到自己再动。 */
+  const showAll = useCallback(() => {
+    viewChecked.current = true;
+    userMoved.current = false;
+    fittedCount.current = plansRef.current.length;
+    saveView(null);
+    fitAll();
+  }, [fitAll]);
+  // 回到上次看的地方，结果一张卡都看不见（会话都移走了、远程没连上）：铺全景，别对着空白发呆。
+  useEffect(() => {
+    if (viewChecked.current || !viewportReady || !initialized || cardCount === 0) return;
+    const t = window.setTimeout(() => {
+      viewChecked.current = true;
+      const el = containerRef.current;
+      if (!el) return;
+      const { x, y, zoom } = flow.getViewport();
+      const inView = plansRef.current.some((p) => {
+        const at = settledRef.current[p.key];
+        if (at?.x === undefined || at.y === undefined) return false;
+        const [l, t0] = [at.x * zoom + x, at.y * zoom + y];
+        return l < el.clientWidth && l + p.size.w * zoom > 0 && t0 < el.clientHeight && t0 + p.size.h * zoom > 0;
+      });
+      if (inView) return;
+      userMoved.current = false;
+      fittedCount.current = cardCount;
+      fitAll();
+    }, 1200);
+    return () => window.clearTimeout(t);
+  }, [viewportReady, initialized, cardCount, flow, fitAll]);
+  /** 看不见才平移，挪到刚好露出来，不改缩放。 */
+  const reveal = useCallback(
+    (key: string) => {
+      const at = settledRef.current[key];
+      if (at?.x === undefined || at.y === undefined) return;
+      const size = cardSize(settledRef.current, key);
+      const { x, y, zoom } = flow.getViewport();
+      const a = clearArea();
+      const shift = (lo: number, hi: number, min: number, max: number) => (lo < min || hi - lo > max - min ? min - lo : hi > max ? max - hi : 0);
+      const dx = shift(at.x * zoom + x, (at.x + size.w) * zoom + x, a.left, a.right);
+      const dy = shift((at.y - LABEL_H) * zoom + y, (at.y + size.h) * zoom + y, a.top, a.bottom);
+      if (dx || dy) void flow.setViewport({ x: x + dx, y: y + dy, zoom }, { duration: 280 });
+    },
+    [flow, clearArea],
+  );
+  /** 刚放上来的那张：定好位置后保证看得见（没动过视口时本来就会铺全景）。 */
+  const [toReveal, setToReveal] = useState<string | null>(null);
+  useEffect(() => {
+    if (!toReveal || settled[toReveal]?.x === undefined) return;
+    setToReveal(null);
+    if (userMoved.current) reveal(toReveal);
+  }, [toReveal, settled, reveal]);
 
   // ---- 动作 ----
   const focusHost = (host: string) => {
@@ -570,27 +669,51 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     gatewayStore(host)?.select(id);
     setTarget({ host, id });
   }, []);
+  /**
+   * 把光标放进输入框。输入框常常晚一步才挂上（换目标、开关着的会话、换主机都会重挂）：出现了再聚焦，
+   * 2 秒内被重挂冲掉就补一次；其间在别处点了一下、按了 Esc 就算了。
+   */
+  const focusRun = useRef(0);
+  const focusInput = useCallback((find: () => HTMLTextAreaElement | null | undefined) => {
+    const run = ++focusRun.current;
+    const until = Date.now() + 2000;
+    let got = false;
+    const tick = () => {
+      if (run !== focusRun.current || Date.now() > until) return;
+      const ta = find();
+      const on = document.activeElement;
+      const nowhere = !on || on === document.body;
+      if (got && !nowhere && on !== ta) return;
+      if (ta && on !== ta) ta.focus({ preventScroll: true });
+      got ||= !!ta;
+      window.setTimeout(tick, 50);
+    };
+    window.setTimeout(tick, 0);
+  }, []);
+  /** 光标进底部输入框（目标是这个会话）。等你处理的不抢：那里要按的是批准 / 选项。 */
+  const focusTarget = useCallback(
+    (host: string, id: string) => {
+      if (gatewayStore(host)?.getApp().waiting.has(id)) return;
+      focusInput(() => hudRef.current?.querySelector<HTMLTextAreaElement>(`[data-session-input="${CSS.escape(cardKey(host, id))}"] [data-composer] textarea`));
+    },
+    [focusInput],
+  );
   const doOpen = useCallback((host: string, id: string, agentId: string | null = null) => {
     gatewayStore(host)?.select(id);
     setTarget({ host, id });
+    if (!agentId && !gatewayStore(host)?.getApp().waiting.has(id))
+      focusInput(() => containerRef.current?.querySelector<HTMLTextAreaElement>(".sw-1d [data-composer] textarea"));
     const el = containerRef.current?.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(sessionNodeId(host, id))}"]`);
     const box = containerRef.current?.getBoundingClientRect();
     const r = el?.getBoundingClientRect();
     setZoomed({ host, id, agentId, from: r && box ? new DOMRect(r.x - box.x, r.y - box.y, r.width, r.height) : null });
-  }, []);
+  }, [focusInput]);
   const focusNewChat = useCallback((host: string) => {
     setTarget(null);
     setHudCollapsed(false);
     focusHost(host);
-    // 新对话输入框要等 Dock 开出会话才挂上（换主机还会整个重挂）：出现了再聚焦，最多等 2 秒。
-    const until = Date.now() + 2000;
-    const tryFocus = () => {
-      const ta = hudRef.current?.querySelector<HTMLTextAreaElement>("textarea");
-      if (ta && !ta.closest("[data-session-input]")) ta.focus();
-      else if (Date.now() < until) window.setTimeout(tryFocus, 50);
-    };
-    window.setTimeout(tryFocus, 0);
-  }, []);
+    focusInput(() => hudRef.current?.querySelector<HTMLTextAreaElement>("textarea:not([data-session-input] textarea)"));
+  }, [focusInput]);
 
   // 要开 MCP App 面板时（工具卡「在面板打开」、Agent 调白板时跟过去）：界面改开在画布上，
   // 挂在正在看的会话（1D 里的 / 输入框目标，都没有就用经典界面那边的）下面；别的面板照旧交给经典界面。
@@ -666,9 +789,6 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     for (const fn of inserters.current) fn(key);
   }, []);
 
-  // 保持 latest built / nodes 引用，避免 actions 因流式更新频繁换引用导致子节点重渲染。
-  const builtRef = useRef(built);
-  builtRef.current = built;
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
 
@@ -676,13 +796,14 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
   const focusSession = useCallback(
     (host: string, id: string) => {
       doTarget(host, id);
+      moved();
       void flow.fitView({ nodes: [{ id: sessionNodeId(host, id) }], padding: 0.45, maxZoom: 1, duration: 320 });
     },
-    [doTarget, flow],
+    [doTarget, flow, moved],
   );
   const waitingCursor = useRef(0);
   const focusNextWaiting = useCallback(() => {
-    const waiting = builtRef.current.nodes.filter((n): n is SessionNode => n.type === "session" && n.data.status === "waiting");
+    const waiting = nodesRef.current.filter((n): n is SessionNode => n.type === "session" && n.data.status === "waiting");
     if (waiting.length === 0) return;
     const idx = waitingCursor.current % waiting.length;
     waitingCursor.current = (idx + 1) % waiting.length;
@@ -707,16 +828,22 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     const parentKey = cardKey(pf.host, pf.parentId);
     const newKey = cardKey(pf.host, created.id);
     commit((cur) => {
-      const parentPos = cur.layout[parentKey] ?? builtRef.current.positions.get(parentKey);
+      const parent = cur.layout[parentKey];
       const hidden = { ...cur.hidden };
       delete hidden[newKey];
-      const layout = parentPos
-        ? { ...cur.layout, [newKey]: { x: Math.round((parentPos.x ?? 0) + CARD_W + 120), y: Math.round(parentPos.y ?? 0) } }
-        : cur.layout;
+      let layout = cur.layout;
+      if (parent?.x !== undefined && parent.y !== undefined) {
+        const plans = plansRef.current;
+        const right = parent.x + cardNeed(cardSize(layout, parentKey)).w + GAP_X;
+        const at = spotFor({ x: right, y: parent.y }, { w: CARD_W, h: CARD_H }, reservedRects(plans, layout, extraRects(plans, layout, cur.notes)));
+        layout = { ...layout, [newKey]: at };
+      }
       return { ...cur, members: { ...cur.members, [newKey]: Date.now() }, hidden, layout };
     });
-    window.setTimeout(() => focusSession(pf.host, created.id), 90);
-  }, [hosts, commit, focusSession]);
+    doTarget(pf.host, created.id);
+    focusTarget(pf.host, created.id);
+    setToReveal(newKey);
+  }, [hosts, commit, doTarget, focusTarget]);
 
   // ---- 回焦 / 群发闪烁波纹 ----
   const flashTimers = useRef<Map<string, number>>(new Map());
@@ -870,13 +997,16 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     setExpandedForks((cur) => {
       const nextSet = new Set(cur[kind]);
       if (nextSet.has(key)) nextSet.delete(key);
-      else {
-        nextSet.add(key);
-        nudgeKeys.current.add(key);
-      }
+      else nextSet.add(key);
       return { ...cur, [kind]: nextSet };
     });
-  }, []);
+    // 展开多出来的那几行 TODO 每次重新找地方（条数会变）。
+    if (kind === "todos")
+      commit((cur) => {
+        const { [TODOS_MORE]: was, ...forks } = cur.layout[key]?.forks ?? {};
+        return was ? { ...cur, layout: { ...cur.layout, [key]: { ...cur.layout[key], forks } } } : cur;
+      }, false);
+  }, [commit]);
 
   const insertNoteText = useCallback((text: string) => {
     setHudCollapsed(false);
@@ -909,12 +1039,17 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     let maxX = -Infinity;
     let maxY = -Infinity;
     for (const s of selectedSessions) {
-      const k = cardKey(s.data.host, s.data.sessionId);
-      const fp = builtRef.current.footprints.get(k) ?? { w: s.width ?? CARD_W, h: s.height ?? CARD_H };
-      minX = Math.min(minX, s.position.x);
-      minY = Math.min(minY, s.position.y);
-      maxX = Math.max(maxX, s.position.x + fp.w);
-      maxY = Math.max(maxY, s.position.y + fp.h);
+      // 连它分叉出去的一起圈进来。
+      for (const n of nodesRef.current) {
+        const mine = n.id === s.id;
+        if (!mine && n.parentId !== s.id) continue;
+        const x = n.position.x + (mine ? 0 : s.position.x);
+        const y = n.position.y + (mine ? 0 : s.position.y);
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x + (n.width ?? CARD_W));
+        maxY = Math.max(maxY, y + (n.height ?? CARD_H));
+      }
     }
     if (!Number.isFinite(minX)) return;
     const pad = 44;
@@ -995,27 +1130,16 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
               branches[k] = { ...(v.folded ? { folded: true } : {}), ...(v.w !== undefined ? { w: v.w } : {}), ...(v.h !== undefined ? { h: v.h } : {}) };
             }
           }
-          return changed ? { ...cur, branches } : cur;
+          return changed ? { ...cur, branches, layout: dropForks(cur.layout, cardKey(host, id)) } : cur;
         });
       },
       focusSession,
       openAgent: (host, id, agentId) => doOpen(host, id, agentId),
       resizeCard: (host, id, box) =>
         commit((cur) => {
-          const k = cardKey(host, id);
-          const next = { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) };
-          const updatedLayout = { ...cur.layout, [k]: next };
-          const pushed = resolveCollisions(
-            builtRef.current.allKeys,
-            updatedLayout,
-            (key) => {
-              const fp = builtRef.current.footprints.get(key);
-              if (key === k) return { w: Math.max(next.w, fp?.w ?? next.w), h: Math.max(next.h, fp?.h ?? next.h) };
-              return fp ?? cardSize(updatedLayout, key);
-            },
-            k,
-          );
-          return { ...cur, layout: pushed };
+          const plans = plansRef.current;
+          const to = { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) };
+          return { ...cur, layout: resizeTo(plans, cur.layout, cardKey(host, id), to, extraRects(plans, cur.layout, cur.notes)) };
         }),
       resizeBranch: (host, id, branch, box) =>
         commit((cur) => {
@@ -1064,7 +1188,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
             .filter((n): n is SessionNode => n.type === "session" && insideZone(z, { x: n.position.x, y: n.position.y, w: n.width ?? CARD_W, h: n.height ?? CARD_H }))
             .map((n) => cardKey(n.data.host, n.data.sessionId));
           if (insideKeys.length < 1) return cur;
-          const nextLayout = tidySelection(insideKeys, builtRef.current.allKeys, cur.layout, (k) => builtRef.current.footprints.get(k) ?? cardSize(cur.layout, k));
+          const nextLayout = tidyKeys(insideKeys, plansRef.current, cur);
           // 同时顺便把框扩到刚好包住整理后的会话。
           let minX = z.x;
           let minY = z.y;
@@ -1072,7 +1196,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           let maxY = z.y + z.h;
           for (const k of insideKeys) {
             const p = nextLayout[k];
-            const fp = builtRef.current.footprints.get(k) ?? cardSize(nextLayout, k);
+            const fp = needIn(plansRef.current)(k);
             if (!p || p.x === undefined || p.y === undefined) continue;
             minX = Math.min(minX, p.x - 36);
             minY = Math.min(minY, p.y - 36);
@@ -1109,20 +1233,22 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     [doTarget, doOpen, commit, focusSession, snap.zones, insertMention, insertNoteText, toggleExpandFork, startWire],
   );
 
-  // 点击层级：单击设输入目标，双击打开 1D；⇧+点击交给 React Flow 多选。
+  // 点击层级：单击设输入目标、光标进输入框（接着打字就是发给它），双击打开 1D；⇧+点击交给 React Flow 多选。
   const onNodeClick: NodeMouseHandler<AnyNode> = useCallback(
     (e, node) => {
       if (panning || node.type !== "session") return;
       if (e.shiftKey) return;
       doTarget(node.data.host, node.data.sessionId);
+      if (hudCollapsed || (e.target instanceof Element && e.target.closest(CONTROLS))) return;
+      focusTarget(node.data.host, node.data.sessionId);
     },
-    [panning, doTarget],
+    [panning, doTarget, focusTarget, hudCollapsed],
   );
   const onNodeDoubleClick: NodeMouseHandler<AnyNode> = useCallback(
     (e, node) => {
       if (panning || node.type !== "session") return;
       // 连点卡片上的按钮（停止、分叉、展开…）是在点按钮，不是要进 1D。
-      if (e.target instanceof Element && e.target.closest("button, a, input, textarea, select, [role='button']")) return;
+      if (e.target instanceof Element && e.target.closest(CONTROLS)) return;
       doOpen(node.data.host, node.data.sessionId);
     },
     [panning, doOpen],
@@ -1133,7 +1259,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     if (selKeys.length >= 2) {
       const selPrefixes = selKeys.map((k) => `${k}\n`);
       commit((cur) => {
-        const nextLayout = tidySelection(selKeys, builtRef.current.allKeys, cur.layout, (k) => builtRef.current.footprints.get(k) ?? cardSize(cur.layout, k));
+        const nextLayout = tidyKeys(selKeys, plansRef.current, cur);
         const branches: BranchState = {};
         for (const [k, v] of Object.entries(cur.branches)) {
           if (selPrefixes.some((p) => k.startsWith(p))) {
@@ -1154,23 +1280,30 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
       }
       return {
         ...cur,
-        layout: Object.fromEntries(
-          Object.entries(cur.layout)
-            .filter(([, v]) => v.w !== undefined || v.h !== undefined)
-            .map(([k, v]) => [k, { w: v.w, h: v.h }]),
+        layout: tidyAll(
+          plansRef.current.map((p) => p.key),
+          cur.layout,
+          needIn(plansRef.current),
+          cur.notes,
         ),
         branches,
       };
     });
-    window.setTimeout(() => fitAll(), 60);
-  }, [selectedSessions, commit, fitAll]);
+    window.setTimeout(showAll, 60);
+  }, [selectedSessions, commit, showAll]);
 
   // ---- 快捷键（Excalidraw 那一套） ----
+  /** 从空着的输入框里按住空格拖画布：松开后光标还给它。 */
+  const panFrom = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
+      // 输入法组字时的按键（Esc 收起候选、空格选词）归输入法。
+      if (e.isComposing || e.keyCode === 229) return;
       const typing = editing(e.target);
+      const hudInput = e.target instanceof HTMLTextAreaElement && hudRef.current?.contains(e.target) ? e.target : null;
       if (e.key === "Escape") {
+        focusRun.current++;
         if (searchOpen || help || picker || wireMenu) {
           setSearchOpen(false);
           setHelp(false);
@@ -1180,6 +1313,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           setTool("select");
           setDrawBox(null);
         } else if (zoomed) closeZoom.current?.();
+        // 在输入框里先离开输入框（草稿、目标都留着），再按一次才取消目标。
+        else if (hudInput) hudInput.blur();
         else if (!typing) {
           if (target) setTarget(null);
           clearSelection();
@@ -1197,16 +1332,26 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         setHudCollapsed((c) => !c);
         return;
       }
+      // 点了会话光标就在输入框里：还空着时，按住空格照样是拖画布。
+      if (hudInput && !hudInput.value && e.key === " " && !mod && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        panFrom.current = hudInput;
+        setSpaceHeld(true);
+        return;
+      }
       // 1D 视图开着时画布的快捷键都不管（那是对话的地盘）。
       if (typing || zoomed) return;
       if (mod && (e.key === "=" || e.key === "+")) {
         e.preventDefault();
+        moved();
         void flow.zoomIn({ duration: 160 });
       } else if (mod && e.key === "-") {
         e.preventDefault();
+        moved();
         void flow.zoomOut({ duration: 160 });
       } else if (mod && e.key === "0") {
         e.preventDefault();
+        moved();
         void flow.zoomTo(1, { duration: 200 });
       } else if (mod && e.key.toLowerCase() === "z") {
         e.preventDefault();
@@ -1228,7 +1373,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
         }
       } else if (e.shiftKey && e.code === "Digit1") {
         e.preventDefault();
-        fitAll();
+        showAll();
       } else if (e.key === " ") {
         e.preventDefault();
         setSpaceHeld(true);
@@ -1251,9 +1396,15 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
       }
     };
     const onUp = (e: KeyboardEvent) => {
-      if (e.key === " ") setSpaceHeld(false);
+      if (e.key !== " ") return;
+      setSpaceHeld(false);
+      if (panFrom.current?.isConnected) panFrom.current.focus({ preventScroll: true });
+      panFrom.current = null;
     };
-    const onBlur = () => setSpaceHeld(false);
+    const onBlur = () => {
+      setSpaceHeld(false);
+      panFrom.current = null;
+    };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onUp);
     window.addEventListener("blur", onBlur);
@@ -1262,7 +1413,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
       window.removeEventListener("keyup", onUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [zoomed, target, help, picker, searchOpen, wireMenu, tool, flow, undo, redo, fitAll, focusNewChat, clearSelection, commit, focusNextWaiting]);
+  }, [zoomed, target, help, picker, searchOpen, wireMenu, tool, flow, undo, redo, showAll, moved, focusNewChat, clearSelection, commit, focusNextWaiting]);
 
   // ---- 底部输入框 ----
   const targetSession = target ? sessionOf(target.host, target.id) : null;
@@ -1279,7 +1430,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           onOpen={() => doOpen(target.host, target.id)}
           onClear={() => setTarget(null)}
         />
-        <div data-session-input className="flex min-h-0 flex-col">
+        <div data-session-input={cardKey(target.host, target.id)} className="flex min-h-0 flex-col">
           <GatewayScope host={target.host}>{renderSessionInput(targetSession)}</GatewayScope>
         </div>
       </>
@@ -1288,6 +1439,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     hud = renderNewChat((id) => {
       addMember(fg, id, false);
       doTarget(fg, id);
+      focusTarget(fg, id);
+      setToReveal(cardKey(fg, id));
     });
   }
 
@@ -1410,6 +1563,14 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           containerRef.current = el;
           setFlowEl(el);
         }}
+        onPointerDownCapture={(e) => {
+          focusRun.current++;
+          // 小地图拖出来的平移没有事件可认（React Flow 当程序挪的）：按下就算自己动了。
+          if (e.target instanceof Element && e.target.closest(".react-flow__minimap")) moved();
+        }}
+        onWheelCapture={(e) => {
+          if (e.target instanceof Element && e.target.closest(".react-flow__minimap")) moved();
+        }}
         className={`sw-flow relative min-h-0 min-w-0 flex-1 ${panning ? "sw-panning" : ""} ${tool === "zone" || tool === "note" ? "sw-drawing-tool" : ""} ${
           zoomed && !leavingZoom ? (splitOneD ? "sw-focus-split" : "sw-focus") : ""
         }`}
@@ -1421,8 +1582,12 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           edgeTypes={EDGE_TYPES}
           onNodesChange={onNodesChange}
           onInit={() => setViewportReady(true)}
+          {...(savedView ? { defaultViewport: savedView } : {})}
           onMoveStart={(e) => {
-            if (e) userMoved.current = true;
+            if (e) moved();
+          }}
+          onMoveEnd={(_e, view) => {
+            if (userMoved.current) saveView(view);
           }}
           onNodeDragStart={onNodeDragStart}
           onNodeDrag={onNodeDrag}
@@ -1430,9 +1595,9 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           onNodeClick={onNodeClick}
           onNodeDoubleClick={onNodeDoubleClick}
           onPaneClick={() => {
+            // 点空白只取消选中（React Flow 做）：输入框的目标留着，写了一半的话不会突然发成新对话。
             setPicker(false);
             setHelp(false);
-            if (target) setTarget(null);
           }}
           nodesDraggable={!panning && tool !== "zone" && tool !== "note"}
           elementsSelectable={!panning && tool !== "zone" && tool !== "note"}
@@ -1596,7 +1761,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
                   onPick={(host, s) => {
                     addMember(host, s.id);
                     setPicker(false);
-                    userMoved.current = false;
+                    setToReveal(cardKey(host, s.id));
                   }}
                   onClose={() => setPicker(false)}
                 />
@@ -1620,7 +1785,10 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
 
         {/* 左下：缩放 + 撤销 */}
         <div data-sw-chrome className="pointer-events-none absolute bottom-4 left-4 z-10 flex gap-2">
-          <ZoomIsland onFit={() => fitAll()} />
+          {/* 滑杆 / 100% 也是自己动了视口；「全景」在 showAll 里再改回去 */}
+          <div className="contents" onPointerDownCapture={moved} onKeyDownCapture={moved}>
+            <ZoomIsland onFit={showAll} />
+          </div>
           <HistoryIsland canUndo={past.length > 0} canRedo={future.length > 0} onUndo={undo} onRedo={redo} />
         </div>
 
@@ -1651,11 +1819,11 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
               type="button"
               title="展开底部输入区（⌘.）"
               onClick={() => setHudCollapsed(false)}
-              className="sw-island enter-fade pointer-events-auto flex h-9 items-center gap-2 rounded-full bg-white px-4 text-[12.5px] text-ink-2 hover:bg-[#f1f0ff] hover:text-[#4a47b1]"
+              className="sw-island enter-fade pointer-events-auto flex h-9 items-center gap-2 rounded-full bg-white px-4 text-[13.5px] text-ink-2 hover:bg-[#f1f0ff] hover:text-[#4a47b1]"
             >
               <MessageSquare size={14} className="text-[#6965db]" />
               <span>{target && targetSession ? `发给 ${mention(target.host, targetHost?.name ?? target.host, target.id)}` : "展开输入框"}</span>
-              <kbd className="rounded border border-[#dee2e6] px-1 font-mono text-[10px] text-ink-4">⌘.</kbd>
+              <kbd className="rounded border border-[#dee2e6] px-1 font-mono text-[11px] text-ink-4">⌘.</kbd>
             </button>
           </div>
         )}
@@ -1665,6 +1833,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           <SpaceSearch
             entries={searchEntries}
             onPick={(it) => {
+              moved();
               void flow.fitView({ nodes: [{ id: it.nodeId }], padding: 0.45, maxZoom: 1, duration: 320 });
               if (it.host && it.sessionId) {
                 doTarget(it.host, it.sessionId);
@@ -1729,7 +1898,9 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
                 {zoomed.agentId ? (
                   <SubagentPage session={zoomedSession} agentId={zoomed.agentId} onBack={() => setZoomed({ ...zoomed, agentId: null, from: null })} windowControls={null} />
                 ) : (
-                  <ComposerMentionsContext.Provider value={composerMentions}>{renderSession(zoomedSession, close)}</ComposerMentionsContext.Provider>
+                  <ComposerMentionsContext.Provider value={composerMentions}>
+                    <OneDStage threadId={zoomed.id}>{renderSession(zoomedSession, close)}</OneDStage>
+                  </ComposerMentionsContext.Provider>
                 )}
               </GatewayScope>
             )}
@@ -1852,101 +2023,143 @@ function OffscreenWaitings({
   return <OffscreenWaitingBar items={items} onJump={onJump} />;
 }
 
-function buildNodes(
+// ---- 摆放：每张会话要画什么、占多大（planCards）→ 定位（layout.ts 的 settle）→ 画成节点（buildNodes） ----
+
+type Kid = TodoNode | AppNode | AgentNode;
+
+/** 分叉出去的一张卡：在哪一块里、离那块左上角多远；`block = null` 是用户自己拖过的，照 `node.position`。 */
+interface PlacedKid {
+  node: Kid;
+  block: string | null;
+  dx: number;
+  dy: number;
+}
+
+/** 一张会话卡这一刻要画的东西。`need` / `blocks` 给定位用。 */
+interface CardPlan extends SettleCard {
+  host: Host;
+  session: SessionSummary;
+  /** 同一台主机上画布里的会话（认来源用）。 */
+  siblings: SessionSummary[];
+  size: Footprint;
+  status: CardStatus;
+  dimmed: boolean;
+  kids: PlacedKid[];
+}
+
+/** 分叉出去的卡还没定位的样子：每张在哪一块里，每一块默认摆哪。 */
+interface Forked {
+  kids: { node: Kid; block: string; dy?: number }[];
+  blocks: Block[];
+  /** 收在「+N」里没画出来的：地方照样留着，换谁显示都不用重新找。 */
+  held: { block: string; branch: string }[];
+}
+
+/** 展开 TODO 时多出来的那几行。 */
+const TODOS_MORE = "todos+";
+/** TODO 那一列按放满算高：条数变了，下面的卡不用跟着挪。 */
+const TODOS_H = TODO_MAX * (TODO_H + TODO_GAP) - TODO_GAP;
+
+function planCards(
   groups: Group[],
   layout: Layout,
-  target: { host: string; id: string } | null,
   agents: Map<string, AgentChip[]>,
   forks: Forks,
   filter: Filter,
   saved: BranchState,
   opened: Record<string, string[]>,
-  zones: ZoneItem[],
-  notes: NoteItem[],
-  autoEditZone: string | null,
-  autoEditNote: string | null,
   expandedForks: { todos: Set<string>; agents: Set<string>; apps: Set<string> },
-  returningKeys: Set<string>,
   joinedAt: Record<string, number>,
-): { nodes: AnyNode[]; footprints: Map<string, Footprint>; positions: Map<string, { x: number; y: number }>; allKeys: string[] } {
+): CardPlan[] {
   const all = groups.flatMap((g) => g.sessions.map((s) => ({ g, s, key: cardKey(g.host.id, s.id) })));
-  const allKeys = all.map((c) => c.key);
   const appsOf = shareAppEntries(
     all.map(({ g, s, key }) => ({ host: g.host.id, id: s.id, key, cwd: s.cwd, entries: appEntries(g.host.id, forks.apps.get(key) ?? [], opened[key] ?? []) })),
     saved,
     joinedAt,
   );
-  // 先排好每张会话分叉出去的卡（默认位置），按它们算出这张会话的占地，再摆会话。
-  const kidsOf = new Map<string, (TodoNode | AppNode | AgentNode)[]>();
-  const footprint = new Map<string, { w: number; h: number }>();
-  for (const { g, s, key } of all) {
+  return all.map(({ g, s, key }) => {
     const host = g.host.id;
     const status = g.host.app ? statusOf(g.host.app, s.id) : "idle";
     const dimmed = filter !== "all" && status !== filter;
-    const card = cardSize(layout, key);
-    const isOpen = (n: TodoNode | AppNode | AgentNode) => saved[branchKey(key, n.data.branch)]?.closed !== n.data.sig;
-    // 子代理一排在会话下面，可能比会话宽：右边 TODO / 应用那一列从这排的右边缘之后开始，不压上去。
-    const agentKids = agentNodes(host, s.id, agents.get(key) ?? [], dimmed, card, expandedForks.agents.has(key)).filter(isOpen);
-    const agentsRight = agentKids.reduce((r, n) => Math.max(r, n.position.x + sizeOf(n).w), 0);
-    const laneX = Math.max(card.w, agentsRight) + LANE_X_GAP;
-    const kids: (TodoNode | AppNode | AgentNode)[] = [
-      ...forkNodes(
-        host,
-        s.id,
-        forks.todos.get(key) ?? [],
-        appsOf.get(key) ?? [],
-        dimmed,
-        (b) => !!saved[branchKey(key, b)]?.folded,
-        laneX,
-        expandedForks.todos.has(key),
-        expandedForks.apps.has(key),
-      ).filter(isOpen),
-      ...agentKids,
+    const size = cardSize(layout, key);
+    const savedOf = (branch: string) => saved[branchKey(key, branch)];
+    const parts = [
+      todoForks(host, s.id, forks.todos.get(key) ?? [], dimmed, size, expandedForks.todos.has(key)),
+      agentForks(host, s.id, agents.get(key) ?? [], dimmed, size, expandedForks.agents.has(key)),
+      appForks(host, s.id, appsOf.get(key) ?? [], dimmed, size, (forks.todos.get(key)?.length ?? 0) > 0, savedOf, expandedForks.apps.has(key)),
     ];
-    let w = card.w;
-    let h = card.h;
-    for (const n of kids) {
-      const sz = sizeOf(n);
-      w = Math.max(w, n.position.x + sz.w);
-      h = Math.max(h, n.position.y + sz.h);
+    const used = new Set(parts.flatMap((p) => p.held.filter((h) => savedOf(h.branch)?.x === undefined).map((h) => h.block)));
+    const kids: PlacedKid[] = [];
+    for (const { node, block, dy = 0 } of parts.flatMap((p) => p.kids)) {
+      const at = savedOf(node.data.branch);
+      // 关掉的不画，直到有新动静（签名变了）。
+      if (at?.closed === node.data.sig) continue;
+      // 拉过的大小也照拉过的（折叠成小标签的不认，展开回来再用）。
+      const sz = sizeOf(node);
+      const folded = node.type === "app" && node.data.folded;
+      const sized = { ...node, width: folded ? sz.w : (at?.w ?? sz.w), height: folded ? sz.h : (at?.h ?? sz.h) };
+      if (at?.x !== undefined && at.y !== undefined) kids.push({ node: { ...sized, position: { x: at.x, y: at.y } }, block: null, dx: 0, dy: 0 });
+      else {
+        kids.push({ node: sized, block, dx: 0, dy });
+        used.add(block);
+      }
     }
-    footprint.set(key, { w, h });
-    // 拖过的分叉卡照拖过的位置（不算进占地：默认摆放不跟着它跳）。
-    kidsOf.set(
-      key,
-      kids.map((n) => {
-        // 拉过的大小也照拉过的；没拉过用默认大小（卡片里按节点的 width / height 铺）。
-        const at = saved[branchKey(key, n.data.branch)];
-        const sz = sizeOf(n);
-        // 折叠成小标签的不认拉过的大小（展开回来再用）。
-        const folded = n.type === "app" && n.data.folded;
-        const sized = { ...n, width: folded ? sz.w : (at?.w ?? sz.w), height: folded ? sz.h : (at?.h ?? sz.h) };
-        return at && at.x !== undefined && at.y !== undefined ? { ...sized, position: { x: at.x, y: at.y } } : sized;
-      }),
-    );
+    const blocks = parts.flatMap((p) => p.blocks).filter((b) => used.has(b.id));
+    return { key, host: g.host, session: s, siblings: g.sessions, size, status, dimmed, kids, blocks, need: needOf(size, blocks) };
+  });
+}
+
+/** 便签和用户自己拖过的分叉：自动找位置时要避开的。 */
+function extraRects(plans: CardPlan[], layout: Layout, notes: NoteItem[]): Rect[] {
+  const out: Rect[] = notes.map(({ x, y, w, h }) => ({ x, y, w, h }));
+  for (const p of plans) {
+    const at = layout[p.key];
+    if (at?.x === undefined || at.y === undefined) continue;
+    for (const { node, block } of p.kids)
+      if (block === null) out.push({ x: at.x + node.position.x, y: at.y + node.position.y, w: node.width ?? CARD_W, h: node.height ?? CARD_H });
   }
-  const at = placeCards(
-    allKeys,
-    layout,
-    (k) => footprint.get(k) ?? cardSize(layout, k),
-  );
+  return out;
+}
+
+/** 整理时每张会话连同分叉要多大地方。 */
+const needIn = (plans: CardPlan[]) => {
+  const need = new Map(plans.map((p) => [p.key, p.need]));
+  return (key: string): Footprint => need.get(key) ?? cardNeed({ w: CARD_W, h: CARD_H });
+};
+
+/** 只整理这几张：避开别的会话、它们的分叉和便签。 */
+function tidyKeys(keys: string[], plans: CardPlan[], cur: Snapshot): Layout {
+  const rest = plans.filter((p) => !keys.includes(p.key));
+  return tidySelection(keys, cur.layout, needIn(plans), takenRects(rest, cur.layout, extraRects(rest, cur.layout, cur.notes)));
+}
+
+function buildNodes(
+  plans: CardPlan[],
+  layout: Layout,
+  target: { host: string; id: string } | null,
+  /** 缩远了：分叉收起来，只留会话。 */
+  far: boolean,
+  saved: BranchState,
+  zones: ZoneItem[],
+  notes: NoteItem[],
+  autoEditZone: string | null,
+  autoEditNote: string | null,
+  returningKeys: Set<string>,
+): AnyNode[] {
   const out: AnyNode[] = [];
   const savedKeys = Object.keys(saved);
+  const at = (p: CardPlan): XY => ({ x: layout[p.key]?.x ?? 0, y: layout[p.key]?.y ?? 0 });
   // 先挂底层分区框（统计落在框内的会话数与状态）。zIndex 压到 -1000：React Flow 选中节点会抬
   // 1000（elevateNodesOnSelect），选中的框也还在卡片（1）下面，框里的卡照样点得到。
   for (const z of zones) {
     let count = 0;
     let running = 0;
     let waiting = 0;
-    for (const { g, s, key } of all) {
-      const p = at.get(key);
-      if (!p) continue;
-      const card = cardSize(layout, key);
-      if (!insideZone(z, { x: p.x, y: p.y, w: card.w, h: card.h })) continue;
+    for (const p of plans) {
+      if (!insideZone(z, { ...at(p), ...p.size })) continue;
       count++;
-      const st = g.host.app ? statusOf(g.host.app, s.id) : "idle";
-      if (st === "running") running++;
-      else if (st === "waiting") waiting++;
+      if (p.status === "running") running++;
+      else if (p.status === "waiting") waiting++;
     }
     out.push({
       id: `zone:${z.id}`,
@@ -1959,11 +2172,9 @@ function buildNodes(
       data: { zone: z, count, running, waiting, autoEdit: z.id === autoEditZone },
     });
   }
-  for (const { g, s, key } of all) {
-    const host = g.host.id;
-    const status = g.host.app ? statusOf(g.host.app, s.id) : "idle";
-    const dimmed = filter !== "all" && status !== filter;
-    const card = cardSize(layout, key);
+  for (const p of plans) {
+    const { key, session: s } = p;
+    const host = p.host.id;
     const prefix = `${key}\n`;
     const hasCustomBranches = savedKeys.some((bk) => {
       if (!bk.startsWith(prefix)) return false;
@@ -1973,31 +2184,36 @@ function buildNodes(
     out.push({
       id: sessionNodeId(host, s.id),
       type: "session",
-      position: at.get(key)!,
+      position: at(p),
       // 会话能拉大小（拉大了气泡跟着变大，多露几行）。
-      width: card.w,
-      height: card.h,
+      width: p.size.w,
+      height: p.size.h,
       zIndex: 1,
       data: {
         host,
         sessionId: s.id,
-        mention: `@${hostLabel(host, g.host.name)}:${handleOf(host, s.id)}`,
-        status,
+        mention: `@${hostLabel(host, p.host.name)}:${handleOf(host, s.id)}`,
+        status: p.status,
         title: s.title,
         preset: s.preset,
         presetId: s.presetId,
         home: s.chat ? "" : s.home,
-        origin: originOf(s, g.sessions),
+        origin: originOf(s, p.siblings),
         subagents: s.subagentsRunning,
         updatedAt: s.updatedAt,
         targeted: !!target && target.host === host && target.id === s.id,
-        dimmed,
+        dimmed: p.dimmed,
         hasCustomBranches,
         returning: returningKeys.has(key),
         role: roleFigure(s.preset, s.presetId, s.lineage),
       },
     });
-    out.push(...(kidsOf.get(key) ?? []));
+    if (far) continue;
+    const forks = layout[key]?.forks ?? {};
+    for (const { node, block, dx, dy } of p.kids) {
+      const f = block === null ? null : forks[block];
+      out.push(f ? ({ ...node, position: { x: f.x + dx, y: f.y + dy } } as AnyNode) : node);
+    }
   }
   // 空间便签（zIndex: 1）
   for (const nt of notes) {
@@ -2011,28 +2227,43 @@ function buildNodes(
       data: { note: nt, autoEdit: nt.id === autoEditNote },
     });
   }
-  return { nodes: out, footprints: footprint, positions: at, allKeys };
+  return out;
 }
 
-/** 会话下面那一排子代理（小孩）：在跑的在前，放不下就留最后一格写「+N」（支持原地展开/收起）。 */
-function agentNodes(host: string, sessionId: string, chips: AgentChip[], dimmed: boolean, card: { w: number; h: number }, expanded = false): AgentNode[] {
-  if (chips.length === 0) return [];
+/** 放不下时留哪几个：按 `rank` 挑，挑完仍按原来的先后摆——状态变了换的是显示谁，不是换位子。 */
+function pick<T>(items: T[], n: number, rank: (t: T) => number): Set<T> {
+  return new Set(
+    items
+      .map((t, i) => ({ t, i }))
+      .sort((a, b) => rank(a.t) - rank(b.t) || a.i - b.i)
+      .slice(0, n)
+      .map((x) => x.t),
+  );
+}
+
+/**
+ * 会话下面那一排子代理（小孩）：按派出的先后坐位子（`agent#0`、`agent#1`…），放不下先显示在跑的，
+ * 最后一个位子写「+N」（支持原地展开 / 收起）。
+ */
+function agentForks(host: string, sessionId: string, chips: AgentChip[], dimmed: boolean, card: Footprint, expanded: boolean): Forked {
   const over = chips.length > AGENT_MAX;
-  const shown = over && !expanded ? chips.slice(0, AGENT_MAX - 1) : chips;
-  const more = over && !expanded ? chips.length - shown.length : over && expanded ? -1 : 0;
+  const keep = over && !expanded ? pick(chips, AGENT_MAX - 1, (c) => AGENT_RANK[c.status]) : new Set(chips);
+  const shown = chips.filter((c) => keep.has(c));
+  const more = !over ? 0 : expanded ? -1 : chips.length - shown.length;
   // 一排铺满会话的宽度；放不下就挨着排（至少留 12 的空）。
   const step = Math.max(AGENT_W + 12, AGENT_W + (card.w - AGENT_MAX * AGENT_W) / (AGENT_MAX - 1));
-  const parentId = sessionNodeId(host, sessionId);
-  const node = (i: number, data: AgentNode["data"]): AgentNode => ({
-    id: `agent:${host}:${sessionId}:${data.branch}`,
-    type: "agent",
-    parentId,
-    position: { x: i * step, y: card.h + AGENT_GAP },
-    zIndex: 1,
-    data,
-  });
-  const out = shown.map((c, i) =>
-    node(i, {
+  const out: Forked = { kids: [], blocks: [], held: [] };
+  const seat = (data: AgentNode["data"]) => {
+    const i = out.kids.length;
+    const block = `agent#${i}`;
+    out.blocks.push({ id: block, rect: { x: i * step, y: card.h + AGENT_GAP, w: AGENT_W, h: AGENT_H } });
+    out.kids.push({
+      block,
+      node: { id: `agent:${host}:${sessionId}:${data.branch}`, type: "agent", parentId: sessionNodeId(host, sessionId), position: { x: 0, y: 0 }, zIndex: 1, data },
+    });
+  };
+  for (const c of shown)
+    seat({
       host,
       sessionId,
       branch: `agent:${c.agentId}`,
@@ -2045,25 +2276,22 @@ function agentNodes(host: string, sessionId: string, chips: AgentChip[], dimmed:
       message: c.message,
       more: 0,
       dimmed,
-    }),
-  );
+    });
   if (more !== 0)
-    out.push(
-      node(shown.length, {
-        host,
-        sessionId,
-        branch: more > 0 ? "agent:+" : "agent:collapse",
-        sig: String(more),
-        agentId: null,
-        role: "",
-        description: "",
-        status: "idle",
-        doing: null,
-        message: null,
-        more,
-        dimmed,
-      }),
-    );
+    seat({
+      host,
+      sessionId,
+      branch: more > 0 ? "agent:+" : "agent:collapse",
+      sig: String(more),
+      agentId: null,
+      role: "",
+      description: "",
+      status: "idle",
+      doing: null,
+      message: null,
+      more,
+      dimmed,
+    });
   return out;
 }
 
@@ -2079,7 +2307,7 @@ function appEntries(host: string, uses: AppUse[], opened: string[]): AppEntry[] 
     const server = decodeURIComponent(kind.split(":")[1] ?? "");
     const at = all.findIndex((a) => a.use.kind === "mcp" && a.use.server === server);
     if (at >= 0) all[at] = { ...all[at], panel: kind };
-    else all.unshift({ use: { kind: "mcp", server, calls: 0, running: false, recent: [], url: null, shot: null, at: 0 }, panel: kind });
+    else all.push({ use: { kind: "mcp", server, calls: 0, running: false, recent: [], url: null, shot: null, at: 0 }, panel: kind });
   }
   return all;
 }
@@ -2145,78 +2373,86 @@ function shareAppEntries(
 }
 
 /**
- * 卡片右边分叉出去的东西，排成两列：
- * - 第一列（紧挨卡片）：TODO 从顶上往下排（在做 / 等你的提前，多了收成「+N 项」，支持原地展开），下面接着桌面卡、别的 MCP 卡；
- * - 第二列：浏览器卡（大，能操作）。
- * 应用最近用的在前，多了收成「+N 个」。
+ * TODO：会话右边那一列，按计划的顺序从顶上往下排——做到哪只换样子，不换行。
+ * 多了先留在做 / 等你的，收成「+N 项」（支持原地展开：多出来的行是另一块，另找地方）。
  */
-function forkNodes(
+function todoForks(host: string, sessionId: string, items: TodoItem[], dimmed: boolean, card: Footprint, expanded: boolean): Forked {
+  const out: Forked = { kids: [], blocks: [], held: [] };
+  if (!items.length) return out;
+  const over = items.length > TODO_MAX;
+  const active = (t: TodoItem) => (t.status === "in_progress" ? 0 : t.status === "awaiting_user" ? 1 : 2);
+  const keep = over && !expanded ? pick(items, TODO_MAX - 1, active) : new Set(items);
+  const more = !over ? 0 : expanded ? -1 : items.length - keep.size;
+  const x = card.w + LANE_X_GAP;
+  const row = TODO_H + TODO_GAP;
+  const add = (data: TodoNode["data"]) => {
+    const i = out.kids.length;
+    const first = i < TODO_MAX;
+    out.kids.push({
+      block: first ? "todos" : TODOS_MORE,
+      dy: (first ? i : i - TODO_MAX) * row,
+      node: { id: `todo:${host}:${sessionId}:${data.branch}`, type: "todo", parentId: sessionNodeId(host, sessionId), position: { x: 0, y: 0 }, zIndex: 1, data },
+    });
+  };
+  // 分叉键用正文 + 第几次出现：同一会话里两条一样的 TODO 也各是各的（拖、关互不牵连）。
+  const seen = new Map<string, number>();
+  for (const t of items) {
+    const n = (seen.get(t.text) ?? 0) + 1;
+    seen.set(t.text, n);
+    if (!keep.has(t)) continue;
+    add({ host, sessionId, branch: n === 1 ? `todo:${t.text}` : `todo:${t.text}#${n}`, sig: t.status, text: t.text, status: t.status, more: 0, dimmed });
+  }
+  if (more !== 0) add({ host, sessionId, branch: more > 0 ? "todo:+" : "todo:collapse", sig: String(more), text: "", status: "pending", more, dimmed });
+  out.blocks.push({ id: "todos", rect: { x, y: 0, w: TODO_W, h: TODOS_H } });
+  const extra = out.kids.length - TODO_MAX;
+  if (extra > 0) out.blocks.push({ id: TODOS_MORE, rect: { x, y: TODOS_H + TODO_GAP, w: TODO_W, h: extra * row - TODO_GAP } });
+  return out;
+}
+
+/**
+ * 应用卡，按第一次用到的先后排：
+ * - 小卡（桌面、通用 MCP、折叠起来的小标签）接在 TODO 那一列下面；
+ * - 大卡（浏览器、带界面的 App，能操作）在更右边一列。
+ * 每张自己一块，再用一次不换地方；多了先留最近用的，收成「+N 个」（占着收起来那张的位置）。
+ */
+function appForks(
   host: string,
   sessionId: string,
-  items: TodoItem[],
   /** 应用卡（{@link appEntries}，按项目共用的界面已经归给了挂它的那个会话）。 */
   all: AppEntry[],
   dimmed: boolean,
-  folded: (branch: string) => boolean,
-  /** TODO / 应用那一列的 x（相对会话）：会话右边，或子代理一排的右边。 */
-  laneX: number,
-  expandTodos = false,
-  expandApps = false,
-): (TodoNode | AppNode)[] {
-  const parentId = sessionNodeId(host, sessionId);
-  const out: (TodoNode | AppNode)[] = [];
-  let y = 0;
-  if (items.length) {
-    const rank: Record<TodoStatus, number> = { in_progress: 0, awaiting_user: 1, pending: 2, completed: 3, cancelled: 4 };
-    // 原来的顺序是计划顺序：只把在做 / 等你的往前提，其余保持原样。
-    const sorted = items.map((t, i) => ({ t, i })).sort((a, b) => Math.min(rank[a.t.status], 2) - Math.min(rank[b.t.status], 2) || a.i - b.i);
-    const over = sorted.length > TODO_MAX;
-    const shown = over && !expandTodos ? sorted.slice(0, TODO_MAX - 1) : sorted;
-    const more = over && !expandTodos ? sorted.length - shown.length : over && expandTodos ? -1 : 0;
-    const todo = (data: TodoNode["data"]): TodoNode => {
-      const n: TodoNode = { id: `todo:${host}:${sessionId}:${data.branch}`, type: "todo", parentId, position: { x: laneX, y }, zIndex: 1, data };
-      y += TODO_H + TODO_GAP;
-      return n;
-    };
-    // 分叉键用正文 + 第几次出现：同一会话里两条一样的 TODO 也各是各的（拖、关互不牵连）。
-    const seen = new Map<string, number>();
-    for (const { t } of shown) {
-      const n = (seen.get(t.text) ?? 0) + 1;
-      seen.set(t.text, n);
-      const branch = n === 1 ? `todo:${t.text}` : `todo:${t.text}#${n}`;
-      out.push(todo({ host, sessionId, branch, sig: t.status, text: t.text, status: t.status, more: 0, dimmed }));
-    }
-    if (more !== 0) out.push(todo({ host, sessionId, branch: more > 0 ? "todo:+" : "todo:collapse", sig: String(more), text: "", status: "pending", more, dimmed }));
-    y += 14;
-  }
-  const overApps = all.length > APP_MAX;
-  const shownApps = overApps && !expandApps ? all.slice(0, APP_MAX - 1) : all;
-  const moreApps = overApps && !expandApps ? all.length - shownApps.length : overApps && expandApps ? -1 : 0;
-  // 大卡（能操作的：浏览器、带界面的 App）放第二列，小卡（桌面、通用 MCP）和折叠起来的小标签接在 TODO 下面。
+  card: Footprint,
+  hasTodos: boolean,
+  savedOf: (branch: string) => BranchState[string] | undefined,
+  expanded: boolean,
+): Forked {
+  const out: Forked = { kids: [], blocks: [], held: [] };
+  const over = all.length > APP_MAX;
+  // 刚在画布上打开、还没调用过的（calls = 0）也算最近的。
+  const keep = over && !expanded ? pick(all, APP_MAX - 1, (a) => (a.use.calls === 0 ? -Infinity : -a.use.at)) : new Set(all);
+  const more = !over ? 0 : expanded ? -1 : all.length - keep.size;
   const branchOf = (u: AppUse) => `app:${u.kind}:${u.server}`;
-  const isFolded = (a: { use: AppUse }) => folded(branchOf(a.use));
+  const isFolded = (a: AppEntry) => !!savedOf(branchOf(a.use))?.folded;
   const isBig = (a: AppEntry) => !isFolded(a) && (a.use.kind === "browser" || !!a.panel);
-  const big = shownApps.filter(isBig);
-  const lane = shownApps.filter((a) => !isBig(a));
-  const app = (a: AppEntry | null, pos: { x: number; y: number }, more = 0): AppNode => {
+  const node = (a: AppEntry | null): AppNode => {
     const use = a?.use ?? null;
     const branch = use ? branchOf(use) : more < 0 ? "app:collapse" : "app:+";
-    const bigCard = !!a && isBig(a);
+    const big = !!a && isBig(a);
     return {
       id: `app:${host}:${sessionId}:${branch}`,
       type: "app",
-      parentId,
-      position: pos,
-      zIndex: bigCard ? 2 : 1,
+      parentId: sessionNodeId(host, sessionId),
+      position: { x: 0, y: 0 },
+      zIndex: big ? 2 : 1,
       // 浏览器 / App 界面里面要留给操作：只认头上那条拖手。
-      ...(bigCard ? { dragHandle: ".sw-drag" } : {}),
+      ...(big ? { dragHandle: ".sw-drag" } : {}),
       data: {
         host,
         sessionId,
         branch,
         sig: use ? String(use.calls) : String(more),
         use,
-        more,
+        more: use ? 0 : more,
         dimmed,
         panel: a?.panel ?? null,
         folded: !!a && isFolded(a),
@@ -2224,16 +2460,29 @@ function forkNodes(
       },
     };
   };
-  for (const a of lane) {
-    out.push(app(a, { x: laneX, y }));
-    y += (isFolded(a) ? FOLD_H : a.use.kind === "cua" ? CUA_H : APP_H) + APP_GAP;
+  const laneX = card.w + LANE_X_GAP;
+  let laneY = hasTodos ? TODOS_H + APP_GAP : 0;
+  let bigY = 0;
+  for (const a of all) {
+    const n = node(a);
+    const branch = n.data.branch;
+    const big = isBig(a);
+    // 折叠、展开、长出界面都换了大小：各记各的位置，来回切不用重新找。
+    const block = `${branch}${isFolded(a) ? "#fold" : big ? "#big" : ""}`;
+    const sz = sizeOf(n);
+    const at = isFolded(a) ? undefined : savedOf(branch);
+    const rect = { x: big ? laneX + APP_W + LANE_GAP : laneX, y: big ? bigY : laneY, w: at?.w ?? sz.w, h: at?.h ?? sz.h };
+    if (big) bigY += rect.h + APP_GAP * 2;
+    else laneY += rect.h + APP_GAP;
+    out.blocks.push({ id: block, rect });
+    if (keep.has(a)) out.kids.push({ node: n, block });
+    else out.held.push({ block, branch });
   }
-  if (moreApps !== 0) out.push(app(null, { x: laneX, y }, moreApps));
-  const x2 = out.length > 0 ? laneX + APP_W + LANE_GAP : laneX;
-  let y2 = 0;
-  for (const a of big) {
-    out.push(app(a, { x: x2, y: y2 }));
-    y2 += (a.use.kind === "browser" ? BROWSER_H : EMBED_H) + APP_GAP * 2;
+  if (more !== 0) {
+    const n = node(null);
+    if (!out.held.length) out.blocks.push({ id: n.data.branch, rect: { x: laneX, y: laneY, ...sizeOf(n) } });
+    const small = out.held.find((h) => !h.block.endsWith("#big"));
+    out.kids.push({ node: n, block: (small ?? out.held[0])?.block ?? n.data.branch });
   }
   return out;
 }
@@ -2381,7 +2630,7 @@ function HudChip({
   onClear: () => void;
 }) {
   return (
-    <div className="enter-fade mx-7 -mb-1 flex items-center gap-2 self-start rounded-t-[12px] border border-b-0 border-[#d0bfff] bg-[#f3f0ff] px-3 pb-2 pt-1.5 text-[12px]">
+    <div className="enter-fade mx-7 -mb-1 flex items-center gap-2 self-start rounded-t-[12px] border border-b-0 border-[#d0bfff] bg-[#f3f0ff] px-3 pb-2 pt-1.5 text-[13px]">
       <span className="size-2 rounded-full" style={{ background: statusColor(status) }} />
       <span className="text-ink-3">发给</span>
       <span className="sw-hand text-[15px] leading-none" style={{ color }}>
@@ -2411,7 +2660,7 @@ function EmptyHint() {
         </div>
         <div className="sw-hand text-[34px] leading-none text-[#b5b5c0]">Spatial Workspace</div>
         <div className="text-[13.5px] text-[#a5a5b0]">每个会话是一个小人，标着它在哪台 Dock 上（@本机:s1、@vps:s2）</div>
-        <div className="text-[13px] text-[#a5a5b0]">单击选中并向它发话 · 双击打开完整对话 · ⇧ 拖拉框选多卡 · F / T 加分区与便签</div>
+        <div className="text-[14px] text-[#a5a5b0]">单击选中并向它发话 · 双击打开完整对话 · ⇧ 拖拉框选多卡 · F / T 加分区与便签</div>
       </div>
     </div>
   );
@@ -2511,23 +2760,23 @@ function OneD({
           type="button"
           title="回到 2D（Esc）"
           onClick={close}
-          className="sw-island motion-colors flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] bg-white px-2.5 text-[12.5px] text-ink-2 hover:text-[#6965db]"
+          className="sw-island motion-colors flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] bg-white px-2.5 text-[13.5px] text-ink-2 hover:text-[#6965db]"
         >
           <ArrowLeft size={14} />
           2D
-          <kbd className="rounded border border-[#dee2e6] px-1 font-mono text-[10px] text-ink-4">Esc</kbd>
+          <kbd className="rounded border border-[#dee2e6] px-1 font-mono text-[11px] text-ink-4">Esc</kbd>
         </button>
         <span className="sw-hand shrink-0 text-[22px] leading-none" style={{ color }}>
           {mention}
         </span>
         <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{title}</span>
-        {agent && <span className="shrink-0 text-[12.5px] text-ink-4">· 子代理</span>}
+        {agent && <span className="shrink-0 text-[13.5px] text-ink-4">· 子代理</span>}
         <StatusPill status={status} />
         <button
           type="button"
           title={split ? "恢复全屏 1D 对话" : "并排画布：左侧对话，右侧保持画布浏览器/白板可操作"}
           onClick={onToggleSplit}
-          className={`sw-island motion-colors flex h-8 shrink-0 items-center gap-1 rounded-[8px] px-2 text-[12px] ${
+          className={`sw-island motion-colors flex h-8 shrink-0 items-center gap-1 rounded-[8px] px-2 text-[13px] ${
             split ? "bg-[#e0dfff] font-medium text-[#030064]" : "bg-white text-ink-3 hover:text-[#6965db]"
           }`}
         >

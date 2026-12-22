@@ -687,7 +687,7 @@ export function Composer({
         <div
           ref={mirrorRef}
           aria-hidden
-          className="thin-scroll pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[15px] leading-snug text-transparent [scrollbar-gutter:stable]"
+          className="thin-scroll pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[length:var(--composer-text,15px)] leading-snug text-transparent [scrollbar-gutter:stable]"
         >
           {mentionHits.map((h, i) => (
             <Fragment key={`${h.start}`}>
@@ -729,7 +729,7 @@ export function Composer({
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         // 有提及高亮（Spatial）时两边都留出同样的滚动条位置：出现滚动条时可视宽度一样，高亮不错位。
-        className={`thin-scroll relative min-w-0 resize-none bg-transparent text-[15px] leading-snug text-ink outline-none placeholder:text-ink-5 select-text ${
+        className={`thin-scroll relative min-w-0 resize-none bg-transparent text-[length:var(--composer-text,15px)] leading-snug text-ink outline-none placeholder:text-ink-5 select-text ${
           mentions ? "[scrollbar-gutter:stable]" : ""
         }`}
       />

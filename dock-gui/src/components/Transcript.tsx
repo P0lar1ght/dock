@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -35,6 +36,7 @@ import type { ThreadState, Turn, TurnItem } from "dock-core";
 import { turnHasActivity } from "dock-core";
 import { prefs, usePrefs } from "../dock/prefs";
 import { useApp, useDockStore } from "../dock/store";
+import { useWritingItems, type WritingItem } from "../dock/liveTools";
 import { forksByTurn } from "../dock/lineage";
 import type { SessionSummary } from "../model";
 import { stripImageChips } from "../dock/chips";
@@ -46,7 +48,7 @@ import { Markdown } from "./Markdown";
 import { Reasoning } from "./Reasoning";
 import { permissionParts } from "../dock/permission";
 import { ToolCard, formatSeconds } from "./ToolCard";
-import { toolCardFeatures, useToolCardRevision, useTurnFooters } from "../features/registry";
+import { toolCardFeatures, useToolCardRevision, useTurnFooters, type TurnChangesView } from "../features/registry";
 import { CompactionCard } from "./CompactionCard";
 import { SideNoteCard } from "./SideNoteCard";
 import { AgentBubble, AgentTurnEnd, handleOf, MAIN_HANDLE, SystemReminderRow } from "./AgentMessage";
@@ -93,6 +95,7 @@ const LiveTextContext = createContext<string | null>(null);
  * - `fork`：每轮结束处能不能「从这里分叉」（侧边聊天不行：它不落盘，Dock 也不让分叉）。
  * - `ReplyActions`：每轮结束后、回复下面的一行小操作（悬停出现）。
  * - `filesThreadId`：回复里的文件路径按哪个会话的目录打开（侧边聊天用主会话的；默认就是这个线程）。
+ * - `stage`：换一套画法（Spatial 的 1D 舞台）。滚动、补历史、折叠、分叉、撤回、出错都还是这里的。
  */
 export interface TranscriptOptions {
   compact: boolean;
@@ -100,6 +103,29 @@ export interface TranscriptOptions {
   fork: boolean;
   ReplyActions: ComponentType<{ text: string }> | null;
   filesThreadId?: string;
+  stage?: TranscriptStage;
+}
+
+type ToolItem = Extract<TurnItem, { kind: "tool" }>;
+
+/** 对话流的一套画法：谁给了就用谁画，没给的地方照旧。组件要是固定的引用（换了会整段重挂）。 */
+export interface TranscriptStage {
+  /** 正文列 / 输入区放在哪（不再居中）。 */
+  column: CSSProperties;
+  composer: CSSProperties;
+  /** 一次工具调用（含派子代理、模型还在写参数的那些）。 */
+  Tool: ComponentType<{ item: ToolItem | WritingItem; threadId: string }>;
+  Reasoning: ComponentType<{ item: Extract<TurnItem, { kind: "reasoning" }> }>;
+  /** 包在一段正文外面。`live` = 正在流。 */
+  Text: ComponentType<{ item: Extract<TurnItem, { kind: "text" }>; live: boolean; children: ReactNode }>;
+  /** 包在一轮的回复外面。 */
+  Reply: ComponentType<{ turn: Turn; threadId: string; children: ReactNode }>;
+  /** 一轮改了哪些文件。 */
+  Changes: ComponentType<TurnChangesView>;
+  /** 铺在对话内容上、跟着一起滚的一层（内容是它的定位父级，正文列左上角是原点）。 */
+  Layer: ComponentType<{ thread: ThreadState; threadId: string }>;
+  /** 已经画在对话流里的那条等待处理的请求：输入框上面不再放一张。 */
+  claims: { subscribe: (fn: () => void) => () => void; getShown: () => string | null };
 }
 
 export const TranscriptOptionsContext = createContext<TranscriptOptions>({
@@ -368,10 +394,15 @@ export function Transcript({
         }}
         // 底边渐隐：内容滚到输入框边上时淡出，「回到底部」不压在字上（贴底时那一截是 pb-6 的留白）。
         className={`thin-scroll enter-fade flex min-h-0 shrink flex-col overflow-y-auto pb-6 pt-4 select-text [overflow-anchor:none] [mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)] ${
-          options.compact ? "px-4 [--chat-text:14px]" : "px-8"
+          options.compact ? "px-4 [--chat-text:14px]" : options.stage ? "overflow-x-hidden" : "px-8"
         }`}
       >
-        <div ref={contentRef} className={`mx-auto flex w-full flex-col gap-8 ${READING_WIDTH}`}>
+        <div
+          ref={contentRef}
+          data-od-content={options.stage ? "" : undefined}
+          style={options.stage?.column}
+          className={`flex flex-col gap-8 ${options.stage ? "relative shrink-0" : `mx-auto w-full ${READING_WIDTH}`}`}
+        >
           {start > 0 && (
             // 更早的轮次：翻到附近自动补（IntersectionObserver 看的就是这一行），也能点。
             <button
@@ -406,6 +437,13 @@ export function Transcript({
                 })}
               {thread.compaction && thread.compaction.status !== "completed" && (
                 <CompactionCard progress={thread.compaction} onRetry={() => store.compact(sessionKey)} />
+              )}
+              {options.stage && (
+                <>
+                  {/* 在跑的时候底下留一截：正在做的那一行停在中间偏下，右边的卡也有地方展开。 */}
+                  <div aria-hidden className="od-tail" data-running={thread.turns[total - 1].status === "running"} />
+                  <options.stage.Layer thread={thread} threadId={sessionKey} />
+                </>
               )}
             </PathLinkContext.Provider>
           </ThreadIdContext.Provider>
@@ -472,7 +510,12 @@ const TurnView = memo(function TurnView({
   // 看着它跑过（跑完收起有动画）或点开过一次就一直挂着，收起时才有折叠动画。
   const [processMounted, setProcessMounted] = useState(!done);
   if (!processMounted && (!done || open)) setProcessMounted(true);
-  const users = turn.items.filter((i): i is UserItem => i.kind === "user");
+  const { ReplyActions, stage } = useContext(TranscriptOptionsContext);
+  const threadId = useContext(ThreadIdContext);
+  // 模型还在写参数的调用：换了画法的那边边写边画，接在最后（id 就是之后真正那条的，不会重挂）。
+  const writing = useWritingItems(stage && last && !done ? threadId : null);
+  const items = writing.length ? [...turn.items, ...writing.filter((w) => !turn.items.some((i) => i.id === w.id))] : turn.items;
+  const users = items.filter((i): i is UserItem => i.kind === "user");
   // 侧边聊天写进来的笔记不是这一轮的工作：单独排在回复后面，不参与「哪段是回复」的判断
   // （一轮结束后才写进来的笔记落在末尾，算进去会把回复整段折进过程里）。
   // 子代理发来的话是这一轮收到的消息（信箱续跑的那一轮就是它开的）：和用户消息一样排在
@@ -480,8 +523,8 @@ const TurnView = memo(function TurnView({
   // 同组组员之间直接发的话（带 to）不是发给这一页的：主会话的模型看不到它，它也不开轮。
   // 和侧聊笔记一样按到达顺序排在回复后面——主会话闲着时到的，就挂在最近那一轮的末尾。
   const isTeamMessage = (i: TurnItem) => i.kind === "agentMessage" && i.to !== null;
-  const incoming = turn.items.filter((i) => i.kind === "agentMessage" && !isTeamMessage(i));
-  const all = turn.items.filter(
+  const incoming = items.filter((i) => i.kind === "agentMessage" && !isTeamMessage(i));
+  const all = items.filter(
     (i) => i.kind !== "user" && (i.kind !== "agentMessage" || isTeamMessage(i)) && !isPending(i),
   );
   const notes = all.filter((i) => i.kind === "sideNote" || isTeamMessage(i));
@@ -517,9 +560,7 @@ const TurnView = memo(function TurnView({
   // 空闲时手动压缩单独成一轮，里面只有压缩标记（或一张侧边聊天笔记）：不配「用时」行。
   const onlyCompaction = users.length === 0 && all.length > 0 && work.every((i) => i.kind === "compaction");
   const reply = work.slice(cut);
-  const { ReplyActions } = useContext(TranscriptOptionsContext);
   const turnFooters = useTurnFooters();
-  const threadId = useContext(ThreadIdContext);
   const replyText = reply
     .map((i) => (i.kind === "text" ? i.text : ""))
     .join("")
@@ -529,7 +570,7 @@ const TurnView = memo(function TurnView({
     .map((u) => u.text)
     .join("\n\n")
     .trim();
-  const tail = turn.items[turn.items.length - 1];
+  const tail = items[items.length - 1];
   const liveText = turn.status === "running" && tail?.kind === "text" ? tail.id : null;
 
   return (
@@ -564,7 +605,13 @@ const TurnView = memo(function TurnView({
           </div>
         )}
         <Items items={artifacts} />
-        <Items items={reply} />
+        {stage ? (
+          <stage.Reply turn={turn} threadId={threadId}>
+            <Items items={reply} />
+          </stage.Reply>
+        ) : (
+          <Items items={reply} />
+        )}
         {/* 功能登记的轮次脚注（这一轮改了哪些文件），见 features/registry.ts。 */}
         {done && turnFooters.map((Footer, i) => <Footer key={i} threadId={threadId} turnId={turn.id} />)}
         {done && ReplyActions && replyText && <ReplyActions text={replyText} />}
@@ -575,7 +622,7 @@ const TurnView = memo(function TurnView({
         {turn.status === "running" &&
           turnHasActivity(turn) &&
           !compacting &&
-          (Boolean(retryStatus) || waitingForModel(turn)) && (
+          (Boolean(retryStatus) || (writing.length === 0 && waitingForModel(turn))) && (
             <div className="enter-fade flex h-7 items-center text-[14px]">
               <span className="shimmer-text">{retryStatus || "正在思考"}</span>
             </div>
@@ -643,7 +690,8 @@ function ForkMarks({ forks }: { forks: SessionSummary[] }) {
 function waitingForModel(turn: Turn): boolean {
   const last = turn.items[turn.items.length - 1];
   if (!last || last.kind === "user") return true;
-  if (last.kind === "tool") return last.status !== "running";
+  // 末尾那条不一定是在跑的那条：并行的几个有先后，批准过的命令后面还跟着一条批准记录。
+  if (turn.items.some((i) => i.kind === "tool" && i.status === "running")) return false;
   if (last.kind === "text" || last.kind === "reasoning") return false;
   return !isPending(last);
 }
@@ -676,7 +724,9 @@ function UserBubble({ item, turnId, confirmRewind }: { item: UserItem; turnId: s
   const [rewinding, setRewinding] = useState(false);
   const [rewindError, setRewindError] = useState<string | null>(null);
   // 只有 Dock 投影出来的轮次能撤（`t1`、`t2`…）；本地刚发、还没回执的不行。
-  const { rewind: rewindable } = useContext(TranscriptOptionsContext);
+  const { rewind: rewindable, stage } = useContext(TranscriptOptionsContext);
+  // 刚发出去的：换了画法的那边从输入框飞上来（翻历史翻出来的不飞）。
+  const [sent] = useState(() => !!stage && item.at > 0 && Date.now() - item.at < 2500);
   const canRewind = rewindable && /^t\d+$/.test(turnId);
   const rewind = async () => {
     setAsking(false);
@@ -715,7 +765,7 @@ function UserBubble({ item, turnId, confirmRewind }: { item: UserItem; turnId: s
     });
   };
   return (
-    <div className="enter-up group flex flex-col items-end gap-1.5 pl-[18%]">
+    <div className={`${sent ? "od-sent" : "enter-up"} group flex flex-col items-end gap-1.5 pl-[18%]`}>
       {/* 靠右的列里气泡按内容收缩：长串无断点（base64、URL）要能在任意处折行，否则气泡撑出左边界。 */}
       <div className="glass-bubble flex max-w-full flex-col gap-2.5 rounded-[20px] bg-[#f3f3f5] px-4 py-2.5">
         {item.attachments.length > 0 && (
@@ -910,10 +960,11 @@ const PERMISSION_TEXT: Record<string, string> = { approve: "已允许", deny: "�
 /** 按顺序画条目；挨着的几个子代理调用（一步里并行派的）合成一张组卡。 */
 function Items({ items }: { items: TurnItem[] }) {
   const threadId = useContext(ThreadIdContext);
+  const { stage } = useContext(TranscriptOptionsContext);
   const out: ReactNode[] = [];
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    if (!isSubagentCall(item)) {
+    if (stage || !isSubagentCall(item)) {
       out.push(<Item key={item.id} item={item} />);
       continue;
     }
@@ -937,19 +988,30 @@ function Items({ items }: { items: TurnItem[] }) {
 const Item = memo(function Item({ item }: { item: TurnItem }) {
   const threadId = useContext(ThreadIdContext);
   const liveText = useContext(LiveTextContext);
+  const { stage } = useContext(TranscriptOptionsContext);
   switch (item.kind) {
     case "user":
       return null;
-    case "text":
+    case "text": {
+      const live = item.id === liveText;
+      const text = <Markdown text={item.text} live={live} />;
       return (
         <div className="enter-up shrink-0">
-          <Markdown text={item.text} live={item.id === liveText} />
+          {stage ? (
+            <stage.Text item={item} live={live}>
+              {text}
+            </stage.Text>
+          ) : (
+            text
+          )}
         </div>
       );
+    }
     case "reasoning":
-      return <Reasoning item={item} />;
+      return stage ? <stage.Reasoning item={item} /> : <Reasoning item={item} />;
     case "tool": {
       if (isAgentSend(item)) return <SendMessageItem item={item} />;
+      if (stage) return <stage.Tool item={item} threadId={threadId} />;
       return (
         <ToolCard
           tool={item.name}
@@ -967,11 +1029,13 @@ const Item = memo(function Item({ item }: { item: TurnItem }) {
       );
     }
     case "permission":
+      // 舞台上批准盖了章、拒绝写在那一行上：只留「以后都是」和子代理要的这两种记录。
+      if (stage && !item.always && !item.agentId) return null;
       return (
         <Note icon={item.decision === "approve" ? CircleCheck : CircleSlash}>
           {PERMISSION_TEXT[item.decision ?? ""]}
           {item.always && "（以后都是）"} {item.toolName}
-          {item.summary && <PermissionRecord summary={item.summary} />}
+          {!stage && item.summary && <PermissionRecord summary={item.summary} />}
         </Note>
       );
     case "question":

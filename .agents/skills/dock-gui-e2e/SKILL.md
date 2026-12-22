@@ -40,6 +40,8 @@ def run(g):
 ```
 
 - `g.send(..., wait=False)`：不等这一轮跑完（要点审批、看进行中的样子时用），之后 `g.wait_idle(t)`。
+- `g.send(..., say="帮我修一下这个测试")`：气泡里显示这句人话，剧本走旁路。截图给人看、录演示时用；并行的测试各用各的话。
+- `g.one_d(t)`：把会话摆上 Spatial 画布、双击进它的 1D 视图（会重载页面）。
 - `g.store("return store.getApp().presets.map((p) => p.id)")`：直接读写 GUI 的 store（字段见 `src/dock/store.ts` 的 `AppState`）。
 - `g.env.proj` 是样例项目目录，先往里写文件就能测编辑、diff。
 - 页面有未捕获异常会算失败（`g.errors`）。
@@ -55,6 +57,7 @@ def run(g):
 | `THINK 文字` | 流一段思考 |
 | `CALL 工具 {json}` | 调一次工具，拿到结果再走下一行 |
 | `WAIT 秒` | 停一会儿，让这一轮一直在跑 |
+| `PACE 毫秒` | 之后流得慢一点（默认每小段 10 毫秒），看流式动画用 |
 | `ERROR 500 说明` | 这次请求回 HTTP 错误；同一步里前面的 `WAIT` 照等，`SAY` 不出 |
 
 子代理也认：`CALL task {"prompt":"SAY 我是子代理", …}`。工具名和参数见 `docs/tools/`。

@@ -19,7 +19,7 @@
 
 import { createContext, useContext, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import type { ToolStatus } from "dock-core";
+import type { DiffFile, ToolStatus, TurnChanges } from "dock-core";
 import type { ImageInput, SessionSummary } from "../model";
 import type { SendMode } from "../dock/store";
 
@@ -317,6 +317,25 @@ export function registerTurnFooter(Footer: ComponentType<TurnFooterProps>) {
 }
 
 export const useTurnFooters = () => turnFooters;
+
+/** 一个文件的 diff：取着、取到了（`null` = 改完又改回去了）、取不到。 */
+export type FileDiff = { kind: "loading" } | { kind: "ok"; file: DiffFile | null } | { kind: "error"; message: string };
+
+/** 「这一轮改了哪些文件」那张卡要画的东西和能做的事；换一套画法的对话流（TranscriptStage.Changes）照它画。 */
+export interface TurnChangesView {
+  threadId: string;
+  turnId: string;
+  changes: TurnChanges;
+  diffOf: (path: string) => FileDiff;
+  /** 第一次展开某个文件时叫一声，才去取 diff。 */
+  loadDiff: () => void;
+  /** 点一下变成「确认」，再点一下才动手。 */
+  revert: () => void;
+  confirming: boolean;
+  busy: boolean;
+  /** 撤销没全成时的说明。 */
+  note: string | null;
+}
 
 // ---- 输入框工具栏 ----
 

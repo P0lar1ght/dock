@@ -137,8 +137,8 @@ function doingOf(a: SubagentActivity | null): string | null {
   return a.kind === "replying" ? "回复中" : "思考中";
 }
 
-/** 在跑的排前面，其余按出现先后。 */
-const ORDER: Record<SubagentStatus, number> = { running: 0, idle: 1, failed: 2, completed: 3, cancelled: 4 };
+/** 放不下时先显示谁（在跑的优先）；摆出来的先后始终是派出的先后，状态变了不换位子。 */
+export const AGENT_RANK: Record<SubagentStatus, number> = { running: 0, idle: 1, failed: 2, completed: 3, cancelled: 4 };
 
 /**
  * 画布上各会话的子代理（键 `cardKey`）。派过子代理的会话拉一次名单（关着的从落盘读）；
@@ -183,8 +183,7 @@ export function useAgents(groups: { host: Host; sessions: SessionSummary[] }[]):
           status: i.status,
           doing: i.status === "running" ? doingOf(i.activity) : null,
           message: lastMessage(thread),
-        }))
-        .sort((a, b) => ORDER[a.status] - ORDER[b.status]);
+        }));
       map.set(cardKey(host, id), chips);
     }
     const key = [...map].map(([k, cs]) => `${k}:${cs.map((c) => `${c.agentId}/${c.status}/${c.doing ?? ""}/${c.role}/${c.message?.length ?? 0}:${c.message?.slice(0, 40) ?? ""}`).join("|")}`).join("\n");

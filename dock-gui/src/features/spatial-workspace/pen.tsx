@@ -336,7 +336,7 @@ export function PenLayer() {
   }, []);
 
   return (
-    <div ref={box} aria-hidden className="pointer-events-none absolute inset-0 z-[15] overflow-hidden">
+    <div ref={box} aria-hidden className="sw-pens pointer-events-none absolute inset-0 z-[15] overflow-hidden transition-opacity duration-200">
       {Array.from({ length: count }, (_, i) => (
         <div key={i} ref={(el) => void (els.current[i] = el)} className="sw-pen absolute left-0 top-0 opacity-0 transition-opacity duration-300" style={{ willChange: "transform" }}>
           <div className="sw-pen-tip">

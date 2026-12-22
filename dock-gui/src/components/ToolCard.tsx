@@ -52,8 +52,7 @@ export function ToolCard({ tool, args, output = "", status, startedAt, endedAt, 
   const judged = approval?.by === "judge";
   const running = status === "running";
   const Icon = failed ? AlertCircle : (featureIcon ?? spec.icon);
-  const shots = threadId && itemId && images.length > 0 ? images : [];
-  const hasBody = !running && (denied || shots.length > 0 || (!spec.noBody && (output.trim() !== "" || !!spec.bodyWithoutOutput)) || failed);
+  const hasBody = hasToolBody({ tool, args, output, status, threadId, itemId, images });
   const code = failed ? exitCode(output) : undefined;
 
   return (
@@ -135,42 +134,74 @@ export function ToolCard({ tool, args, output = "", status, startedAt, endedAt, 
       <div className="fold" data-open={open}>
         <div>
           <div className="pb-1.5 pl-[26px] pt-1">
-            {hasBody && (open || seen) &&
-              (denied ? (
-                <div className="rounded-lg border border-[#fecaca] bg-[#fef6f6] px-3 py-2 text-[12px] text-[#c0392b]">
-                  {unattended ? `定时任务这一轮没人在：${approval.reason}` : "用户拒绝了这次调用"}
-                </div>
-              ) : (failed || interrupted) && tool !== "bash" ? (
-                // 失败 / 中断：原样给出 Dock 回的说明（错误原文最要紧），bash 照常按终端画。
-                <div
-                  className={`whitespace-pre-wrap break-words rounded-lg border px-3 py-2 font-mono text-[11.5px] leading-[1.6] ${
-                    failed ? "border-[#fecaca] bg-[#fef6f6] text-[#b91c1c]" : "border-line-strong bg-fill text-ink-3"
-                  }`}
-                >
-                  {output.trim()}
-                </div>
-              ) : shots.length > 0 && !failed && !interrupted ? (
-                <div className="flex flex-col gap-1.5">
-                  {!spec.noBody && spec.body(output, args)}
-                  <ToolImages threadId={threadId!} itemId={itemId!} images={shots} />
-                </div>
-              ) : threadId && itemId && !failed && !interrupted ? (
-                // 正常完成：功能可以换掉正文（插件视图带「视图 | 原始」切换），不接管就是原样。
-                toolCardFeatures().reduce<ReactNode>(
-                  (raw, f) => (f.Body ? <f.Body threadId={threadId} itemId={itemId} toolName={tool} args={args} raw={raw} /> : raw),
-                  spec.body(output, args),
-                )
-              ) : (
-                spec.body(output, args)
-              ))}
+            {hasBody && (open || seen) && (
+              <ToolBody tool={tool} args={args} output={output} status={status} threadId={threadId} itemId={itemId} images={images} approval={approval} />
+            )}
           </div>
         </div>
       </div>
-      {/* 功能的附件（MCP App 界面）：不用展开、运行中也在。 */}
-      {threadId &&
-        itemId &&
-        toolCardFeatures().map((f, i) => f.Attachment && <f.Attachment key={i} threadId={threadId} itemId={itemId} toolName={tool} args={args} status={status} startedAt={startedAt} output={output} />)}
+      <ToolAttachments tool={tool} args={args} output={output} status={status} startedAt={startedAt} threadId={threadId} itemId={itemId} />
     </div>
+  );
+}
+
+type BodyProps = Omit<ToolCardProps, "initialOpen" | "startedAt" | "endedAt">;
+
+/** 这次调用点开有没有东西看（还在跑的没有）。 */
+export function hasToolBody({ tool, args, output = "", status, threadId, itemId, images = [] }: BodyProps): boolean {
+  if (status === "running") return false;
+  if (status === "denied" || status === "failed" || (threadId && itemId && images.length > 0)) return true;
+  const spec = specFor(tool, args, output);
+  return !spec.noBody && (output.trim() !== "" || !!spec.bodyWithoutOutput);
+}
+
+/** 展开的正文：经典工具卡和 Spatial 1D 右边的卡共用。先用 `hasToolBody` 看有没有。 */
+export function ToolBody({ tool, args, output = "", status, threadId, itemId, images = [], approval }: BodyProps) {
+  const spec = specFor(tool, args, output);
+  const failed = status === "failed";
+  const interrupted = status === "cancelled";
+  if (status === "denied") {
+    return (
+      <div className="rounded-lg border border-[#fecaca] bg-[#fef6f6] px-3 py-2 text-[12px] text-[#c0392b]">
+        {approval?.by === "timeout" ? `定时任务这一轮没人在：${approval.reason}` : "用户拒绝了这次调用"}
+      </div>
+    );
+  }
+  if ((failed || interrupted) && tool !== "bash") {
+    // 失败 / 中断：原样给出 Dock 回的说明（错误原文最要紧），bash 照常按终端画。
+    return (
+      <div
+        className={`whitespace-pre-wrap break-words rounded-lg border px-3 py-2 font-mono text-[11.5px] leading-[1.6] ${
+          failed ? "border-[#fecaca] bg-[#fef6f6] text-[#b91c1c]" : "border-line-strong bg-fill text-ink-3"
+        }`}
+      >
+        {output.trim()}
+      </div>
+    );
+  }
+  if (threadId && itemId && !failed && !interrupted) {
+    if (images.length > 0) {
+      return (
+        <div className="flex flex-col gap-1.5">
+          {!spec.noBody && spec.body(output, args)}
+          <ToolImages threadId={threadId} itemId={itemId} images={images} />
+        </div>
+      );
+    }
+    // 正常完成：功能可以换掉正文（插件视图带「视图 | 原始」切换），不接管就是原样。
+    return toolCardFeatures().reduce<ReactNode>(
+      (raw, f) => (f.Body ? <f.Body threadId={threadId} itemId={itemId} toolName={tool} args={args} raw={raw} /> : raw),
+      spec.body(output, args),
+    );
+  }
+  return spec.body(output, args);
+}
+
+/** 功能的附件（MCP App 界面）：不用展开、运行中也在。 */
+export function ToolAttachments({ tool, args, output = "", status, startedAt, threadId, itemId }: Omit<ToolCardProps, "initialOpen">) {
+  if (!threadId || !itemId) return null;
+  return toolCardFeatures().map(
+    (f, i) => f.Attachment && <f.Attachment key={i} threadId={threadId} itemId={itemId} toolName={tool} args={args} status={status} startedAt={startedAt} output={output} />,
   );
 }
 

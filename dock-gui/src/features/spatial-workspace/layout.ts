@@ -1,5 +1,7 @@
 // Spatial Workspace 的本地状态（都在 localStorage，GUI 本地，不进 Dock）：
-// - 摆放：每张会话卡在画布上的左上角。没摆过的按网格找第一个空位（白板 free_slot 的思路）。
+// - 摆放：每张会话卡在画布上的左上角。第一次出现时找好空位就存下来（settle），之后只有拖动、拉大小、
+//   整理会动它——列表换顺序、分叉变多都不挪卡片。分叉出去的东西也一样：第一次出现时找最近的空位，之后不动。
+// - 视口：看到哪、放多大，下次打开还在那。
 // - 成员：画布上放了哪些会话——空间自己记，和经典界面开着哪些页无关。
 // - 移出：手动移出时记下 `updatedAt`，之后有新动静（变大）才自动回来。
 // - 短名：每台主机给会话编号（s1、s2…），卡片和提及都写 `@本机:s1`；编过就不变。
@@ -13,9 +15,11 @@ export interface XY {
 
 /**
  * 会话左上角（画布坐标），键见 `cardKey`；`w / h` 是拉过的大小（没拉过用 CARD_W / CARD_H）。
- * 整理（重排）只清位置、留着大小，所以可能只有 `w / h` 没有 `x / y`。
+ * 没有 `x / y` = 还没定位（第一次出现、只拉过大小），由 `settle` 补上。
+ * `forks`：分叉出去的每一块（TODO 一列、子代理的每个位子、每张应用卡）相对会话卡的位置，也由 `settle` 定；
+ * 用户自己拖过的在 branches 里，盖过这里的。
  */
-export type Layout = Record<string, Partial<XY> & { w?: number; h?: number }>;
+export type Layout = Record<string, Partial<XY> & { w?: number; h?: number; forks?: Record<string, XY> }>;
 
 /** 这张会话的大小：拉过的，或默认。 */
 export const cardSize = (layout: Layout, key: string): Footprint => ({ w: layout[key]?.w ?? CARD_W, h: layout[key]?.h ?? CARD_H });
@@ -100,16 +104,16 @@ const write = (key: string, value: unknown) => localStorage.setItem(PREFIX + key
 export const loadLayout = (): Layout => read<Layout>("layout", {});
 export const saveLayout = (layout: Layout) => write("layout", layout);
 
-type Rect = { x: number; y: number; w: number; h: number };
+export type Rect = { x: number; y: number; w: number; h: number };
 const hits = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
 /**
- * 每张卡的位置：摆过的照旧；新来的按行排（一行排满 ROW_W 换行），每张按它自己的占地大小，
- * 不压已经摆好的。占地变了（多了浏览器卡）没摆过的会跟着重排。
+ * 每张卡的位置：摆过的照旧；没摆过的按行排（一行排满 ROW_W 换行），每张按它自己的占地大小，
+ * 不压已经摆好的。结果跟着 `keys` 的顺序和占地走，所以只用来「定一次」（settle、整理），不能每次重画都现算。
  */
-export function placeCards(keys: string[], layout: Layout, size: (key: string) => Footprint): Map<string, XY> {
+export function placeCards(keys: string[], layout: Layout, size: (key: string) => Footprint, extra: Rect[] = []): Map<string, XY> {
   const out = new Map<string, XY>();
-  const taken: Rect[] = [];
+  const taken: Rect[] = [...extra];
   for (const k of keys) {
     const at = layout[k];
     if (at?.x === undefined || at.y === undefined) continue;
@@ -142,27 +146,253 @@ export function placeCards(keys: string[], layout: Layout, size: (key: string) =
   return out;
 }
 
+/** 卡片上沿外面那行短名 / 按钮占的高：找空位时算进卡片里。 */
+export const LABEL_H = 32;
+/** 找空位时留的边：新会话宽一点，分叉出去的小东西挤一点（同一列里的卡本来就只隔 12–14）。 */
+const CARD_GAP = 40;
+const FORK_GAP = 12;
+
 /**
- * 仅重排选中的一批会话：从它们当前包围盒的左上角出发紧凑排开，避开未选中的卡片，保留大小。
+ * 离 `prefer` 最近、谁也不压的位置（左上角）。候选就是「贴着某个东西的边」那些位置，
+ * 所以总能找到；`prefer` 本身空着就用它。
  */
-export function tidySelection(selectedKeys: string[], allKeys: string[], layout: Layout, size: (key: string) => Footprint): Layout {
-  const selSet = new Set(selectedKeys);
-  const taken: Rect[] = [];
+export function nearestFree(prefer: XY, size: Footprint, taken: Rect[], gap: number): XY {
+  const free = (x: number, y: number) =>
+    !taken.some((t) => x < t.x + t.w + gap && t.x < x + size.w + gap && y < t.y + t.h + gap && t.y < y + size.h + gap);
+  if (free(prefer.x, prefer.y)) return prefer;
+  // 由近到远试：找到一个之后，比它还远的一整列 / 一整行都不用看了（画布上几百块时也只要几毫秒）。
+  const near = (at: number, all: number[]) => [...new Set(all)].sort((a, b) => Math.abs(a - at) - Math.abs(b - at));
+  const xs = near(prefer.x, [prefer.x, ...taken.flatMap((t) => [t.x - size.w - gap, t.x + t.w + gap])]);
+  const ys = near(prefer.y, [prefer.y, ...taken.flatMap((t) => [t.y - size.h - gap, t.y + t.h + gap])]);
+  let best = prefer;
+  let dist = Infinity;
+  for (const x of xs) {
+    if (Math.abs(x - prefer.x) >= dist) break;
+    for (const y of ys) {
+      const d = Math.hypot(x - prefer.x, y - prefer.y);
+      if (d >= dist) break;
+      if (!free(x, y)) continue;
+      best = { x, y };
+      dist = d;
+      break;
+    }
+  }
+  return best;
+}
+
+/** 新会话想要多大一块地方：自己加右边那列 TODO（上沿的短名算在里面）。 */
+export const cardNeed = (size: Footprint): Footprint => ({ w: size.w + LANE_X_GAP + TODO_W, h: size.h });
+
+/** 给一张新会话卡找地方：尽量靠近 `prefer`（卡片左上角）。 */
+export function spotFor(prefer: XY, size: Footprint, taken: Rect[]): XY {
+  const need = cardNeed(size);
+  const at = nearestFree({ x: prefer.x, y: prefer.y - LABEL_H }, { w: need.w, h: need.h + LABEL_H }, taken, CARD_GAP);
+  return { x: Math.round(at.x), y: Math.round(at.y + LABEL_H) };
+}
+
+/** 分叉出去的一块：默认摆哪（相对会话卡）、多大。 */
+export interface Block {
+  id: string;
+  rect: Rect;
+}
+
+/** 画布上一张会话卡：想占多大（第一次定位、整理用）、分叉出去的每一块。 */
+export interface SettleCard {
+  key: string;
+  need: Footprint;
+  blocks: Block[];
+}
+
+/** 一张会话连同它的分叉都摆在默认位置时占多大（至少留出右边那列 TODO）。 */
+export function needOf(size: Footprint, blocks: Block[]): Footprint {
+  const alone = settle([{ key: "", need: size, blocks }], { "": { x: 0, y: 0, ...size } })[""].forks ?? {};
+  const need = cardNeed(size);
+  for (const b of blocks) {
+    need.w = Math.max(need.w, alone[b.id].x + b.rect.w);
+    need.h = Math.max(need.h, alone[b.id].y + b.rect.h);
+  }
+  return need;
+}
+
+const cardRect = (at: XY, size: Footprint): Rect => ({ x: at.x, y: at.y - LABEL_H, w: size.w, h: size.h + LABEL_H });
+
+/** 画布上现在占着的地方：定好位的会话卡、它们分叉出去的每一块，加上 `extra`（便签）。 */
+export function takenRects(cards: SettleCard[], layout: Layout, extra: Rect[] = []): Rect[] {
+  const out = [...extra];
+  for (const c of cards) {
+    const at = layout[c.key];
+    if (at?.x === undefined || at.y === undefined) continue;
+    out.push(cardRect({ x: at.x, y: at.y }, cardSize(layout, c.key)));
+    for (const b of c.blocks) {
+      const f = at.forks?.[b.id];
+      if (f) out.push({ x: at.x + f.x, y: at.y + f.y, w: b.rect.w, h: b.rect.h });
+    }
+  }
+  return out;
+}
+
+/** 放新会话时要避开的：占着的，加上每张会话给右边那列 TODO 留的地方（现在空着，之后会长出来）。 */
+export function reservedRects(cards: SettleCard[], layout: Layout, extra: Rect[] = []): Rect[] {
+  const out = takenRects(cards, layout, extra);
+  for (const c of cards) {
+    const at = layout[c.key];
+    if (at?.x !== undefined && at.y !== undefined) out.push(cardRect({ x: at.x, y: at.y }, cardNeed(cardSize(layout, c.key))));
+  }
+  return out;
+}
+
+/**
+ * 给还没定位的会话和分叉各定一个位置；定过的一律不动（不管 `cards` 换成什么顺序、占地变多大）。
+ * 都定过了就原样返回同一个对象。
+ * - 会话：给了 `prefer`（正在看的地方）就放它旁边，没给就按行排；被占了找最近的空位；
+ * - 分叉：默认位置，被别的卡占了就找最近的空位——让路的是新来的，不是已经摆好的卡。
+ */
+export function settle(cards: SettleCard[], layout: Layout, extra: Rect[] = [], prefer: XY | null = null): Layout {
+  const fresh = cards.filter((c) => layout[c.key]?.x === undefined || layout[c.key]?.y === undefined);
+  const unsettled = (c: SettleCard) => c.blocks.filter((b) => !layout[c.key]?.forks?.[b.id]);
+  if (!fresh.length && !cards.some((c) => unsettled(c).length)) return layout;
+  const next: Layout = { ...layout };
+  const taken = takenRects(cards, layout, extra);
+  if (fresh.length) {
+    const need = new Map(cards.map((c) => [c.key, c.need]));
+    const grid = prefer ? null : placeCards(cards.map((c) => c.key), layout, (k) => need.get(k)!);
+    // 同一批新来的互相留出想要的地方（不只是卡片本身）。
+    const reserved = reservedRects(cards, layout, extra);
+    for (const c of fresh) {
+      const g = prefer ?? grid!.get(c.key)!;
+      const h = c.need.h + LABEL_H;
+      const at = nearestFree({ x: g.x, y: g.y - LABEL_H }, { w: c.need.w, h }, reserved, CARD_GAP);
+      reserved.push({ ...at, w: c.need.w, h });
+      const pos = { x: Math.round(at.x), y: Math.round(at.y + LABEL_H) };
+      next[c.key] = { ...next[c.key], ...pos };
+      taken.push(cardRect(pos, cardSize(layout, c.key)));
+    }
+  }
+  for (const c of cards) {
+    const at = next[c.key] as XY;
+    for (const b of unsettled(c)) {
+      const p = nearestFree({ x: at.x + b.rect.x, y: at.y + b.rect.y }, b.rect, taken, FORK_GAP);
+      taken.push({ ...p, w: b.rect.w, h: b.rect.h });
+      next[c.key] = { ...next[c.key], forks: { ...next[c.key].forks, [b.id]: { x: Math.round(p.x - at.x), y: Math.round(p.y - at.y) } } };
+    }
+  }
+  return next;
+}
+
+/** 除了 `key` 自己，画布上占着的地方。 */
+const othersOf = (cards: SettleCard[], layout: Layout, key: string, extra: Rect[]) =>
+  takenRects(
+    cards.filter((c) => c.key !== key),
+    layout,
+    extra,
+  );
+
+/**
+ * 又回到画布上的会话（移出过、放回来）：原来的位置空着就回原位；这段时间被别的占了，
+ * 就当没定过位，由 `settle` 另找地方。都不用挪就原样返回。
+ */
+export function reseat(cards: SettleCard[], layout: Layout, back: string[], extra: Rect[] = []): Layout {
+  let next = layout;
+  for (const key of back) {
+    const at = next[key];
+    if (at?.x === undefined || at.y === undefined) continue;
+    const me = cardRect({ x: at.x, y: at.y }, cardSize(next, key));
+    if (!othersOf(cards, next, key, extra).some((t) => hits(me, t))) continue;
+    next = { ...next, [key]: sizeOnly(at) };
+  }
+  return next;
+}
+
+/** 只留拉过的大小：位置和分叉都重新定。 */
+const sizeOnly = ({ w, h }: Layout[string]): Layout[string] => ({ ...(w !== undefined ? { w } : {}), ...(h !== undefined ? { h } : {}) });
+
+/** 分叉重新找地方（拖走了会话、归位）：清掉定过的位置，由 `settle` 从默认位置重新来。 */
+export function dropForks(layout: Layout, key: string): Layout {
+  if (!layout[key]?.forks) return layout;
+  const { forks: _forks, ...rest } = layout[key];
+  return { ...layout, [key]: rest };
+}
+
+/**
+ * 拉大小：右边、下面的分叉跟着边走；压住的邻居往右让开；挪完还压着别人的分叉重新找空位。
+ */
+export function resizeTo(cards: SettleCard[], layout: Layout, key: string, box: Rect, extra: Rect[] = []): Layout {
+  const was = cardSize(layout, key);
+  const forks = Object.fromEntries(
+    Object.entries(layout[key]?.forks ?? {}).map(([id, f]) => [
+      id,
+      { x: f.x + (f.x >= was.w ? box.w - was.w : 0), y: f.y + (f.y >= was.h ? box.h - was.h : 0) },
+    ]),
+  );
+  const grown: Layout = { ...layout, [key]: { ...layout[key], ...box, forks } };
+  // 右边那列 TODO 也算它的地方：邻居一次让够，不用再挪第二回。
+  const next = resolveCollisions(
+    cards.map((c) => c.key),
+    grown,
+    (k) => (k === key && forks.todos ? cardNeed(box) : cardSize(grown, k)),
+    key,
+  );
+  return cards.reduce((acc, c) => (acc[c.key] === layout[c.key] ? acc : unblock(cards, acc, c, extra)), next);
+}
+
+/** 一张会话压着别人的分叉：清掉，由 `settle` 重新找空位。 */
+function unblock(cards: SettleCard[], layout: Layout, card: SettleCard, extra: Rect[]): Layout {
+  const at = layout[card.key];
+  if (!at?.forks || at.x === undefined || at.y === undefined) return layout;
+  const others = othersOf(cards, layout, card.key, extra);
+  const blocked = card.blocks.filter((b) => {
+    const f = at.forks![b.id];
+    return !!f && others.some((t) => hits({ x: at.x! + f.x, y: at.y! + f.y, w: b.rect.w, h: b.rect.h }, t));
+  });
+  if (!blocked.length) return layout;
+  const ids = new Set(blocked.map((b) => b.id));
+  return { ...layout, [card.key]: { ...at, forks: Object.fromEntries(Object.entries(at.forks).filter(([id]) => !ids.has(id))) } };
+}
+
+/** 把 `from` 里定过、`base` 里还没有的位置补进来（`base` 有的不改）。没有可补的就返回 `base` 本身。 */
+export function fillLayout(base: Layout, from: Layout): Layout {
+  let next = base;
+  for (const [k, f] of Object.entries(from)) {
+    const b = base[k];
+    if (b === f) continue;
+    const placed = b?.x !== undefined && b.y !== undefined;
+    const forks = Object.entries(f.forks ?? {}).filter(([id]) => !b?.forks?.[id]);
+    if ((placed || f.x === undefined) && !forks.length) continue;
+    if (next === base) next = { ...base };
+    next[k] = { ...b, ...(placed ? {} : { x: f.x, y: f.y }), ...(forks.length ? { forks: { ...b?.forks, ...Object.fromEntries(forks) } } : {}) };
+  }
+  return next;
+}
+
+/** 按现在在画布上的样子排先后（从上到下、从左到右）：整理时照这个顺序排，不会互相调换。 */
+export function readingOrder(keys: string[], layout: Layout): string[] {
+  const row = (k: string) => Math.round((layout[k]?.y ?? 0) / CARD_H);
+  return [...keys].sort((a, b) => row(a) - row(b) || (layout[a]?.x ?? 0) - (layout[b]?.x ?? 0));
+}
+
+/** 整理全部：保留拉过的大小，位置按阅读顺序重新排紧，分叉回默认位置（由 `settle` 重新定）。 */
+export function tidyAll(keys: string[], layout: Layout, size: (key: string) => Footprint, extra: Rect[] = []): Layout {
+  const next: Layout = { ...layout };
+  for (const k of keys) next[k] = sizeOnly(layout[k] ?? {});
+  const at = placeCards(readingOrder(keys, layout), next, size, extra);
+  for (const k of keys) next[k] = { ...next[k], ...at.get(k)! };
+  return next;
+}
+
+/**
+ * 仅重排选中的一批会话：从它们当前包围盒的左上角出发紧凑排开，避开 `others`（没选中的卡片、分叉、便签），保留大小。
+ */
+export function tidySelection(selectedKeys: string[], layout: Layout, size: (key: string) => Footprint, others: Rect[]): Layout {
+  const taken: Rect[] = [...others];
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
-  const placed = placeCards(allKeys, layout, size);
-  for (const k of allKeys) {
-    const pos = placed.get(k);
-    if (!pos) continue;
-    const f = size(k);
-    if (selSet.has(k)) {
-      minX = Math.min(minX, pos.x);
-      minY = Math.min(minY, pos.y);
-      maxX = Math.max(maxX, pos.x + f.w);
-    } else {
-      taken.push({ x: pos.x, y: pos.y, w: f.w, h: f.h });
-    }
+  for (const k of selectedKeys) {
+    const at = layout[k];
+    if (at?.x === undefined || at.y === undefined) continue;
+    minX = Math.min(minX, at.x);
+    minY = Math.min(minY, at.y);
+    maxX = Math.max(maxX, at.x + size(k).w);
   }
   if (!Number.isFinite(minX)) return layout;
   const limitX = Math.max(minX + ROW_W, maxX);
@@ -170,7 +400,7 @@ export function tidySelection(selectedKeys: string[], allKeys: string[], layout:
   let y = minY;
   let rowH = 0;
   const next: Layout = { ...layout };
-  for (const k of selectedKeys) {
+  for (const k of readingOrder(selectedKeys, layout)) {
     const f = size(k);
     for (let guard = 0; guard < 400; guard++) {
       if (x > minX && x + f.w > limitX) {
@@ -183,7 +413,8 @@ export function tidySelection(selectedKeys: string[], allKeys: string[], layout:
       if (!hit) break;
       x = hit.x + hit.w + GAP_X;
     }
-    next[k] = { ...next[k], x: Math.round(x), y: Math.round(y) };
+    // 挪了地方：分叉重新找空位。
+    next[k] = { ...sizeOnly(next[k] ?? {}), x: Math.round(x), y: Math.round(y) };
     taken.push({ x, y, w: f.w, h: f.h });
     x += f.w + GAP_X;
     rowH = Math.max(rowH, f.h);
@@ -192,7 +423,7 @@ export function tidySelection(selectedKeys: string[], allKeys: string[], layout:
 }
 
 /**
- * 碰撞轻推避让：当 anchorKey 变大（拉大或展开浏览器/App 大卡）压住邻居时，
+ * 碰撞轻推避让：用户把 anchorKey 拉大、压住了邻居时，
  * 把被压住的邻居顺势往右推开，不撞其他卡片。没有重叠时直接返回原 layout 引用。
  */
 export function resolveCollisions(keys: string[], layout: Layout, size: (key: string) => Footprint, anchorKey: string): Layout {
@@ -331,7 +562,12 @@ export function insideZone(z: Pick<ZoneItem, "x" | "y" | "w" | "h">, rect: { x: 
   return cx >= z.x && cx <= z.x + z.w && cy >= z.y && cy <= z.y + z.h;
 }
 
-// ---- 工作台视图状态持久化（开着的 MCP App 面板、小地图、HUD 收起） ----
+// ---- 工作台视图状态持久化（视口、开着的 MCP App 面板、小地图、HUD 收起） ----
+
+/** 上次看到哪、放多大；没自己动过视口（一直看全景）是 `null`。 */
+export type View = { x: number; y: number; zoom: number };
+export const loadView = (): View | null => read<View | null>("view", null);
+export const saveView = (view: View | null) => write("view", view);
 
 export const loadOpened = (): Record<string, string[]> => read<Record<string, string[]>>("opened", {});
 export const saveOpened = (opened: Record<string, string[]>) => write("opened", opened);

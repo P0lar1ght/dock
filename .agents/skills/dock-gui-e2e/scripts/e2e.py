@@ -8,6 +8,7 @@
 """
 import argparse
 import contextlib
+import hashlib
 import importlib.util
 import json
 import os
@@ -111,7 +112,7 @@ class Env:
             f"export default {{ ...b, root: {json.dumps(str(GUI))}, cacheDir: {json.dumps(str(self.root / 'vite-cache'))},\n"
             f"  server: {{ ...b.server, port: {self.web}, strictPort: true, host: '127.0.0.1', hmr: false }} }};\n"
         )
-        self._spawn("model", [sys.executable, "-I", HERE / "fake_model.py", str(model)], self.root, os.environ, model)
+        self._spawn("model", [sys.executable, "-I", HERE / "fake_model.py", str(model), str(self.root / "scripts")], self.root, os.environ, model)
         self._spawn("dock", [binary, "serve", "--remote", "--bind", f"127.0.0.1:{dock}"], self.proj, scoped, dock)
         self._spawn("vite", [GUI / "node_modules/.bin/vite", "--config", config], GUI, os.environ, self.web)
         state = {"ws": self.ws, "web": self.web, "procs": self.procs}
@@ -189,14 +190,42 @@ class Gui:
         self.store("store.openThread(arg)", tid)
         return tid
 
-    def send(self, tid, *script, wait=True):
-        """发一条消息；每个参数是一行剧本（见 fake_model.py）。wait 等这一轮跑完。"""
+    def send(self, tid, *script, wait=True, say=None):
+        """发一条消息；每个参数是一行剧本（见 fake_model.py）。wait 等这一轮跑完。
+        say：气泡里显示这句人话，剧本走旁路（截图、录演示用；同一句话只能配一份剧本）。"""
+        text = "\n".join(script)
+        if say:
+            # 一句话一个文件：几个测试共用一套环境并行跑时，不会互相覆盖。
+            side = self.env.root / "scripts" / f"{hashlib.sha256(say.strip().encode()).hexdigest()}.txt"
+            side.parent.mkdir(exist_ok=True)
+            if side.exists() and side.read_text() != text:
+                print(f"注意：「{say}」换了剧本；并行的测试要各用各的话")
+            part = side.with_suffix(f".{os.getpid()}")
+            part.write_text(text)
+            part.replace(side)
+            text = say
         before = self.turns(tid)
-        if not self.store("return await store.send(arg[0], arg[1], [], 'auto')", [tid, "\n".join(script)]):
+        if not self.store("return await store.send(arg[0], arg[1], [], 'auto')", [tid, text]):
             raise AssertionError("消息没发出去，看 out/dock.log")
         self._until("t.turns.length > arg.n", tid, n=before)
         if wait:
             self.wait_idle(tid)
+
+    def one_d(self, tid):
+        """把会话摆上 Spatial 画布，双击进它的 1D 视图。会重载页面。"""
+        self.page.evaluate("""(tid) => {
+          const prefs = JSON.parse(localStorage.getItem("dock-gui.prefs") || "{}");
+          localStorage.setItem("dock-gui.prefs", JSON.stringify({ ...prefs, workspaceMode: "spatial" }));
+          localStorage.setItem("dock-gui.spatialWorkspace.members", JSON.stringify({ ["local\\n" + tid]: Date.now() }));
+        }""", tid)
+        self.page.reload()
+        card = self.page.locator(".react-flow__node-session").first
+        card.wait_for(timeout=20_000)
+        self.page.wait_for_timeout(1500)  # 等卡片画完、镜头停下
+        box = card.bounding_box()
+        self.page.mouse.dblclick(box["x"] + 30, box["y"] + box["height"] * 0.6)
+        self.page.locator(".sw-1d").wait_for()
+        self.page.wait_for_timeout(600)
 
     def reply(self, text):
         """等界面上出现这段回复。整段精确匹配：剧本原文也显示在用户消息里，模糊找会找到它。"""

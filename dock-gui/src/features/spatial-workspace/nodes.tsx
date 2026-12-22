@@ -176,7 +176,7 @@ interface Live {
   history: Action[];
   pending: PendingItem | null;
   todos: { status: TodoStatus; text: string }[];
-  /** 用过的应用（浏览器 / 桌面 / 每个别的 MCP 服务一项），最近用的在前。 */
+  /** 用过的应用（浏览器 / 桌面 / 每个别的 MCP 服务一项），先用的在前：再用一次不换位子。 */
   apps: AppUse[];
   /** 最后一轮失败了：失败原因（没写原因给空串）；没失败是 null。 */
   error: string | null;
@@ -197,7 +197,7 @@ export interface AppUse {
   url: string | null;
   /** 最新一张截图（哪次调用的第几张）。 */
   shot: { itemId: string; index: number; width: number; height: number } | null;
-  /** 最近一次调用的开始时间（排序用）。 */
+  /** 最近一次调用的开始时间（放不下时先显示最近用的）。 */
   at: number;
 }
 
@@ -232,7 +232,7 @@ function appsOf(thread: ThreadState): AppUse[] {
       map.set(key, use);
     }
   }
-  return [...map.values()].sort((a, b) => b.at - a.at);
+  return [...map.values()];
 }
 
 const liveCache = new WeakMap<ThreadState, Live>();
@@ -335,8 +335,12 @@ function Anchors({ h = CARD_H }: { h?: number }) {
   );
 }
 
-/** Excalidraw 的选中框：紫色细线 + 四角小方块，套在元素外面一圈。 */
-export function SelectionBox({ pad = 8 }: { pad?: number }) {
+/**
+ * Excalidraw 的选中框：紫色细线 + 四角小方块，套在元素外面一圈。
+ * `soft`：没选中、只是输入框的目标（点了空白之后）——一圈淡虚线，没有小方块。
+ */
+export function SelectionBox({ pad = 8, soft = false }: { pad?: number; soft?: boolean }) {
+  if (soft) return <div data-sw-target className="pointer-events-none absolute rounded-[8px] border border-dashed border-[#6965db] opacity-60" style={{ inset: -pad }} />;
   const handle = "absolute size-[9px] rounded-[2px] border border-[#6965db] bg-white";
   return (
     <div className="pointer-events-none absolute rounded-[4px] border border-[#6965db]" style={{ inset: -pad }}>
@@ -352,7 +356,7 @@ export function StatusPill({ status }: { status: CardStatus }) {
   const tone = TONES[status];
   return (
     <span
-      className="flex h-[22px] shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11.5px] font-medium"
+      className="flex h-[22px] shrink-0 items-center gap-1.5 rounded-full border px-2 text-[12.5px] font-medium"
       style={{ background: tone.pill, color: tone.text, borderColor: withAlpha(tone.stroke, "55") }}
     >
       <span className={`size-[7px] rounded-full ${status === "running" ? "animate-pulse" : ""}`} style={{ background: tone.stroke }} />
@@ -413,7 +417,7 @@ function FarText({ data, w, h, selected }: { data: SessionNodeData; w: number; h
           <span className={`rounded-full ${data.status === "running" ? "animate-pulse" : ""}`} style={{ background: tone.stroke, width: px(8), height: px(8) }} />
           {tone.label}
         </span>
-        {(data.targeted || selected) && <SelectionBox pad={px(8)} />}
+        {(data.targeted || selected) && <SelectionBox pad={px(8)} soft={!selected} />}
       </div>
     </div>
   );
@@ -642,7 +646,7 @@ function SessionFigure({ data, w, h, selected }: { data: SessionNodeData; w: num
       {/* 2D 原地微操条（选中或悬停显示）：打开 1D / 停止 / 分叉 / 改名 / 归位分叉 / 移出 */}
       <div
         className={`nodrag nopan sw-island absolute -top-[32px] right-0 z-10 flex items-center gap-0.5 rounded-[9px] bg-white px-1 py-0.5 transition-opacity ${
-          data.targeted || selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+          selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
         }`}
       >
         <IconBtn title="打开 1D 聊天（双击卡片也行）" onClick={() => act.open(data.host, data.sessionId)}>
@@ -702,7 +706,7 @@ function SessionFigure({ data, w, h, selected }: { data: SessionNodeData; w: num
           act.startWire(data.host, data.sessionId, { x: e.clientX, y: e.clientY });
         }}
         className={`nodrag nopan motion-colors absolute -right-3 z-20 flex size-6 cursor-crosshair items-center justify-center rounded-full border border-[#d0bfff] bg-white text-[#6965db] shadow-sm transition-all hover:scale-110 hover:bg-[#e0dfff] ${
-          data.targeted || selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+          selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
         }`}
         style={{ top: Math.round(h / 2) - 12 }}
       >
@@ -756,7 +760,7 @@ function SessionFigure({ data, w, h, selected }: { data: SessionNodeData; w: num
           {data.subagents > 0 && <span className="shrink-0">· {data.subagents} 个子代理在跑</span>}
         </span>
       </div>
-      {(data.targeted || selected) && <SelectionBox />}
+      {(data.targeted || selected) && <SelectionBox soft={!selected} />}
     </div>
   );
 }
@@ -891,15 +895,15 @@ function SpeechBubble({
               const call = calledTool(a.item);
               const sp = specFor(call.name, call.args, a.item.output);
               return (
-                <div key={a.item.id} className="flex items-center gap-1.5 text-[11px]">
+                <div key={a.item.id} className="flex items-center gap-1.5 text-[12px]">
                   <StampIcon id={stampForTool(call.name)} height={12} />
                   <span className="shrink-0 font-medium text-ink">{sp.verb}</span>
-                  <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-ink-3">{sp.summary ?? shortPath(sp.detail)}</span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-3">{sp.summary ?? shortPath(sp.detail)}</span>
                 </div>
               );
             }
             return (
-              <div key={idx} className="flex items-baseline gap-1.5 text-[11.5px]">
+              <div key={idx} className="flex items-baseline gap-1.5 text-[12.5px]">
                 <span className="shrink-0 font-medium" style={{ color: a.kind === "thinking" ? THOUGHT.stroke : TONES.done.text }}>
                   {a.kind === "thinking" ? "思考" : "回复"}
                 </span>
@@ -1592,8 +1596,8 @@ function PendingBubble({ host, sessionId, item, seed, box }: { host: string; ses
           className="nodrag nopan nowheel sw-island enter-fade absolute inset-x-0 z-30 flex max-h-[180px] flex-col gap-1.5 overflow-y-auto rounded-[10px] border p-2.5 text-left"
           style={{ bottom: h + 6, background: CARD_BG, borderColor: tone.stroke }}
         >
-          <pre className="whitespace-pre-wrap break-all font-mono text-[11px] leading-[1.45] text-ink">{main}</pre>
-          {note && <div className="border-t border-[#f1f3f5] pt-1 text-[11.5px] leading-[1.4] text-ink-3">{note}</div>}
+          <pre className="whitespace-pre-wrap break-all font-mono text-[12px] leading-[1.45] text-ink">{main}</pre>
+          {note && <div className="border-t border-[#f1f3f5] pt-1 text-[12.5px] leading-[1.4] text-ink-3">{note}</div>}
         </div>
       )}
     </div>

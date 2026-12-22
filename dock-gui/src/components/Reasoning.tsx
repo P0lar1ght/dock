@@ -10,13 +10,16 @@ import { formatElapsed } from "./chrome";
  * 点开看全文。思考是给人看的旁白，字比正文小一号、灰一档。
  *
  * `compact`：子代理面板用（面板整体小一号，正文再小一号）。行为不变。
+ * `peek`：想的时候露不露最新几行（Spatial 1D 里写在小人的云朵里，这里就不重复）。
  */
 export function Reasoning({
   item,
   compact,
+  peek = true,
 }: {
   item: Extract<TurnItem, { kind: "reasoning" }>;
   compact?: boolean;
+  peek?: boolean;
 }) {
   const live = item.endedAt === null;
   // 设置 › 外观 › 默认展开思考过程。
@@ -32,7 +35,7 @@ export function Reasoning({
   const text = visibleReasoningText(item.text).trim();
   // 类名要写全（Tailwind 扫源码）：动态拼出来的类名会被 purge 掉。
   const buttonSize = compact ? "text-[13px]" : "text-[14px]";
-  const bodySize = compact ? "text-[12px]" : "text-[13px]";
+  const bodySize = compact ? "text-[12px]" : "text-[length:var(--thought-text,13px)]";
   return (
     <div className="enter-fade flex shrink-0 flex-col gap-1.5">
       <button
@@ -58,6 +61,7 @@ export function Reasoning({
         </div>
       ) : (
         live &&
+        peek &&
         text && (
           // 只露最新三行，上沿渐隐；新字进来底部对齐，像在往上滚。
           <div

@@ -1360,9 +1360,9 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
   );
 }
 
-type DiffRow = { kind: "same" | "del" | "add"; text: string; parts?: { text: string; changed: boolean }[] };
+export type DiffRow = { kind: "same" | "del" | "add"; text: string; parts?: { text: string; changed: boolean }[] };
 
-function diffLines(a: string[], b: string[]): DiffRow[] {
+export function diffLines(a: string[], b: string[]): DiffRow[] {
   // 编辑片段都不大：O(n·m) 的 LCS 够用；太大就退回整段删 + 整段加。
   if (a.length * b.length > 250_000) return [...a.map((text) => ({ kind: "del" as const, text })), ...b.map((text) => ({ kind: "add" as const, text }))];
   const dp = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
