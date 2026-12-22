@@ -77,8 +77,8 @@ const SIDE_CHAT = "sidechat:current";
 const REVIEW = "changes:worktree";
 /** 开浏览器 / 文件 / 桌面面板时会话区占的比例（设计 turm、bam-alk：540 / 1440 偏窄，留够面板）。 */
 const DEFAULT_SIDE = 0.42;
-/** 右侧快捷面板（没开具体面板时那一列）的宽度。 */
-const TOOL_PANEL_WIDTH = 220;
+/** 右侧快捷面板（没开具体面板时那一列）的宽度。头栏要一行放下「工具」+ 模式开关 + 折叠按钮（约 210）。 */
+const TOOL_PANEL_WIDTH = 236;
 
 /** 切走时留下的工作区。终端、栏宽不在里面：那是这扇窗口的，不跟某台网关走。 */
 interface WorkspaceSnap {

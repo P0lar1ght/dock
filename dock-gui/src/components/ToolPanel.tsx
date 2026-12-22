@@ -122,8 +122,8 @@ export function ToolPanel({
       className="glass-sidebar glass-sidebar-right flex min-w-0 w-full flex-1 flex-col border-l border-line bg-sidebar transition-[opacity,transform] duration-[var(--dur-base)] ease-[var(--ease-out)]"
       style={{ opacity: open ? 1 : 0, transform: open ? undefined : "translateX(12px)" }}
     >
-      <div className="flex h-11 shrink-0 items-center justify-between border-b border-line-soft px-3" data-tauri-drag-region>
-        <span className="text-[13px] font-medium text-ink-3">工具</span>
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-line-soft px-3" data-tauri-drag-region>
+        <span className="min-w-0 truncate text-[13px] font-medium text-ink-3">工具</span>
         {sideToggle}
       </div>
       {/* 条目多（内置 + 插件面板 + MCP 应用 + 沙箱）、窗口又矮时，靠滚动够到最后几行，不能被外层裁掉。 */}
