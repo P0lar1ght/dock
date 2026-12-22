@@ -49,6 +49,12 @@ def plan(messages):
     return out or [("SAY", "好的。")]
 
 
+def is_side_request(messages, offered):
+    """起标题、压缩这类旁路请求：不带工具，用户的话被包在别的提示词里。不带工具的预设不算——它最后一条就是剧本原文。"""
+    last = next((text_of(m) for m in reversed(messages) if m.get("role") == "user" and text_of(m).strip()), "")
+    return not offered and not LINE.match(last.lstrip())
+
+
 def call_of(arg, offered):
     """`工具名 {json}` → (名字, 参数)。Dock 没直接给的工具经 use_tool 调。"""
     name, _, raw = arg.partition(" ")
@@ -76,16 +82,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
         offered = {t.get("function", {}).get("name") for t in body.get("tools") or []}
-        # 起标题这类旁路请求不带工具：别照剧本走，回一句短的。
-        todo = plan(body.get("messages", [])) if offered else [("SAY", "假模型会话")]
+        messages = body.get("messages", [])
+        todo = [("SAY", "假模型会话")] if is_side_request(messages, offered) else plan(messages)
         print(json.dumps({"tools": len(offered), "messages": len(body.get("messages", [])), "todo": todo},
                          ensure_ascii=False), flush=True)
-        for kind, arg in todo:
-            if kind == "ERROR":
+        error = next((i for i, (kind, _) in enumerate(todo) if kind == "ERROR"), None)
+        for kind, arg in todo[:error + 1] if error is not None else []:
+            if kind == "WAIT":
+                time.sleep(float(arg))
+            elif kind == "ERROR":
                 status, _, message = arg.partition(" ")
                 return self.reply(int(status), {"error": {"message": message or "假模型报错"}})
         if not body.get("stream"):
-            said = "".join(a for k, a in todo if k == "SAY")
+            said = "".join(a.replace("\\n", "\n") for k, a in todo if k == "SAY")
             return self.reply(200, {"id": "fake", "object": "chat.completion", "model": "fake", "choices": [
                 {"index": 0, "message": {"role": "assistant", "content": said}, "finish_reason": "stop"}]})
         self.send_response(200)

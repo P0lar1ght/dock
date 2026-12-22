@@ -281,6 +281,8 @@ def smoke(g):
 
 
 def load(path):
+    if path.suffix != ".py" or not path.is_file():
+        sys.exit(f"测试文件不存在或不是 .py：{path}")
     spec = importlib.util.spec_from_file_location(Path(path).stem, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

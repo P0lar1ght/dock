@@ -55,7 +55,7 @@ def run(g):
 | `THINK 文字` | 流一段思考 |
 | `CALL 工具 {json}` | 调一次工具，拿到结果再走下一行 |
 | `WAIT 秒` | 停一会儿，让这一轮一直在跑 |
-| `ERROR 500 说明` | 这次请求回 HTTP 错误 |
+| `ERROR 500 说明` | 这次请求回 HTTP 错误；同一步里前面的 `WAIT` 照等，`SAY` 不出 |
 
 子代理也认：`CALL task {"prompt":"SAY 我是子代理", …}`。工具名和参数见 `docs/tools/`。
 
