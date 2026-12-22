@@ -928,6 +928,8 @@ mod tests {
             clean_git()
                 .current_dir(dir)
                 .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                // 提交会在后台起自动维护，往 `.git/objects` 里放临时文件：数对象的用例会偶尔数错。
+                .args(["-c", "maintenance.auto=false"])
                 .args(args),
             None,
             SEED_LIMIT,
