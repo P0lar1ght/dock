@@ -55,6 +55,32 @@ fn start(root: std::path::PathBuf) -> Client {
     }
 }
 
+/// 回归：`ping` 是 initialize 时代的方法，结果必须是空对象。官方 TypeScript SDK 按
+/// `EmptyResultSchema`（strict）校验，多一个 `resultType` 它就判 ping 失败。
+#[tokio::test]
+async fn ping_result_stays_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = start(dir.path().to_path_buf());
+    let pong = c.call("ping", json!({})).await;
+    assert_eq!(pong["result"], json!({}));
+}
+
+/// 规范（2026-07-28）：请求 `_meta` 声明了服务器不会的版本，**MUST** 回 `-32022` 并列出会的。
+#[tokio::test]
+async fn unknown_protocol_version_is_refused_with_the_supported_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = start(dir.path().to_path_buf());
+    let meta = |v: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": v } });
+
+    let no = c.call("tools/list", meta("1900-01-01")).await;
+    assert_eq!(no["error"]["code"], -32022, "{no}");
+    assert_eq!(no["error"]["data"]["requested"], "1900-01-01");
+    assert_eq!(no["error"]["data"]["supported"][0], "2026-07-28");
+
+    let yes = c.call("tools/list", meta("2026-07-28")).await;
+    assert!(yes["result"]["tools"].is_array(), "{yes}");
+}
+
 #[tokio::test]
 async fn canvas_speaks_mcp_apps_and_keeps_one_scene_per_project() {
     let dir = tempfile::tempdir().unwrap();
@@ -66,6 +92,10 @@ async fn canvas_speaks_mcp_apps_and_keeps_one_scene_per_project() {
         .unwrap()
         .iter()
         .any(|v| v == "2026-07-28"));
+    // Codex 按 2026-07-28 schema 校验，缺这些字段握手直接失败。
+    assert_eq!(hello["result"]["resultType"], "complete");
+    assert_eq!(hello["result"]["cacheScope"], "public");
+    assert_eq!(hello["result"]["ttlMs"], 0);
     assert!(hello["result"]["instructions"]
         .as_str()
         .unwrap_or("")
@@ -80,6 +110,8 @@ async fn canvas_speaks_mcp_apps_and_keeps_one_scene_per_project() {
         .contains("skill://canvas-mcp/SKILL.md"));
 
     let resources = c.call("resources/list", json!({})).await;
+    assert_eq!(resources["result"]["resultType"], "complete");
+    assert_eq!(resources["result"]["ttlMs"], 0);
     let res_uris: Vec<&str> = resources["result"]["resources"]
         .as_array()
         .unwrap()
@@ -108,6 +140,9 @@ async fn canvas_speaks_mcp_apps_and_keeps_one_scene_per_project() {
     assert!(skill_text.contains("canvas_run_steps"), "{skill_text}");
 
     let tools = c.call("tools/list", json!({})).await;
+    assert_eq!(tools["result"]["resultType"], "complete");
+    assert_eq!(tools["result"]["cacheScope"], "public");
+    assert_eq!(tools["result"]["ttlMs"], 0);
     let tools = tools["result"]["tools"].as_array().unwrap().clone();
     let by = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap().clone();
     assert_eq!(
