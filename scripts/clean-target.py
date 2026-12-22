@@ -29,7 +29,7 @@ UNIT = re.compile(r"^(.+)-([0-9a-f]{16})(?:\..*)?$")
 
 def building():
     """有没有正在跑的 cargo / rustc（按进程名，rust-analyzer 不算）。"""
-    names = subprocess.check_output(["ps", "-Axo", "comm="], text=True).split("\n")
+    names = subprocess.check_output(["ps", "-Ao", "comm="], text=True).split("\n")
     return any(os.path.basename(n.strip()) in ("cargo", "rustc", "cargo-nextest", "clippy-driver") for n in names)
 
 
@@ -56,8 +56,15 @@ def unit_of(filename, names):
     return None
 
 
+def disk_size(path):
+    """占的磁盘字节；目录（incremental、.dSYM）算里面的文件。"""
+    if path.is_dir() and not path.is_symlink():
+        return sum(f.lstat().st_blocks * 512 for f in path.rglob("*") if f.is_file())
+    return path.lstat().st_blocks * 512
+
+
 def stale_units(folder, names, cutoff):
-    """整个单元（同一哈希的全部文件）都早于 cutoff 才算旧，避免只删掉一半。"""
+    """整个单元（同名同哈希的全部文件）都早于 cutoff 才算旧，避免只删掉一半。"""
     units = {}
     if not folder.is_dir():
         return []
@@ -66,8 +73,8 @@ def stale_units(folder, names, cutoff):
             unit = unit_of(e.name, names)
             if unit:
                 st = e.stat(follow_symlinks=False)
-                files, newest = units.setdefault(unit[1], ([], [0.0]))
-                files.append((e.path, st.st_blocks * 512))
+                files, newest = units.setdefault(unit, ([], [0.0]))
+                files.append((e.path, disk_size(Path(e.path))))
                 newest[0] = max(newest[0], st.st_mtime)
     return [f for files, newest in units.values() if newest[0] < cutoff for f in files]
 
@@ -77,7 +84,7 @@ def stale_incremental(folder, cutoff):
     if not folder.is_dir():
         return []
     return [
-        (str(d), sum(f.lstat().st_blocks * 512 for f in d.rglob("*") if f.is_file()))
+        (str(d), disk_size(d))
         for d in folder.iterdir()
         if d.is_dir() and d.stat().st_mtime < cutoff
     ]
