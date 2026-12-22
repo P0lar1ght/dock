@@ -33,8 +33,9 @@ export class Narration {
     this.onChange = onChange;
   }
 
+  /** 出过错就都不给：前几句配音、后几句系统语音，更难听。 */
   get(text: string): Clip | undefined {
-    return this.clips.get(text);
+    return this.error === null ? this.clips.get(text) : undefined;
   }
 
   /** 有结果了：合成好了，或者确定合成不了。 */

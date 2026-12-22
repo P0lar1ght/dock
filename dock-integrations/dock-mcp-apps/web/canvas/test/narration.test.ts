@@ -64,3 +64,24 @@ test("all() reports progress and survives the queue being replaced meanwhile", a
   n.reset();
   assert.equal(n.get("一"), undefined);
 });
+
+test("出错后已经合成好的也不用：重播时不会前几句配音、后几句系统语音；重试后又能用", async () => {
+  let down = false;
+  const n = new Narration(
+    async (t) => {
+      if (down) throw new Error("连不上");
+      return { seconds: t.length, base64: "" };
+    },
+    () => {},
+  );
+  await n.all(["一"], () => {});
+  down = true;
+  await n.all(["一", "二"], () => {});
+  assert.equal(n.error, "连不上");
+  assert.equal(n.get("一"), undefined);
+  down = false;
+  n.retry();
+  assert.equal(n.get("一")?.seconds, 1);
+  await n.all(["一", "二"], () => {});
+  assert.equal(n.get("二")?.seconds, 1);
+});
