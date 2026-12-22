@@ -187,7 +187,7 @@ async fn canvas_speaks_mcp_apps_and_keeps_one_scene_per_project() {
         .unwrap()
         .iter()
         .any(|o| o == "align"));
-    // 模型的工具收成 8 颗：排版是 canvas_edit 的 ops，查找是 canvas_read 的 find，卡片数据走 canvas_html。
+    // 模型的工具收成 9 颗：排版是 canvas_edit 的 ops，查找是 canvas_read 的 find，卡片数据走 canvas_html。
     let model_tools: Vec<&str> = tools
         .iter()
         .filter(|t| t["_meta"]["ui"]["visibility"] != json!(["app"]))
@@ -201,6 +201,7 @@ async fn canvas_speaks_mcp_apps_and_keeps_one_scene_per_project() {
             "canvas_edit",
             "canvas_html",
             "canvas_run_steps",
+            "canvas_film",
             "canvas_graph",
             "canvas_library",
             "canvas_guide"
@@ -769,7 +770,7 @@ async fn canvas_library_returns_catalog_and_stamps_work_end_to_end() {
                             {
                                 "op": "graph",
                                 "nodes": [
-                                    { "id": "u", "stamp": "person/user", "text": "用户" },
+                                    { "id": "u", "stamp": "logo/kubernetes", "text": "用户" },
                                     { "id": "r", "stamp": "logo/redis", "text": "缓存" }
                                 ],
                                 "edges": [
@@ -795,7 +796,7 @@ async fn canvas_library_returns_catalog_and_stamps_work_end_to_end() {
     let u_patch = patches.iter().find(|p| p["id"] == "u").unwrap();
     assert!(u_patch.get("stroke").is_none());
     assert!(u_patch.get("fill").is_none());
-    assert_eq!(u_patch["stamp"], "person/user");
+    assert_eq!(u_patch["stamp"], "logo/kubernetes");
 }
 
 #[tokio::test]

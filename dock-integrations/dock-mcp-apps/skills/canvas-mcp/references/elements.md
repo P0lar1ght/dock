@@ -5,13 +5,23 @@ every element you will refer to later a short `id`. Unknown fields are reported 
 `x`, `y` are the top-left corner (canvas units, y grows downward); leave them out and the shape goes to free
 space right of the existing content.
 
+## People and things
+
+| Type | Fields |
+| --- | --- |
+| `actor` | `{ "actor": "dev" }`: `x`, `y` (where the feet are), `size`, `pose`, `mood`, `hold`, `emote`, `label`, `look`, `flip` |
+| `prop` | `{ "prop": "server" }`: `x`, `y` (the middle of its bottom edge), `size`, `state`, `level` (0–1), `text`, `mood` (a face), `color`, `label` |
+
+They stand and act like in a performance, also on the open board. `beside` / `above` / `below`: an id, instead of
+coordinates. Arrows attach to them; `update { "id", "pose": "cheer" }` changes them. All names: topic `cast`.
+
 ## Shapes and text
 
 | Type | Fields |
 | --- | --- |
 | `rectangle`, `ellipse`, `diamond` | `x`, `y`, `width` (180), `height` (80), `text` (a label typed in the middle, wraps to the width), `fontSize`, `fontFamily` |
 | `text` | `x`, `y`, `text` (a real line break in the string starts a new line — in JSON that is one escape, `"a\nb"`; a doubled `\\n` arrives as backslash + n and is drawn as those two characters), `fontSize` (20), `fontFamily`, `textAlign` |
-| `stamp` | `stamp` (e.g. `"sys/relational-db"`, `"logo/redis"`, `"person/user"`), `x`, `y`, `width` or `height` (keeps proportions), `text` (its caption), `fontSize` (caption size, default 16). See topic `library`. |
+| `stamp` | `stamp` (e.g. `"sys/relational-db"`, `"logo/redis"`), `x`, `y`, `width` or `height` (keeps proportions), `text` (its caption), `fontSize` (caption size, default 16). See topic `library`. |
 
 - `textAlign: "center"` makes a text's `x` its middle, `"right"` its right edge — place titles and numbers
   without knowing how wide they will be.
@@ -38,7 +48,7 @@ space right of the existing content.
   "svg": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 50'><path d='M38 25h56M78 25v14M90 25v10' stroke='#f08c00' stroke-width='6' stroke-linecap='round'/><circle cx='22' cy='25' r='16' fill='#fff3bf' stroke='#f08c00' stroke-width='4'/></svg>" }
 ```
 
-Draw things that have no stamp — a key, a padlock, a coin, a cell, a fridge cut open — as a small SVG: a
+Draw what is not in the cast — a cell, a fridge cut open, a circuit — as a small SVG: a
 `viewBox` and a few `rect` / `circle` / `ellipse` / `path` shapes, strokes about 4 units, palette colours
 (blue `#a5d8ff`/`#1971c2`, green `#b2f2bb`/`#2f9e44`, yellow `#fff3bf`/`#f08c00`, red `#ffc9c9`/`#e03131`,
 violet `#d0bfff`/`#7048e8`, gray `#e9ecef`/`#495057`). Give `width` or `height` and the other follows the

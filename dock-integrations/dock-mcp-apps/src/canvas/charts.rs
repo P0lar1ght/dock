@@ -38,7 +38,9 @@ pub fn slice_meta(e: &Value) -> Option<&Value> {
 
 /// 读出来给模型看的类型名：公式、函数图像、扇区、坐标轴不显示成 image / line / stamp。
 pub fn display_kind(e: &Value) -> Option<&'static str> {
-    if math_meta(e).is_some() {
+    if let Some(k) = super::figures::display_kind(e) {
+        Some(k)
+    } else if math_meta(e).is_some() {
         Some("math")
     } else if plot_meta(e).is_some() {
         Some("plot")
@@ -57,7 +59,7 @@ pub fn display_kind(e: &Value) -> Option<&'static str> {
 
 /// 读出来给模型看的文字：公式的 TeX、函数图像的 fn。
 pub fn display_text(e: &Value) -> Option<String> {
-    if let Some(t) = super::card::display_text(e) {
+    if let Some(t) = super::card::display_text(e).or_else(|| super::figures::display_text(e)) {
         return Some(t);
     }
     if let Some(m) = math_meta(e) {
@@ -134,18 +136,18 @@ fn raw_line(
 }
 
 /// 子元素里的一段文字：`(cx, top)` 是对齐点（左 / 中 / 右）和上边。
-struct TextPart<'a> {
-    id: String,
-    text: &'a str,
-    cx: f64,
-    top: f64,
-    font: f64,
-    stroke: &'a str,
-    align: &'static str,
+pub(super) struct TextPart<'a> {
+    pub id: String,
+    pub text: &'a str,
+    pub cx: f64,
+    pub top: f64,
+    pub font: f64,
+    pub stroke: &'a str,
+    pub align: &'static str,
 }
 
 /// 完整的 Excalidraw 文字（子元素用）。
-fn raw_text(t: TextPart<'_>, group: &str, parent: &str) -> Value {
+pub(super) fn raw_text(t: TextPart<'_>, group: &str, parent: &str) -> Value {
     let (w, h) = text_size(t.text, t.font);
     let x = match t.align {
         "right" => t.cx - w,
@@ -327,20 +329,15 @@ fn axes_point(e: &Value, x: f64, y: f64) -> Option<(f64, f64)> {
     ))
 }
 
-/// `on`：把新图形的中心放到这个引用上。
+/// `on` / `pos` / `beside` / `above` / `below`：把新图形的中心放到这个地方。
 pub fn apply_on(
     scene: &Scene,
     shape: &Value,
     w: f64,
     h: f64,
 ) -> Result<Option<(f64, f64)>, String> {
-    match shape.get("on") {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => {
-            let (cx, cy) = resolve_point(scene, v).map_err(|e| format!("on：{e}"))?;
-            Ok(Some((cx - w / 2.0, cy - h / 2.0)))
-        }
-    }
+    let at = super::figures::center_for(scene, shape, w, h)?;
+    Ok(at.map(|(cx, cy)| (cx - w / 2.0, cy - h / 2.0)))
 }
 
 pub(super) fn position(scene: &Scene, shape: &Value, w: f64, h: f64) -> Result<(f64, f64), String> {
@@ -1392,6 +1389,7 @@ pub fn add_special(
     index: usize,
 ) -> Option<Result<String, String>> {
     match kind {
+        "actor" | "prop" => Some(super::figures::add_figure(scene, kind, shape, index)),
         "image" => Some(add_image(scene, shape, index)),
         "math" => Some(add_math(scene, shape, index)),
         "slice" => Some(add_slice(scene, shape, index)),
@@ -1403,7 +1401,7 @@ pub fn add_special(
 
 /// 让 `kind_of` 之外的调用方知道这个元素有没有被这里接管更新。
 pub fn update_special(scene: &mut Scene, id: &str, patch: &Value) -> Result<bool, String> {
-    if update_plot(scene, id, patch)? {
+    if super::figures::update_figure(scene, id, patch)? || update_plot(scene, id, patch)? {
         return Ok(true);
     }
     update_math(scene, id, patch)

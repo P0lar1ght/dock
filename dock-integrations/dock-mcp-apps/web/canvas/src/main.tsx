@@ -27,25 +27,27 @@ import "@excalidraw/excalidraw/index.css";
 import { App, applyHostStyleVariables, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
 import { sortByRemoteOrder, viewportOf, within } from "./geometry";
 import { loadMergedLibraryItems, savePersonalLibraryItems } from "./library";
-import { isLive, LIVE_PREFIX, livePlan, matchesPageQuery } from "./live";
-import { blobToBase64, exportVideo } from "./exportVideo";
+import { INK_SECONDS, inkRun } from "./inkIn";
+import { isLive, LIVE_PREFIX, livePlan, matchesPageQuery, stepsWritten } from "./live";
+import { blobToBase64 } from "./exportVideo";
 import { BoardCard, CARD_CSS, CardFull, CardLayer, cardInfo, cardShots, cards, isCardLink, swapCards, type CardActions, type CardApi } from "./cards";
-import { mathFileId, typeset } from "./math";
-import { splitArrowEnds } from "./skeleton";
-import { DirectorOverlay, SPEEDS, StepsPanel, type LiveStepPreview, type PlayMode } from "./steps";
+import { loadFonts, makeFilm, preview, runFilm, voiceOf, wordsOf } from "./film";
+import { figureFile, materialize, syncFigures } from "./materialize";
+import { Player, PLAYER_CSS, SPEEDS, type Chapter, type PlayerProps, type PlayMode } from "./player";
+import { Show } from "./show";
+import { Soundtrack } from "./soundtrack";
+import { camOf, StageView } from "./stageView";
+import type { Activity } from "./companion";
 import {
   buildTimeline,
-  cameraAt,
   camToAppState,
   freshRun,
   latestRun,
-  resolveCamera,
   remapTime,
   spokenLines,
+  unspell,
   stepAt,
-  type ActiveCue,
   type Cam,
-  type CamSeg,
   type Timeline,
   type TraceStep,
   type Viewport,
@@ -58,6 +60,7 @@ import { installViewTools, type ViewApi } from "./viewTools";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type El = Record<string, any> & { id: string; type: string; version: number; isDeleted?: boolean };
 type Api = {
+  getSceneElements: () => readonly El[];
   getSceneElementsIncludingDeleted: () => readonly El[];
   getAppState: () => Record<string, any>;
   getFiles: () => Record<string, any>;
@@ -153,168 +156,6 @@ async function fetchClip(text: string): Promise<Clip> {
   return { seconds: r.seconds, base64: r.audio };
 }
 
-function hashSeed(input: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0) || 1;
-}
-
-/**
- * 骨架 → 完整元素。箭头连到已有的完整元素时，那一端先从骨架里拿掉（Excalidraw 会把引用的
- * 图形另画一份），画完再自己补绑定；箭头的位置服务器已经按两端算好了。
- * 带 `customData.dockStampPart` 的图章子元素已是完整 Excalidraw 元素（含 `freedraw`），直接走 `restoreElements`。
- */
-function materialize(pending: Record<string, any>[], existing: readonly El[]): { made: El[]; touched: El[]; files: Record<string, any>[] } {
-  if (pending.length === 0) return { made: [], touched: [], files: [] };
-  const files: Record<string, any>[] = [];
-  const pendingIds = new Set(pending.map((p) => p.id));
-  const byId = new Map(existing.filter((e) => !e.isDeleted).map((e) => [e.id, e]));
-  const rawParts: Record<string, any>[] = [];
-  const skeletons: Record<string, any>[] = [];
-  for (const p of pending) {
-    // 图章子元素、HTML 卡片（embeddable）：服务器给的就是整元素，补齐默认字段即可（convert 不认 embeddable）。
-    if (typeof p.customData?.dockStampPart === "string" || p.type === "embeddable") {
-      const min = typeof p.customData?.dockMinVersion === "number" ? p.customData.dockMinVersion : 1;
-      const { dockMinVersion: _, ...restCustom } = p.customData ?? {};
-      rawParts.push({
-        ...p,
-        seed: typeof p.seed === "number" ? p.seed : hashSeed(String(p.id ?? "part")),
-        version: Math.max(typeof p.version === "number" ? p.version : 1, min),
-        versionNonce: typeof p.versionNonce === "number" ? p.versionNonce : hashSeed(`vn:${String(p.id ?? "part")}`),
-        updated: typeof p.updated === "number" ? p.updated : Date.now(),
-        isDeleted: false,
-        customData: Object.keys(restCustom).length ? restCustom : undefined,
-      });
-      continue;
-    }
-    let copy: Record<string, any> = { ...p };
-    // 公式：MathJax 排成 SVG 图片（同步）；排不了就用红字把 TeX 原样摆出来，并带上错误。
-    const math = p.customData?.dockMath;
-    if (math && typeof math.tex === "string" && !p.fileId) {
-      const fontSize = typeof math.fontSize === "number" ? math.fontSize : 28;
-      const color = typeof math.color === "string" ? math.color : "#1e1e1e";
-      try {
-        const t = typeset(math.tex, fontSize, color);
-        const fileId = mathFileId(math.tex, fontSize, color);
-        files.push({ id: fileId, mimeType: "image/svg+xml", dataURL: t.dataURL, created: Date.now() });
-        const align = typeof math.align === "string" ? math.align : "left";
-        const ax = typeof math.anchorX === "number" ? math.anchorX : null;
-        const x = ax === null || align === "left" ? p.x : align === "center" ? ax - t.width / 2 : ax - t.width;
-        copy = { ...copy, fileId, x, width: t.width, height: t.height, status: "saved", scale: [1, 1] };
-      } catch (e) {
-        const { dockMath: _, ...rest } = p.customData ?? {};
-        copy = {
-          type: "text", id: p.id, x: p.x, y: p.y, text: math.tex, fontSize: Math.min(24, fontSize), strokeColor: "#e03131",
-          customData: { ...rest, dockMathError: String((e as Error)?.message ?? e) },
-        };
-      }
-    }
-    skeletons.push(copy);
-  }
-  // 箭头端点：Excalidraw 绑不上的（图片等、或已在画布上的）拿掉，画完自己补。
-  const split = splitArrowEnds(skeletons, new Map([...byId.values()].map((e) => [e.id, e.type])));
-  skeletons.splice(0, skeletons.length, ...split.skeletons);
-  const outside = split.manual;
-  const converted = skeletons.length
-    ? (convertToExcalidrawElements(skeletons as never, { regenerateIds: false }) as unknown as El[])
-    : [];
-  const restoredParts = rawParts.length
-    ? (restoreElements(rawParts as never, null, { refreshDimensions: true, repairBindings: true }) as unknown as El[])
-    : [];
-  // 重用了删掉的 id：版本要压过墓碑，不然合并时墓碑赢（服务器在 customData 里记了下限）。
-  // 框里的标签是 convert 另生的文字元素，不带 customData：用它那个框的下限（服务器已把标签墓碑算进去）。
-  const mins = new Map<string, number>();
-  for (const e of converted) if (typeof e.customData?.dockMinVersion === "number") mins.set(e.id, e.customData.dockMinVersion);
-  const cleanConverted = converted.map((e) => {
-    // textAlign center / right 的文字：量出真宽度后照服务器给的锚点重摆。
-    const anchor = e.customData?.dockAnchor;
-    if (anchor && typeof anchor.x === "number" && e.type === "text") {
-      const w = Math.abs(e.width ?? 0);
-      e.x = anchor.align === "right" ? anchor.x - w : anchor.x - w / 2;
-      const { dockAnchor: _a, ...rest } = e.customData ?? {};
-      e.customData = Object.keys(rest).length ? rest : undefined;
-    }
-    const min = e.customData?.dockMinVersion ?? (e.containerId ? mins.get(e.containerId) : undefined);
-    if (typeof min !== "number") return e;
-    const { dockMinVersion: _, ...rest } = e.customData ?? {};
-    return { ...e, version: Math.max(e.version, min), customData: Object.keys(rest).length ? rest : undefined };
-  });
-  // 标签文字的 id 定死成「<容器>-label」：两个界面各画一遍也合并成同一个元素，不会多出一份标签。
-  const rename = new Map<string, string>();
-  for (const e of cleanConverted) if (e.type === "text" && e.containerId && pendingIds.has(e.containerId)) rename.set(e.id, `${e.containerId}-label`);
-  for (const e of cleanConverted) {
-    if (rename.has(e.id)) e.id = rename.get(e.id)!;
-    if (Array.isArray(e.boundElements)) e.boundElements = e.boundElements.map((b: any) => (rename.has(b.id) ? { ...b, id: rename.get(b.id) } : b));
-  }
-  const convById = new Map(cleanConverted.map((e) => [e.id, e]));
-  const boundTextByContainer = new Map<string, El[]>();
-  for (const e of cleanConverted) {
-    if (e.type === "text" && e.containerId) {
-      const arr = boundTextByContainer.get(e.containerId) ?? [];
-      arr.push(e);
-      boundTextByContainer.set(e.containerId, arr);
-    }
-  }
-  const partById = new Map(restoredParts.map((e) => [e.id, e]));
-  const made: El[] = [];
-  const emitted = new Set<string>();
-  for (const p of pending) {
-    const part = partById.get(p.id);
-    if (part && !emitted.has(part.id)) {
-      emitted.add(part.id);
-      made.push(part);
-      continue;
-    }
-    const c = convById.get(p.id);
-    if (c && !emitted.has(c.id)) {
-      emitted.add(c.id);
-      made.push(c);
-      for (const t of boundTextByContainer.get(c.id) ?? []) {
-        if (!emitted.has(t.id)) {
-          emitted.add(t.id);
-          made.push(t);
-        }
-      }
-    }
-  }
-  for (const e of cleanConverted) {
-    if (!emitted.has(e.id)) {
-      emitted.add(e.id);
-      made.push(e);
-    }
-  }
-  const madeById = new Map(made.map((e) => [e.id, e]));
-  const touchedById = new Map<string, El>();
-  for (const { arrow, end, target } of outside) {
-    const a = madeById.get(arrow);
-    if (!a) continue;
-    a[end === "start" ? "startBinding" : "endBinding"] = { elementId: target, focus: 0, gap: 8 };
-    // 目标也在这一批里（图片、公式……）：直接改刚画好的那个。
-    const sibling = madeById.get(target);
-    if (sibling) {
-      const bound = [...(sibling.boundElements ?? [])];
-      if (!bound.some((b: any) => b.id === arrow)) bound.push({ type: "arrow", id: arrow });
-      sibling.boundElements = bound;
-      continue;
-    }
-    if (!byId.has(target)) continue;
-    const t = touchedById.get(target) ?? { ...byId.get(target)! };
-    const bound = [...(t.boundElements ?? [])];
-    if (!bound.some((b: any) => b.id === arrow)) bound.push({ type: "arrow", id: arrow });
-    touchedById.set(target, { ...t, boundElements: bound });
-  }
-  const touched = [...touchedById.values()].map((e) => ({
-    ...e,
-    version: e.version + 1,
-    versionNonce: Math.floor(Math.random() * 2 ** 31),
-    updated: Date.now(),
-  }));
-  return { made, touched, files };
-}
-
 /** 按 id 合成一份：后面的盖前面的。同一个数组里有重复 id 时 restoreElements 会给后一个换新 id。 */
 function byIdLast(...lists: readonly El[][]): El[] {
   const map = new Map<string, El>();
@@ -356,16 +197,29 @@ interface HudState {
   t: number;
   duration: number;
   caption: string | null;
-  cues: ActiveCue[];
   step: number;
   /** 停着等配音合成。 */
   waiting: boolean;
-  cam: { scrollX: number; scrollY: number; zoom: number };
+  /** 用户自己挪了视图：镜头不再带着走。 */
+  free: boolean;
+  /** Agent 还在往下写这次讲解：正在写第几步、写到哪了；null = 写完了。 */
+  writing: { step: number; say: string } | null;
+}
+
+interface Draft {
+  /** 已经写完几步（送去试算过）。 */
+  count: number;
+  want: Record<string, unknown> | null;
+  busy: boolean;
+  /** 演上了的那次；null = 还没开演。 */
+  runId: string | null;
+  /** 用户关掉了：这次不再自动放。 */
+  dropped: boolean;
 }
 
 /** 每帧都变的东西（时间、字幕、提示）放这里：只让 PlaybackHud 重渲染，不动 Excalidraw。 */
 function createHud() {
-  let state: HudState = { t: 0, duration: 0, caption: null, cues: [], step: -1, waiting: false, cam: { scrollX: 0, scrollY: 0, zoom: 1 } };
+  let state: HudState = { t: 0, duration: 0, caption: null, step: -1, waiting: false, free: false, writing: null };
   const listeners = new Set<() => void>();
   return {
     get: () => state,
@@ -384,62 +238,9 @@ function createHud() {
 
 type Hud = ReturnType<typeof createHud>;
 
-function PlaybackHud(props: {
-  hud: Hud;
-  mode: PlayMode | "live";
-  items: { say: string; active?: boolean }[];
-  liveIndex: number;
-  speed: number;
-  voice: boolean | null;
-  dub: string | null;
-  exporting: number | string | null;
-  collapsed: boolean;
-  hasReplayable: boolean;
-  hasSidebar: boolean;
-  onToggleCollapse: () => void;
-  onSelectStep: (i: number) => void;
-  onPlayPause: () => void;
-  onSeek: (t: number) => void;
-  onReplay: () => void;
-  onFinish: () => void;
-  onSpeed: () => void;
-  onVoice: () => void;
-  onExport: () => void;
-}) {
-  const st = useSyncExternalStore(props.hud.subscribe, props.hud.get);
-  const { cam } = st;
-  const toScreen = (p: { x: number; y: number }) => ({ x: (p.x + cam.scrollX) * cam.zoom, y: (p.y + cam.scrollY) * cam.zoom });
-  const live = props.mode === "live";
-  return (
-    <>
-      {(props.mode === "playing" || props.mode === "paused") && <DirectorOverlay cues={st.cues} toScreen={toScreen} zoom={cam.zoom} />}
-      <StepsPanel
-        mode={props.mode}
-        items={props.items}
-        activeIndex={live ? props.liveIndex : props.mode === "idle" ? props.items.length - 1 : st.step}
-        caption={st.caption}
-        t={st.t}
-        duration={st.duration}
-        speed={props.speed}
-        voice={props.voice}
-        dub={props.dub}
-        waiting={st.waiting}
-        exporting={props.exporting}
-        collapsed={props.collapsed}
-        hasReplayable={props.hasReplayable}
-        hasSidebar={props.hasSidebar}
-        onToggleCollapse={props.onToggleCollapse}
-        onSelectStep={props.onSelectStep}
-        onPlayPause={props.onPlayPause}
-        onSeek={props.onSeek}
-        onReplay={props.onReplay}
-        onFinish={props.onFinish}
-        onSpeed={props.onSpeed}
-        onVoice={props.onVoice}
-        onExport={props.onExport}
-      />
-    </>
-  );
+function PlaybackHud({ hud, ...props }: { hud: Hud } & Omit<PlayerProps, "caption" | "t" | "duration" | "step" | "waiting" | "free" | "writing">) {
+  const st = useSyncExternalStore(hud.subscribe, hud.get);
+  return <Player {...props} caption={st.caption} t={st.t} duration={st.duration} step={st.step} waiting={st.waiting} free={st.free} writing={st.writing} />;
 }
 
 function Board() {
@@ -453,10 +254,10 @@ function Board() {
   const [pages, setPages] = useState<PageMeta[]>([{ id: "main", title: "画布 1" }]);
   const [activePageId, setActivePageId] = useState("main");
   const [pageBusy, setPageBusy] = useState(false);
-  const [liveSteps, setLiveSteps] = useState<LiveStepPreview[]>([]);
   const [replayRun, setReplayRun] = useState<TraceStep[]>([]);
   const [playMode, setPlayMode] = useState<PlayMode>("idle");
-  const [stepsCollapsed, setStepsCollapsed] = useState(true);
+  const [chapters, setChapters] = useState<Chapter[]>([]);
+  const [theater, setTheater] = useState(false);
   const [speed, setSpeed] = useState<number>(1);
   const [voiceOn, setVoiceOn] = useState(false);
   const [exporting, setExporting] = useState<number | string | null>(null);
@@ -474,8 +275,25 @@ function Board() {
   const playModeRef = useRef<PlayMode>("idle");
   /** 当前回放的时间轴与按视口解好的镜头。 */
   const timelineRef = useRef<Timeline | null>(null);
-  const camSegs = useRef<CamSeg[]>([]);
-  const clock = useRef({ t: 0, last: 0, raf: 0, hold: 0 });
+  const showRef = useRef<Show | null>(null);
+  const stage = useRef<StageView>(null as never);
+  stage.current ??= new StageView({
+    elements: () => api.current?.getSceneElements() ?? [],
+    appState: () => api.current?.getAppState() ?? {},
+    files: () => api.current?.getFiles() ?? {},
+  });
+  const sounds = useRef<Soundtrack>(null as never);
+  sounds.current ??= new Soundtrack();
+  /** 播放时编辑器里只留这一刻的卡片（卡片是网页，舞台画不了）；null = 还没开始播，编辑器里是整块板。 */
+  const cardsOnBoard = useRef<string | null>(null);
+  /** `drift`：画面停着等的时间累计（人还在呼吸）；`idle`：这会儿等下文等了多久。 */
+  const clock = useRef({ t: 0, last: 0, raf: 0, hold: 0, drift: 0, idle: 0 });
+  /** 边写边演：Agent 还在写这次讲解的参数，写好的几步已经演上了。 */
+  const draft = useRef<Draft | null>(null);
+  /** 这次讲解自动放到了第几步（接着演的只放新加的）。 */
+  const playedSteps = useRef(0);
+  /** 正要开演的那份（等字体的一小会儿里可能又写好几步）。 */
+  const starting = useRef<TraceStep[] | null>(null);
   const speedRef = useRef(1);
   const voiceOnRef = useRef(false);
   const dubRef = useRef<string | null>(null);
@@ -489,6 +307,8 @@ function Board() {
   voice.current ??= new Voice((text) => (dubRef.current ? narration.current.get(text) : undefined));
   /** 时间轴是从哪次施工建的、镜头从哪起步：配音到了要照样重建。 */
   const timelineRun = useRef<TraceStep[]>([]);
+  /** 谁说话用什么嗓门。 */
+  const pitchRef = useRef<(who: string | null) => number>(() => 1);
   const startCam = useRef<Cam | undefined>(undefined);
   /** 骨架画成元素的结果按那一拍记住：重建时间轴时画面一模一样，也不用再排一遍。 */
   const drawn = useRef(new WeakMap<object, El[]>());
@@ -628,6 +448,9 @@ function Board() {
     const incoming = restoreElements(byIdLast(remote, touched, made) as never, null, { refreshDimensions: true, repairBindings: true }) as unknown as El[];
     const merged = reconcileElements(local as never, incoming as never, a.getAppState() as never) as unknown as El[];
     merged.splice(0, merged.length, ...sortByRemoteOrder(merged, (r.elements ?? []).map((e: El) => e.id)));
+    const figures = syncFigures(merged);
+    if (figures.files.length) a.addFiles(figures.files);
+    merged.splice(0, merged.length, ...figures.elements);
     applying.current = true;
     const remotePrefs = pickAppPrefs(r.appState);
     if (remotePrefs.theme === "dark" || remotePrefs.theme === "light") setBoardTheme(remotePrefs.theme);
@@ -660,7 +483,10 @@ function Board() {
     const known = drawn.current.get(pending);
     if (known) return known;
     const { made, touched, files } = materialize(pending, existing as readonly El[]);
-    if (files.length) api.current?.addFiles(files);
+    if (files.length) {
+      api.current?.addFiles(files);
+      stage.current.images.add(files);
+    }
     const els =
       made.length || touched.length
         ? (restoreElements([...touched, ...made] as never, null, { refreshDimensions: true, repairBindings: false }) as unknown as El[])
@@ -671,18 +497,38 @@ function Board() {
 
   /** 建时间轴并设成当前的。开着配音时，已经合成好的句子按真实长度排。 */
   const setTimeline = (run: TraceStep[]): Timeline => {
+    const pitch = voiceOf(run);
     const tl = buildTimeline(run, materializeForTimeline, {
-      seconds: (s) => (voiceOnRef.current && dubRef.current ? narration.current.get(s)?.seconds : undefined),
+      seconds: (s, who) => {
+        const clip = voiceOnRef.current && dubRef.current ? narration.current.get(s) : undefined;
+        return clip && clip.seconds / pitch(who);
+      },
     });
+    pitchRef.current = pitch;
     timelineRun.current = run;
     timelineRef.current = tl;
     hud.current.set({ duration: tl.duration });
+    setChapters(tl.steps.map((st, i) => ({ say: unspell(st.say ?? ""), start: st.start, end: st.end, scene: run[i]?.scene?.title ?? (run[i]?.scene ? run[i]!.scene!.id : undefined) })));
     return tl;
+  };
+
+  /** 按现在的窗口大小搭好这场演出。 */
+  const buildShow = (tl: Timeline) => {
+    const s = api.current?.getAppState() ?? {};
+    const bg = s.viewBackgroundColor as string | undefined;
+    showRef.current = new Show(tl, viewport(), stage.current.images, {
+      background: !bg || bg === "#ffffff" || bg === "transparent" ? "#fffefb" : bg,
+      dark: s.theme === "dark",
+      paper: true,
+      from: startCam.current,
+      open: !!draft.current?.runId,
+      still: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    });
   };
 
   const frameCamera = (tl: Timeline) => {
     startCam.current = currentCam();
-    camSegs.current = resolveCamera(tl, viewport(), startCam.current);
+    buildShow(tl);
   };
 
   /** 句子的长度变了（配音到了、开关朗读）：时间轴重排，停在同一步的同一处。 */
@@ -692,7 +538,7 @@ function Board() {
     const tl = setTimeline(timelineRun.current);
     const c = clock.current;
     c.t = remapTime(old, tl, c.t);
-    camSegs.current = resolveCamera(tl, viewport(), startCam.current);
+    buildShow(tl);
     if (playModeRef.current === "paused") renderAt(c.t);
   };
 
@@ -737,35 +583,108 @@ function Board() {
     return {
       width: typeof s.width === "number" ? s.width : window.innerWidth,
       height: typeof s.height === "number" ? s.height : window.innerHeight,
-      pad: { ...VIEW_PAD, bottom: VIEW_PAD.bottom + 36 },
+      // 四周留一点白，底下给字幕留位置。
+      pad: { top: Math.max(10, (s.height ?? 600) * 0.03), right: Math.max(10, (s.width ?? 800) * 0.02), bottom: Math.max(58, (s.height ?? 600) * 0.11), left: Math.max(10, (s.width ?? 800) * 0.02) },
     };
   };
 
   const currentCam = (): Cam | undefined => {
     const s = api.current?.getAppState();
-    if (!s) return undefined;
-    const z = typeof s.zoom?.value === "number" ? s.zoom.value : 1;
-    return { cx: s.width / (2 * z) - (s.scrollX ?? 0), cy: s.height / (2 * z) - (s.scrollY ?? 0), zoom: z };
+    return s ? camOf(s) : undefined;
+  };
+
+  /** 编辑器的视图对到镜头现在的位置：用户接手挪动时从眼前的画面接着走。 */
+  const syncView = () => {
+    const show = showRef.current;
+    if (!api.current || !show || hud.current.get().free) return;
+    applying.current = true;
+    api.current.updateScene({ appState: camToAppState(show.cam(clock.current.t), viewport()), captureUpdate: CaptureUpdateAction.NEVER });
+    applying.current = false;
+  };
+
+  const setFree = (free: boolean) => {
+    if (playModeRef.current === "idle" || hud.current.get().free === free) return;
+    if (free) syncView();
+    hud.current.set({ free });
+    renderAt(clock.current.t);
   };
 
   const renderAt = (t: number) => {
     const a = api.current;
-    const tl = timelineRef.current;
-    if (!a || !tl) return;
-    const frame = tl.frameAt(t);
-    const cam = cameraAt(camSegs.current, t);
-    const view = viewport();
-    const appState = camToAppState(cam, view);
-    applying.current = true;
-    a.updateScene({ elements: frame.elements, appState, captureUpdate: CaptureUpdateAction.NEVER });
-    applying.current = false;
-    hud.current.set({ t, caption: frame.caption, cues: frame.cues, step: frame.step, cam: { scrollX: appState.scrollX, scrollY: appState.scrollY, zoom: cam.zoom } });
+    const show = showRef.current;
+    if (!a || !show) return;
+    const { free } = hud.current.get();
+    const { drift, idle } = clock.current;
+    const { writing } = hud.current.get();
+    const frame = stage.current.present(show, t, free, { drift, idle: writing ? idle : 0, thought: writing?.say });
+    const webs = frame.elements.filter((e) => e.type === "embeddable");
+    const key = webs.map((e) => `${e.id}|${Math.round(e.x)}|${Math.round(e.y)}|${e.width}|${e.height}|${e.opacity}`).join(",");
+    if (key !== cardsOnBoard.current || (key && !free)) {
+      applying.current = true;
+      a.updateScene({ ...(key !== cardsOnBoard.current ? { elements: webs } : {}), ...(free ? {} : { appState: camToAppState(show.cam(t), viewport()) }), captureUpdate: CaptureUpdateAction.NEVER });
+      applying.current = false;
+      cardsOnBoard.current = key;
+    }
+    hud.current.set({ t, caption: timelineRef.current?.hosts[frame.step]?.who ? null : frame.caption, step: frame.step });
+  };
+
+  /** 正在往板上描新画的东西：`stop` 立刻露出终态。 */
+  const inking = useRef<(() => void) | null>(null);
+  /** Agent 直接改了板：多出来的东西由主持一笔一笔描上去（编辑器里已经是终态，舞台盖在上面演）。 */
+  const inkIn = (before: readonly El[]) => {
+    const a = api.current;
+    if (!a || playModeRef.current !== "idle" || document.visibilityState !== "visible" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const run = inkRun(before, a.getSceneElements());
+    if (!run) return;
+    inking.current?.();
+    const files = a.getFiles();
+    stage.current.images.add(files);
+    const tl = buildTimeline(run, () => []);
+    const end = tl.steps[0].end + 0.5;
+    const pace = Math.max(1.25, Math.min(6, end / INK_SECONDS));
+    let raf = 0;
+    let t = 0;
+    let last = 0;
+    let show: Show | null = null;
+    const stop = () => {
+      window.cancelAnimationFrame(raf);
+      if (inking.current !== stop) return;
+      inking.current = null;
+      stage.current.release();
+    };
+    const step = (now: number) => {
+      const s = a.getAppState();
+      const cam = camOf(s);
+      // 视图还在挪（跟着新画的东西走过去）：等它停下再落笔。
+      if (!show || (t < 0.3 && Math.abs(cam.zoom - (show.cam(0).zoom ?? 1)) + Math.hypot(cam.cx - show.cam(0).cx, cam.cy - show.cam(0).cy) > 0.5)) {
+        const bg = s.viewBackgroundColor as string | undefined;
+        show = new Show(tl, viewport(), stage.current.images, { background: !bg || bg === "transparent" ? "#ffffff" : bg, dark: s.theme === "dark", hold: cam, open: true });
+        t = 0;
+        last = now;
+      }
+      t += Math.min(0.1, (now - last) / 1000) * pace;
+      last = now;
+      stage.current.present(show, t, false);
+      if (t >= end) stop();
+      else raf = window.requestAnimationFrame(step);
+    };
+    inking.current = stop;
+    raf = window.requestAnimationFrame(step);
+  };
+
+  /** 演出收场：舞台回到平时看板。 */
+  const closeStage = () => {
+    cardsOnBoard.current = null;
+    stage.current.release();
+    hud.current.set({ free: false });
+    setTheater(false);
   };
 
   const stopClock = () => {
     if (clock.current.raf) window.cancelAnimationFrame(clock.current.raf);
     clock.current.raf = 0;
     voice.current.cancel();
+    sounds.current.stop();
     spokenStep.current = -1;
     if (hud.current.get().waiting) hud.current.set({ waiting: false });
   };
@@ -784,7 +703,7 @@ function Board() {
     const first = step.sentences.find((s) => s.t1 > t + 0.05);
     // 刚开头一点点就从头念，不吞第一个字；画面在这一步末尾等声音，补得回来。
     const into = first ? t - first.t0 : 0;
-    voice.current.speak(k, lines, speedRef.current, () => {}, into > 0.5 ? into : 0);
+    voice.current.speak(k, lines, speedRef.current, () => {}, into > 0.5 ? into : 0, pitchRef.current(tl.hosts[k]?.who ?? null));
   };
 
   /** 第 k 步的配音还在合成。 */
@@ -798,6 +717,7 @@ function Board() {
     const dt = Math.min(0.1, Math.max(0, (now - c.last) / 1000));
     c.last = now;
     let t = c.t + dt * speedRef.current;
+    const was = c.t;
     if (voiceOnRef.current) {
       const k = stepAt(tl, c.t);
       // 画面等声音：这一步的话还没读完，停在这一步的末尾（最多等 8 秒，读不出来也别卡死）。
@@ -818,10 +738,20 @@ function Board() {
         if (hud.current.get().waiting !== waiting) hud.current.set({ waiting });
       }
     }
+    // 写好的演完了、后面还在写：停在这儿琢磨，新的一步到了接着演。
+    const last = tl.steps[tl.steps.length - 1]?.end ?? 0;
+    if (draft.current?.runId && t >= last) {
+      t = Math.max(was, last);
+      c.idle += dt;
+    } else c.idle = 0;
+    if (t === was) c.drift += dt;
     c.t = t;
     renderAt(t);
-    if (t >= tl.duration) {
-      void finishPlayback();
+    if (voiceOnRef.current) sounds.current.tick(tl, t, speedRef.current);
+    if (t >= tl.duration && !draft.current?.runId) {
+      // 自己放完的（没被挪过视图）：退后一步，整页分镜都看得到。
+      const whole = tl.scenes.length > 0 && !hud.current.get().free;
+      void finishPlayback().then(() => whole && api.current?.scrollToContent(undefined, { fitToContent: true, animate: true, duration: 700 }));
       return;
     }
     c.raf = window.requestAnimationFrame(tick);
@@ -835,10 +765,11 @@ function Board() {
     c.t = Math.max(0, Math.min(tl.duration - 0.01, from ?? c.t));
     c.last = performance.now();
     c.hold = 0;
+    c.idle = 0;
     userTouchedCanvas.current = false;
     setMode("playing");
-    setStepsCollapsed(false);
     renderAt(c.t);
+    if (voiceOnRef.current) sounds.current.start(tl, c.t, speedRef.current);
     wantFrom(stepAt(tl, c.t));
     c.raf = window.requestAnimationFrame(tick);
   };
@@ -853,20 +784,27 @@ function Board() {
     const tl = timelineRef.current;
     if (!tl) return;
     const c = clock.current;
-    c.t = Math.max(0, Math.min(tl.duration, t));
+    c.t = Math.max(0, Math.min(tl.duration - 0.01, t));
     voice.current.cancel();
     spokenStep.current = -1;
     renderAt(c.t);
+    if (voiceOnRef.current && playModeRef.current === "playing") sounds.current.start(tl, c.t, speedRef.current);
     wantFrom(stepAt(tl, c.t));
   };
 
   /** 回到真正的画布（服务器上最新的场景），能编辑。 */
   const finishPlayback = useCallback(async () => {
     stopClock();
+    starting.current = null;
+    if (draft.current) {
+      draft.current.dropped = true;
+      draft.current.runId = null;
+    }
     setMode("idle");
     userTouchedCanvas.current = false;
-    setStepsCollapsed(true);
-    hud.current.set({ t: timelineRef.current?.duration ?? 0, caption: null, cues: [], step: -1 });
+    syncView();
+    closeStage();
+    hud.current.set({ t: 0, caption: null, step: -1 });
     const a = api.current;
     const latest = latestScene.current;
     if (a && latest) {
@@ -882,22 +820,123 @@ function Board() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applySceneSnapshot]);
 
-  /** 开始放一次施工：从施工前的画面起，镜头从现在的位置起。 */
-  const startRun = async (run: TraceStep[], from = 0) => {
+  /** 时间轴变长了（又写好几步）/ 定稿了：接着眼前这一刻往下演，人从原地走过来。 */
+  const extendRun = (run: TraceStep[], files?: Record<string, any>) => {
+    if (files && Object.keys(files).length) {
+      api.current?.addFiles(Object.values(files));
+      stage.current.images.add(files);
+    }
+    if (starting.current) {
+      // 还在叫字体、没开演：直接换成新的这份。
+      starting.current = run;
+      return;
+    }
+    const old = timelineRef.current;
+    const prev = showRef.current;
+    if (!old || !prev) return;
+    const tl = setTimeline(run);
+    const c = clock.current;
+    c.t = remapTime(old, tl, c.t);
+    buildShow(tl);
+    showRef.current?.follow(prev, c.t, c.t + c.drift);
+    setReplayRun(run);
+    playedSteps.current = run.length;
+    if (playModeRef.current === "paused") renderAt(c.t);
+    if (voiceOnRef.current && playModeRef.current === "playing") sounds.current.start(tl, c.t, speedRef.current);
+    wantFrom(stepAt(tl, c.t));
+  };
+
+  /** Agent 又写完一步：试算、开演 / 接着演。试算不出来的先放着，写完那次会报。 */
+  const rehearse = async () => {
+    const d = draft.current;
+    if (!d || d.busy) return;
+    d.busy = true;
+    try {
+      while (d.want && !d.dropped && draft.current === d) {
+        const want = d.want;
+        d.want = null;
+        const r = await tool("canvas_draft", want).catch((e) => {
+          console.debug("试算没成", e);
+          return null;
+        });
+        const run = latestRun(r?.trace as TraceStep[] | undefined);
+        if (!run.length || d.dropped || draft.current !== d || r?.page !== currentPage.current) continue;
+        if (d.runId === run[0].runId) extendRun(run, r?.files);
+        else {
+          const seen = playedRunId.current === run[0].runId ? playedSteps.current : 0;
+          playedRunId.current = run[0].runId ?? null;
+          d.runId = run[0].runId ?? null;
+          await startRun(run, Math.min(seen, run.length - 1), r?.files);
+        }
+      }
+    } finally {
+      d.busy = false;
+    }
+  };
+
+  /** 参数还在写（宿主一段段推过来）：写好的几步先演。 */
+  const writeSteps = (args: Record<string, unknown>, final: boolean) => {
+    const { done, step, say } = stepsWritten(args, final);
+    draft.current ??= { count: 0, want: null, busy: false, runId: null, dropped: false };
+    const d = draft.current;
+    hud.current.set({ writing: { step, say } });
+    if (done.length <= d.count) return;
+    d.count = done.length;
+    d.want = { ...args, steps: done };
+    void rehearse();
+  };
+
+  /** 这次调用有结果了：演着的接上定稿；没成（或被取消）就收场。 */
+  const settleDraft = (run: TraceStep[] | null): boolean => {
+    const d = draft.current;
+    draft.current = null;
+    hud.current.set({ writing: null });
+    if (!d) return false;
+    if (d.dropped) return run !== null;
+    if (!d.runId) return false;
+    if (run?.length && run[0].runId === d.runId) {
+      extendRun(run);
+      return true;
+    }
+    // 没成：演过的那几步没存，别留着让人重播。
+    setReplayRun(latestRun(latestScene.current?.trace));
+    void finishPlayback().then(() => {
+      timelineRef.current = null;
+      hud.current.set({ duration: 0 });
+    });
+    return false;
+  };
+
+  /** 开始放一次施工：从施工前的画面起，镜头从现在的位置起。`first` = 从第几步起（接着演的只放新的）。 */
+  const startRun = async (script: TraceStep[], first = 0, more?: Record<string, any>) => {
     const a = api.current;
-    if (!a || !run.length) return;
+    if (!a || !script.length) return;
+    inking.current?.();
+    starting.current = script;
     // 用户手上还没存的改动先存掉：回放会整个替换画布。
     if (saveTimer.current) {
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
       if (playModeRef.current === "idle") await save().catch(() => {});
     }
-    const files = latestScene.current?.files;
-    if (files) a.addFiles(Object.values(files));
-    frameCamera(setTimeline(run));
+    for (const files of [latestScene.current?.files, more]) {
+      if (!files) continue;
+      a.addFiles(Object.values(files));
+      stage.current.images.add(files);
+    }
+    // 先把要用的字叫齐（最多等一会儿），免得第一句字体跳一下。
+    await Promise.race([loadFonts(wordsOf(script)), new Promise((r) => window.setTimeout(r, 1200))]);
+    const run = starting.current;
+    starting.current = null;
+    if (!run) return;
+    stage.current.drawAt(null);
+    const tl = setTimeline(run);
+    frameCamera(tl);
     setReplayRun(run);
+    playedSteps.current = run.length;
     agentFramed.current = true;
-    play(from);
+    Object.assign(clock.current, { drift: 0, idle: 0 });
+    play(first > 0 ? tl.steps[first]?.start : 0);
   };
 
   /** 只有记录、还没建时间轴（重播 / 点步骤 / 导出）。 */
@@ -914,28 +953,22 @@ function Board() {
     replayRunRef.current = replayRun;
   }, [replayRun]);
 
-  const onSelectStep = (idx: number) => {
-    const tl = ensureTimeline();
-    if (!tl) return;
-    const start = tl.steps[idx]?.start ?? 0;
-    if (playModeRef.current === "idle") {
-      frameCamera(tl);
-      play(start);
-    } else {
-      seek(start);
-    }
-  };
-
   const onPlayPause = () => {
     if (playModeRef.current === "playing") pause();
     else if (playModeRef.current === "paused") play();
   };
 
   const onReplay = () => {
-    const tl = ensureTimeline();
-    if (!tl) return;
-    frameCamera(tl);
-    play(0);
+    if (replayRunRef.current.length) void startRun(replayRunRef.current);
+  };
+
+  const onSkip = (d: number) => seek(clock.current.t + d);
+
+  const onTheater = () => {
+    const on = !theater;
+    setTheater(on);
+    const modes = app.getHostContext()?.availableDisplayModes;
+    if (modes?.includes("fullscreen")) void app.requestDisplayMode({ mode: on ? "fullscreen" : "inline" }).catch(() => {});
   };
 
   const onSpeed = () => {
@@ -944,6 +977,7 @@ function Board() {
     speedRef.current = next;
     setSpeed(next);
     voice.current.setRate(next);
+    if (voiceOnRef.current && playModeRef.current === "playing" && timelineRef.current) sounds.current.start(timelineRef.current, clock.current.t, next);
   };
 
   const onVoice = async () => {
@@ -954,6 +988,7 @@ function Board() {
     if (next) {
       // 得在这次点击里同步放一下，后面脚本才放得出声音。
       voice.current.unlock();
+      sounds.current.unlock();
       narration.current.retry();
       setError(null);
       const wrong = await refreshDub();
@@ -963,6 +998,8 @@ function Board() {
     spokenStep.current = -1;
     hud.current.set({ waiting: false });
     retime();
+    if (!next) sounds.current.stop();
+    else if (timelineRef.current && playModeRef.current === "playing") sounds.current.start(timelineRef.current, clock.current.t, speedRef.current);
     if (timelineRef.current) wantFrom(stepAt(timelineRef.current, clock.current.t));
   };
 
@@ -987,20 +1024,21 @@ function Board() {
         why = narration.current.error;
       }
       const dubbed = !!dubRef.current && lines.length > 0 && !why;
-      const tl = buildTimeline(run, materializeForTimeline, dubbed ? { seconds: (s) => narration.current.get(s)?.seconds } : {});
-      const audio = dubbed ? tl.steps.flatMap((s) => s.sentences.map((q) => ({ t: q.t0, bytes: clipBytes(narration.current.get(q.text)!) }))) : [];
       const s = a.getAppState();
       // HTML 卡片：开始前各截一张，每帧画成图片。
       const shots = await cardShots(a.getSceneElementsIncludingDeleted());
-      const { blob, muted } = await exportVideo({
-        timeline: tl,
-        audio,
-        files: { ...a.getFiles(), ...shots.files },
-        mapElements: (els) => swapCards(els, shots),
-        background: typeof s.viewBackgroundColor === "string" ? s.viewBackgroundColor : "#ffffff",
-        dark: s.theme === "dark",
-        onProgress: (p) => setExporting(p),
-      });
+      const white = !s.viewBackgroundColor || s.viewBackgroundColor === "#ffffff";
+      const { blob, muted } = await makeFilm(
+        {
+          trace: run, voice: dubbed, files: { ...a.getFiles(), ...shots.files }, mapElements: (els) => swapCards(els, shots) as never,
+          ...(white ? {} : { background: s.viewBackgroundColor as string }),
+        },
+        async (text) => {
+          const clip = narration.current.get(text);
+          return clip ? clipBytes(clip) : null;
+        },
+        (stage, p) => setExporting(stage === "画面" ? p : `${stage}…`),
+      );
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
       const name = `canvas-${stamp}.mp4`;
       if (app.getHostCapabilities()?.downloadFile) {
@@ -1054,8 +1092,8 @@ function Board() {
       stopClock();
       setMode("idle");
       timelineRef.current = null;
-      hud.current.set({ caption: null, cues: [], step: -1 });
-      setLiveSteps([]);
+      closeStage();
+      hud.current.set({ caption: null, step: -1 });
       currentPage.current = loadedPage;
       setActivePageId(loadedPage);
       synced.current.clear();
@@ -1113,11 +1151,25 @@ function Board() {
 
     const run = latestRun(r.trace);
     const fresh = freshRun(r.trace, r.rev);
-    if (fresh && fresh.length > 0 && playedRunId.current !== fresh[0].runId) {
+    if (draft.current?.runId || draft.current?.dropped) {
+      if (settleDraft(fresh)) {
+        rev.current = r.rev;
+        if (playModeRef.current === "idle") {
+          // 用户看到一半关掉了：直接给他成品，不再从头放。
+          playedRunId.current = fresh?.[0].runId ?? null;
+          playedSteps.current = fresh?.length ?? 0;
+          setReplayRun(run);
+          timelineRef.current = null;
+          await applySceneSnapshot(r, dropLive);
+        }
+        return;
+      }
+    }
+    const seen = fresh?.length && playedRunId.current === fresh[0].runId ? playedSteps.current : 0;
+    if (fresh && fresh.length > seen) {
       playedRunId.current = fresh[0].runId;
       rev.current = r.rev;
-      setLiveSteps([]);
-      await startRun(fresh);
+      await startRun(fresh, seen);
       return;
     }
     if (run[0]?.runId !== replayRunRef.current[0]?.runId) {
@@ -1128,17 +1180,22 @@ function Board() {
       // 回放时别的会话改了画布：停下，直接显示最新的。
       stopClock();
       setMode("idle");
-      hud.current.set({ caption: null, cues: [], step: -1 });
+      closeStage();
+      hud.current.set({ caption: null, step: -1 });
       applying.current = true;
       a.updateScene({ elements: [], captureUpdate: CaptureUpdateAction.NEVER });
       applying.current = false;
     }
+    const before = a.getSceneElements().filter((e) => !isLive(e));
     await applySceneSnapshot(r, dropLive);
+    if (dropLive) inkIn(before);
   };
 
   // ---- Agent 还在写参数时的预览（live.ts） ----
 
   const agentPointer = useRef<{ x: number; y: number } | null>(null);
+  /** 宿主说 Agent 此刻在干什么（Dock 经 hostContext 的 `dockActivity` 推过来；别的宿主没有）。 */
+  const activity = useRef<Activity | null>(null);
   const cursorTimer = useRef<number | null>(null);
   /** 这次调用镜头已经对准过 Agent 画的地方（调用结束清掉）。 */
   const liveFramed = useRef(false);
@@ -1157,7 +1214,6 @@ function Board() {
           id: AGENT_ID,
           username: "Agent",
           color: AGENT_COLOR,
-          ...(agentPointer.current ? { pointer: { ...agentPointer.current, tool: "pointer" as const } } : {}),
           selectedElementIds: Object.fromEntries(targets.map((id) => [id, true])),
         },
       ],
@@ -1179,10 +1235,16 @@ function Board() {
         a.updateScene({ elements: all.filter((e) => !isLive(e)), captureUpdate: CaptureUpdateAction.NEVER });
         applying.current = false;
       }
-      setLiveSteps([]);
       const q = String(args.page).trim();
       const targetTitle = pagesRef.current.find((p) => p.id === q || p.title === q)?.title ?? q;
       setBusy(`Agent 正在后台更新页面「${targetTitle}」…`);
+      return;
+    }
+    // 分步讲解：不画草稿，写好的几步直接演。
+    if (Array.isArray(args.steps) && args.steps.length) {
+      setBusy(null);
+      if (playModeRef.current === "idle") stage.current.activity({ kind: "draw", text: undefined });
+      writeSteps(args, final);
       return;
     }
     const existingIds = new Set(all.filter((e) => !e.isDeleted && !isLive(e)).map((e) => e.id));
@@ -1194,6 +1256,12 @@ function Board() {
       plan.skeletons.every((s) => typeof s.id === "string" && s.id.startsWith(LIVE_PREFIX) && existingIds.has(s.id.slice(LIVE_PREFIX.length)))
     ) {
       return;
+    }
+    for (const s of plan.skeletons) {
+      if (!s.customData?.dockActor && !s.customData?.dockProp) continue;
+      const f = figureFile(String(s.id), s.customData);
+      a.addFiles([f]);
+      Object.assign(s, { fileId: f.id, status: "saved", scale: [1, 1] });
     }
     const converted = convertToExcalidrawElements(plan.skeletons as never, { regenerateIds: false }) as unknown as El[];
     // convert 给标签另生的文字元素也得带草稿前缀（不然存回去、交给模型时认不出是草稿）。
@@ -1207,6 +1275,9 @@ function Board() {
       locked: true,
     }));
     if (plan.pointer) agentPointer.current = plan.pointer;
+    // 小搭档走到正在画的地方落笔；还不知道画哪，就在边上写。
+    stage.current.activity({ kind: "draw" });
+    stage.current.drawAt(agentPointer.current);
     applying.current = true;
     a.updateScene({
       elements: [...all.filter((e) => !isLive(e)), ...ghosts],
@@ -1215,9 +1286,6 @@ function Board() {
     } as never);
     applying.current = false;
     setBusy(plan.status);
-    const nextSteps = plan.steps ?? [];
-    setLiveSteps(nextSteps);
-    if (nextSteps.length > 0) setStepsCollapsed(false);
     // 镜头跟着 Agent：框住这次已经画出来的草稿（或要动的图形），最多放大到 100%。
     // 都在视野里就不动（免得一直晃）；整张板缩得太小时，第一次先拉近到看得清。
     // 分步施工：只跟着正在写的那一步（整份草稿可能横跨好几个场景，全框住就缩得看不清）。
@@ -1239,7 +1307,8 @@ function Board() {
   const clearLive = (linger = false) => {
     liveFramed.current = false;
     pendingLive.current = null;
-    setLiveSteps([]);
+    stage.current.drawAt(null);
+    if (stage.current.companion.kind === "draw") stage.current.activity(activity.current ?? (linger ? { kind: "done" } : null));
     const a = api.current;
     if (!a) return;
     const all = a.getSceneElementsIncludingDeleted();
@@ -1284,6 +1353,10 @@ function Board() {
           applying.current = false;
         }
       }
+      if ("dockActivity" in p) {
+        activity.current = (p as { dockActivity?: Activity | null }).dockActivity ?? null;
+        if (!agentPointer.current) stage.current.activity(activity.current);
+      }
       // 进 / 出面板：界面工具只在面板里给。
       if (p.displayMode) toolsChanged();
       if (p.styles?.variables) applyHostStyleVariables(p.styles.variables);
@@ -1311,10 +1384,15 @@ function Board() {
           }
         })
         .catch((e) => setError(String(e?.message ?? e)))
-        .finally(() => clearLive(true));
+        .finally(() => {
+          // 这次没改成（参数有错）：演到一半的收场，等它改好再来。
+          if (draft.current) settleDraft(null);
+          clearLive(true);
+        });
     };
     app.ontoolcancelled = () => {
       setBusy(null);
+      settleDraft(null);
       clearLive();
     };
     app.onteardown = async () => {
@@ -1359,6 +1437,7 @@ function Board() {
         if (fresh && fresh.length > 0 && (scene.pending?.length ?? 0) > 0 && !initialized) {
           initialized = true;
           playedRunId.current = fresh[0].runId;
+          playedSteps.current = fresh.length;
           pendingPlayback.current = fresh;
           setInitial({ elements: [], appState: { ...initPrefs, theme: startTheme }, files: scene.files ?? {} });
           return;
@@ -1456,6 +1535,38 @@ function Board() {
     }
   };
 
+  // 舞台挂到画板上；窗口大小变了，演出按新的尺寸重搭。
+  useEffect(() => {
+    const el = boardEl.current;
+    if (!apiReady || !el) return;
+    const st = stage.current;
+    st.attach(el);
+    let raf = 0;
+    const watch = new ResizeObserver(() => {
+      window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(() => {
+        if (playModeRef.current === "idle" || !timelineRef.current) return;
+        buildShow(timelineRef.current);
+        renderAt(clock.current.t);
+      });
+    });
+    watch.observe(el);
+    return () => {
+      watch.disconnect();
+      window.cancelAnimationFrame(raf);
+      st.dispose();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiReady]);
+  stage.current.inset = { bottom: 0, right: hasRightSidebar ? 300 : 44 };
+
+  const thumb = useCallback((t: number, into: HTMLCanvasElement) => {
+    if (showRef.current) stage.current.thumb(showRef.current, t, into);
+  }, []);
+  /** 播放时按下的位置：没动就是点一下（放 / 停），动了就是自己挪视图。 */
+  const press = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const onStageArea = (t: EventTarget | null) => playModeRef.current !== "idle" && !!(t as HTMLElement | null)?.closest?.(".excalidraw") && !(t as HTMLElement).closest(".pl-root, .excalidraw__embeddable-container");
+
   // 卡片：读写走服务器工具；发给 Agent 的话只在用户点了之后经 ui/message 发。
   cards.call = tool;
   cards.readOnly = isInline;
@@ -1533,6 +1644,7 @@ function Board() {
   return (
     <div
       data-theme={boardTheme}
+      className={theater ? "dock-theater" : undefined}
       style={{ display: "flex", flexDirection: "column", height: inline ? INLINE_HEIGHT : "100vh" }}
     >
       <TabsBar
@@ -1547,13 +1659,30 @@ function Board() {
       />
       <div
         ref={boardEl}
+        className={`dock-board${playMode !== "idle" ? " is-playing" : ""}`}
         style={{ position: "relative", flex: 1, minHeight: 0 }}
         onPointerDownCapture={(ev) => {
-          // 回放时点画布：先停下（能拖动看看），点「▶」接着放、点「⏭」回到可编辑的画布。
-          if (playModeRef.current === "playing" && !(ev.target as HTMLElement)?.closest?.(".steps-dock, .step-caption")) {
-            userTouchedCanvas.current = true;
-            pause();
-          }
+          inking.current?.();
+          if (!onStageArea(ev.target) || ev.button !== 0) return;
+          press.current = { x: ev.clientX, y: ev.clientY, moved: false };
+          syncView();
+        }}
+        onPointerMoveCapture={(ev) => {
+          const p = press.current;
+          if (!p || p.moved || Math.hypot(ev.clientX - p.x, ev.clientY - p.y) < 5) return;
+          p.moved = true;
+          userTouchedCanvas.current = true;
+          setFree(true);
+        }}
+        onPointerUpCapture={() => {
+          const p = press.current;
+          press.current = null;
+          if (p && !p.moved) onPlayPause();
+        }}
+        onKeyDownCapture={() => inking.current?.()}
+        onWheelCapture={(ev) => {
+          inking.current?.();
+          if (onStageArea(ev.target)) setFree(true);
         }}
       >
         <Excalidraw
@@ -1616,40 +1745,31 @@ function Board() {
       <CardFull actions={cardActions} />
       <PlaybackHud
         hud={hud.current}
-        mode={liveSteps.length > 0 ? "live" : playMode}
-        items={liveSteps.length > 0 ? liveSteps : replayRun.map((r) => ({ say: r.say ?? "" }))}
-        liveIndex={Math.max(0, liveSteps.findIndex((s) => s.active))}
+        mode={playMode}
+        chapters={replayRun.length ? (chapters.length === replayRun.length ? chapters : replayRun.map((r) => ({ say: r.say ?? "", start: 0, end: 0 }))) : []}
         speed={speed}
         voice={voiceSupported() || dub ? voiceOn : null}
         dub={dub}
         exporting={exporting}
-        collapsed={stepsCollapsed}
-        hasReplayable={replayRun.length > 0}
-        hasSidebar={hasRightSidebar}
-        onToggleCollapse={() => setStepsCollapsed((c) => !c)}
-        onSelectStep={onSelectStep}
+        theater={theater}
         onPlayPause={onPlayPause}
-        onSeek={(t) => {
-          if (playModeRef.current === "idle") {
-            const tl = ensureTimeline();
-            if (!tl) return;
-            frameCamera(tl);
-            play(t);
-            pause();
-          } else seek(t);
-        }}
+        onSeek={seek}
+        onSkip={onSkip}
         onReplay={onReplay}
         onFinish={() => void finishPlayback()}
         onSpeed={onSpeed}
         onVoice={() => void onVoice()}
+        onTheater={onTheater}
         onExport={() => void onExport()}
+        onRecenter={() => setFree(false)}
+        thumb={thumb}
       />
       {inline && Boolean(ctx?.availableDisplayModes?.includes("fullscreen")) && (
         <button className="open" onClick={() => void app.requestDisplayMode({ mode: "fullscreen" })}>
           在面板中编辑
         </button>
       )}
-      {busy && liveSteps.length === 0 && <div className="busy">{busy}</div>}
+      {busy && <div className="busy">{busy}</div>}
       {error && <div className="toast">{error}</div>}
       </div>
     </div>
@@ -1663,60 +1783,10 @@ style.textContent = `
 .open { position: absolute; right: 12px; bottom: 12px; z-index: 10; height: 30px; padding: 0 12px; border: 0; border-radius: 8px;
   background: #1c1c1e; color: #fff; font: 500 12px/30px var(--font-sans, -apple-system, sans-serif); cursor: pointer; }
 .open:hover { background: #3a3a3c; }
-.busy { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 10; padding: 4px 10px; border-radius: 999px;
+.busy { position: absolute; left: 50%; top: 66px; transform: translateX(-50%); z-index: 10; padding: 4px 10px; border-radius: 999px;
   background: #e8f2ff; color: #0a84ff; font: 500 12px/1.5 var(--font-sans, sans-serif); }
 .toast { position: absolute; left: 12px; bottom: 12px; z-index: 10; max-width: 60%; padding: 6px 10px; border-radius: 8px;
   background: #fef2f2; color: #d70015; font: 12px/1.5 var(--font-sans, sans-serif); }
-.director-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 15; overflow: visible; }
-.step-caption { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 8px;
-  max-width: min(720px, calc(100% - 320px)); min-width: 120px; padding: 7px 14px; border-radius: 12px;
-  background: rgba(20, 20, 24, 0.84); color: #fff; box-shadow: 0 6px 20px rgba(0,0,0,0.18);
-  font: 15px/1.45 var(--font-sans, -apple-system, "PingFang SC", sans-serif); backdrop-filter: blur(8px); pointer-events: none; }
-.step-caption--live { background: rgba(10, 88, 202, 0.92); font-size: 12px; border-radius: 999px; padding: 6px 12px; }
-.step-badge { flex-shrink: 0; padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,0.18); font-size: 11px; font-weight: 600; }
-.step-say { font-weight: 500; text-align: center; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.step-caption--live .step-say { white-space: nowrap; text-overflow: ellipsis; display: block; text-align: left; }
-.steps-bar { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid rgba(0,0,0,0.06); }
-.steps-seek { flex: 1; min-width: 40px; accent-color: #7048e8; }
-.steps-time { flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: 11px; color: #636366; }
-.step-ctl.is-on { background: #efe9ff; border-color: rgba(112,72,232,0.45); color: #5f3dc4; }
-[data-theme="dark"] .steps-bar { border-bottom-color: rgba(255,255,255,0.08); }
-[data-theme="dark"] .steps-time { color: #a1a1aa; }
-[data-theme="dark"] .step-ctl.is-on { background: rgba(139,92,246,0.25); color: #ddd6fe; }
-.step-finish-btn { flex-shrink: 0; border: 0; border-radius: 999px; padding: 3px 10px; background: #fff; color: #1c1c1e;
-  font: 600 11px/1.4 var(--font-sans, sans-serif); cursor: pointer; }
-.step-finish-btn:hover { background: #e5e5ea; }
-.steps-dock { position: absolute; right: 12px; bottom: 56px; z-index: 20; width: 300px; max-width: calc(100vw - 24px);
-  border-radius: 10px; border: 1px solid rgba(0,0,0,0.1); background: rgba(255,255,255,0.94); color: #1c1c1e;
-  box-shadow: 0 6px 20px rgba(0,0,0,0.12); font: 12px/1.4 var(--font-sans, -apple-system, sans-serif); backdrop-filter: blur(8px); overflow: hidden;
-  transition: right 180ms ease; }
-.steps-dock.is-collapsed { width: auto; max-width: 280px; }
-.steps-dock.has-sidebar { right: 320px; }
-/* 回放时让出两行字幕的高度：面板窄时字幕会伸到它底下。 */
-.steps-dock.is-playing { bottom: 80px; }
-.steps-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 1px solid rgba(0,0,0,0.06); }
-.steps-dock.is-collapsed .steps-head { border-bottom: 0; }
-.steps-title-btn { display: flex; align-items: center; gap: 6px; border: 0; background: none; color: inherit; font: 600 12px/1.3 var(--font-sans, sans-serif); cursor: pointer; padding: 0; white-space: nowrap; }
-.steps-actions { display: flex; align-items: center; gap: 4px; }
-.step-ctl { border: 1px solid rgba(0,0,0,0.12); background: rgba(255,255,255,0.85); color: #1c1c1e; border-radius: 6px; padding: 2px 6px; font-size: 11px; cursor: pointer; }
-.step-ctl:hover:not(:disabled) { background: #f2f2f7; }
-.step-ctl:disabled { opacity: 0.35; cursor: default; }
-.steps-list { margin: 0; padding: 6px; list-style: none; max-height: 185px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
-.steps-item { display: flex; align-items: flex-start; gap: 6px; padding: 4px 6px; border-radius: 6px; color: #48484a; }
-.steps-item.is-clickable { cursor: pointer; }
-.steps-item.is-clickable:hover { background: rgba(0,0,0,0.04); }
-.steps-item.is-current { background: rgba(112, 72, 232, 0.12); color: #4c1d95; font-weight: 600; }
-.steps-item.is-done { color: #2f9e44; }
-.steps-dot { flex-shrink: 0; width: 15px; text-align: center; font-size: 11px; }
-.steps-text { flex: 1; word-break: break-word; }
-[data-theme="dark"] .steps-dock { border-color: rgba(255,255,255,0.14); background: rgba(34,34,38,0.92); color: #f2f2f7; }
-[data-theme="dark"] .steps-head { border-bottom-color: rgba(255,255,255,0.08); }
-[data-theme="dark"] .step-ctl { border-color: rgba(255,255,255,0.16); background: rgba(58,58,62,0.85); color: #f2f2f7; }
-[data-theme="dark"] .step-ctl:hover:not(:disabled) { background: rgba(82,82,88,0.9); }
-[data-theme="dark"] .steps-item { color: #d1d1d6; }
-[data-theme="dark"] .steps-item.is-clickable:hover { background: rgba(255,255,255,0.06); }
-[data-theme="dark"] .steps-item.is-current { background: rgba(139, 92, 246, 0.24); color: #ddd6fe; }
-[data-theme="dark"] .steps-item.is-done { color: #69db7c; }
 .tabs-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 34px; flex-shrink: 0;
   padding: 0 8px; border-bottom: 1px solid #e5e5ea; background: #f7f7f9; color: #1c1c1e;
   font: 12px/1 var(--font-sans, -apple-system, sans-serif); user-select: none; }
@@ -1745,11 +1815,15 @@ style.textContent = `
 [data-theme="dark"] .tab-add { border-color: rgba(255,255,255,0.15); background: #2c2c32; color: #f2f2f7; }
 [data-theme="dark"] .tab-add:hover:not(:disabled) { background: #383840; }
 .excalidraw .library-menu-browse-button { display: none !important; }
+${PLAYER_CSS}
 ${CARD_CSS}`;
 document.head.appendChild(style);
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <Board />
-  </StrictMode>,
-);
+if (location.hash === "#film") void runFilm();
+else if (location.hash === "#stage") Object.assign(window, { dockStage: { preview } });
+else
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <Board />
+    </StrictMode>,
+  );

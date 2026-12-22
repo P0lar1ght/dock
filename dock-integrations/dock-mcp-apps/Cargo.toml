@@ -14,7 +14,7 @@ path = "src/bin/canvas_mcp.rs"
 base64 = "0.22"
 dock-tts = { path = "../../dock-infra/dock-tts" }
 serde_json = "1"
-tokio = { version = "1", features = ["rt", "sync", "macros", "time", "io-std", "io-util"] }
+tokio = { version = "1", features = ["rt", "sync", "macros", "time", "io-std", "io-util", "net", "process", "fs"] }
 
 [dev-dependencies]
 tempfile = "3"

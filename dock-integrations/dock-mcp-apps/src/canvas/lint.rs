@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 
 use super::charts;
+use super::figures;
 use super::scene::{id_of, is_stamp_part, kind_of, num, opt_num, Scene};
 
 /// 一条版面提示；量得出改法的带 `fix`（`canvas_edit` 的参数，照抄就能修）。
@@ -37,6 +38,21 @@ impl Warning {
         match &self.fix {
             Some(f) => format!("{}　修：canvas_edit {f}", self.text),
             None => self.text.clone(),
+        }
+    }
+
+    /// 提示 + 该挪多少（脚本里的坐标自己改，不是一份能照抄的参数）。
+    pub fn hint(&self) -> String {
+        let u = self.fix.as_ref().and_then(|f| f.pointer("/update/0"));
+        let get = |k: &str| u.and_then(|u| u.get(k)).and_then(Value::as_f64);
+        let tips: Vec<String> = [("dx", "x"), ("dy", "y")]
+            .iter()
+            .filter_map(|(k, name)| get(k).map(|v| format!("{name} {v:+.0}")))
+            .collect();
+        if tips.is_empty() {
+            self.text.clone()
+        } else {
+            format!("{}（建议 {}）", self.text, tips.join("、"))
         }
     }
 
@@ -90,6 +106,8 @@ fn move_fix(id: &str, (dx, dy): (f64, f64)) -> Value {
 const MAX_WARNINGS: usize = 10;
 /// 并排的两个图形至少隔这么多。
 const MIN_GAP: f64 = 16.0;
+/// 场里（讲解、出片）的字至少这么大。
+const STAGE_FONT: f64 = 24.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Rect {
@@ -121,6 +139,17 @@ impl Rect {
         )
     }
 
+    fn area(&self) -> f64 {
+        self.w * self.h
+    }
+
+    /// 盖住了较小的那个的几成。
+    fn cover(&self, o: &Rect) -> f64 {
+        let w = (self.x + self.w).min(o.x + o.w) - self.x.max(o.x);
+        let h = (self.y + self.h).min(o.y + o.h) - self.y.max(o.y);
+        w.max(0.0) * h.max(0.0) / self.area().min(o.area()).max(1.0)
+    }
+
     fn shrink(&self, d: f64) -> Rect {
         Rect {
             x: self.x + d,
@@ -147,6 +176,10 @@ struct Item {
     zone: bool,
     chart: bool,
     slice: Option<(f64, f64)>,
+    /// 人物 / 物件：框已经收到身子上。
+    figure: bool,
+    /// 字号（只有文字）。
+    font: f64,
     /// 文字 / 标签的原文（没有折行插进去的换行）：查多转义一层的 `\\n`，改法也按它写。
     source: Option<String>,
 }
@@ -357,6 +390,10 @@ fn items(scene: &Scene) -> Vec<Item> {
             continue;
         }
         let Some(id) = id_of(e) else { continue };
+        // 布景本来就垫在底下，圈、下划线本来就压着别人；名字跟着人走。
+        if figures::backdrop_meta(e).is_some() || figures::mark_target(e).is_some() {
+            continue;
+        }
         let kind = kind_of(e).to_string();
         let mut rect = Rect {
             x: num(e, "x"),
@@ -375,6 +412,11 @@ fn items(scene: &Scene) -> Vec<Item> {
             if rect.h < 1.0 {
                 rect.h = h;
             }
+        }
+        let figure = figures::is_figure(e);
+        if figure {
+            let (x, y, w, h) = figures::solid_box(e);
+            rect = Rect { x, y, w, h };
         }
         let pts = if matches!(kind.as_str(), "arrow" | "line") {
             points_of(e)
@@ -430,6 +472,8 @@ fn items(scene: &Scene) -> Vec<Item> {
             zone,
             chart,
             slice,
+            figure,
+            font: opt_num(e, "fontSize").unwrap_or(20.0),
             source,
         });
     }
@@ -533,6 +577,17 @@ fn label_lines(text: &str, font: f64, avail: f64) -> (usize, bool) {
 /// 查这些图形（和连着它们的箭头）；回人话提示。
 pub fn check(scene: &Scene, touched: &[String]) -> Vec<Warning> {
     let all = items(scene);
+    let stages: Vec<Rect> = scene
+        .live()
+        .chain(scene.pending.iter())
+        .filter(|e| figures::backdrop_meta(e).is_some())
+        .map(|e| Rect {
+            x: num(e, "x"),
+            y: num(e, "y"),
+            w: num(e, "width"),
+            h: num(e, "height"),
+        })
+        .collect();
     let mut focus: HashSet<&str> = touched.iter().map(String::as_str).collect();
     // 用绑着的那段文字自己的 id 改了标签：算到它的容器头上（标签的检查都挂在容器上）。
     for t in scene.live() {
@@ -595,6 +650,28 @@ pub fn check(scene: &Scene, touched: &[String]) -> Vec<Warning> {
                 ));
             }
         }
+        // 0.5 场里的东西：出了画面、字小得看不清。
+        if let Some(st) = stages.iter().find(|r| r.overlaps(&a.rect)) {
+            if solid(a) && !a.zone && !a.rect.shrink(6.0).inside(st) {
+                let dx = (st.x + 20.0 - a.rect.x).max(0.0)
+                    + (st.x + st.w - 20.0 - a.rect.x - a.rect.w).min(0.0);
+                let dy = (st.y + 20.0 - a.rect.y).max(0.0)
+                    + (st.y + st.h - 20.0 - a.rect.y - a.rect.h).min(0.0);
+                warns.push(Warning::with(
+                    format!("「{}」有一截在这一场的画面外面（场内 1600×900）", a.id),
+                    move_fix(&a.id, (dx.round(), dy.round())),
+                ));
+            }
+            if a.kind == "text" && a.font < STAGE_FONT {
+                warns.push(Warning::with(
+                    format!(
+                        "「{}」的字号 {:.0} 在视频里看不清：场里的字至少 {STAGE_FONT:.0}",
+                        a.id, a.font
+                    ),
+                    json!({ "update": [{ "id": a.id, "fontSize": STAGE_FONT + 4.0 }] }),
+                ));
+            }
+        }
         // 1. 重叠 / 盖住 / 太近
         if solid(a) {
             for b in all.iter().filter(|b| b.id != a.id && solid(b)) {
@@ -602,6 +679,38 @@ pub fn check(scene: &Scene, touched: &[String]) -> Vec<Warning> {
                     if (ca.0 - cb.0).abs() < 1e-6 && (ca.1 - cb.1).abs() < 1e-6 {
                         continue;
                     }
+                }
+                // 人站在桌子后面、抱着东西是常事：盖住一大半才说；压着字、压着带字的图形才算错。
+                if a.figure || b.figure {
+                    let both = a.figure && b.figure;
+                    let wordy = |i: &Item| {
+                        i.kind == "text"
+                            || i.label.as_ref().is_some_and(|(t, _)| !t.trim().is_empty())
+                    };
+                    let cover = a.rect.cover(&b.rect);
+                    let bad = if both {
+                        cover > 0.5
+                    } else {
+                        cover > 0.12 && (wordy(a) || wordy(b)) && !(a.zone || b.zone)
+                    };
+                    if bad && pair(&a.id, &b.id) {
+                        let what = if both {
+                            "叠在一起，看不清谁是谁：换个站位（pos）或缩小（size）"
+                        } else {
+                            "互相挡住，字看不全：挪开"
+                        };
+                        warns.push(Warning::with(
+                            format!(
+                                "「{}」（{}）和「{}」（{}）{what}",
+                                a.id,
+                                a.rect.span(),
+                                b.id,
+                                b.rect.span()
+                            ),
+                            move_fix(&a.id, push_out(&a.rect, &b.rect, 30.0, &others_of(&a.id))),
+                        ));
+                    }
+                    continue;
                 }
                 let texts = a.kind == "text" && b.kind == "text";
                 if a.rect.overlaps(&b.rect) {

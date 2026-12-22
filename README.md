@@ -106,7 +106,7 @@
 
 - 工作区五件套：`read_file` `grep` `search_replace` `bash` `write_file`（看目录用只读 bash，免确认）
 - MCP：stdio 与 Streamable HTTP 都接。工具登记进同一张 `"tools"` 表，但经 `search_tool` / `use_tool` 渐进披露，**不进**模型采样工具表
-- 内置浏览器 MCP（chromiumoxide CDP，按会话分标签页，22 颗工具）与内置画布 MCP App（Excalidraw 画板 + 交互式 HTML 卡片，你和 Agent 同画一张图）
+- 内置浏览器 MCP（chromiumoxide CDP，按会话分标签页，22 颗工具）与内置画布 MCP App（手绘人物边讲边演、说一个主题就出一条带配音的教程视频；Excalidraw 画板 + 交互式 HTML 卡片，你和 Agent 同画一张图）
 - MCP Apps：`io.modelcontextprotocol/ui` —— 服务器可以带自己的界面；服务器还能反过来向用户提问（elicitation），表单与链接模式都走 Dock 的弹窗
 - 桌面驾驶：cua-driver 接管本机键鼠，与 `bash` 同级权限门
 - 另有：待办、提问、画布、后台任务、调度、子代理、目标、记忆、LSP、工作流、压缩
