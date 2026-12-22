@@ -115,7 +115,7 @@
 ## 与 Dock 的边界
 
 - 独立工程：不进根 `Cargo.toml` members。
-- 不 path-dep `cordis-*` / `dock-*` crate。
+- 不 path-dep `cordis` / `dock-*` crate。
 - 唯一接口是 dock.1（`src/dock/client.ts`）。
 - 事件语义只用 `dock-core`（`file:../dock-core`，源码软链）。
 - 不在 GUI 里解析事件、推导轮次或猜工具成败。
