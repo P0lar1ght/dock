@@ -1113,3 +1113,101 @@ async fn converged_tools_open_find_and_fix() {
         "照 fix 改完没有提示了：{fixed}"
     );
 }
+
+/// 24 kHz 单声道 16 位的一段静音。
+fn wav(ms: usize) -> Vec<u8> {
+    let len = (ms * 48) as u32;
+    let mut b = b"RIFF".to_vec();
+    b.extend((36 + len).to_le_bytes());
+    b.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    b.extend(24_000u32.to_le_bytes());
+    b.extend(48_000u32.to_le_bytes());
+    b.extend(b"\x02\0\x10\0data");
+    b.extend(len.to_le_bytes());
+    b.resize(44 + len as usize, 0);
+    b
+}
+
+/// 配音：没配 `[tts]` 是「没开」；配了（不用重启）回音频；合成的那几秒画布照样能改。
+#[tokio::test]
+async fn speech_follows_the_config_and_does_not_hold_the_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let board = Canvas::new(dir.path().join("data")).with_dock_home(home.clone());
+    let (client_w, server_r) = tokio::io::duplex(1 << 20);
+    let (server_w, client_r) = tokio::io::duplex(1 << 20);
+    tokio::spawn(serve(Arc::new(board), server_r, server_w));
+    let mut c = Client {
+        tx: client_w,
+        rx: BufReader::new(client_r).lines(),
+        next: 0,
+    };
+    let cwd = "/tmp/speech";
+    let off = c.tool("canvas_speech", json!({}), cwd).await;
+    assert_eq!(off["structuredContent"]["enabled"], false, "{off}");
+    let no = c
+        .tool("canvas_speech", json!({ "text": "你好" }), cwd)
+        .await;
+    assert_eq!(no["isError"], true);
+    // 写错了和没配分得清：带着原因
+    std::fs::write(
+        home.join("config.toml"),
+        "[tts]\napi_base_url = \"没有协议\"\n",
+    )
+    .unwrap();
+    let wrong = c.tool("canvas_speech", json!({}), cwd).await;
+    assert_eq!(wrong["structuredContent"]["enabled"], false, "{wrong}");
+    let why = wrong["structuredContent"]["error"].as_str().unwrap();
+    assert!(why.contains("api_base_url"), "{why}");
+
+    // 假的语音服务：收到请求后压着，等放行才回。
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = tokio::io::AsyncReadExt::read(&mut s, &mut buf).await;
+        released.await.unwrap();
+        let body = wav(750);
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len());
+        s.write_all(head.as_bytes()).await.unwrap();
+        s.write_all(&body).await.unwrap();
+    });
+    std::fs::write(
+        home.join("config.toml"),
+        format!("[tts]\napi_base_url = \"{base}\"\nvoice = \"me\"\n"),
+    )
+    .unwrap();
+    let on = c.tool("canvas_speech", json!({}), cwd).await;
+    assert_eq!(on["structuredContent"]["enabled"], true, "{on}");
+    assert_eq!(on["structuredContent"]["voice"], "me");
+    assert_eq!(on["structuredContent"]["id"].as_str().unwrap().len(), 16);
+
+    let ask = json!({ "jsonrpc": "2.0", "id": "speech", "method": "tools/call",
+        "params": { "name": "canvas_speech", "arguments": { "text": "你好" } } });
+    c.tx.write_all(format!("{ask}\n").as_bytes()).await.unwrap();
+    // 配音还压着，改画布先回来了
+    let edit = c
+        .tool(
+            "canvas_edit",
+            json!({ "add": [{ "type": "rectangle", "id": "a", "x": 0, "y": 0 }] }),
+            cwd,
+        )
+        .await;
+    assert_eq!(edit["isError"], false, "{edit}");
+    release.send(()).unwrap();
+    let line = c.rx.next_line().await.unwrap().unwrap();
+    let got: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(got["id"], "speech");
+    let sc = &got["result"]["structuredContent"];
+    assert_eq!(sc["seconds"], 0.75, "{got}");
+    assert!(sc["audio"].as_str().unwrap().starts_with("UklGR"));
+
+    let list = c.call("tools/list", json!({})).await;
+    let tools = list["result"]["tools"].as_array().unwrap().clone();
+    let t = tools.iter().find(|t| t["name"] == "canvas_speech").unwrap();
+    assert_eq!(t["_meta"]["ui"]["visibility"], json!(["app"]));
+    assert!(t["inputSchema"]["properties"].get("page").is_none());
+}

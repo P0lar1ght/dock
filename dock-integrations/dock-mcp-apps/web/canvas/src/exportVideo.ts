@@ -3,7 +3,16 @@
 // 做法参考 Drawcast 的 src/player/export.ts（MIT，Copyright (c) 2026 Jude Gao）。
 
 import { exportToCanvas } from "@excalidraw/excalidraw";
-import { BufferTarget, CanvasSource, getFirstEncodableVideoCodec, Mp4OutputFormat, Output, Quality } from "mediabunny";
+import {
+  AudioBufferSource,
+  BufferTarget,
+  CanvasSource,
+  getFirstEncodableAudioCodec,
+  getFirstEncodableVideoCodec,
+  Mp4OutputFormat,
+  Output,
+  Quality,
+} from "mediabunny";
 import { minJerk, pointAt, type Pt } from "./motion.ts";
 import { cameraAt, resolveCamera, type ActiveCue, type Cam, type Timeline, type Viewport } from "./timeline.ts";
 
@@ -133,12 +142,34 @@ export interface ExportOptions {
   dark: boolean;
   onProgress?: (p: number) => void;
   signal?: AbortSignal;
+  /** 配音：每段 WAV 和它开始的时刻（秒）。 */
+  audio?: readonly { t: number; bytes: ArrayBuffer }[];
   /** 每帧画之前换一下元素（HTML 卡片换成它的截图）。 */
   mapElements?: (els: Record<string, any>[]) => Record<string, any>[];
 }
 
+const AUDIO_RATE = 48_000;
+
+/** 把每句配音摆到各自的时刻，混成一条。采样率由浏览器换算。 */
+async function mixdown(lines: NonNullable<ExportOptions["audio"]>, seconds: number): Promise<AudioBuffer> {
+  const ctx = new OfflineAudioContext(1, Math.ceil(seconds * AUDIO_RATE), AUDIO_RATE);
+  for (const l of lines) {
+    const src = ctx.createBufferSource();
+    src.buffer = await ctx.decodeAudioData(l.bytes);
+    src.connect(ctx.destination);
+    src.start(l.t);
+  }
+  return ctx.startRendering();
+}
+
+export interface ExportResult {
+  blob: Blob;
+  /** 有配音，但这个环境编不了音频：导出的是无声的。 */
+  muted: boolean;
+}
+
 /** 逐帧渲染并编码成 MP4。环境不支持 WebCodecs 编码时抛错（中文说明）。 */
-export async function exportVideo(opts: ExportOptions): Promise<Blob> {
+export async function exportVideo(opts: ExportOptions): Promise<ExportResult> {
   const { timeline: tl } = opts;
   const codec = await getFirstEncodableVideoCodec(["avc", "vp9", "av1"], { width: VIDEO_W, height: VIDEO_H });
   if (!codec) throw new Error("这个环境不支持视频编码（WebCodecs），换个浏览器 / 宿主再试");
@@ -150,10 +181,21 @@ export async function exportVideo(opts: ExportOptions): Promise<Blob> {
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target });
   const source = new CanvasSource(canvas, { codec, quality: new Quality("high") });
   output.addVideoTrack(source, { frameRate: FPS });
+  const wantsAudio = !!opts.audio?.length;
+  const audioCodec = wantsAudio
+    ? await getFirstEncodableAudioCodec(["aac", "opus"], { numberOfChannels: 1, sampleRate: AUDIO_RATE, quality: new Quality("high") })
+    : null;
+  const sound = audioCodec ? new AudioBufferSource({ codec: audioCodec, quality: new Quality("high") }) : null;
+  const mixed = sound ? await mixdown(opts.audio!, tl.duration) : null;
+  if (sound) output.addAudioTrack(sound);
   await output.start();
   const segs = resolveCamera(tl, VIDEO_VIEW);
   const n = Math.max(1, Math.ceil(tl.duration * FPS));
   try {
+    if (sound && mixed) {
+      await sound.add(mixed);
+      sound.close();
+    }
     for (let i = 0; i <= n; i++) {
       if (opts.signal?.aborted) throw new DOMException("已取消", "AbortError");
       const t = i / FPS;
@@ -185,7 +227,7 @@ export async function exportVideo(opts: ExportOptions): Promise<Blob> {
     await output.cancel().catch(() => {});
     throw e;
   }
-  return new Blob([target.buffer!], { type: "video/mp4" });
+  return { blob: new Blob([target.buffer!], { type: "video/mp4" }), muted: wantsAudio && !sound };
 }
 
 export async function blobToBase64(blob: Blob): Promise<string> {

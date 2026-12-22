@@ -24,6 +24,7 @@ dock-infra/                  基础设施：隔离、存储、观测、模型网
   dock-auth/                 订阅鉴权（AuthManager、ChatGPT / Grok provider、凭据、OAuth 原语）；spine 的 auth/ 接成插件
   dock-llm/                  模型网关：Responses / chat completions / Messages 三条 wire、订阅通道改写与重试、
                              models.dev 目录、试连上游；不含插件，spine 的 llm/http 接成 `"llm"` 的 HTTP 采样器
+  dock-tts/                  语音合成客户端：OpenAI 兼容的 /audio/speech + 落盘缓存；不依赖 dock-base，画布的配音用它
 dock-harness/                Harness：agent 循环 + 提示词 / 上下文工程 + 工具包
   dock-spine/                Agent 循环、工具粒、MCP、会话、预设、权限；install_app
     src/*.rs                 lib / names（ctx 键）/ error / bundle（组合根）
@@ -79,7 +80,7 @@ crate 按 agent 平台的常见分层放，目录名就是层名：
 | 层 | 对应 | 放什么 |
 |---|---|---|
 | `dock-bus/` | Guardrail & Protocol Bus：插件钩子、权限门、上下文路由、审计的总线 | `cordis`（插件树内核：waterfall、named service）、`dock-base`（线上类型与配置）、`dock-guardrail`（权限门、智能授权、hooks） |
-| `dock-infra/` | Infrastructure：隔离、存储、观测、模型网关 | `dock-sandbox`（隔离 + 审计）、`dock-memory`（记忆）、`dock-auth`（订阅鉴权）、`dock-llm`（模型网关） |
+| `dock-infra/` | Infrastructure：隔离、存储、观测、模型网关 | `dock-sandbox`（隔离 + 审计）、`dock-memory`（记忆）、`dock-auth`（订阅鉴权）、`dock-llm`（模型网关）、`dock-tts`（语音合成） |
 | `dock-harness/` | Harness：Model + Prompt Engineering + Tools & MCP | `dock-spine`（agent 循环、会话、提示词、上下文）、`dock-scripting`、被 spine 链接的工具引擎 `dock-mcp`（MCP 客户端）/ `dock-lsp` |
 | `dock-orchestration/` | Orchestrator（多会话控制面：外部派单、跨会话调度 / 预算、监管会话树）+ Triggers（Scheduler / Queue / Listener）；提供机制，策略用 Rhai（工作流脚本、插件）写 | `dock-workflow`、`dock-triggers` |
 | `dock-integrations/` | Integrations：独立进程、对外提供能力的 MCP 服务，任何 MCP 宿主都能接；Dock 经 MCP 客户端接进来，spine 不链接它们 | `dock-browser`、`dock-mcp-apps` |

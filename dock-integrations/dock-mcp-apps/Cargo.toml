@@ -11,6 +11,8 @@ name = "dock-canvas-mcp"
 path = "src/bin/canvas_mcp.rs"
 
 [dependencies]
+base64 = "0.22"
+dock-tts = { path = "../../dock-infra/dock-tts" }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "sync", "macros", "time", "io-std", "io-util"] }
 

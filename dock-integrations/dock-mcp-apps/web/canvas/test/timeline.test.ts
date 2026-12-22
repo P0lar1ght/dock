@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { buildTimeline, cameraAt, freshRun, resolveCamera, sentences, speechSeconds, tokens, type El, type Materialize, type TraceStep } from "../src/timeline.ts";
+import { buildTimeline, cameraAt, freshRun, remapTime, resolveCamera, SENTENCE_GAP, sentences, speechSeconds, spokenLines, tokens, type El, type Materialize, type TraceStep } from "../src/timeline.ts";
 
 /** 假的骨架转换：骨架原样当元素，带 label 的另生 `<id>-label`。 */
 const materialize: Materialize = (pending) => {
@@ -199,4 +199,44 @@ test("long camera moves pull back mid-way and take a little longer", () => {
   const mid = cameraAt(segs, (last.t0 + last.t1) / 2);
   assert.ok(mid.zoom < Math.min(last.from.zoom, last.to.zoom) * 0.6, `中途拉远：${mid.zoom}`);
   assert.equal(cameraAt(segs, last.t1).zoom, last.to.zoom);
+});
+
+test("narration: real clip lengths drive the steps, and each word lands inside its own sentence", () => {
+  const box = (id: string) => rect(id, 0, 0);
+  const said: TraceStep[] = [
+    { v: 2, runId: "n", targetRev: 1, step: 1, total: 2, say: "先画甲。再画乙和丙。", beats: [
+      { op: "edit", at: "甲", enter: "none", setPending: [box("a")] },
+      { op: "edit", at: "丙", enter: "none", setPending: [box("b")] },
+    ] },
+    { v: 2, runId: "n", targetRev: 1, step: 2, total: 2, say: "结束。", beats: [] },
+  ];
+  assert.deepEqual(spokenLines(said), ["先画甲。", "再画乙和丙。", "结束。"]);
+  assert.deepEqual(spokenLines(said, 1), ["结束。"]);
+  const clips: Record<string, number> = { "先画甲。": 6, "再画乙和丙。": 1, "结束。": 2 };
+  const est = buildTimeline(said, materialize);
+  const real = buildTimeline(said, materialize, { seconds: (s) => clips[s] });
+  const [s0, s1] = real.steps;
+  assert.ok(Math.abs(s0.end - s0.start - (6 + SENTENCE_GAP + 1)) < 1e-9, "这一步就是两句话加停顿");
+  assert.ok(Math.abs(s0.sentences[1].t0 - (s0.start + 6 + SENTENCE_GAP)) < 1e-9);
+  assert.ok(Math.abs(s1.end - s1.start - 2) < 1e-9);
+  const seen = (id: string) => {
+    for (let t = 0; t < real.duration; t += 0.01) if (real.frameAt(t).elements.some((e) => e.id === id)) return t - s0.start;
+    return -1;
+  };
+  // 「甲」在慢的第一句三分之二处；「丙」在第二句里，不会按全长平均分到第一句去
+  assert.ok(Math.abs(seen("a") - 4) < 0.02, String(seen("a")));
+  assert.ok(seen("b") > 6 + SENTENCE_GAP && seen("b") < 7 + SENTENCE_GAP, String(seen("b")));
+  // 只有一句到了：到了的按真的，没到的按估的
+  const partial = buildTimeline(said, materialize, { seconds: (s) => (s === "先画甲。" ? 6 : undefined) });
+  assert.ok(Math.abs(partial.steps[1].end - partial.steps[1].start - (est.steps[1].end - est.steps[1].start)) < 1e-9);
+});
+
+test("remapTime keeps the same step at the same progress when lengths change", () => {
+  const a = buildTimeline(run, materialize);
+  const b = buildTimeline(run, materialize, { seconds: () => 9 });
+  const mid = (tl: typeof a, k: number) => (tl.steps[k].start + tl.steps[k].end) / 2;
+  assert.ok(Math.abs(remapTime(a, b, mid(a, 1)) - mid(b, 1)) < 1e-9);
+  assert.equal(remapTime(a, b, 0), 0, "还没开始");
+  assert.ok(Math.abs(remapTime(a, a, 1.234) - 1.234) < 1e-9);
+  assert.ok(remapTime(a, b, a.duration) <= b.duration);
 });

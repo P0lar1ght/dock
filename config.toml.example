@@ -263,6 +263,15 @@ prompt_cache = true
 # api_key = ""   # or DOCK_MEMORY_EMBEDDING_API_KEY / OPENAI_API_KEY
 
 
+# 配音（默认关）：画布讲解的朗读和导出的 MP4 用它，没写就用系统语音。
+# 任何 OpenAI 兼容的 /audio/speech 都行（要能回 WAV）。只认这份用户级配置；每次现读，不用重启。
+# [tts]
+# api_base_url = "http://127.0.0.1:8123/v1"
+# model = "omnivoice"
+# voice = "me"
+# env_key = "OPENAI_API_KEY"   # 或 api_key = "..."；本机服务不用写
+# timeout_secs = 90            # 一句最多等多久
+
 # 沙箱（默认关）= 审计 + 策略 + 可选的限制，不减少 agent 能做的事。见 docs/SANDBOX.md。
 # 只认这份用户级配置（$DOCK_HOME/config.toml）；项目 .dock/config.toml 里写了也不算。
 # 规则和限制每次现读；审计那三项改了要重启。/sandbox 按页开关。

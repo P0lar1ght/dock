@@ -40,6 +40,8 @@ import {
   freshRun,
   latestRun,
   resolveCamera,
+  remapTime,
+  spokenLines,
   stepAt,
   type ActiveCue,
   type Cam,
@@ -48,6 +50,7 @@ import {
   type TraceStep,
   type Viewport,
 } from "./timeline";
+import { clipBytes, Narration, type Clip } from "./narration";
 import { Voice, voiceSupported } from "./voice";
 import { TabsBar, type PageMeta } from "./tabs";
 import { installViewTools, type ViewApi } from "./viewTools";
@@ -141,6 +144,13 @@ async function tool(name: string, args: Record<string, unknown> = {}): Promise<R
     throw new Error(text || `${name} 失败`);
   }
   return (r.structuredContent ?? {}) as Record<string, any>;
+}
+
+/** 合成一句旁白（服务器按 config.toml 的 [tts] 去要，合成过的走缓存）。 */
+async function fetchClip(text: string): Promise<Clip> {
+  const r = await tool("canvas_speech", { text });
+  if (typeof r.audio !== "string" || typeof r.seconds !== "number") throw new Error("语音服务没有回音频");
+  return { seconds: r.seconds, base64: r.audio };
 }
 
 function hashSeed(input: string): number {
@@ -348,12 +358,14 @@ interface HudState {
   caption: string | null;
   cues: ActiveCue[];
   step: number;
+  /** 停着等配音合成。 */
+  waiting: boolean;
   cam: { scrollX: number; scrollY: number; zoom: number };
 }
 
 /** 每帧都变的东西（时间、字幕、提示）放这里：只让 PlaybackHud 重渲染，不动 Excalidraw。 */
 function createHud() {
-  let state: HudState = { t: 0, duration: 0, caption: null, cues: [], step: -1, cam: { scrollX: 0, scrollY: 0, zoom: 1 } };
+  let state: HudState = { t: 0, duration: 0, caption: null, cues: [], step: -1, waiting: false, cam: { scrollX: 0, scrollY: 0, zoom: 1 } };
   const listeners = new Set<() => void>();
   return {
     get: () => state,
@@ -379,7 +391,8 @@ function PlaybackHud(props: {
   liveIndex: number;
   speed: number;
   voice: boolean | null;
-  exporting: number | null;
+  dub: string | null;
+  exporting: number | string | null;
   collapsed: boolean;
   hasReplayable: boolean;
   hasSidebar: boolean;
@@ -409,6 +422,8 @@ function PlaybackHud(props: {
         duration={st.duration}
         speed={props.speed}
         voice={props.voice}
+        dub={props.dub}
+        waiting={st.waiting}
         exporting={props.exporting}
         collapsed={props.collapsed}
         hasReplayable={props.hasReplayable}
@@ -444,7 +459,9 @@ function Board() {
   const [stepsCollapsed, setStepsCollapsed] = useState(true);
   const [speed, setSpeed] = useState<number>(1);
   const [voiceOn, setVoiceOn] = useState(false);
-  const [exporting, setExporting] = useState<number | null>(null);
+  const [exporting, setExporting] = useState<number | string | null>(null);
+  /** 配音的音色；null = 没配语音服务。 */
+  const [dub, setDub] = useState<string | null>(null);
   const [initial, setInitial] = useState<{ elements: El[]; appState: Record<string, any>; files: Record<string, any> } | null>(null);
   const [apiReady, setApiReady] = useState(false);
   const boardEl = useRef<HTMLDivElement>(null);
@@ -461,7 +478,20 @@ function Board() {
   const clock = useRef({ t: 0, last: 0, raf: 0, hold: 0 });
   const speedRef = useRef(1);
   const voiceOnRef = useRef(false);
-  const voice = useRef(new Voice());
+  const dubRef = useRef<string | null>(null);
+  /** 地址 + 模型 + 音色的摘要：变了，之前合成的就不能用。 */
+  const dubId = useRef("");
+  /** 配音到了 / 出错了：交给下面的 onNarration（它要用到后面定义的东西）。 */
+  const onNarration = useRef<() => void>(() => {});
+  const narration = useRef<Narration>(null as never);
+  narration.current ??= new Narration(fetchClip, () => onNarration.current());
+  const voice = useRef<Voice>(null as never);
+  voice.current ??= new Voice((text) => (dubRef.current ? narration.current.get(text) : undefined));
+  /** 时间轴是从哪次施工建的、镜头从哪起步：配音到了要照样重建。 */
+  const timelineRun = useRef<TraceStep[]>([]);
+  const startCam = useRef<Cam | undefined>(undefined);
+  /** 骨架画成元素的结果按那一拍记住：重建时间轴时画面一模一样，也不用再排一遍。 */
+  const drawn = useRef(new WeakMap<object, El[]>());
   const spokenStep = useRef(-1);
   const hud = useRef(createHud());
   const pendingPlayback = useRef<TraceStep[] | null>(null);
@@ -627,11 +657,79 @@ function Board() {
 
   /** 回放用的骨架转换：顺带把公式图片交给画布。 */
   const materializeForTimeline = useCallback((pending: Record<string, any>[], existing: readonly Record<string, any>[]): El[] => {
+    const known = drawn.current.get(pending);
+    if (known) return known;
     const { made, touched, files } = materialize(pending, existing as readonly El[]);
     if (files.length) api.current?.addFiles(files);
-    if (!made.length && !touched.length) return [];
-    return restoreElements([...touched, ...made] as never, null, { refreshDimensions: true, repairBindings: false }) as unknown as El[];
+    const els =
+      made.length || touched.length
+        ? (restoreElements([...touched, ...made] as never, null, { refreshDimensions: true, repairBindings: false }) as unknown as El[])
+        : [];
+    drawn.current.set(pending, els);
+    return els;
   }, []);
+
+  /** 建时间轴并设成当前的。开着配音时，已经合成好的句子按真实长度排。 */
+  const setTimeline = (run: TraceStep[]): Timeline => {
+    const tl = buildTimeline(run, materializeForTimeline, {
+      seconds: (s) => (voiceOnRef.current && dubRef.current ? narration.current.get(s)?.seconds : undefined),
+    });
+    timelineRun.current = run;
+    timelineRef.current = tl;
+    hud.current.set({ duration: tl.duration });
+    return tl;
+  };
+
+  const frameCamera = (tl: Timeline) => {
+    startCam.current = currentCam();
+    camSegs.current = resolveCamera(tl, viewport(), startCam.current);
+  };
+
+  /** 句子的长度变了（配音到了、开关朗读）：时间轴重排，停在同一步的同一处。 */
+  const retime = () => {
+    const old = timelineRef.current;
+    if (!old) return;
+    const tl = setTimeline(timelineRun.current);
+    const c = clock.current;
+    c.t = remapTime(old, tl, c.t);
+    camSegs.current = resolveCamera(tl, viewport(), startCam.current);
+    if (playModeRef.current === "paused") renderAt(c.t);
+  };
+
+  /** 从第 k 步起的句子先合成，前面的不急。 */
+  const wantFrom = (k: number) => {
+    if (!voiceOnRef.current || !dubRef.current) return;
+    narration.current.want(spokenLines(timelineRun.current, k));
+  };
+
+  onNarration.current = () => {
+    if (!voiceOnRef.current) return;
+    const why = narration.current.error;
+    if (why) setError(`配音没合成，${voiceSupported() ? "先用系统语音" : "先不出声"}：${why}`);
+    retime();
+  };
+
+  /** 问服务器配了语音没有（config.toml 改了不用重启）。回 `[tts]` 写错的原因；没写错（或没配）回 null。 */
+  const refreshDub = async (): Promise<string | null> => {
+    let now: string | null = null;
+    let id = "";
+    let wrong: string | null = null;
+    try {
+      const r = await tool("canvas_speech");
+      if (r.enabled === true) {
+        now = `${r.voice ?? ""} · ${r.model ?? ""}`;
+        id = String(r.id ?? now);
+      } else if (typeof r.error === "string") wrong = r.error;
+    } catch (e) {
+      // 旧的服务器没有这个工具：当没配。
+      console.warn("配音不可用", e);
+    }
+    if (id !== dubId.current) narration.current.reset();
+    dubId.current = id;
+    dubRef.current = now;
+    setDub(now);
+    return wrong;
+  };
 
   /** 画布的可视区（扣掉工具条和字幕）。 */
   const viewport = (): Viewport => {
@@ -669,6 +767,7 @@ function Board() {
     clock.current.raf = 0;
     voice.current.cancel();
     spokenStep.current = -1;
+    if (hud.current.get().waiting) hud.current.set({ waiting: false });
   };
 
   const setMode = (m: PlayMode) => {
@@ -682,8 +781,15 @@ function Board() {
     const step = tl?.steps[k];
     if (!step) return;
     const lines = step.sentences.filter((s) => s.t1 > t + 0.05).map((s) => s.text);
-    voice.current.speak(k, lines, speedRef.current, () => {});
+    const first = step.sentences.find((s) => s.t1 > t + 0.05);
+    // 刚开头一点点就从头念，不吞第一个字；画面在这一步末尾等声音，补得回来。
+    const into = first ? t - first.t0 : 0;
+    voice.current.speak(k, lines, speedRef.current, () => {}, into > 0.5 ? into : 0);
   };
+
+  /** 第 k 步的配音还在合成。 */
+  const dubPending = (k: number) =>
+    !!dubRef.current && !!timelineRef.current?.steps[k]?.sentences.some((s) => !narration.current.settled(s.text));
 
   const tick = (now: number) => {
     const c = clock.current;
@@ -701,8 +807,15 @@ function Board() {
       } else c.hold = 0;
       const k2 = stepAt(tl, t);
       if (k2 >= 0 && k2 !== spokenStep.current) {
-        spokenStep.current = k2;
-        speakFrom(k2, t);
+        const waiting = dubPending(k2);
+        if (waiting) {
+          // 这一步的配音还没好：停在它开头等。
+          t = k2 === k ? c.t : tl.steps[k2].start;
+        } else {
+          spokenStep.current = k2;
+          speakFrom(k2, t);
+        }
+        if (hud.current.get().waiting !== waiting) hud.current.set({ waiting });
       }
     }
     c.t = t;
@@ -726,6 +839,7 @@ function Board() {
     setMode("playing");
     setStepsCollapsed(false);
     renderAt(c.t);
+    wantFrom(stepAt(tl, c.t));
     c.raf = window.requestAnimationFrame(tick);
   };
 
@@ -743,6 +857,7 @@ function Board() {
     voice.current.cancel();
     spokenStep.current = -1;
     renderAt(c.t);
+    wantFrom(stepAt(tl, c.t));
   };
 
   /** 回到真正的画布（服务器上最新的场景），能编辑。 */
@@ -779,11 +894,8 @@ function Board() {
     }
     const files = latestScene.current?.files;
     if (files) a.addFiles(Object.values(files));
-    const tl = buildTimeline(run, materializeForTimeline);
-    timelineRef.current = tl;
-    camSegs.current = resolveCamera(tl, viewport(), currentCam());
+    frameCamera(setTimeline(run));
     setReplayRun(run);
-    hud.current.set({ duration: tl.duration });
     agentFramed.current = true;
     play(from);
   };
@@ -792,10 +904,8 @@ function Board() {
   const ensureTimeline = (): Timeline | null => {
     if (timelineRef.current) return timelineRef.current;
     if (!replayRunRef.current.length) return null;
-    const tl = buildTimeline(replayRunRef.current, materializeForTimeline);
-    timelineRef.current = tl;
-    camSegs.current = resolveCamera(tl, viewport(), currentCam());
-    hud.current.set({ duration: tl.duration });
+    const tl = setTimeline(replayRunRef.current);
+    frameCamera(tl);
     return tl;
   };
 
@@ -809,7 +919,7 @@ function Board() {
     if (!tl) return;
     const start = tl.steps[idx]?.start ?? 0;
     if (playModeRef.current === "idle") {
-      camSegs.current = resolveCamera(tl, viewport(), currentCam());
+      frameCamera(tl);
       play(start);
     } else {
       seek(start);
@@ -824,7 +934,7 @@ function Board() {
   const onReplay = () => {
     const tl = ensureTimeline();
     if (!tl) return;
-    camSegs.current = resolveCamera(tl, viewport(), currentCam());
+    frameCamera(tl);
     play(0);
   };
 
@@ -833,29 +943,58 @@ function Board() {
     const next = SPEEDS[(i + 1) % SPEEDS.length];
     speedRef.current = next;
     setSpeed(next);
+    voice.current.setRate(next);
   };
 
-  const onVoice = () => {
+  const onVoice = async () => {
     const next = !voiceOnRef.current;
     voiceOnRef.current = next;
     setVoiceOn(next);
-    if (!next) voice.current.cancel();
+    voice.current.cancel();
+    if (next) {
+      // 得在这次点击里同步放一下，后面脚本才放得出声音。
+      voice.current.unlock();
+      narration.current.retry();
+      setError(null);
+      const wrong = await refreshDub();
+      if (!voiceOnRef.current) return;
+      if (wrong) setError(`配音没开，${voiceSupported() ? "先用系统语音" : "先不出声"}：${wrong}`);
+    }
     spokenStep.current = -1;
+    hud.current.set({ waiting: false });
+    retime();
+    if (timelineRef.current) wantFrom(stepAt(timelineRef.current, clock.current.t));
   };
 
   /** 导出 MP4：本机逐帧渲染、编码，再交给宿主保存（ui/download-file），宿主不支持就走浏览器下载。 */
   const onExport = async () => {
     const a = api.current;
-    const tl = ensureTimeline();
-    if (!a || !tl || exporting !== null) return;
+    if (!a || !ensureTimeline() || exporting !== null) return;
     if (playModeRef.current === "playing") pause();
     setExporting(0);
+    setError(null);
     try {
+      const run = timelineRun.current;
+      const lines = spokenLines(run);
+      // 配了语音服务就带配音导出：先把每一句备齐，画面按真实长度排。缺一句都不带，免得念一半没声了。
+      const wrong = await refreshDub();
+      // 本来就没有要念的话：没声音是应该的，不用说明。
+      let why = lines.length ? wrong : null;
+      if (dubRef.current && lines.length) {
+        const total = new Set(lines).size;
+        narration.current.retry();
+        await narration.current.all(lines, (n) => setExporting(`配音 ${n}/${total}`));
+        why = narration.current.error;
+      }
+      const dubbed = !!dubRef.current && lines.length > 0 && !why;
+      const tl = buildTimeline(run, materializeForTimeline, dubbed ? { seconds: (s) => narration.current.get(s)?.seconds } : {});
+      const audio = dubbed ? tl.steps.flatMap((s) => s.sentences.map((q) => ({ t: q.t0, bytes: clipBytes(narration.current.get(q.text)!) }))) : [];
       const s = a.getAppState();
       // HTML 卡片：开始前各截一张，每帧画成图片。
       const shots = await cardShots(a.getSceneElementsIncludingDeleted());
-      const blob = await exportVideo({
+      const { blob, muted } = await exportVideo({
         timeline: tl,
+        audio,
         files: { ...a.getFiles(), ...shots.files },
         mapElements: (els) => swapCards(els, shots),
         background: typeof s.viewBackgroundColor === "string" ? s.viewBackgroundColor : "#ffffff",
@@ -877,6 +1016,8 @@ function Board() {
         link.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       }
+      if (why) setError(`配音没合成，导出的视频没有声音：${why}`);
+      else if (muted) setError("导出的视频没有声音：这个环境编不了音频，换个浏览器 / 宿主再试");
     } catch (e) {
       if ((e as Error)?.name !== "AbortError") setError(`导出视频失败：${String((e as Error)?.message ?? e)}`);
     } finally {
@@ -1194,6 +1335,7 @@ function Board() {
           void app.sendSizeChanged({ height: 640 });
         }
         setConnected(true);
+        void refreshDub();
         const scene = loaded as Scene;
         latestScene.current = scene;
         rev.current = scene.rev;
@@ -1478,7 +1620,8 @@ function Board() {
         items={liveSteps.length > 0 ? liveSteps : replayRun.map((r) => ({ say: r.say ?? "" }))}
         liveIndex={Math.max(0, liveSteps.findIndex((s) => s.active))}
         speed={speed}
-        voice={voiceSupported() ? voiceOn : null}
+        voice={voiceSupported() || dub ? voiceOn : null}
+        dub={dub}
         exporting={exporting}
         collapsed={stepsCollapsed}
         hasReplayable={replayRun.length > 0}
@@ -1490,7 +1633,7 @@ function Board() {
           if (playModeRef.current === "idle") {
             const tl = ensureTimeline();
             if (!tl) return;
-            camSegs.current = resolveCamera(tl, viewport(), currentCam());
+            frameCamera(tl);
             play(t);
             pause();
           } else seek(t);
@@ -1498,7 +1641,7 @@ function Board() {
         onReplay={onReplay}
         onFinish={() => void finishPlayback()}
         onSpeed={onSpeed}
-        onVoice={onVoice}
+        onVoice={() => void onVoice()}
         onExport={() => void onExport()}
       />
       {inline && Boolean(ctx?.availableDisplayModes?.includes("fullscreen")) && (
@@ -1549,6 +1692,8 @@ style.textContent = `
   transition: right 180ms ease; }
 .steps-dock.is-collapsed { width: auto; max-width: 280px; }
 .steps-dock.has-sidebar { right: 320px; }
+/* 回放时让出两行字幕的高度：面板窄时字幕会伸到它底下。 */
+.steps-dock.is-playing { bottom: 80px; }
 .steps-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 1px solid rgba(0,0,0,0.06); }
 .steps-dock.is-collapsed .steps-head { border-bottom: 0; }
 .steps-title-btn { display: flex; align-items: center; gap: 6px; border: 0; background: none; color: inherit; font: 600 12px/1.3 var(--font-sans, sans-serif); cursor: pointer; padding: 0; white-space: nowrap; }

@@ -71,7 +71,11 @@ export function StepsPanel(props: {
   duration: number;
   speed: number;
   voice: boolean | null;
-  exporting: number | null;
+  /** 配音用的音色；null = 没配语音服务，朗读走系统语音。 */
+  dub: string | null;
+  /** 播到这里，配音还没合成好。 */
+  waiting: boolean;
+  exporting: number | string | null;
   collapsed: boolean;
   hasReplayable: boolean;
   hasSidebar?: boolean;
@@ -102,7 +106,7 @@ export function StepsPanel(props: {
       )}
 
       {items.length > 0 && (
-        <div className={`steps-dock ${props.collapsed ? "is-collapsed" : ""} ${props.hasSidebar ? "has-sidebar" : ""}`}>
+        <div className={`steps-dock ${props.collapsed ? "is-collapsed" : ""} ${props.hasSidebar ? "has-sidebar" : ""} ${playing ? "is-playing" : ""}`}>
           <div className="steps-head">
             <button className="steps-title-btn" onClick={props.onToggleCollapse}>
               <span>{props.collapsed ? "▸" : "▾"}</span>
@@ -142,18 +146,18 @@ export function StepsPanel(props: {
                 onChange={(e) => props.onSeek(Number(e.currentTarget.value) / 10)}
               />
               <span className="steps-time">
-                {fmt(mode === "idle" ? props.duration : props.t)} / {fmt(props.duration)}
+                {props.waiting && mode === "playing" ? "配音合成中…" : `${fmt(mode === "idle" ? props.duration : props.t)} / ${fmt(props.duration)}`}
               </span>
               <button className="step-ctl" onClick={props.onSpeed} title="播放速度">
                 {props.speed}×
               </button>
               {props.voice !== null && (
-                <button className={`step-ctl ${props.voice ? "is-on" : ""}`} onClick={props.onVoice} title={props.voice ? "关掉朗读" : "朗读字幕（画面等声音）"}>
+                <button className={`step-ctl ${props.voice ? "is-on" : ""}`} onClick={props.onVoice} title={props.voice ? "关掉朗读" : props.dub ? `朗读字幕（配音：${props.dub}）` : "朗读字幕（画面等声音）"}>
                   {props.voice ? "🔊" : "🔈"}
                 </button>
               )}
-              <button className="step-ctl" onClick={props.onExport} disabled={props.exporting !== null} title="导出 MP4（在本机生成）">
-                {props.exporting !== null ? `${Math.round(props.exporting * 100)}%` : "⬇"}
+              <button className="step-ctl" onClick={props.onExport} disabled={props.exporting !== null} title={props.dub ? "导出 MP4（带配音，在本机生成）" : "导出 MP4（在本机生成）"}>
+                {props.exporting === null ? "⬇" : typeof props.exporting === "string" ? props.exporting : `${Math.round(props.exporting * 100)}%`}
               </button>
             </div>
           )}
