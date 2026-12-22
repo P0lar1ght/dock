@@ -37,7 +37,7 @@ import { IconButton } from "../../components/chrome";
 import { focusPanelWindow } from "../../components/PanelChrome";
 import { SidePanels } from "../../components/SidePanels";
 import { SplitDivider } from "../../components/SplitDivider";
-import type { SidePanel } from "../../components/ToolPanel";
+import { CANVAS_PANEL, type SidePanel } from "../../components/ToolPanel";
 import { SubagentPage } from "../../components/SubagentPage";
 import { chromeFit, closeSide, hideSide, openSide, sideWidth, type Side } from "./side";
 import {
@@ -83,6 +83,8 @@ import {
   APP_W,
   BROWSER_H,
   BROWSER_W,
+  BOARD_H,
+  BOARD_W,
   EMBED_H,
   EMBED_W,
   FOLD_H,
@@ -175,10 +177,11 @@ import { ex } from "./theme";
 import { withAlpha } from "../../dock/colors";
 import { ComposerFrames } from "./frames";
 import { lineageLabel, originOf } from "./origin";
-import { roleFigure } from "./figure";
+import type { Doing } from "../../dock/activity";
+import { personOf, type Person } from "./figure";
+import { Actor } from "./folk/Actor";
 import { PenLayer } from "./pen";
 import { ModeSwitch } from "../../components/ModeSwitch";
-import { StampIcon } from "./stamps";
 import {
   HelpButton,
   HistoryIsland,
@@ -2040,7 +2043,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
                   <SubagentPage session={zoomedSession} agentId={zoomed.agentId} onBack={() => setZoomed({ ...zoomed, agentId: null, from: null })} windowControls={null} />
                 ) : (
                   <ComposerMentionsContext.Provider value={composerMentions}>
-                    <OneDStage threadId={zoomed.id}>{renderSession(zoomedSession, close)}</OneDStage>
+                    <OneDStage threadId={zoomed.id} person={personOf(zoomedSession, zoomKey!)}>{renderSession(zoomedSession, close)}</OneDStage>
                   </ComposerMentionsContext.Provider>
                 )}
               </GatewayScope>
@@ -2148,7 +2151,7 @@ function sizeOf(n: TodoNode | AppNode | AgentNode): { w: number; h: number } {
     if (!use) return { w: 88, h: 40 };
     if (n.data.folded) return { w: FOLD_W, h: FOLD_H };
     if (use.kind === "browser") return { w: BROWSER_W, h: BROWSER_H };
-    if (n.data.panel) return { w: EMBED_W, h: EMBED_H };
+    if (n.data.panel) return n.data.panel === CANVAS_PANEL ? { w: BOARD_W, h: BOARD_H } : { w: EMBED_W, h: EMBED_H };
     return { w: APP_W, h: use.kind === "cua" ? CUA_H : APP_H };
   }
   return n.data.agentId === null ? { w: 88, h: 40 } : { w: AGENT_W, h: AGENT_H };
@@ -2385,7 +2388,7 @@ function buildNodes(
         dimmed: p.dimmed,
         hasCustomBranches,
         returning: returningKeys.has(key),
-        role: roleFigure(s.preset, s.presetId, s.lineage),
+        person: personOf(s, key),
       },
     });
     if (far) continue;
@@ -2648,7 +2651,7 @@ function appForks(
     const branch = n.data.branch;
     const big = isBig(a);
     // 折叠、展开、长出界面都换了大小：各记各的位置，来回切不用重新找。
-    const block = `${branch}${isFolded(a) ? "#fold" : big ? "#big" : ""}`;
+    const block = `${branch}${isFolded(a) ? "#fold" : big ? (a.panel === CANVAS_PANEL ? "#big-board" : "#big") : ""}`;
     const sz = sizeOf(n);
     const at = isFolded(a) ? undefined : savedOf(branch);
     const rect = { x: big ? laneX + APP_W + LANE_GAP : laneX, y: big ? bigY : laneY, w: at?.w ?? sz.w, h: at?.h ?? sz.h };
@@ -2661,7 +2664,7 @@ function appForks(
   if (more !== 0) {
     const n = node(null);
     if (!out.held.length) out.blocks.push({ id: n.data.branch, rect: { x: laneX, y: laneY, ...sizeOf(n) } });
-    const small = out.held.find((h) => !h.block.endsWith("#big"));
+    const small = out.held.find((h) => !h.block.includes("#big"));
     out.kids.push({ node: n, block: (small ?? out.held[0])?.block ?? n.data.branch });
   }
   return out;
@@ -2828,15 +2831,19 @@ function HudChip({
   );
 }
 
-/** 空画布：Excalidraw 欢迎页那样，手写字 + 手绘小人，指着下面的输入框。 */
+/** 欢迎页的三位：一个朝你招手，一个坐着喝茶，一个小机器人；鼠标过去都会打招呼。 */
+const greeter = (role: Person["role"], look: Person["look"], id: number, kind: Doing["kind"], x: number, h: number) => ({ person: { role, look, id }, doing: { kind, text: "", said: 0, since: null, at: null } satisfies Doing, x, h });
+const GREETERS = [greeter("dev", {}, 11, "rest", 74, 108), greeter("host", {}, 3, "greet", 184, 108), greeter("robot", { size: 0.76 }, 23, "idle", 282, 108)];
+
+/** 空画布：Excalidraw 欢迎页那样，手写字 + 几个小人，指着下面的输入框。 */
 function EmptyHint() {
   return (
     <div className="pointer-events-none absolute inset-0 z-[1] flex items-center justify-center pb-24">
       <div className="flex flex-col items-center gap-3 text-center">
-        <div className="flex items-end gap-5 opacity-80">
-          <StampIcon id="logo/terminal" height={46} />
-          <StampIcon id="person/happy" height={92} />
-          <StampIcon id="arch/web-globe" height={46} />
+        <div className="relative" style={{ width: 360, height: 132 }}>
+          {GREETERS.map((g) => (
+            <Actor key={g.x} person={g.person} doing={g.doing} height={g.h} left={g.x} top={126} drawKey={`hello:${g.x}`} hover />
+          ))}
         </div>
         <div className="sw-hand text-[34px] leading-none text-[#b5b5c0]">Spatial Workspace</div>
         <div className="text-[13.5px] text-[#a5a5b0]">每个会话是一个小人，标着它在哪台 Dock 上（@本机:s1、@vps:s2）</div>

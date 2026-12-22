@@ -27,7 +27,7 @@ const MOOD_POSE: Partial<Record<Mood, PoseName>> = {
 };
 export const poseForMood = (m: Mood): PoseName => MOOD_POSE[m] ?? "stand";
 /** 有些姿势空着手很怪：默认塞个东西。 */
-const POSE_PROP: Partial<Record<PoseName, PropKind>> = { read: "open-book", phone: "phone", search: "magnifier", write: "marker", carry: "package", hammer: "hammer" };
+const POSE_PROP: Partial<Record<PoseName, PropKind>> = { read: "open-book", sip: "coffee", phone: "phone", search: "magnifier", write: "marker", carry: "package", hammer: "hammer" };
 /** 近侧的手另有用处的姿势：手里的东西换到另一只手。 */
 const BUSY = new Set<PoseName>(["wave", "scratch", "facepalm", "salute", "stop", "look", "think", "thumbs", "point", "whisper"]);
 export const propForPose = (p: PoseName): PropKind | undefined => POSE_PROP[p];

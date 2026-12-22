@@ -152,6 +152,7 @@ export const StampIcon = memo(function StampIcon({ id, height, className = "", d
 /** 工具 → 手绘图标：按工具名猜它在干嘛（终端、文件、浏览器、代码…）。 */
 export function stampForTool(name: string): StampId {
   const n = name.toLowerCase();
+  if (/^mcp_canvas__/.test(n)) return "arch/docs";
   if (/bash|shell|exec|terminal|job|monitor/.test(n)) return "logo/terminal";
   if (/browser|navigate|click|screenshot|page/.test(n)) return "arch/web-globe";
   if (/web_fetch|fetch|search_web|http|url/.test(n)) return "sys/cloud";

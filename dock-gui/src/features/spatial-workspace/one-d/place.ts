@@ -3,8 +3,8 @@
 export interface StageLayout {
   /**
    * - `full`：左边有小人（够宽时还钉着 TODO），中间正文，右边卡片；
-   * - `cards`：没有小人，正文 + 右边卡片；
-   * - `inline`：放不下右边那一列，卡片排在动作下面。
+   * - `cards`：小人小一号，正文 + 右边卡片；
+   * - `inline`：放不下右边那一列，卡片排在动作下面；小人坐到输入框上沿。
    */
   mode: "full" | "cards" | "inline";
   /** 正文列。 */
@@ -13,6 +13,8 @@ export interface StageLayout {
   card: { gap: number; w: number };
   /** 左边留了多宽（小人、云朵、TODO 都在这里面）。 */
   left: number;
+  /** 小人：脚底离正文列左沿多远（负的 = 在左边）、画多大（1 = 约 200px 高）。 */
+  figure: { x: number; k: number };
   /** TODO：钉着一张纸 / 收成一个小标签点开看 / 不画（列在动作卡里）。 */
   todo: "sheet" | "chip" | "none";
 }
@@ -25,6 +27,8 @@ const GAP = 56;
 const RIGHT = 26;
 /** 小人要的最少宽度。 */
 const FIGURE_LEFT = 132;
+/** 窄一点时给小人留的。 */
+const SMALL_LEFT = 96;
 
 export function stageLayout(width: number): StageLayout {
   const group = COL + GAP + CARD + RIGHT;
@@ -34,15 +38,16 @@ export function stageLayout(width: number): StageLayout {
     const want = sheet ? sheetLeft : FIGURE_LEFT;
     // 宽出来的往两边分：整组居中，TODO 仍钉在窗口左边。
     const left = Math.round((width - group - want) / 2 + want);
-    return { mode: "full", col: { x: left, w: COL }, card: { gap: GAP, w: CARD }, left, todo: sheet ? "sheet" : "chip" };
+    return { mode: "full", col: { x: left, w: COL }, card: { gap: GAP, w: CARD }, left, figure: left >= 360 ? { x: -92, k: 0.74 } : left >= 210 ? { x: -80, k: 0.64 } : { x: -66, k: 0.54 }, todo: sheet ? "sheet" : "chip" };
   }
   if (width >= 900) {
-    const w = Math.min(COL, width - 40 - 44 - 300 - RIGHT);
-    return { mode: "cards", col: { x: 40, w }, card: { gap: 44, w: width - 40 - w - 44 - RIGHT }, left: 40, todo: "none" };
+    const left = SMALL_LEFT;
+    const w = Math.min(COL, width - left - 44 - 300 - RIGHT);
+    return { mode: "cards", col: { x: left, w }, card: { gap: 44, w: width - left - w - 44 - RIGHT }, left, figure: { x: -50, k: 0.44 }, todo: "none" };
   }
   const pad = width < 560 ? 20 : 32;
   const w = Math.min(780, width - pad * 2);
-  return { mode: "inline", col: { x: Math.round((width - w) / 2), w }, card: { gap: 0, w }, left: 0, todo: "none" };
+  return { mode: "inline", col: { x: Math.round((width - w) / 2), w }, card: { gap: 0, w }, left: 0, figure: { x: w - 58, k: 0.42 }, todo: "none" };
 }
 
 export interface CardBox {
@@ -92,12 +97,15 @@ export function placeCards(cards: CardBox[], limit: number): { at: Map<string, n
   return { at, extra };
 }
 
+/** 头的右边到云朵右边：半个头，加上往云朵冒的两颗小泡。 */
+export const headGap = (l: StageLayout): number => 40 * l.figure.k + 24;
+
 /** 小人左边放不放得下一个气泡（「能跑吗？」）；放不下就只在头顶画问号，话写在卡上。 */
-export const bubbleFits = (l: StageLayout): boolean => l.mode === "full" && l.left >= 210;
+export const bubbleFits = (l: StageLayout): boolean => l.mode === "full" && l.left >= 230;
 
 /** 小人左边的云朵能多宽；放不下是 0（思考就照旧写在正文列里）。 */
 export function cloudWidth(l: StageLayout): number {
   if (l.mode !== "full") return 0;
-  const room = l.left - 104;
+  const room = l.left + l.figure.x - headGap(l) - 8;
   return room < 150 ? 0 : Math.min(214, room);
 }

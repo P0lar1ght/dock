@@ -1,37 +1,29 @@
 // 板边的小搭档：Dock 自己。Agent 在想，他就托着腮想；在查，就拿放大镜；写参数时走到要画的地方落笔；
 // 等你点头时朝你挥手；干完了欢呼一下，走人。位置用屏幕坐标：他站在板前面，不跟着板缩放。
 
-import { clamp, noise, type CastState, type Mood, type PoseName} from "dock-core/sketch";
+import { Performer, clamp, isActivity, noise, type Activity, type ActivityKind, type CastState } from "dock-core/sketch";
 import { drawHost, grip, HAND, PEN } from "./host.ts";
 import { drawBubbleOn, gazeTo } from "./stage.ts";
 import type { Pt as Point } from "./motion.ts";
 
-export type ActivityKind = "think" | "write" | "read" | "search" | "run" | "browse" | "draw" | "talk" | "wait" | "done" | "error";
-/** Agent 此刻在干什么；`text` 是一小句（正在想的话、正在跑的命令）。 */
-export interface Activity { kind: ActivityKind; text?: string }
+export type { Activity, ActivityKind };
 
-const ACT: Record<ActivityKind, { pose: PoseName; mood: Mood; emote?: string; style?: "speech" | "thought" }> = {
-  think: { pose: "think", mood: "thinking", style: "thought" },
-  write: { pose: "type", mood: "calm", style: "thought" },
-  read: { pose: "read", mood: "curious", emote: "", style: "thought" },
-  search: { pose: "search", mood: "curious", emote: "", style: "thought" },
-  run: { pose: "type", mood: "determined", emote: "", style: "speech" },
-  browse: { pose: "look", mood: "curious", emote: "", style: "thought" },
-  draw: { pose: "write", mood: "happy" },
-  talk: { pose: "explain", mood: "happy", emote: "", style: "speech" },
-  wait: { pose: "wave", mood: "curious", emote: "?", style: "speech" },
-  done: { pose: "cheer", mood: "joy", emote: "sparkle" },
-  error: { pose: "facepalm", mood: "worried", emote: "sweat", style: "speech" },
+/** 说的话画在气泡里：想的是云朵，说的、跑的是对话框；没写的不画。 */
+const STYLE: Partial<Record<ActivityKind, "speech" | "thought">> = {
+  think: "thought", write: "thought", read: "thought", search: "thought", browse: "thought", recall: "thought", plan: "thought",
+  run: "speech", talk: "speech", wait: "speech", error: "speech", oops: "speech", delegate: "speech",
 };
 /** 这些演一会儿就走。 */
 const LINGER: Partial<Record<ActivityKind, number>> = { done: 2.6, error: 4 };
+/** 宿主说的「没事」：不用站出来。 */
+const AWAY = new Set<ActivityKind>(["idle", "rest", "nap"]);
 
 export interface CompanionView { width: number; height: number; /** 底下 / 右边被界面挡住的。 */ bottom: number; right: number; still?: boolean }
 
 export class Companion {
   private now: Activity | null = null;
   private since = 0;
-  private before: ActivityKind | null = null;
+  private readonly perf = new Performer();
   private pen: Point | null = null;
   private pos: Point | null = null;
   private vel: Point = { x: 0, y: 0 };
@@ -39,14 +31,12 @@ export class Companion {
   private face = -1;
   private clock = 0;
 
-  set(a: Activity | null): void {
-    if (a?.kind === this.now?.kind) {
-      if (a && this.now) this.now = a;
-      return;
-    }
-    this.before = this.now?.kind ?? null;
+  /** 宿主送来的：认不得的事（宿主比画布新）、没事干，都当他不在。 */
+  set(given: Activity | null): void {
+    const a = given && isActivity(given.kind) && !AWAY.has(given.kind) ? given : null;
+    if (a) this.perf.set(a, this.clock);
+    if (a?.kind !== this.now?.kind) this.since = this.clock;
     this.now = a;
-    this.since = this.clock;
   }
   /** 正在画的地方（屏幕坐标）；null = 没在画。 */
   drawAt(p: Point | null): void {
@@ -106,18 +96,18 @@ export class Companion {
     if (!this.pos) return;
     const k = this.scale(view);
     const kind = this.pen ? "draw" : (this.now?.kind ?? "done");
-    const a = ACT[kind];
+    const style = STYLE[kind];
     const speed = Math.hypot(this.vel.x, this.vel.y) / k;
     const dir = this.face >= 0 ? 1 : -1;
     const head: Point = { x: this.pos.x, y: this.pos.y - 160 * k };
-    const last = this.before ? ACT[this.before] : null;
+    const act = this.perf.at(this.clock);
     const state: CastState = {
-      role: "host", id: 3, pose: a.pose, mood: a.mood, since: this.clock - this.since, emote: a.style === "thought" && this.now?.text ? "" : a.emote, flip: dir < 0, hold: null, still: view.still,
-      fromPose: last?.pose ?? "stand", fromMood: last?.mood,
+      role: "host", id: 3, still: view.still, flip: dir < 0, ...act,
+      // 头上顶着想的那句话时，不再冒省略号。
+      ...(style === "thought" && this.now?.text ? { emote: "" } : {}),
       gaze: gazeTo(head, this.pen ?? mouse, this.clock, 3),
       talk: kind === "talk" ? clamp(0.4 + noise(this.clock * 8, 2) * 0.7) : 0,
     };
-    if (a.pose === "read" || a.pose === "search") delete state.hold;
     let tip: Point | null = null;
     if (this.pen) {
       // 笔尖在纸上来回写：还不知道画成什么样，先写写画画。
@@ -126,21 +116,23 @@ export class Companion {
       if (far < 150 * k) {
         state.reach = grip([(tip.x - this.pos.x) / k, (tip.y - this.pos.y) / k], dir);
       } else tip = null;
-      state.since = 9;
+      Object.assign(state, { pose: "write", mood: "happy", emote: "", since: 9 } satisfies Partial<CastState>);
+      delete state.hold;
       delete state.fromPose;
     }
     if (speed > 60 && !tip) {
       state.pose = speed > 520 ? "run" : "stand";
       state.since = 9;
       state.emote = "";
+      state.hold = null;
       delete state.fromPose;
       if (state.pose === "stand") state.walk = { phase: this.phase, amount: clamp((speed - 40) / 160) };
     }
     const at = drawHost(ctx, { x: this.pos.x, y: this.pos.y, k, dir: (0.55 + 0.45 * Math.min(1, Math.abs(this.face))) * dir, state, tip, floor: view.height - view.bottom - 16, alpha: 1 }, this.clock, view.still, dark);
     const text = this.now?.text?.trim();
-    if (a.style && text && !this.pen && speed < 40) {
+    if (style && text && !this.pen && speed < 40) {
       const box = { x: 8, y: 8, width: view.width - 16, height: view.height - 16 };
-      drawBubbleOn(ctx, { style: a.style, text, u: 1, size: clamp(15 * (k / 0.75), 13, 16) }, { ...at, hand: at.mouth }, box, this.clock, [], 1, view.still);
+      drawBubbleOn(ctx, { style, text, u: 1, size: clamp(15 * (k / 0.75), 13, 16) }, { ...at, hand: at.mouth }, box, this.clock, [], 1, view.still);
     }
   }
 }

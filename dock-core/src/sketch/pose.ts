@@ -57,11 +57,11 @@ const DEFS = {
   shrug: { rig: (t) => ({ ax: -46, ay: 16 + S(t * 2) * 2, ae: -0.9, bx: 47, by: 16 + S(t * 2) * 2, be: 0.9, shrug: 9, tilt: -8 }), a: "open", b: "open", note: "no idea" },
   facepalm: { rig: () => ({ ax: 14, ay: -38, ae: 1, bx: 20, by: 38, be: -1, nod: 5, tilt: 8, lean: 5, bend: 4 }), a: "open", note: "hand over the face" },
   panic: { rig: (t) => ({ x: S(t * 27) * 1.6, ax: -33, ay: -45, ae: -1, bx: 35, by: -45, be: 1, tilt: S(t * 9) * 5, sq: 0.97, fax: -16, fbx: 17 }), a: "open", b: "open", note: "hands on the head" },
-  startle: { rig: (t, s) => ({ y: -16 * Math.max(0, 1 - s * 3) * hop(s, 3), ax: -50, ay: -16, ae: -0.6, bx: 48, by: -20, be: 0.6, lean: -9, fax: -20, fbx: 20, tilt: -5 }), a: "open", b: "open", note: "jumps back in surprise" },
+  startle: { rig: (_t, s) => ({ y: -16 * Math.max(0, 1 - s * 3) * hop(s, 3), ax: -50, ay: -16, ae: -0.6, bx: 48, by: -20, be: 0.6, lean: -9, fax: -20, fbx: 20, tilt: -5 }), a: "open", b: "open", note: "jumps back in surprise" },
   tired: { rig: (t) => ({ ax: 4 + S(t * 1.6) * 3, ay: 54, ae: 0.2, bx: 28 + S(t * 1.6) * 3, by: 53, be: -0.2, lean: 17, bend: 8, nod: 8, tilt: 10, hip: 55 }), note: "slumped" },
   stomp: { rig: (t) => ({ ax: -27, ay: 42, ae: 0.9, bx: 29, by: 42, be: -0.9, fbx: 16, fby: hop(t, 2.2) * 14, kb: 1, lean: 5, tilt: S(t * 14) * 2 }), a: "fist", b: "fist", note: "angry, stamping a foot" },
   salute: { rig: () => ({ ax: -17, ay: -52, ae: -1, bx: 24, by: 48, be: -0.3, lean: -2 }), a: "open", note: "salutes" },
-  bow: { rig: (t, s) => ({ lean: 46 * (0.5 - 0.5 * Math.cos(Math.min(1, s / 1.1) * Math.PI)), nod: 6, ax: 8, ay: 48, ae: 0.2, bx: 14, by: 48, be: 0.2 }), note: "bows" },
+  bow: { rig: (_t, s) => ({ lean: 46 * (0.5 - 0.5 * Math.cos(Math.min(1, s / 1.1) * Math.PI)), nod: 6, ax: 8, ay: 48, ae: 0.2, bx: 14, by: 48, be: 0.2 }), note: "bows" },
   // —— 说话、指点 ——
   talk: {
     rig: (t) => {
@@ -94,6 +94,15 @@ const DEFS = {
   // —— 干活 ——
   type: { rig: (t) => ({ hip: 34, hipX: -12, fax: 10, fbx: 24, ka: 1, kb: 1, ax: 35 + S(t * 21) * 3, ay: 28 + Math.max(0, S(t * 17)) * 4, ae: 1, bx: 45 + S(t * 19 + 2) * 3, by: 27 + Math.max(0, S(t * 23 + 1)) * 4, be: 1, lean: 8, nod: 3, turn: 0.7, tilt: noise(t, 3) * 3 }), a: "mitt", b: "mitt", front: true, seat: "desk", note: "types at a laptop on a desk" },
   sit: { rig: () => ({ hip: 34, hipX: -10, fax: 18, fbx: 30, ka: 1, kb: 1, ax: 12, ay: 45, ae: 0.7, bx: 24, by: 43, be: -0.3 }), seat: "stool", note: "sits on a stool" },
+  sip: {
+    rig: (t) => {
+      // 捧着杯子，隔几秒端起来抿一口。
+      const u = (t / 5.2) % 1;
+      const k = u < 0.62 ? 0 : S(((u - 0.62) / 0.38) * Math.PI) ** 0.7;
+      return { hip: 34, hipX: -10, fax: 18, fbx: 30, ka: 1, kb: 1, ax: mix(33, 24, k), ay: mix(14, -17, k), ae: 1, bx: 26, by: 43, be: -0.3, tilt: mix(2, -5, k), nod: mix(1, -1, k), turn: 0.5 };
+    },
+    a: "fist", seat: "stool", note: "sits with a hot drink, sips now and then",
+  },
   read: { rig: (t) => ({ ax: 13, ay: 20, ae: 1, bx: 45, by: 18, be: 1, nod: 5, tilt: 7 + S(t * 0.9) * 2, turn: 0.45 }), front: true, note: "reads what they hold (a book by default)" },
   write: { rig: (t) => ({ ax: 44 + S(t * 9) * 7, ay: -6 + S(t * 5.3) * 6, ae: 0.8, bx: 21, by: 36, be: -1, lean: 5, turn: 0.75 }), a: "fist", note: "writes in the air / on a board" },
   search: { rig: (t) => ({ ax: 48 + S(t * 1.7) * 6, ay: -12 + S(t * 2.3) * 9, ae: 0.6, bx: 17, by: 36, be: -1, lean: 12 + S(t * 1.7) * 3, turn: 0.75, nod: 2, hip: 54 }), a: "fist", note: "looks around with a magnifier" },

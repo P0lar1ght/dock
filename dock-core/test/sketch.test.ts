@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  ACTOR_H, BACKDROP_NAMES, EMOTE_NAMES, FX_NAMES, MOOD_NAMES, MOTION_NAMES, POSES, PROP_NAMES, Pen, ROLE_NAMES,
-  actorAt, boundsOf, catalog, drawBackdrop, drawEmote, drawFx, drawProp, inkLength, movedBy, paint, propSize, propState, reveal, svgDoc,
+  ACTIVITY_KINDS, ACTOR_H, BACKDROP_NAMES, EMOTE_NAMES, FX_NAMES, MOOD_NAMES, MOTION_NAMES, POSES, PROP_NAMES, Pen, ROLE_NAMES,
+  Performer, actorAt, boundsOf, catalog, drawBackdrop, drawEmote, drawFx, drawProp, inkLength, movedBy, paint, propSize, propState, reveal, svgDoc,
   type Ctx2D, type Mark,
 } from "../src/sketch/index.ts";
 
@@ -88,4 +88,64 @@ test("名单里的每一项都有说明", () => {
   assert.ok(Object.keys(c.roles).length >= 40 && Object.keys(c.props).length >= 150 && Object.keys(c.poses).length >= 40);
   for (const group of [c.roles, c.props, c.fx, c.motions]) for (const [k, v] of Object.entries(group)) assert.ok(v.note.length > 0, k);
   for (const [k, v] of Object.entries(c.poses)) assert.ok(v.length > 0, k);
+});
+
+test("表演：每件事从头到尾都演得出来，手里、头顶写的东西都是有的", () => {
+  for (const kind of ACTIVITY_KINDS) {
+    const p = new Performer();
+    p.set({ kind }, 0);
+    for (let t = 0; t < 70; t += 0.9) finite(actorAt({ role: "host", ...p.at(t) }, t).marks, `${kind}@${t}`);
+  }
+});
+
+test("表演：干久了会换姿势，命令跑久了先坐下再打瞌睡", () => {
+  const p = new Performer();
+  p.set({ kind: "run" }, 0);
+  assert.equal(p.at(1).pose, "type");
+  const seen = new Set<string>();
+  for (let t = 0; t < 60; t += 0.5) seen.add(p.at(t).pose);
+  assert.ok(seen.size >= 5, [...seen].join());
+  assert.equal(p.at(30).pose, "sip");
+  assert.equal(p.at(59).pose, "sleep");
+  assert.ok(p.resting(59));
+  // 想事情是一直想下去的，不会定住。
+  p.set({ kind: "think" }, 60);
+  assert.equal(p.resting(500), false);
+  assert.notEqual(p.at(66).pose, p.at(62).pose);
+});
+
+test("表演：一口气跑一串小工具不抽搐，要你点头立刻演", () => {
+  const p = new Performer();
+  p.set({ kind: "read" }, 10);
+  p.set({ kind: "search" }, 10.1);
+  p.set({ kind: "write" }, 10.2);
+  assert.equal(p.at(10.3).pose, "read", "刚开始读，先演一会儿");
+  assert.equal(p.at(10.6).pose, "type", "中间一闪而过的那件不演");
+  assert.equal(p.at(10.6).fromPose, "read", "从刚才的样子过渡过来");
+  p.set({ kind: "wait" }, 10.7);
+  assert.equal(p.at(10.71).pose, "wave");
+});
+
+test("表演：听得出话里的情绪，换语气不翻来覆去", () => {
+  const p = new Performer();
+  p.set({ kind: "talk", text: "没想到这里有两份。" }, 0);
+  assert.equal(p.at(1).pose, "idea");
+  p.set({ kind: "talk", text: "抱歉，刚才那步没成。" }, 0.5);
+  assert.equal(p.at(1).pose, "idea", "一种语气至少讲一会儿");
+  p.set({ kind: "talk", text: "抱歉，刚才那步没成。" }, 2.5);
+  assert.deepEqual([p.at(3).pose, p.at(3).mood], ["beg", "worried"]);
+  p.set({ kind: "talk", text: "文件在 src 下面。" }, 5);
+  assert.equal(p.at(5).mood, "worried", "平常的一句：接着讲，不急着换");
+  assert.equal(p.at(12).mood, "happy", "讲着讲着回到平常");
+});
+
+test("表演：早就干完的直接是最后的样子；没地方摆桌子就站着写", () => {
+  const p = new Performer();
+  p.set({ kind: "done" }, 100, 99);
+  assert.equal(p.at(100).pose, "stand");
+  assert.equal(p.at(100).fromPose, undefined);
+  assert.ok(p.resting(100));
+  const kid = new Performer({ desk: false });
+  kid.set({ kind: "write" }, 0);
+  assert.equal(kid.at(1).pose, "write");
 });

@@ -75,6 +75,7 @@ dock.1 协议核心：线程事件的类型化契约 + 线程状态 reducer。�
 给「谁、什么姿势、什么情绪、第几秒」，回一串笔画（`Mark[]`）；用 `paint` 画到任何 2D 画布，或用 `svgDoc` / `toSvg` 出 SVG。
 
 - 人：`roles.ts`（长相）、`pose.ts`（姿势）、`face.ts`（表情）、`actor.ts`（把身子画出来）、`cast.ts`（`actorAt`：按时间过渡姿势、走路、呼吸、眨眼）。
+- 表演：`acting.ts`（`Performer`）——只说「在干什么」（想、搜、写、等你、出错…）和正说的那句话，它自己排姿势、表情、手里的东西和头顶的记号，按时间一拍拍往下演。Spatial 的小人和画布的小搭档都用它。
 - 东西：`props.ts`；布景：`backdrop.ts`；特效、头顶记号、整体动作、气泡：`fx.ts`；笔：`ink.ts`（`Pen`、`paint`、`toSvg`）。
 - `catalog()` 是全部名字和说明；画布构建时写成 `assets/cast.json` 和技能里的 `cast.md`。加一样东西只改这里，再重新构建画布。
 ## 用法

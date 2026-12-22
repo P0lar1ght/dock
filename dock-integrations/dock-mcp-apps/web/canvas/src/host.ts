@@ -165,6 +165,23 @@ export class Host {
     return out;
   }
 
+  /** 这段时间里最宽的那条字幕占的地方（屏幕坐标）：字幕压在最上层，站进去人就被盖掉一半。 */
+  private captionBox(t0: number, t1: number): Rect | null {
+    const { width: W, height: H } = this.view;
+    const size = Math.max(14, H * 0.037);
+    let wide = 0;
+    this.tl.steps.forEach((s, i) => {
+      // 角色自己说的话在气泡里，不出字幕。
+      if (this.tl.hosts[i]?.who) return;
+      for (const q of s.sentences) if (q.t0 <= t1 && q.t1 >= t0) wide = Math.max(wide, [...q.text].reduce((n, c) => n + (c.charCodeAt(0) > 0x2e7f ? 1 : 0.56), 0));
+    });
+    if (!wide) return null;
+    const line = W * 0.74;
+    const lines = Math.min(3, Math.ceil((wide * size) / line));
+    const [w, h] = [Math.min(line, wide * size) + size * 1.7, lines * size * 1.42 + size * 0.62];
+    return { x: (W - w) / 2, y: H - h - size * 0.85, width: w, height: h };
+  }
+
   /** 歇着的时候站哪：不挡东西、离得近、靠边。 */
   private rest(t: number, from: Point, later: readonly number[] = []): Point {
     const { width: W, height: H } = this.view;
@@ -173,6 +190,8 @@ export class Host {
     // 这会儿有谁、待会儿谁要走过来，都躲开。
     const place = this.placeAt(t);
     const boxes = [t, ...later].filter((q) => q === t || this.placeAt(q)?.id === place?.id).map((q) => this.obstacles(q));
+    const said = this.captionBox(t - 1, Math.max(t, ...later) + 0.4);
+    if (said) for (const some of boxes) some.push({ r: said, w: 4 });
     // 有背景就站在它的地面上，没有就靠下站；没空地就先退到场外。
     const floor = this.floorAt(t);
     let best = { x: W - w, y: floor, c: Infinity };

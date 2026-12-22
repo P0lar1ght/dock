@@ -1,10 +1,12 @@
 // 1D 舞台里用 React 画的小件：状态记号、会抖的框、笔尖、一笔笔写出来的字、一段演完就停的动画。
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
-import { TONES, CARD_BG } from "../theme";
+import { CARD_BG, INK, TONES, ex } from "../theme";
 import { reducedMotion } from "../pen";
 import { BOIL_FPS, BOIL_SEEDS, boxPath, ring, wobble } from "./ink";
-import { PENCIL } from "./figure";
+
+/** 铅笔：笔尖在原点，笔身朝右上。 */
+const PENCIL = `<g stroke="${INK}" stroke-width="1.3" stroke-linejoin="round" transform="rotate(-45)"><path d="M0 0 L7 -3.4 L7 3.4 Z" fill="${ex("#ffe8cc")}"/><path d="M0 0 L2.6 -1.3 L2.6 1.3 Z" fill="${INK}"/><path d="M7 -3.4 L27 -3.6 L27 3.6 L7 3.4 Z" fill="${ex("#ffd43b")}"/><path d="M27 -3.6 L32 -3.4 Q34 0 32 3.4 L27 3.6 Z" fill="${ex("#ffa8a8")}"/></g>`;
 
 // ---- 抖动的拍子：全局一个，没人看就停 ----
 

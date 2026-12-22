@@ -5,13 +5,18 @@
 // - 量：内容高度变了、卡片高度变了、折叠了，标脏；下一帧一次量完（只读 offsetTop，不受变换影响）；
 // - 走：一个 rAF 循环。有东西在动就每帧画；只剩「在做」的抖动时按 BOIL_FPS 画；都停了就停下来；
 // - 行自己移动（上面补了更早的轮次、折叠动画）时卡片立刻跟上，只有「错开」的那一截是慢慢滑的；
+// - 小人是 canvas（folk/sprite.ts），在干什么就演什么（dock-core/sketch 的 Performer）；位置在这里走；
 // - 减少动效：直接到位，不抖、不走。
 
+import { Performer, chatter, type CastState } from "dock-core/sketch";
+import type { Doing } from "../../../dock/activity";
+import type { Person } from "../figure";
+import { join, lull, now as clockNow, type Seat } from "../folk/loop";
+import { Sprite, Voice } from "../folk/sprite";
 import { ex, INK } from "../theme";
 import { seedOf } from "../rough";
 import { arrowHead, boilAt, boxPath, clamp, easeOut, mix, stroke, wobble } from "./ink";
-import { figureSvg, gait, mixPose, POSE, type Face, type Pose, type PoseName, type Prop } from "./figure";
-import { placeCards, type StageLayout } from "./place";
+import { headGap, placeCards, type StageLayout } from "./place";
 import { reducedMotion } from "../pen";
 
 export interface Mark {
@@ -57,36 +62,82 @@ interface Card {
   key: string;
 }
 
-export interface Cast {
-  /** 站在谁旁边（动作行的 id、正文 / 思考的 id）；`null` = 没地方站，不画。 */
-  at: string | null;
-  pose: PoseName;
-  face: Face;
-  prop: Prop;
-  /** 在干活：线条抖、会眨眼。 */
-  busy: boolean;
-  /** 头顶一个问号（等你）。 */
-  asking: boolean;
+/** 台上的一个人：画面 + 表演 + 说话时的嘴。 */
+class Player {
+  readonly sprite = new Sprite();
+  readonly voice = new Voice();
+  readonly perf: Performer;
+  private clock = 0;
+  /** 上一张画在什么时候（毫秒）。 */
+  private painted = 0;
+
+  constructor(readonly person: Person, desk: boolean) {
+    this.perf = new Performer({ desk });
+    this.clock = person.id * 0.37;
+  }
+
+  act(d: Doing, first: boolean): void {
+    const t = clockNow();
+    this.voice.feed(d.said, t);
+    const ago = d.since === null ? 9 : (Date.now() - d.since) / 1000;
+    // 打开时早就跑完的：直接是站好的样子。
+    if (first && ago > 4) this.perf.set(d, t, reducedMotion() && d.kind !== "done" ? 1 : Math.min(99, ago));
+    else this.perf.set(d, t, reducedMotion() ? (d.kind === "done" ? 99 : 1) : undefined);
+  }
+
+  /** 走着、演着：30 帧足够；刚停下来的补一张。 */
+  paint(ms: number, opt: { k: number; dark: boolean; still: boolean; walk?: { phase: number; amount: number }; over?: Partial<CastState>; force: boolean }): void {
+    const sized = this.sprite.size(opt.k, window.devicePixelRatio || 1);
+    if (!sized && !opt.force && ms - this.painted < 32) return;
+    if (!opt.still) this.clock += Math.min(0.1, Math.max(0, (ms - this.painted) / 1000));
+    this.painted = ms;
+    const t = clockNow();
+    const talk = this.perf.kind === "talk" && !opt.still ? chatter(this.clock) * this.voice.level(t) : 0;
+    const walk = opt.walk && opt.walk.amount > 0.02 ? opt.walk : undefined;
+    const act = this.perf.at(t);
+    this.sprite.draw(
+      {
+        ...this.person,
+        still: opt.still,
+        ...act,
+        talk,
+        ...(walk ? { walk } : {}),
+        // 走起来手就跟着摆：先别摆姿势，头顶的也收着。
+        ...(walk && walk.amount > 0.45 ? { pose: "stand", fromPose: undefined, hold: null, emote: "" } : {}),
+        ...opt.over,
+      },
+      this.clock,
+      opt.dark,
+    );
+  }
+  resting(): boolean {
+    return this.perf.resting(clockNow());
+  }
 }
 
 interface Kid {
+  who: Player;
   /** 0 = 在大人旁边，1 = 在卡片边上。 */
   p: number;
   to: 0 | 1;
   /** 那一行的中线、那张卡标题的中线（卡被错开时两个不一样）。 */
   y: number;
   cardY: number;
-  busy: boolean;
   done: boolean;
+  /** 带着结果回来 / 空着手回来。 */
+  ok: boolean;
+  phase: number;
 }
 
-const IDLE: Cast = { at: null, pose: "stand", face: "ok", prop: "", busy: false, asking: false };
 /** 卡片标题那一行的中线离卡片上沿多远：箭头指这里。 */
 export const CARD_HEAD = 17;
-/** 小人脚底离它那一行的中线多远。 */
-const FEET = 46;
+/** 小人脚底离它那一行的中线多远（占他身高的几成）。 */
+const FEET = 0.34;
+const TALL = 200;
 /** 每一步追上目标的快慢（秒）：越小越快。 */
-const FOLLOW = { card: 0.075, height: 0.07, walk: 0.16, pose: 0.09 };
+const FOLLOW = { card: 0.075, height: 0.07, walk: 0.2 };
+/** 小孩画多大；走一个来回的一半要多久在 KID_S。 */
+const KID_K = 0.46;
 /** 做完了还展开着的卡最多几张。 */
 const OPEN_MAX = 3;
 const DRAW_S = 0.45;
@@ -97,12 +148,26 @@ export class Director {
   /** 内容（卡片、箭头的坐标系）和滚动区。 */
   private content: HTMLElement | null = null;
   private ink: SVGElement | null = null;
-  private folk: SVGElement | null = null;
+  /** 窄的时候小人从输入框后面探出来：那块地方（OneDStage 放的，底边贴着输入框上沿）。 */
+  private perch: HTMLElement | null = null;
+  /** 探出来几成（0 = 藏着）。 */
+  private up = 0;
+  /** 小孩走过的虚线（SVG）、人站的那一层（canvas 放进来）。 */
+  private trail: SVGElement | null = null;
+  private folk: HTMLElement | null = null;
   private cloud: HTMLElement | null = null;
   private cards = new Map<string, Card>();
   private anchors = new Map<string, HTMLElement>();
   private kids = new Map<string, Kid>();
-  private cast: Cast = IDLE;
+  /** 站在谁旁边（动作行的 id、正文 / 思考的 id）；`null` = 没地方站，不画。 */
+  private at: string | null = null;
+  private lead: Player | null = null;
+  private dark = false;
+  private seat: Seat | null = null;
+  /** 歇着的时候被叫起来动到什么时候（毫秒）。 */
+  private until = 0;
+  /** 鼠标在哪（视口坐标）；离得近他会看你。 */
+  private mouse: { x: number; y: number } | null = null;
   /** 内容末尾那截留白（Transcript 的 .od-tail），和现在为了放下卡片多撑了多少。 */
   private tail: HTMLElement | null = null;
   private extra = 0;
@@ -114,9 +179,8 @@ export class Director {
   private figY = -1;
   private figTo = -1;
   private speed = 0;
-  private pose: Pose = POSE.stand;
   private phase = 0;
-  private folkKey = "";
+  private trailKey = "";
   private inkKey = "";
   private listeners = new Set<() => void>();
   /** 最新发生的那次动作：在下一次之前它的卡一直展开。 */
@@ -136,28 +200,55 @@ export class Director {
 
   // ---- 登记 ----
 
-  mount(parts: { content: HTMLElement; ink: SVGElement; folk: SVGElement; cloud: HTMLElement | null }) {
+  mount(parts: { content: HTMLElement; ink: SVGElement; trail: SVGElement; folk: HTMLElement; cloud: HTMLElement | null }) {
     this.content = parts.content;
     this.ink = parts.ink;
+    this.trail = parts.trail;
     this.folk = parts.folk;
+    this.house();
     this.cloud = parts.cloud;
     this.tail = parts.content.querySelector<HTMLElement>(".od-tail");
     this.extra = 0;
     this.observer.observe(parts.content);
-    this.inkKey = this.folkKey = "";
+    this.inkKey = this.trailKey = "";
+    this.seat = join(() => Infinity, this.stir);
+    const scroller = parts.content.parentElement;
+    const look = (e: PointerEvent) => {
+      this.mouse = { x: e.clientX, y: e.clientY };
+      if (this.near() && this.lead?.resting()) this.nudge(900);
+    };
+    scroller?.addEventListener("pointermove", look, { passive: true });
     this.invalidate();
     return () => {
+      scroller?.removeEventListener("pointermove", look);
+      this.seat?.leave();
+      this.seat = null;
       this.observer.disconnect();
       cancelAnimationFrame(this.raf);
       this.raf = 0;
-      this.content = this.ink = this.folk = this.cloud = this.tail = null;
+      this.content = this.ink = this.trail = this.folk = this.cloud = this.tail = null;
     };
   }
 
   setLayout(layout: StageLayout) {
     if (this.layout === layout) return;
     this.layout = layout;
+    this.house();
     this.invalidate();
+  }
+  setPerch(el: HTMLElement | null) {
+    this.perch = el;
+    this.house();
+  }
+  /** 人挂在哪：平常站在对话流旁边，窄的时候在输入框后面。 */
+  private house() {
+    const lead = this.lead?.sprite.el;
+    const home = this.layout.mode === "inline" ? this.perch?.firstElementChild : this.folk;
+    if (lead && home && lead.parentElement !== home) {
+      home.append(lead);
+      lead.style.translate = "";
+    }
+    if (this.folk) for (const k of this.kids.values()) if (k.who.sprite.el.parentElement !== this.folk) this.folk.append(k.who.sprite.el);
   }
 
   /** 内容里一个元素的上沿，相对内容顶部（只走 offsetTop：开场的放大、进场动画不影响）。 */
@@ -230,30 +321,85 @@ export class Director {
   }
   anchorOf = (id: string) => this.anchors.get(id) ?? null;
 
-  /** 派出去的子代理：`out` 走到卡片边上，`back` 拿着结果走回来。历史里的不走。 */
-  sendKid(id: string, state: "out" | "back" | "gone", walk: boolean) {
+  private *players(): Iterable<Player> {
+    if (this.lead) yield this.lead;
+    for (const k of this.kids.values()) yield k.who;
+  }
+
+  /** 派出去的子代理：`out` 走到卡片边上，在那儿干活；`back` 拿着结果走回来。历史里的不走。 */
+  sendKid(id: string, state: "out" | "back" | "gone", walk: boolean, person?: Person, ok = true) {
     const kid = this.kids.get(id);
+    // 刚派出去时还不知道它的 id，知道了才认出是谁：换成那个人。
+    if (kid && person && kid.who.person !== person && state === "out") {
+      const who = new Player(person, false);
+      kid.who.sprite.el.replaceWith(who.sprite.el);
+      kid.who = who;
+    }
     if (state === "gone") {
-      if (this.kids.delete(id)) this.wake();
+      if (kid) this.drop(id, kid);
       return;
     }
     if (!kid) {
-      if (state === "back") return;
-      this.kids.set(id, { p: walk && !reducedMotion() ? 0 : 1, to: 1, y: 0, cardY: 0, busy: true, done: false });
+      if (state === "back" || !person) return;
+      const who = new Player(person, false);
+      this.folk?.append(who.sprite.el);
+      this.kids.set(id, { who, p: walk && !reducedMotion() ? 0 : 1, to: 1, y: -1, cardY: 0, done: false, ok: true, phase: 0 });
     } else if (state === "back" && !kid.done) {
       kid.done = true;
-      kid.busy = false;
+      kid.ok = ok;
       kid.to = 0;
-      if (reducedMotion()) this.kids.delete(id);
+      if (reducedMotion()) this.drop(id, kid);
     }
     this.wake();
   }
+  /** 它此刻在干什么：站在卡片边上照着演。 */
+  kidDoing(id: string, d: Doing) {
+    this.kids.get(id)?.who.act(d, false);
+    this.wake();
+  }
+  private drop(id: string, kid: Kid) {
+    kid.who.sprite.el.remove();
+    this.kids.delete(id);
+    this.wake();
+  }
 
-  setCast(cast: Cast) {
-    const c = this.cast;
-    if (c.at === cast.at && c.pose === cast.pose && c.face === cast.face && c.prop === cast.prop && c.busy === cast.busy && c.asking === cast.asking) return;
-    this.cast = cast;
+  /** 小人是谁、站哪、在干什么。 */
+  setCast(person: Person, at: string | null, doing: Doing) {
+    let first = false;
+    if (this.lead?.person !== person) {
+      this.lead?.sprite.el.remove();
+      this.lead = new Player(person, true);
+      this.house();
+      first = true;
+    }
+    this.lead.act(doing, first);
+    this.at = at;
     this.invalidate();
+  }
+  setDark(dark: boolean) {
+    if (this.dark === dark) return;
+    this.dark = dark;
+    this.nudge(60);
+  }
+
+  /** 歇着的时候动一会儿。 */
+  private nudge(ms: number) {
+    this.until = Math.max(this.until, performance.now() + ms);
+    this.wake();
+  }
+  private stir = (): boolean => {
+    if (!this.lead || this.figY < 0 || this.raf) return false;
+    this.nudge(1400 + Math.random() * 1200);
+    return true;
+  };
+  /** 鼠标离小人近不近：近就看过来。 */
+  private near(): [number, number] | null {
+    if (!this.mouse || !this.lead) return null;
+    const r = this.lead.sprite.el.getBoundingClientRect();
+    const { k } = this.layout.figure;
+    const x = this.mouse.x - (r.left + r.width * 0.41);
+    const y = this.mouse.y - (r.top + r.height - 185 * k);
+    return Math.hypot(x, y) < 190 ? [clamp(x / 70, -1, 1), clamp(y / 70, -1, 1)] : null;
   }
 
   // ---- 谁是最新的动作 ----
@@ -301,14 +447,17 @@ export class Director {
     if (this.dirty) this.measure();
     let moving = this.stepCards(dt, now, still);
     moving = this.stepFolk(dt, still) || moving;
-    const busy = !still && (this.cast.busy || [...this.cards.values()].some((c) => c.live && c.show > 0));
-    // 只剩抖动时不用每帧画：小人呼吸、眨眼 30 帧足够。
+    moving = this.stepPerch(dt, still) || moving;
+    const acting = [...this.players()].some((p) => !p.resting()) || now < this.until;
+    const busy = !still && (acting || [...this.cards.values()].some((c) => c.live && c.show > 0));
+    // 只剩抖动时不用每帧画：小人演着 30 帧足够。
     if (moving || !busy || now - this.lastPaint >= 32) {
       this.paintCards(now, still);
-      this.paintFolk(now, still);
+      this.paintFolk(now, still, !busy);
       this.lastPaint = now;
     }
     if (moving || busy || now < this.settleUntil) this.raf = requestAnimationFrame(this.frame);
+    else lull();
   };
 
   private measure() {
@@ -336,7 +485,7 @@ export class Director {
       if (y !== undefined) card.target = y;
     }
     // 刚发出去、还什么都没有：站在这一轮（轮次根节点）旁边。
-    const el = this.cast.at ? (this.anchors.get(this.cast.at) ?? this.content!.querySelector<HTMLElement>(`[data-nav-turn="${CSS.escape(this.cast.at)}"]`)) : null;
+    const el = this.at ? (this.anchors.get(this.at) ?? this.content!.querySelector<HTMLElement>(`[data-nav-turn="${CSS.escape(this.at)}"]`)) : null;
     if (el) {
       const top = this.topOf(el);
       // 长的一段（正文）站在末尾那一行旁边：它正写到那里。
@@ -422,25 +571,41 @@ export class Director {
     if (ink !== this.inkKey && this.ink) this.ink.innerHTML = this.inkKey = ink;
   }
 
+  /** 有事在干就从输入框后面探出来，干完庆祝一下再缩回去：不挡着看对话。 */
+  private stepPerch(dt: number, still: boolean): boolean {
+    const { perch, lead } = this;
+    if (!perch || !lead || this.layout.mode !== "inline") return false;
+    const to = lead.resting() ? 0 : 1;
+    this.up = still ? to : to + (this.up - to) * Math.exp(-dt / 0.09);
+    if (Math.abs(this.up - to) < 0.004) this.up = to;
+    perch.style.visibility = this.up > 0 ? "visible" : "hidden";
+    if (this.up > 0) {
+      const stage = perch.parentElement!;
+      const tops = [...stage.querySelectorAll<HTMLElement>("[data-composer], [data-composer-strip]")].map((el) => el.getBoundingClientRect()).filter((r) => r.height > 0);
+      if (tops.length) {
+        const base = stage.getBoundingClientRect();
+        // 开场放大时整块带着缩放：换回舞台自己的坐标。
+        const k = base.width / stage.offsetWidth || 1;
+        const y = (Math.min(...tops.map((r) => r.top)) - base.top) / k;
+        perch.style.translate = `${this.layout.col.x + this.layout.figure.x}px ${(y - perch.offsetHeight).toFixed(1)}px`;
+      }
+      lead.sprite.el.style.translate = `0 ${((1 - this.up) * 1.1 * TALL * this.layout.figure.k).toFixed(1)}px`;
+    }
+    return this.up !== to;
+  }
+
   private stepFolk(dt: number, still: boolean): boolean {
     let moving = false;
-    if (this.layout.mode !== "full" || this.figTo < 0) return false;
-    const to = this.figTo + FEET;
+    if (this.layout.mode === "inline" || this.figTo < 0 || !this.lead) return false;
+    const to = this.figTo + FEET * TALL * this.layout.figure.k;
     if (this.figY < 0 || still) this.figY = to;
     const was = this.figY;
     // 走过去：离得远走得快，但不会瞬移。
     const next = to + (was - to) * Math.exp(-dt / FOLLOW.walk);
     this.figY = Math.abs(next - to) < 0.5 ? to : next;
-    this.speed = dt > 0 ? Math.abs(this.figY - was) / dt : 0;
-    const goal = POSE[this.cast.pose];
-    if (still) this.pose = goal;
-    else if (this.pose !== goal) {
-      this.pose = mixPose(this.pose, goal, 1 - Math.exp(-dt / FOLLOW.pose));
-      if (this.pose.every((v, i) => Math.abs(v - goal[i]) < 0.6)) this.pose = goal;
-      moving = true;
-    }
+    this.speed = dt > 0 ? mix(this.speed, Math.abs(this.figY - was) / dt, 0.35) : 0;
     if (this.figY !== to) moving = true;
-    this.phase += dt * 15;
+    this.phase += dt * (9 + Math.min(9, this.speed / 60));
     for (const [id, kid] of this.kids) {
       const card = this.cards.get(id);
       if (card?.at) {
@@ -449,58 +614,69 @@ export class Director {
       }
       if (kid.p !== kid.to) {
         kid.p = clamp(kid.p + (dt / KID_S) * (kid.to ? 1 : -1));
+        kid.phase += dt * 15;
         moving = true;
       } else if (kid.to === 0) {
-        this.kids.delete(id);
+        this.drop(id, kid);
         moving = true;
       }
     }
     return moving;
   }
 
-  private paintFolk(now: number, still: boolean) {
-    const folk = this.folk;
-    if (!folk) return;
-    const { col, card } = this.layout;
-    if (this.layout.mode !== "full" || this.figTo < 0) {
-      if (this.folkKey !== "") folk.innerHTML = this.folkKey = "";
+  private paintFolk(now: number, still: boolean, last: boolean) {
+    const { lead } = this;
+    const { col, card, figure } = this.layout;
+    if (!lead || !this.folk) return;
+    const off = this.layout.mode === "inline" || this.figTo < 0;
+    this.folk.style.display = off ? "none" : "";
+    if (off) {
+      if (this.up > 0) lead.paint(now, { k: figure.k, dark: this.dark, still, force: last });
+      if (this.trailKey !== "" && this.trail) this.trail.innerHTML = this.trailKey = "";
       return;
     }
-    const t = still || !this.cast.busy ? 0 : now / 1000;
-    const x = -58;
-    const walk = still ? 0 : gait(this.speed);
-    const busy = this.cast.busy || walk > 0.02;
-    const seed = busy && !still ? boilAt(now) : 1;
-    const breathe = Math.sin(t * 2.2) * 0.7 * (1 - walk);
-    let g = `<g transform="translate(${x} ${(this.figY + breathe).toFixed(1)})">${figureSvg(this.pose, { face: this.cast.face, prop: walk > 0.5 ? "" : this.cast.prop, seed, walk, phase: this.phase, t })}</g>`;
-    if (this.cast.asking) g += `<text x="${x - 5}" y="${(this.figY - 118 + Math.sin(t * 7) * 2.5).toFixed(1)}" class="sw-hand" font-size="30" fill="${ex("#f08c00")}">?</text>`;
+    const put = (p: Player, x: number, y: number) => void (p.sprite.el.style.translate = `${x.toFixed(1)}px ${y.toFixed(1)}px`);
+    const gaze = still ? null : this.near();
+    // 走动时跟着位置每帧画；站着演 30 帧。
+    lead.paint(now, { k: figure.k, dark: this.dark, still, walk: { phase: this.phase, amount: still ? 0 : clamp((this.speed - 40) / 150) }, over: gaze ? { gaze } : {}, force: last });
+    put(lead, figure.x, this.figY);
+    let trails = "";
     for (const kid of this.kids.values()) {
+      const el = kid.who.sprite.el;
+      el.style.visibility = kid.y < 0 ? "hidden" : "";
       if (kid.y < 0) continue;
-      const far = col.w + card.gap - 22;
-      const kx = mix(x + 14, far, kid.p);
+      const far = col.w + card.gap - 24;
+      const kx = mix(figure.x + 20, far, kid.p);
       // 从大人脚边走上那一行，快到了再走到卡片跟前。
       const ky = mix(mix(this.figY, kid.y + 18, clamp(kid.p * 4)), kid.cardY + 18, easeOut(clamp((kid.p - 0.7) / 0.3)));
       const stepping = kid.p !== kid.to && !still;
       const back = kid.to === 0;
       // 走过的虚线贴着这一行的下沿；到了就淡掉，不留在字下面。
       const trail = clamp(kid.p * 8) * clamp((1 - kid.p) * 5);
-      if (trail > 0.02) g += `<g opacity="${trail.toFixed(2)}">${stroke(wobble([[24, kid.y + 17], [(24 + kx) / 2, kid.y + 18.5], [Math.max(26, kx - 14), kid.y + 17]], 6, 1.4), 1, { color: ex("#a5d8ff"), width: 1.6, dash: "6 6" })}</g>`;
-      const k = kid.busy && !still ? boilAt(now + 90) : 1;
-      g += `<g opacity="${clamp(kid.p * 8).toFixed(2)}" transform="translate(${kx.toFixed(1)} ${ky.toFixed(1)}) scale(${back ? -0.5 : 0.5} .5)">${figureSvg(stepping ? POSE.stand : POSE.look, { face: "right", prop: back ? "note" : "", seed: k, walk: stepping ? 1 : 0, phase: this.phase * 1.1, t: still ? 0 : now / 1000 + 1, width: 3 })}</g>`;
+      if (trail > 0.02) trails += `<g opacity="${trail.toFixed(2)}">${stroke(wobble([[24, kid.y + 17], [(24 + kx) / 2, kid.y + 18.5], [Math.max(26, kx - 14), kid.y + 17]], 6, 1.4), 1, { color: ex("#a5d8ff"), width: 1.6, dash: "6 6" })}</g>`;
+      // 去的时候揣着任务，回来举着结果；没办成的垂头丧气空着手。
+      const walking: Partial<CastState> = back
+        ? { pose: kid.ok ? "carry" : "tired", mood: kid.ok ? "joy" : "sad", hold: kid.ok ? "document" : null, emote: "", flip: true, walk: { phase: kid.phase, amount: 1 } }
+        : { pose: "carry", mood: "determined", hold: "letter", emote: "", walk: { phase: kid.phase, amount: 1 } };
+      kid.who.paint(now, { k: KID_K, dark: this.dark, still, ...(stepping ? { over: walking } : {}), force: last });
+      put(kid.who, kx, ky);
+      el.style.opacity = clamp(kid.p * 8).toFixed(2);
     }
-    if (g !== this.folkKey) folk.innerHTML = this.folkKey = g;
-    if (this.cloud) this.placeCloud(x);
+    if (trails !== this.trailKey && this.trail) this.trail.innerHTML = this.trailKey = trails;
+    if (this.cloud) this.placeCloud();
   }
 
   /** 云朵 / 气泡的右边贴着头；钉着的 TODO 在上面就让到它下面。 */
-  private placeCloud(x: number) {
+  private placeCloud() {
     const cloud = this.cloud!;
     const w = cloud.offsetWidth;
     const h = cloud.offsetHeight;
     if (!w) return;
-    let y = this.figY - 88 - h / 2;
+    const { figure } = this.layout;
+    const head = this.figY - 165 * figure.k;
+    let y = head - 6 - h / 2;
     const scroller = this.content?.parentElement;
-    if (this.sheetBottom > 0 && scroller) y = Math.max(y, Math.min(scroller.scrollTop + this.sheetBottom + 10 - this.content!.offsetTop, this.figY - 70));
-    cloud.style.transform = `translate(${x - 34 - w}px, ${y.toFixed(1)}px)`;
+    if (this.sheetBottom > 0 && scroller) y = Math.max(y, Math.min(scroller.scrollTop + this.sheetBottom + 10 - this.content!.offsetTop, head + 14));
+    cloud.style.transform = `translate(${(figure.x - headGap(this.layout) - w).toFixed(1)}px, ${y.toFixed(1)}px)`;
   }
 }

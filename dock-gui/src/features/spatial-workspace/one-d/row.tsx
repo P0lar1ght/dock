@@ -13,9 +13,13 @@ import { useToolOutput, type WritingItem } from "../../../dock/liveTools";
 import { permissionParts } from "../../../dock/permission";
 import { prefs } from "../../../dock/prefs";
 import { AGENT_TONES, TONES, TYPE, ex } from "../theme";
-import { StampIcon, stampForTool } from "../stamps";
+import { doingOf } from "../../../dock/activity";
+import { drawingOf } from "../../../dock/drawing";
+import { agentPerson } from "../figure";
+import { Head } from "../folk/Head";
+import { StampIcon, stampForTool, type StampId } from "../stamps";
 import { called, kindOf, lineCount, newText, parseTests, pattern, resultLine, shortResult, targetOf, verbOf, type ActKind, type ToolItem } from "./acts";
-import { DiffBody, ReadBody, SearchBody, ShellBody } from "./bodies";
+import { DiffBody, DrawingBody, ReadBody, SearchBody, ShellBody } from "./bodies";
 import { StageCard } from "./card";
 import { Touched, TouchedLine, useAgentChanges, useCallChanges } from "./changes";
 import { useStage } from "./context";
@@ -226,10 +230,10 @@ function Tags({ item }: { item: ToolItem }) {
   return null;
 }
 
-export function CardHead({ stamp, title, meta, onClose }: { stamp: Parameters<typeof StampIcon>[0]["id"]; title: string; meta?: ReactNode; onClose?: () => void }) {
+export function CardHead({ stamp, title, meta, onClose }: { stamp: Parameters<typeof StampIcon>[0]["id"] | ReactNode; title: string; meta?: ReactNode; onClose?: () => void }) {
   return (
     <div className="flex h-9 items-center gap-2 px-3 pt-0.5" onClick={onClose} style={onClose ? { cursor: "pointer" } : undefined} title={onClose ? "收起" : undefined}>
-      <StampIcon id={stamp} height={19} />
+      {typeof stamp === "string" ? <StampIcon id={stamp as StampId} height={19} /> : stamp}
       <span className="sw-hand min-w-0 truncate text-[15.5px] leading-[1.3] text-ink">{title}</span>
       <span className={`${TYPE.meta} ml-auto max-w-[46%] shrink-0 truncate tabular-nums`}>{meta}</span>
     </div>
@@ -276,10 +280,13 @@ function MiniLine({ item, text, touched }: { item: ToolItem; text: string; touch
 }
 
 function ActingBody({ item, kind, writing, play, live, lookFor, threadId }: { item: ToolItem; kind: ActKind; writing: boolean; play: boolean; live: ReturnType<typeof useToolOutput>; lookFor: string; threadId: string }) {
-  const { name } = called(item);
+  const { name, args } = called(item);
   if (item.status === "failed" && kind !== "shell") {
     return <div className={`${TYPE.mono} max-h-[120px] overflow-hidden whitespace-pre-wrap break-words !text-[#c92a2a]`}>{item.output.trim()}</div>;
   }
+  // 画布：正文在画布上演，这里只列说的话。有图的（看一眼画面、素材图鉴）照样看图。
+  const drawing = item.images.length === 0 ? drawingOf(name, args) : null;
+  if (drawing && (drawing.steps.length > 0 || drawing.things.length > 0)) return <DrawingBody drawing={drawing} writing={writing || item.status === "running"} />;
   if (writing && kind !== "edit" && kind !== "write") return <div className={`${TYPE.meta} py-1`}>想好了，正要动手…</div>;
   if (kind === "search" && name === "grep") {
     const body = <SearchBody item={item} play={play} />;
@@ -375,15 +382,21 @@ function AgentRow({ item, threadId }: { item: ToolItem; threadId: string }) {
   const [held, setHeld] = useState(fresh);
   const openIt = sub ? () => store.openSubagent(threadId, sub.info.agentId) : undefined;
   const id = item.id;
+  // 和 2D 画布上那个子代理是同一个人。
+  const kid = agentPerson(role, `${threadId}/${sub?.info.agentId ?? id}`);
 
   useEffect(() => {
     if (fresh) director.setLatest(id);
   }, [director, fresh, id]);
   // 小人走出去、拿着结果走回来。历史里的不演。
   useEffect(() => {
-    if (running) director.sendKid(id, "out", fresh);
-    else director.sendKid(id, "back", fresh);
-  }, [director, id, running, fresh]);
+    if (running) director.sendKid(id, "out", fresh, kid);
+    else director.sendKid(id, "back", fresh, kid, status === "completed");
+  }, [director, id, running, fresh, kid, status]);
+  const doing = useMemo(() => (sub ? doingOf(sub.thread) : null), [sub]);
+  useEffect(() => {
+    if (running && doing && doing.kind !== "idle" && doing.kind !== "done") director.kidDoing(id, doing);
+  }, [director, id, running, doing]);
   useEffect(() => () => director.sendKid(id, "gone", false), [director, id]);
   useEffect(() => {
     if (running || !held) return;
@@ -410,7 +423,7 @@ function AgentRow({ item, threadId }: { item: ToolItem; threadId: string }) {
         <StageCard id={id} spot={spot} fresh={fresh} tone={tone} live={running} slim={!showing} onClick={openIt} title={facts || undefined}>
           {showing ? (
             <>
-              <CardHead stamp="person/child" title={role} meta={facts || undefined} />
+              <CardHead stamp={<Head person={kid} size={26} mood={status === "failed" ? "sad" : running ? "calm" : "happy"} className="-my-1" />} title={role} meta={facts || undefined} />
               <div className="flex flex-col gap-1 px-3 pb-3">
                 {running ? (
                   <>
@@ -442,7 +455,7 @@ function AgentRow({ item, threadId }: { item: ToolItem; threadId: string }) {
             </>
           ) : (
             <div className="flex h-8 items-center gap-2 px-3">
-              <StampIcon id="person/child" height={17} />
+              <Head person={kid} size={22} mood={status === "failed" ? "sad" : "happy"} />
               <span className={`${TYPE.body} min-w-0 truncate`} style={error ? { color: TONES.failed.text } : undefined} title={line}>
                 {line}
               </span>

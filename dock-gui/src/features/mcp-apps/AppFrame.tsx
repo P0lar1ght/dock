@@ -20,6 +20,7 @@ import { IN_TAURI } from "../../components/chrome";
 import { useDockStore, useDockClient } from "../../dock/store";
 import { useDarkTheme } from "../../dock/prefs";
 import { currentClient, type DockClient } from "../../dock/client";
+import { CanvasActivity } from "./CanvasActivity";
 import { appCall, appContext, appRead, appResource, appViewExpose, handleViewCalls, viewToolsSupported } from "./api";
 
 /** 交给界面的一次调用。`result` 到了才发 tool-result；`cancelled` 发 tool-cancelled。 */
@@ -48,6 +49,12 @@ export interface AppFrameProps {
   fill?: boolean;
   className?: string;
 }
+
+/**
+ * Dock 自带的画布：只有它收得到 `hostContext.dockActivity`（Agent 此刻在干什么、正在想的那一句）。
+ * 别的 MCP App 不给——对话内容不顺手漏给第三方界面。
+ */
+const CANVAS = { server: "canvas", uri: "ui://canvas/board.html" };
 
 const HOST_INFO = { name: "Dock", version: "0.1.0" };
 
@@ -387,6 +394,10 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
     if (ready) void bridge.current?.sendHostContextChange(themeContext(dark));
   }, [ready, dark]);
 
+  // 画布板边的小搭档照着 Agent 此刻在干的事演（看着最新的那张画布时）。
+  const acting = ready && threadId !== null && server === CANVAS.server && uri === CANVAS.uri && (displayMode === "fullscreen" || (call !== null && !call.result && !call.cancelled));
+  const sendActivity = (a: { kind: string; text?: string } | null) => void bridge.current?.sendHostContextChange({ dockActivity: a } as McpUiHostContext);
+
   // 调用：先发输入，结果到了再发结果。
   const sentInput = useRef<string | null>(null);
   const sentResult = useRef<string | null>(null);
@@ -448,6 +459,7 @@ export function AppFrame({ server, uri, threadId, tool, call, displayMode, onReq
       style={fill ? undefined : { height }}
     >
       {!ready && <div className="absolute inset-0 animate-pulse bg-fill" />}
+      {acting && <CanvasActivity threadId={threadId} send={sendActivity} />}
       <iframe
         ref={frame}
         title={`${server} 界面`}

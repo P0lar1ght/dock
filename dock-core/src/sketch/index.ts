@@ -8,5 +8,6 @@ export { blinkAt, chatter, drawActor, type ActorOut, type Anchors } from "./acto
 export * from "./props.ts";
 export * from "./fx.ts";
 export { actorAt, ACTOR_H, ACTOR_W, moodForPose, poseForMood, propForPose, type CastState } from "./cast.ts";
+export { ACTIVITY_KINDS, activityNote, isActivity, Performer, type Activity, type ActivityKind, type Beat } from "./acting.ts";
 export * from "./backdrop.ts";
 export { catalog } from "./catalog.ts";

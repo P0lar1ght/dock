@@ -49,12 +49,12 @@
   - 表演：`{ act, pose | mood | hold | emote | state | level … }`、`{ move, to | along | dx/dy, how }`（walk / run / jump / fly / slide / sneak）、`{ motion, id }`、`{ exit, how }`。
   - 指给人看：`{ send: { from, to }, as? }`（把东西抛过去；`along` 是光点沿箭头跑）、`{ bubble, text | prop, style }`、`{ fx, id | pos }`、`{ mark, how }`（手画圈、叉、勾、下划线…）、`{ point }`、`{ pulse }`、`{ camera }`。
   - 改图形：`update` / `delete` / `clear`（只清这一场）和 `ops` 的那几种。
-- **名字**：53 个角色、53 种姿势、28 种情绪、171 样物件、18 种布景、18 种特效、16 种动作；常见同义词和中文名都认，认不出报错并给最像的几个。
+- **名字**：53 个角色、54 种姿势、28 种情绪、171 样物件、18 种布景、18 种特效、16 种动作；常见同义词和中文名都认，认不出报错并给最像的几个。
   名单在 `assets/cast.json`（从 `dock-core/src/sketch` 生成），全表见 `canvas_guide { topics: ["cast"] }`。
 - **存成什么**：人物、物件、布景是画板上的 `image` 元素，`customData` 带 `dockActor` / `dockProp` / `dockBackdrop`，图片是静止的样子；播放、看板、出片时由 `stage.ts` 逐帧画活的。能选中、拖动、连箭头。
 - **边写边演**：模型还在写参数时，界面把写完的几步发给 `canvas_draft` 试算并立刻开演；追上了，主持就原地琢磨、头上冒出正在写的那句；写完无缝接到存下来的那份（试算和真跑用同一颗随机种子，结果逐字节一样）。
 - 平时直接 `canvas_edit` / `canvas_graph` 改图：先出淡淡的草稿，结果到了由主持几秒内一笔笔描实；用户一动手立刻全部显示。
-- 宿主可以在 `hostContext.dockActivity`（`{ kind, text? }`）里告诉画布 Agent 正在干什么（think / write / read / search / run / browse / draw / talk / wait / done / error），小搭档跟着做动作；桌面端会送。
+- 宿主可以在 `hostContext.dockActivity`（`{ kind, text? }`）里告诉画布 Agent 正在干什么（listen / think / plan / recall / search / got / read / browse / write / draw / run / delegate / talk / wait / oops / done / error；怎么演在 `dock-core/src/sketch/acting.ts`，和桌面端 Spatial 的小人同一份），小搭档跟着做动作，不认识的当它不在；桌面端会送。
 
 - 图形 `type`：`rectangle` `ellipse` `diamond` `text` `arrow` `line` `stamp` `image` `math` `slice` `axes`，以及 `{ "actor": … }` / `{ "prop": … }`（HTML 卡片走 `canvas_html`，见下面「HTML 卡片」）。
   - `image`：`svg` 内联 `<svg>` 标记（≤ 200 KB，不许 `<script>` / `<foreignObject>`），按 `viewBox` 保持比例；存进场景 `files`（`dock-svg-<哈希>`，骨架引用的文件不被回收）。

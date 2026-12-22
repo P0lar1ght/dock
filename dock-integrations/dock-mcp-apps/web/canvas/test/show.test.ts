@@ -128,3 +128,22 @@ test("站近了，脚下的名字错开一行，不叠在一起", () => {
   const three = nameShifts([name("a", 100, 200), name("b", 250, 200), name("c", 400, 200)]);
   assert.deepEqual([...three.keys()], ["b__name"]);
 });
+
+test("台上没空地了，主持从底边探头也不站在字幕里", () => {
+  const at = (id: string, x: number) => ({ ...actor(id, x - 168, 330), width: 336, height: 476 }) as El;
+  const say = "可它还不知道，要找的那台电脑住在哪儿呢";
+  const { tl, host } = play([
+    step(1, "两个人都到齐了。", [at("a", 370), at("b", 1230)], { scene: room, base: { elements: [], pending: [] } }),
+    step(2, say, [at("c", 800)]),
+  ]);
+  const half = ([...say].length * VIEW.height * 0.037) / 2;
+  let peeked = 0;
+  for (let t = tl.steps[1].start; t < tl.steps[1].end; t += 0.1) {
+    const h = host.at(t, t, null);
+    if (!h || h.tip || h.y < VIEW.height + 60 * h.k) continue;
+    peeked++;
+    const gap = Math.abs(h.x - VIEW.width / 2) - half - 36 * h.k;
+    assert.ok(gap > 0, `t=${t.toFixed(1)} 站进字幕里 ${(-gap).toFixed(0)}px`);
+  }
+  assert.ok(peeked > 5, `这场戏得真的探头才算数：${peeked}`);
+});

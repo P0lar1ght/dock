@@ -2,6 +2,7 @@
 
 import { createContext, useContext } from "react";
 import type { PendingItem } from "dock-core";
+import type { Person } from "../figure";
 import type { Director } from "./director";
 import type { StageLayout } from "./place";
 
@@ -9,6 +10,8 @@ export interface StageValue {
   director: Director;
   layout: StageLayout;
   threadId: string;
+  /** 左边站着的小人是谁。 */
+  person: Person;
   /** 右边的卡挂在这里（portal）；还没挂上是 `null`。 */
   cards: HTMLElement | null;
   setCards: (el: HTMLElement | null) => void;

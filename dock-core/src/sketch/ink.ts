@@ -576,6 +576,17 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 export function toSvg(marks: readonly Mark[], opt: PaintOptions = {}): string {
   const color = opt.color ?? ((h: string) => h);
   let out = "";
+  if (opt.halo) {
+    // 和 paint 里那一圈一样：轮廓胖一圈，垫在最底下。
+    const { w } = opt.halo;
+    let d = "";
+    for (const m of solid(marks)) {
+      if (m.caps) d += m.caps.filter((q) => q.c.length > 1).map((q) => pathD(capOutline(q, m.width / 2 + w, m.seed))).join("");
+      else if (m.fill && m.pts.length > 2) out += `<path d="${pathD(m.pts)}" fill="${opt.halo.color}" stroke="${opt.halo.color}" stroke-width="${f(m.width + w * 2)}" stroke-linejoin="round"/>`;
+      else if (m.ink && m.width > 0) d += pathD(inkOutline({ ...m, width: m.width + w * 2 }));
+    }
+    if (d) out += `<path d="${d}" fill="${opt.halo.color}"/>`;
+  }
   for (const m of marks) {
     if (m.alpha <= 0) continue;
     if (m.text) {
