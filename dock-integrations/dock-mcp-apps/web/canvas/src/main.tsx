@@ -977,7 +977,9 @@ function Board() {
       const run = timelineRun.current;
       const lines = spokenLines(run);
       // 配了语音服务就带配音导出：先把每一句备齐，画面按真实长度排。缺一句都不带，免得念一半没声了。
-      let why = await refreshDub();
+      const wrong = await refreshDub();
+      // 本来就没有要念的话：没声音是应该的，不用说明。
+      let why = lines.length ? wrong : null;
       if (dubRef.current && lines.length) {
         const total = new Set(lines).size;
         narration.current.retry();
