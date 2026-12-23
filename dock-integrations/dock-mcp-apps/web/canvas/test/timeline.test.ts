@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { buildTimeline, cameraAt, freshRun, remapTime, resolveCamera, SENTENCE_GAP, sentences, speechSeconds, spokenLines, tokens, type El, type Materialize, type TraceStep } from "../src/timeline.ts";
+import { buildTimeline, captionPieces, cameraAt, freshRun, remapTime, resolveCamera, SENTENCE_GAP, sentences, speechSeconds, spokenLines, tokens, unspell, type El, type Materialize, type TraceStep } from "../src/timeline.ts";
 
 /** 假的骨架转换：骨架原样当元素，带 label 的另生 `<id>-label`。 */
 const materialize: Materialize = (pending) => {
@@ -64,13 +64,19 @@ test("elements appear on their words, labels are typed after the box, and the en
   const ids = end0.elements.map((e) => e.id);
   assert.ok(["client", "client-label", "server", "req"].every((id) => ids.includes(id)), ids.join(","));
   assert.ok(ids.indexOf("client-label") === ids.indexOf("client") + 1, "标签紧跟它的框（图层）");
-  // 画到一半：矩形从角上拖出来（尺寸小于终态）
-  let sawPartial = false;
+  // 画到一半：几何一直是终态，画了几成在 live 里，只增不减；笔在这段时间里真的在画它
+  const drawn: number[] = [];
   for (let t = s0.start; t < s0.end; t += 0.02) {
-    const c = tl.frameAt(t).elements.find((e) => e.id === "client");
-    if (c && (c.width as number) < 100 && (c.width as number) > 1) sawPartial = true;
+    const f = tl.frameAt(t);
+    const c = f.elements.find((e) => e.id === "client");
+    if (!c) continue;
+    assert.equal(c.width, 100);
+    drawn.push(f.live.get("client")?.draw ?? 1);
   }
-  assert.ok(sawPartial, "矩形是画出来的，不是一下子出现");
+  assert.ok(drawn.filter((u) => u > 0.05 && u < 0.95).length > 5, "矩形是画出来的，不是一下子出现");
+  assert.ok(drawn.every((u, i) => i === 0 || u >= drawn[i - 1] - 1e-9), "越画越全");
+  assert.equal(drawn[drawn.length - 1], 1);
+  assert.ok(tl.pens.some((p) => p.el.id === "client" && p.t1 > p.t0), "有笔在画它");
   // 字幕跟着句子
   assert.equal(tl.frameAt(s0.start + 0.1).caption, "A client sends a request to the server.");
   // 最后一帧：旧图形淡出删掉了，dot 在终点
@@ -78,6 +84,15 @@ test("elements appear on their words, labels are typed after the box, and the en
   assert.ok(!last.elements.some((e) => e.id === "old"));
   const dot = last.elements.find((e) => e.id === "dot")!;
   assert.equal(dot.x, 540);
+});
+
+test("a word spelled out for the voice is joined again on screen", () => {
+  assert.equal(unspell("D N S 就像通讯录，I P 是门牌号"), "DNS 就像通讯录，IP 是门牌号");
+  assert.equal(unspell("Plan A B 都行"), "Plan AB 都行");
+  assert.equal(unspell("A client sends I am"), "A client sends I am");
+  const tl = buildTimeline([{ v: 2, runId: "r", targetRev: 1, step: 1, total: 1, say: "D N S 在哪。", beats: [] }], materialize);
+  assert.equal(tl.frameAt(tl.steps[0].start + 0.1).caption, "DNS 在哪。");
+  assert.equal(tl.steps[0].sentences[0].text, "D N S 在哪。", "念的还是拆开的");
 });
 
 test("send cue runs along the arrow; move follows its path, not a straight line", () => {
@@ -239,4 +254,16 @@ test("remapTime keeps the same step at the same progress when lengths change", (
   assert.equal(remapTime(a, b, 0), 0, "还没开始");
   assert.ok(Math.abs(remapTime(a, a, 1.234) - 1.234) < 1e-9);
   assert.ok(remapTime(a, b, a.duration) <= b.duration);
+});
+
+test("long captions come one line at a time, split where a speaker would breathe", () => {
+  assert.deepEqual(captionPieces("第一步，找地址。"), ["第一步，找地址。"]);
+  const zh = captionPieces("把常用的答案放在手边的架子上，下次再有人问起来，伸手就能拿到，不用再跑一趟图书馆。");
+  assert.ok(zh.length >= 2 && zh.every((s) => [...s].length <= 30), JSON.stringify(zh));
+  assert.equal(zh.join(""), "把常用的答案放在手边的架子上，下次再有人问起来，伸手就能拿到，不用再跑一趟图书馆。");
+  const en = captionPieces("A cache is a shelf right beside your desk: the answers you keep asking for stay there.");
+  assert.deepEqual(en, ["A cache is a shelf right beside your desk:", "the answers you keep asking for stay there."]);
+  // 一口气没有标点的长句子，断在词之间，不剩一小截尾巴。
+  const run = captionPieces("this sentence simply goes on and on without any punctuation at all until the caption is far too wide");
+  assert.ok(run.length === 2 && Math.abs(run[0].length - run[1].length) < 25, JSON.stringify(run));
 });

@@ -23,6 +23,8 @@ export class Voice {
   private audio: HTMLAudioElement | null = null;
   private gap = 0;
   private rate = 1;
+  /** 角色的嗓门：播快一点就尖、慢一点就沉。 */
+  private pitch = 1;
   /** 正在读第几步（读完了为 null）。 */
   speaking: number | null = null;
 
@@ -50,16 +52,17 @@ export class Voice {
   /** 倍速：配音当场变，系统语音从下一句起变。 */
   setRate(rate: number) {
     this.rate = rate;
-    if (this.audio) this.audio.playbackRate = rate;
+    if (this.audio) this.audio.playbackRate = rate * this.pitch;
   }
 
   /**
    * 读这几句；读完（或出错）调 `done`。再调一次会先停掉上一次。
    * `skip`：第一句从第几秒开始（拖进度条拖到了句子中间；只对配音有效）。
    */
-  speak(step: number, lines: readonly string[], rate: number, done: () => void, skip = 0) {
+  speak(step: number, lines: readonly string[], rate: number, done: () => void, skip = 0, pitch = 1) {
     this.cancel();
     this.rate = rate;
+    this.pitch = pitch;
     if (!lines.length) {
       done();
       return;
@@ -85,7 +88,7 @@ export class Voice {
   }
 
   private playClip(clip: Clip, from: number, my: number, next: () => void) {
-    if (from >= clip.seconds) {
+    if (from >= clip.seconds / this.pitch) {
       next();
       return;
     }
@@ -100,8 +103,9 @@ export class Voice {
     a.onended = end;
     a.onerror = end;
     a.src = clipUrl(clip);
-    a.playbackRate = this.rate;
-    if (from > 0) a.currentTime = from;
+    a.preservesPitch = this.pitch === 1;
+    a.playbackRate = this.rate * this.pitch;
+    if (from > 0) a.currentTime = from * this.pitch;
     a.play().catch(end);
   }
 
@@ -112,6 +116,7 @@ export class Voice {
       u.voice = v;
       u.lang = v.lang;
     } else u.lang = CJK.test(u.text) ? "zh-CN" : "en-US";
+    u.pitch = Math.max(0.4, Math.min(1.8, 1 + (this.pitch - 1) * 2.4));
     u.rate = Math.max(0.5, Math.min(2, this.rate));
     u.onend = next;
     u.onerror = next;

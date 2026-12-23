@@ -1,11 +1,12 @@
 {
   "name": "dock-core",
   "version": "0.1.0",
-  "description": "dock.1 协议核心：类型化线程事件 + 线程状态 reducer。纯 TS，无 DOM、无运行时依赖。",
+  "description": "dock.1 协议核心（类型化线程事件 + 线程状态 reducer）与共用手绘引擎（./sketch）。纯 TS，无 DOM、无运行时依赖。",
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./sketch": "./src/sketch/index.ts"
   },
   "engines": {
     "node": ">=22.18"

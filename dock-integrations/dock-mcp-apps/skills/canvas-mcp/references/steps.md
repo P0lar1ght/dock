@@ -1,89 +1,115 @@
-# Stepped, narrated drawing (`canvas_run_steps`)
+# `canvas_run_steps` in full
 
-`canvas_run_steps { steps, page? }` applies every step atomically (any error changes nothing) and records
-a timeline the canvas plays back: captions from `say`, each action at its moment, the camera following.
-The final board stays fully editable. The result says roughly how long playback takes.
+`canvas_run_steps { steps, append?, page? }` applies every step atomically (any error changes nothing) and records a
+performance the canvas plays back: captions and voice from `say`, each action at its word, a narrator on stage, the
+camera following. The final board stays fully editable. `append: true` continues the last run (one call per chapter of
+a long piece). All names (roles, poses, moods, things, backdrops, effects): topic `cast`.
 
 ## Steps
 
 ```json
-{ "say": "One to three sentences, written as they should sound.", "do": [], "pause": 0.5 }
+{ "scene": "office", "say": "One or two short sentences, written as they should sound.", "who": "id", "do": [], "pause": 0.5 }
 ```
 
 | Field | |
 | --- | --- |
-| `say` | The narration: shown as a caption, read aloud when the viewer turns on the voice. English, Chinese or mixed. Optional (a silent step). |
-| `do` | The actions, in the order they happen. May be left out when the step only talks. |
-| `pause` | Seconds of stillness after the step (0–10). End the last step on about 1. |
-| `duration` | For a silent step: how long it lasts (0–30 s). |
+| `scene` | Where it plays: a backdrop name, or `{ "id", "title", "backdrop", "transition" }`. Later steps stay there until the next `scene`. Naming the `id` again goes back to it, with everybody still standing where they were. `transition`: `page` (default, a page turn), `pan`, `wipe`, `iris`, `fade`, `cut`. `title` is the chapter name in the player. Leave `scene` out altogether to work on the open board |
+| `say` | The caption, read aloud when there is a voice. English, Chinese or mixed. Leave it out for a silent step |
+| `who` | The id of the person or thing (with a `mood`) who says it: speech bubble, moving mouth, their own voice. They may enter or leave during the same step. Pick someone who is in this scene; from anywhere else the line becomes a caption (or goes to the one person here with the same role). Without `who` the narrator speaks |
+| `host` | What the narrator does: `false` hides them, or a pose / `{ "pose", "mood" }`. Left out, they walk to what they talk about, draw, point, and put on a face that fits the sentence |
+| `do` | The actions, in the order they happen |
+| `pause` | Seconds of stillness after the step (0–10). About 1 at the very end |
+| `duration` | For a silent step: how long it lasts (0–30 s) |
 
-A step lasts as long as its sentences take to say (about 4 syllables a second; one Chinese character is one
-syllable) or as long as its actions take, whichever is longer.
+A step lasts as long as its sentences take to say (about 4 syllables a second; one Chinese character is one) or as long
+as its actions take, whichever is longer.
+
+## Where things stand
+
+Each scene is its own stage of **1600 × 900**; coordinates in it start at its top-left corner. Rather than counting, use:
+
+- `pos`: a column `far-left` `left` `mid-left` `center` `mid-right` `right` `far-right`, and a height `floor` (default for
+  people and things: feet on the ground), `lower`, `middle`, `upper`, `top`. `"right top"`, `"center upper"`. For text and
+  shapes the default height is the middle.
+- `beside` / `above` / `below`: an id (`side: "left"`, `gap`). `on`: the centre of an id or a point.
+- `x`, `y` (people and things: where the feet are; other shapes: top-left corner), when you need it exact.
+
+Without any of these a new thing takes a free spot. Keep `top` free for titles, and air above whoever speaks.
 
 ## Timing an action
 
-Every action may carry, beside its op:
-
 | Field | |
 | --- | --- |
-| `at` | A word or short phrase copied from this step's `say`: the action starts when the caption reaches it. Or a number: seconds from the start of the step. Without `at`, the action starts when the previous one ends. |
-| `duration` | Seconds the animation takes (0–30). Each op has a sensible default; `0` switches instantly. |
-| `enter` | How added things appear: `draw` (default: shapes drag out, lines grow, text is typed, labels typed after their box), `fade`, or `none` (just there — use for context the viewer already knows). |
+| `at` | A word or short phrase copied from this step's `say`: the action happens when it is said. Or seconds from the start of the step (`0`). Without it, the action follows the previous one |
+| `duration` | Seconds the action takes (0–30). Each has a sensible default; `0` = at once |
+| `enter` | How something new appears: `draw` (default: drawn by hand; people and things sketch themselves in), `pop`, `drop` (falls and lands), `grow`, `fly`, `walk` (from the wings), `fade`, `none` (already there) |
+| `exit` | How a deleted thing leaves: `erase`, `pop`, `poof`, `fly`, `walk`, `fade` |
 
-`at` phrases must appear in `say` **in the order they are spoken**; matching ignores case and punctuation. A
-phrase that is not found (or comes before the previous one) does not fail the call: the action runs right after
-the previous one, and the result says which `at` missed.
-Actions with the same `at` start together. Name both ends before the arrow between them: "the client sends a
-request to the server" cannot draw the request at "sends" — the server is not there yet.
+`at` words must come in the order they are spoken; case and punctuation don't matter. A word that is not found does not
+fail the call: the action follows the previous one, and the result says which `at` missed. Same `at` = together.
 
-## Ops
+## Actions
 
-Write an action as `{ "op": "edit", ... }`, or let the key name the op: `{ "add": ... }`, `{ "update": ... }`,
-`{ "delete": [...] }` are `edit`; `{ "nodes": ... }` is `graph`; `{ "html": ... }` is `html`; `{ "send": ... }`, `{ "pulse": ... }`,
-`{ "point": ... }`, `{ "camera": ... }`, `{ "focus": ... }`, `{ "move": ... }` are cues.
+The key names the action; `{ "op": "…" }` works too.
 
-Scene ops (same arguments as `canvas_edit` and its `ops`):
-- `edit`: `clear?`, `delete?` (ids), `update?` (objects with `id`; `id` may be a list), `add?` (objects). A single
-  object is accepted where a list is expected.
-- `graph`: `nodes`, `edges?`, `layout?` (`layered` | `layered_lr` | `row` | `column` | `grid`), `columns?`, `gap_x?`, `gap_y?`
-- `style`, `layer`, `align`, `distribute`, `layout`, `place`, `fit_text`, `duplicate`, `group`
-- `html`: an HTML card, same fields as `canvas_html` (a whole `html`, `data`, `title`, position — no
-  `old_string`): reveal a dashboard, or change its numbers on cue.
+**Put on stage**
 
-`update` animates: positions, sizes, `opacity`, colours and `strokeWidth` tween; `dx` / `dy` move relative to
-where a shape is; `text` and `fontSize` change; a plot's `p` makes its curve move; a formula's `tex` swaps the
-formula. Arrows attached to a moved shape follow it.
-
-## Cues (change nothing on the board)
-
-| Cue | |
+| Action | |
 | --- | --- |
-| `{ "pulse": "id" }` or `{ "pulse": ["a", "b"] }` | The shape swells and settles: "this one changed / answers". |
-| `{ "point": "id" }`, `{ "point": [x, y] }`, `{ "point": ["plot", 2.5] }` | A laser pointer circles it: "this one". |
-| `{ "send": { "along": "arrowId" } }` | A glowing dot runs along the arrow: a request, a message, a signal. `along` may be a list of arrow ids (dots run at once), or points. `color`, `reverse: true` (runs end → start, for a reply). Legacy `from` + `to` finds the arrow between them. |
-| `{ "move": "id", "along": "arrowId" }` | The shape **itself** travels: its centre goes from where it is along the arrow / line / points and stays at the end. `span: [0.2, 0.6]` travels only that part; `reverse: true`. |
-| `{ "camera": { "fit": ["a", "b"], "padding": 80 } }` | Moves the view to those shapes. `{ "fit": "all" }` or `"camera": "reset"` shows everything; `{ "x", "y", "width", "height"? }` shows that area. Use it to start a new scene or to zoom in on a detail. |
-| `{ "focus": ["a", "b"] }` | Like `camera.fit` (kept for older scripts). |
+| `{ "actor": "dev", "id", "pos", "pose", "mood", "hold", "emote", "label", "size" }` | A person (or animal, robot, ghost, bug …) |
+| `{ "prop": "server", "id", "pos", "state", "level", "text", "mood", "label", "size" }` | A thing. `mood` gives it a face |
+| `{ "title": "…", "sub": "…" }` | A big heading with a hand-drawn underline |
+| `{ "text": "…", "pos", "fontSize" }` | Words. 40–64 on a stage |
+| `{ "add": [shapes] }` / one shape with its `type` | Anything from topic `elements`: boxes, arrows, stamps, formulas, plots, SVG |
+| `{ "nodes": [...], "edges": [...], "layout": "layered_lr" }` | A laid-out diagram; nodes may be `actor` / `prop` / `stamp` |
+| `{ "op": "html", ... }` | An HTML card, same fields as `canvas_html` |
 
-`durationMs` on a cue is still accepted; prefer `duration` in seconds.
+**Act**
+
+| Action | |
+| --- | --- |
+| `{ "act": "id", "pose", "mood", "hold", "emote" }` | A person changes: a new pose clears the old mood. For things: `state`, `level`, `text`, `mood`, `color` |
+| `{ "move": "id", "to": "right" \| "id" \| [x, y], "how": "run" }` | Walks there (`walk` `run` `jump` `fly` `slide` `sneak`); to an id = beside it. `dx` / `dy`: relative (a rocket: `"dy": -700, "how": "fly"`) |
+| `{ "move": "id", "along": "arrowId" }` | Travels along a line, an arrow or points (`span`, `reverse`) |
+| `{ "motion": "jump", "id" }` | A gesture that ends where it began: `shake`, `nod`, `spin`, `tada`, `tremble` … |
+| `{ "exit": "id", "how": "walk" }` | Leaves the stage. `{ "clear": true }` empties this scene |
+
+**Show**
+
+| Action | |
+| --- | --- |
+| `{ "send": { "from": "a", "to": "b" }, "as": "letter" }` | Throws a thing from one to the other (`as`: any prop, or `{ "prop", "text", "color", "mood" }` — a blue star and a red star tell two things apart) |
+| `{ "send": { "along": "arrowId" }, "color", "reverse" }` | A glowing dot (or `as` a thing) runs along the arrow; `along` may be a list |
+| `{ "bubble": "id", "text" \| "prop", "style" }` | An extra bubble: `speech`, `thought`, `shout`, `whisper`. A `prop` in a thought = what they are thinking of |
+| `{ "fx": "confetti", "id" }` | An effect on somebody, at a `pos`, or over the whole stage |
+| `{ "mark": "id", "how": "circle" }` | Drawn on by hand: `circle` `underline` `cross` `check` `highlight` `box` `strike` |
+| `{ "point": "id" }` | A pointer circles it: "this one" |
+| `{ "pulse": "id" }` | Swells and settles: "this changed" |
+| `{ "camera": { "fit": ["a", "b"] } }` | Close-up; `"camera": "reset"` = everything |
+
+**Change shapes**: `{ "update": { "id", … } }`, `{ "delete": ["id"] }` and the layout ops (`align`, `place`, `style`,
+`layer`, `distribute`, `layout`, `fit_text`, `duplicate`, `group`) as in `canvas_edit`. Updates animate: positions, sizes,
+colours and `opacity` tween, a plot's `p` moves its curve, a formula's `tex` turns into the next line, arrows follow what
+they are attached to.
 
 ## Example: a request and its reply
 
 ```json
 {
   "steps": [
-    { "say": "Your browser asks a resolver where example.com lives.", "do": [
-      { "at": "browser", "add": { "type": "stamp", "stamp": "logo/browser", "id": "browser", "x": 80, "y": 200, "text": "Browser" } },
-      { "at": "resolver", "add": { "type": "stamp", "stamp": "sys/dns", "id": "dns", "x": 560, "y": 220, "text": "Resolver" } },
-      { "at": "where", "add": { "type": "arrow", "id": "ask", "from": "browser", "to": "dns", "text": "example.com?", "fontSize": 24 } },
-      { "at": "lives", "send": { "along": "ask", "color": "blue" } }
+    { "scene": { "backdrop": "city", "title": "Where does it live?" },
+      "say": "Your browser wants to visit example.com, but it has no idea where that is.", "do": [
+      { "prop": "browser", "id": "b", "pos": "left", "mood": "curious", "label": "Browser", "size": 1.2, "at": 0 },
+      { "act": "b", "mood": "confused", "at": "no idea" },
+      { "motion": "shake", "id": "b", "at": "no idea" }
     ] },
-    { "say": "It answers with an address, so the browser can reach the site itself.", "do": [
-      { "at": "address", "send": { "along": "ask", "color": "green", "reverse": true } },
-      { "at": "address", "add": { "type": "text", "id": "ip", "x": 380, "y": 330, "text": "93.184.216.34", "textAlign": "center", "fontSize": 28, "color": "green" } },
-      { "at": "site", "add": { "type": "stamp", "stamp": "sys/web-app", "id": "site", "x": 1020, "y": 190, "text": "example.com" } },
-      { "add": { "type": "arrow", "id": "go", "from": "browser", "to": "site", "color": "green" } },
-      { "at": "itself", "send": { "along": "go", "color": "green" } }
+    { "who": "b", "say": "Excuse me, where does example.com live?", "do": [
+      { "actor": "detective", "id": "dns", "pos": "right", "pose": "read", "hold": "book", "label": "Resolver", "enter": "walk", "at": 0 }
+    ] },
+    { "who": "dns", "say": "Let me see. Found it: number 93, Server Street!", "do": [
+      { "act": "dns", "pose": "idea", "mood": "star", "at": "Found" },
+      { "send": { "from": "dns", "to": "b" }, "as": { "prop": "card", "text": "93" }, "at": "number" },
+      { "act": "b", "mood": "joy", "at": "Street" }
     ], "pause": 1 }
   ]
 }
@@ -91,9 +117,8 @@ formula. Arrows attached to a moved shape follow it.
 
 ## How playback looks
 
-- While you are still writing the call, the board sketches translucent drafts and lists the steps.
-- When the result arrives, the run plays from the board as it was before the call: captions at the bottom,
-  each action at its `at`, the camera framing what the step is about (a `camera` / `focus` cue overrides it).
-- The viewer can pause, scrub, jump to a step, change speed (0.5×–2×), turn on the voice (browser speech reads
-  each `say`; the picture waits for the voice), export an MP4, or jump straight to the editable board.
-- Only the latest run is kept for replay.
+- While you are still writing the call, the steps you have finished are already playing; when the player catches up with
+  you, the narrator thinks aloud until the next step is there.
+- Without `say` / `scene` (a plain edit), the narrator inks the shapes in one by one instead.
+- The viewer can pause, scrub, jump to a chapter, change speed, turn on the voice, export an MP4, or go straight to the
+  editable board. Scenes stay on the board like the pages of a comic. Only the latest run is kept for replay.

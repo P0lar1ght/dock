@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { El } from "../src/geometry.ts";
-import { graphPositions, isLive, LIVE_PREFIX, livePlan, matchesPageQuery } from "../src/live.ts";
+import { graphPositions, isLive, LIVE_PREFIX, livePlan, matchesPageQuery, stepsWritten } from "../src/live.ts";
 
 const el = (o: Partial<El> & { id: string; type: string }): El => ({ x: 0, y: 0, width: 100, height: 50, ...o }) as El;
 
@@ -194,51 +194,19 @@ test("color 语义色简写：蓝/紫映射成成对边框与填充，显式 fil
   assert.equal(plan.skeletons[1].backgroundColor, "#ffffff");
 });
 
-test("run_steps 流式预览：逐步长出清单并提前画出前几步完整草稿", () => {
-  const streaming = livePlan(
-    {
-      steps: [
-        {
-          say: "1. 放置客户端与网关",
-          do: [
-            {
-              op: "graph",
-              nodes: [
-                { id: "c", text: "Client", color: "blue" },
-                { id: "g", text: "Gateway", color: "violet" },
-              ],
-              edges: [{ from: "c", to: "g" }],
-              layout: "row",
-            },
-          ],
-        },
-        {
-          say: "2. 追加数据库",
-          do: [
-            {
-              op: "edit",
-              add: [
-                { type: "rectangle", id: "db", text: "PG", color: "teal", x: 600, y: 100 },
-                { type: "rectangle", id: "partial" },
-              ],
-            },
-          ],
-        },
-      ],
-    },
-    false,
-    [],
-  );
-  assert.deepEqual(
-    streaming.steps,
-    [
-      { say: "1. 放置客户端与网关", active: false },
-      { say: "2. 追加数据库", active: true },
-    ],
-  );
-  // 第 1 步已经写完所以 2 个节点 + 1 条边都已渲染；第 2 步正在写，截断最后一项 partial
-  assert.equal(streaming.skeletons.length, 4);
-  assert.ok(streaming.status.includes("2. 追加数据库"));
+test("分步讲解写到一半：写完的几步先演，正在写的那步只给话", () => {
+  const steps = [
+    { say: "1. 放置客户端与网关", do: [{ op: "graph", nodes: [{ id: "c" }, { id: "g" }], edges: [{ from: "c", to: "g" }] }] },
+    { say: "2. 追加数据库", do: [{ op: "edit", add: [{ type: "rectangle", id: "db" }, { type: "rectangle", id: "partial" }] }] },
+  ];
+  // 第 2 步还没写完：不送去试算，话先冒出来。
+  assert.deepEqual(stepsWritten({ steps }, false), { done: [steps[0]], step: 2, say: "2. 追加数据库" });
+  // 写完了：两步都演。
+  assert.deepEqual(stepsWritten({ steps }, true), { done: steps, step: 2, say: "2. 追加数据库" });
+  // 刚开始写、话还没写到、模型套了一层 item，都不报错。
+  assert.deepEqual(stepsWritten({ steps: [{}] }, false), { done: [], step: 1, say: "" });
+  assert.deepEqual(stepsWritten({ steps: { item: steps } }, true).done, steps);
+  assert.deepEqual(stepsWritten({}, false), { done: [], step: 0, say: "" });
 });
 
 test("matchesPageQuery：识别跨页调用的 page id 与标题", () => {
@@ -270,12 +238,15 @@ test("stamp 草稿预览：edit 与 graph 按内置比例定位并支持流式�
   assert.equal(p.skeletons.length, 3);
   const [u, k8s, arrow] = p.skeletons;
   assert.equal(u.id, `${LIVE_PREFIX}u`);
-  assert.equal(u.width, 49);
+  // 火柴人图章现在是活的人物，还是 115 高。
   assert.equal(u.height, 115);
+  assert.ok(u.width > 40 && u.width < 90);
+  assert.equal(u.customData.dockActor.role, "me");
   assert.equal(k8s.id, `${LIVE_PREFIX}k8s`);
   assert.equal(k8s.width, 110);
   assert.equal(arrow.type, "arrow");
-  assert.ok(String(u.label?.text).includes("person/user"));
+  assert.ok(String(k8s.label?.text).includes("logo/kubernetes"));
+  assert.ok(arrow.x > u.x + u.width && arrow.x + arrow.width < k8s.x, "箭头在两个节点之间");
 });
 
 test("layered_lr：左到右分层排布并在有边标签时拉宽水平列距", () => {
@@ -309,15 +280,16 @@ test("layered_lr：左到右分层排布并在有边标签时拉宽水平列距"
   assert.ok(c.x - (b1.x + b1.width) >= 120);
 });
 
-test("streaming steps with a single-object add (as the skill examples write it) still draw drafts", () => {
-  const plan = livePlan(
-    { steps: [
-      { say: "a", do: [{ at: "a", add: { type: "rectangle", id: "x", x: 0, y: 0 } }, { at: "a", add: { type: "rectangle", id: "y", x: 300, y: 0 } }] },
-      { say: "b", do: [{ delete: "x" }] },
-    ] },
-    true,
-    [],
-  );
-  assert.equal(plan.skeletons.length, 2, "两个单对象的 add 各画一个草稿");
-  assert.deepEqual(plan.skeletons.map((s) => String(s.id).slice(-1)).sort(), ["x", "y"]);
+test("a single-object add (as the skill examples write it) still draws a draft", () => {
+  const plan = livePlan({ add: { type: "rectangle", id: "x", x: 0, y: 0 } }, true, []);
+  assert.deepEqual(plan.skeletons.map((s) => s.id), [`${LIVE_PREFIX}x`], "单个对象当一项");
+});
+
+test("people and things: a figure stands on the point it was given, and is drawn as itself", () => {
+  const p = livePlan({ add: [{ type: "actor", id: "a", role: "dev", pose: "type", x: 300, y: 400 }, { prop: "server", id: "s", x: 600, y: 400 }, { type: "prop", id: "bad", kind: "没有这个" }] }, true, []);
+  assert.equal(p.skeletons.length, 2, "认不出的物件不画");
+  const [a, s] = p.skeletons;
+  assert.deepEqual([a.type, a.customData.dockActor], ["image", { role: "dev", pose: "type" }]);
+  assert.deepEqual([a.x + a.width / 2, a.y + a.height], [300, 400], "给的是脚底中点");
+  assert.deepEqual([s.customData.dockProp.kind, s.x + s.width / 2, s.y + s.height], ["server", 600, 400]);
 });

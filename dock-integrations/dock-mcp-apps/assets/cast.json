@@ -1,0 +1,1487 @@
+{
+ "actor": {
+  "w": 130,
+  "h": 220
+ },
+ "roles": {
+  "host": {
+   "note": "the narrator: messy hair, teal sweater, orange scarf (this is you)",
+   "size": 1,
+   "tool": "marker"
+  },
+  "me": {
+   "note": "an everyday person: the user, a customer, anyone",
+   "size": 1,
+   "tool": ""
+  },
+  "woman": {
+   "note": "a woman with a bob",
+   "size": 1,
+   "tool": ""
+  },
+  "man": {
+   "note": "a man in a shirt",
+   "size": 1,
+   "tool": ""
+  },
+  "dev": {
+   "note": "developer: headphones, glasses, hoodie",
+   "size": 1,
+   "tool": "laptop"
+  },
+  "designer": {
+   "note": "designer: beret and stripes",
+   "size": 1,
+   "tool": "tablet"
+  },
+  "boss": {
+   "note": "manager in a suit and tie",
+   "size": 1,
+   "tool": "briefcase"
+  },
+  "pm": {
+   "note": "product manager with a lanyard",
+   "size": 1,
+   "tool": "clipboard"
+  },
+  "teacher": {
+   "note": "teacher with a bun and round glasses",
+   "size": 1,
+   "tool": "pointer"
+  },
+  "student": {
+   "note": "student with a backpack",
+   "size": 0.88,
+   "tool": "book"
+  },
+  "doctor": {
+   "note": "doctor in a white coat",
+   "size": 1,
+   "tool": "clipboard"
+  },
+  "scientist": {
+   "note": "scientist with goggles",
+   "size": 1,
+   "tool": "flask"
+  },
+  "engineer": {
+   "note": "builder in a hard hat",
+   "size": 1,
+   "tool": "wrench"
+  },
+  "chef": {
+   "note": "cook in a tall white hat",
+   "size": 1,
+   "tool": "pan"
+  },
+  "police": {
+   "note": "guard / police: checks and blocks",
+   "size": 1,
+   "tool": "stop-sign"
+  },
+  "courier": {
+   "note": "delivers packages and messages",
+   "size": 1,
+   "tool": "package"
+  },
+  "detective": {
+   "note": "detective: looks for clues, debugs",
+   "size": 1,
+   "tool": "magnifier"
+  },
+  "hacker": {
+   "note": "hooded attacker",
+   "size": 1,
+   "tool": "laptop"
+  },
+  "thief": {
+   "note": "striped thief",
+   "size": 1,
+   "tool": "money-bag"
+  },
+  "king": {
+   "note": "king: the one in charge",
+   "size": 1,
+   "tool": ""
+  },
+  "queen": {
+   "note": "queen / princess",
+   "size": 1,
+   "tool": ""
+  },
+  "wizard": {
+   "note": "wizard: does the magic",
+   "size": 1,
+   "tool": "wand"
+  },
+  "hero": {
+   "note": "superhero with a cape",
+   "size": 1,
+   "tool": ""
+  },
+  "astronaut": {
+   "note": "astronaut in a suit",
+   "size": 1,
+   "tool": "flag"
+  },
+  "pirate": {
+   "note": "pirate",
+   "size": 1,
+   "tool": "sword"
+  },
+  "farmer": {
+   "note": "farmer in a straw hat",
+   "size": 1,
+   "tool": "plant"
+  },
+  "support": {
+   "note": "support agent with a headset",
+   "size": 1,
+   "tool": "phone"
+  },
+  "nurse": {
+   "note": "nurse",
+   "size": 1,
+   "tool": "syringe"
+  },
+  "athlete": {
+   "note": "runner with a medal",
+   "size": 1,
+   "tool": "trophy"
+  },
+  "musician": {
+   "note": "rock musician",
+   "size": 1,
+   "tool": "guitar"
+  },
+  "graduate": {
+   "note": "graduate in cap and gown",
+   "size": 1,
+   "tool": "scroll"
+  },
+  "granny": {
+   "note": "grandmother: the non-expert reader",
+   "size": 0.94,
+   "tool": "tea"
+  },
+  "grandpa": {
+   "note": "grandfather",
+   "size": 0.96,
+   "tool": ""
+  },
+  "kid": {
+   "note": "small child, asks why",
+   "size": 0.74,
+   "tool": "balloon"
+  },
+  "girl": {
+   "note": "small girl with pigtails",
+   "size": 0.76,
+   "tool": "lollipop"
+  },
+  "santa": {
+   "note": "Santa: gives things out",
+   "size": 1,
+   "tool": "gift"
+  },
+  "clown": {
+   "note": "clown",
+   "size": 1,
+   "tool": ""
+  },
+  "robot": {
+   "note": "an AI agent / a program",
+   "size": 1,
+   "tool": ""
+  },
+  "cat": {
+   "note": "a cat",
+   "size": 1,
+   "tool": ""
+  },
+  "dog": {
+   "note": "a loyal dog: fetches things",
+   "size": 1,
+   "tool": ""
+  },
+  "rabbit": {
+   "note": "a rabbit: fast",
+   "size": 1,
+   "tool": ""
+  },
+  "bear": {
+   "note": "a bear",
+   "size": 1,
+   "tool": ""
+  },
+  "fox": {
+   "note": "a clever fox",
+   "size": 1,
+   "tool": ""
+  },
+  "panda": {
+   "note": "a panda",
+   "size": 1,
+   "tool": ""
+  },
+  "frog": {
+   "note": "a frog",
+   "size": 1,
+   "tool": ""
+  },
+  "alien": {
+   "note": "an alien: something unfamiliar",
+   "size": 0.86,
+   "tool": ""
+  },
+  "devil": {
+   "note": "the tempting bad idea",
+   "size": 0.9,
+   "tool": ""
+  },
+  "angel": {
+   "note": "the good advice",
+   "size": 0.9,
+   "tool": ""
+  },
+  "skeleton": {
+   "note": "waited far too long",
+   "size": 1,
+   "tool": ""
+  },
+  "ghost": {
+   "note": "a ghost: gone, stale, haunting",
+   "size": 1,
+   "tool": ""
+  },
+  "bug": {
+   "note": "a software bug, mischievous",
+   "size": 0.8,
+   "tool": ""
+  },
+  "virus": {
+   "note": "a virus / malware",
+   "size": 0.8,
+   "tool": ""
+  },
+  "slime": {
+   "note": "a cute blob: data, a token, a task",
+   "size": 0.72,
+   "tool": ""
+  }
+ },
+ "poses": {
+  "stand": "relaxed",
+  "hips": "hands on hips, confident",
+  "cross": "arms crossed",
+  "think": "hand on chin",
+  "scratch": "scratching the head, puzzled",
+  "shrug": "no idea",
+  "facepalm": "hand over the face",
+  "panic": "hands on the head",
+  "startle": "jumps back in surprise",
+  "tired": "slumped",
+  "stomp": "angry, stamping a foot",
+  "salute": "salutes",
+  "bow": "bows",
+  "talk": "talking with the hands",
+  "explain": "both palms open",
+  "present": "shows something beside them",
+  "point": "points ahead, at whatever is in front of them",
+  "idea": "a finger up: got it!",
+  "wave": "waves hello",
+  "stop": "palm out: stop",
+  "thumbs": "thumbs up",
+  "beg": "hands together: please",
+  "whisper": "a hand beside the mouth",
+  "cheer": "jumps with both arms up",
+  "clap": "claps",
+  "dance": "dances",
+  "flex": "shows off the muscles",
+  "hug": "arms out for a hug",
+  "cry": "sobs, fists by the cheeks",
+  "kneel": "on one knee",
+  "faint": "falls over",
+  "type": "types at a laptop on a desk",
+  "sit": "sits on a stool",
+  "sip": "sits with a hot drink, sips now and then",
+  "read": "reads what they hold (a book by default)",
+  "write": "writes in the air / on a board",
+  "search": "looks around with a magnifier",
+  "look": "shades the eyes, looking far",
+  "phone": "looks at a phone",
+  "hold": "holds something in one hand",
+  "offer": "hands something over",
+  "lift": "holds something above the head",
+  "carry": "carries a box in both arms",
+  "push": "pushes hard",
+  "pull": "pulls a rope",
+  "hammer": "hammers away",
+  "throw": "winds up and throws",
+  "run": "runs on the spot / while moving",
+  "sneak": "tiptoes",
+  "jump": "jumps up and down",
+  "fly": "flies like a superhero",
+  "float": "drifts, weightless",
+  "climb": "climbs",
+  "sleep": "nods off on a stool"
+ },
+ "moods": [
+  "calm",
+  "happy",
+  "joy",
+  "proud",
+  "love",
+  "star",
+  "wink",
+  "smug",
+  "curious",
+  "thinking",
+  "confused",
+  "surprised",
+  "shocked",
+  "worried",
+  "scared",
+  "sad",
+  "crying",
+  "angry",
+  "furious",
+  "annoyed",
+  "tired",
+  "sleepy",
+  "dizzy",
+  "dead",
+  "determined",
+  "shy",
+  "silly",
+  "cat"
+ ],
+ "emotes": [
+  "?",
+  "!",
+  "dots",
+  "bulb",
+  "sweat",
+  "anger",
+  "steam",
+  "hearts",
+  "sparkle",
+  "zzz",
+  "stars",
+  "note",
+  "rain",
+  "scribble",
+  "fire",
+  "ghost",
+  "sigh",
+  "shake",
+  "check",
+  "cross",
+  "money"
+ ],
+ "props": {
+  "laptop": {
+   "w": 104,
+   "h": 70,
+   "note": "laptop, code scrolls when on"
+  },
+  "monitor": {
+   "w": 124,
+   "h": 108,
+   "note": "desktop screen"
+  },
+  "phone": {
+   "w": 46,
+   "h": 82,
+   "note": "smartphone (text = message on it)"
+  },
+  "tablet": {
+   "w": 78,
+   "h": 100,
+   "note": "tablet with a sketch"
+  },
+  "server": {
+   "w": 84,
+   "h": 122,
+   "note": "server; lights blink, `off`/`broken` go dark/red"
+  },
+  "database": {
+   "w": 92,
+   "h": 104,
+   "note": "database; level = how full"
+  },
+  "cloud": {
+   "w": 124,
+   "h": 80,
+   "note": "cloud / the internet"
+  },
+  "browser": {
+   "w": 132,
+   "h": 100,
+   "note": "web page window (text = heading)"
+  },
+  "terminal": {
+   "w": 124,
+   "h": 92,
+   "note": "terminal window, types when on (text = command)"
+  },
+  "code": {
+   "w": 78,
+   "h": 98,
+   "note": "source file"
+  },
+  "chip": {
+   "w": 86,
+   "h": 86,
+   "note": "CPU / AI chip"
+  },
+  "router": {
+   "w": 104,
+   "h": 74,
+   "note": "wifi router"
+  },
+  "wifi": {
+   "w": 92,
+   "h": 72,
+   "note": "wifi signal; level = strength"
+  },
+  "battery": {
+   "w": 98,
+   "h": 50,
+   "note": "battery; level = charge"
+  },
+  "plug": {
+   "w": 86,
+   "h": 40,
+   "note": "power plug"
+  },
+  "gear": {
+   "w": 90,
+   "h": 90,
+   "note": "gear, turns when on"
+  },
+  "gears": {
+   "w": 128,
+   "h": 104,
+   "note": "two meshed gears"
+  },
+  "satellite": {
+   "w": 124,
+   "h": 76,
+   "note": "satellite"
+  },
+  "camera": {
+   "w": 96,
+   "h": 72,
+   "note": "camera"
+  },
+  "tv": {
+   "w": 118,
+   "h": 104,
+   "note": "old TV (text on screen)"
+  },
+  "gamepad": {
+   "w": 104,
+   "h": 64,
+   "note": "game controller"
+  },
+  "mic": {
+   "w": 40,
+   "h": 96,
+   "note": "microphone"
+  },
+  "speaker": {
+   "w": 64,
+   "h": 94,
+   "note": "loudspeaker"
+  },
+  "robot-arm": {
+   "w": 118,
+   "h": 112,
+   "note": "industrial arm, moves when on"
+  },
+  "document": {
+   "w": 74,
+   "h": 96,
+   "note": "paper with writing (text = title)"
+  },
+  "stack": {
+   "w": 88,
+   "h": 80,
+   "note": "pile of papers; level = how high"
+  },
+  "folder": {
+   "w": 98,
+   "h": 76,
+   "note": "folder; level = open"
+  },
+  "book": {
+   "w": 78,
+   "h": 92,
+   "note": "closed book (text = title)"
+  },
+  "open-book": {
+   "w": 116,
+   "h": 66,
+   "note": "open book, pages turn when on"
+  },
+  "notebook": {
+   "w": 70,
+   "h": 88,
+   "note": "spiral notebook"
+  },
+  "letter": {
+   "w": 92,
+   "h": 62,
+   "note": "envelope / message; level = open"
+  },
+  "clipboard": {
+   "w": 74,
+   "h": 100,
+   "note": "checklist; level = how many ticked"
+  },
+  "calendar": {
+   "w": 88,
+   "h": 88,
+   "note": "calendar (text = date)"
+  },
+  "chart": {
+   "w": 112,
+   "h": 92,
+   "note": "bar chart; level = last bar"
+  },
+  "board": {
+   "w": 176,
+   "h": 134,
+   "note": "whiteboard on legs (text on it)"
+  },
+  "briefcase": {
+   "w": 98,
+   "h": 78,
+   "note": "briefcase"
+  },
+  "package": {
+   "w": 92,
+   "h": 84,
+   "note": "parcel; level = open (text = label)"
+  },
+  "scroll": {
+   "w": 86,
+   "h": 84,
+   "note": "scroll with rules (text)"
+  },
+  "sticky": {
+   "w": 70,
+   "h": 70,
+   "note": "sticky note (text)"
+  },
+  "pencil": {
+   "w": 22,
+   "h": 96,
+   "note": "pencil"
+  },
+  "marker": {
+   "w": 22,
+   "h": 80,
+   "note": "whiteboard marker"
+  },
+  "brush": {
+   "w": 24,
+   "h": 104,
+   "note": "paint brush"
+  },
+  "pointer": {
+   "w": 12,
+   "h": 110,
+   "note": "teacher's stick"
+  },
+  "magnifier": {
+   "w": 72,
+   "h": 92,
+   "note": "magnifying glass"
+  },
+  "coffee": {
+   "w": 72,
+   "h": 84,
+   "note": "hot coffee; level = how much left"
+  },
+  "tea": {
+   "w": 84,
+   "h": 62,
+   "note": "tea cup on a saucer"
+  },
+  "cake": {
+   "w": 92,
+   "h": 92,
+   "note": "birthday cake"
+  },
+  "pizza": {
+   "w": 88,
+   "h": 88,
+   "note": "pizza; level = how much is left"
+  },
+  "apple": {
+   "w": 64,
+   "h": 72,
+   "note": "apple"
+  },
+  "ice-cream": {
+   "w": 52,
+   "h": 92,
+   "note": "ice cream"
+  },
+  "lollipop": {
+   "w": 44,
+   "h": 88,
+   "note": "lollipop"
+  },
+  "pan": {
+   "w": 104,
+   "h": 48,
+   "note": "frying pan, egg inside"
+  },
+  "pot": {
+   "w": 98,
+   "h": 92,
+   "note": "cooking pot, bubbles when on"
+  },
+  "glass": {
+   "w": 54,
+   "h": 80,
+   "note": "glass of water; level = how full"
+  },
+  "bottle": {
+   "w": 40,
+   "h": 98,
+   "note": "bottle; level = how full"
+  },
+  "stool": {
+   "w": 60,
+   "h": 34,
+   "note": "stool"
+  },
+  "chair": {
+   "w": 66,
+   "h": 96,
+   "note": "chair"
+  },
+  "table": {
+   "w": 150,
+   "h": 66,
+   "note": "table"
+  },
+  "bed": {
+   "w": 168,
+   "h": 78,
+   "note": "bed"
+  },
+  "lamp": {
+   "w": 62,
+   "h": 118,
+   "note": "desk lamp, glows when on"
+  },
+  "bulb": {
+   "w": 64,
+   "h": 92,
+   "note": "light bulb, shines when on"
+  },
+  "candle": {
+   "w": 34,
+   "h": 92,
+   "note": "candle"
+  },
+  "door": {
+   "w": 88,
+   "h": 144,
+   "note": "door; level = open"
+  },
+  "window": {
+   "w": 92,
+   "h": 98,
+   "note": "window; night when off"
+  },
+  "house": {
+   "w": 142,
+   "h": 138,
+   "note": "house (text = sign); lit when on"
+  },
+  "building": {
+   "w": 104,
+   "h": 172,
+   "note": "office tower (text = sign)"
+  },
+  "factory": {
+   "w": 158,
+   "h": 132,
+   "note": "factory, smokes when on"
+  },
+  "shop": {
+   "w": 142,
+   "h": 120,
+   "note": "shop with an awning (text = name)"
+  },
+  "bank": {
+   "w": 140,
+   "h": 122,
+   "note": "bank / institution"
+  },
+  "tree": {
+   "w": 104,
+   "h": 142,
+   "note": "tree; level = grown"
+  },
+  "plant": {
+   "w": 62,
+   "h": 92,
+   "note": "potted plant; level = grown"
+  },
+  "flower": {
+   "w": 48,
+   "h": 90,
+   "note": "flower"
+  },
+  "mountain": {
+   "w": 176,
+   "h": 122,
+   "note": "mountain with snow"
+  },
+  "island": {
+   "w": 148,
+   "h": 112,
+   "note": "island with a palm tree"
+  },
+  "sun": {
+   "w": 112,
+   "h": 112,
+   "note": "sun"
+  },
+  "moon": {
+   "w": 84,
+   "h": 92,
+   "note": "crescent moon"
+  },
+  "star": {
+   "w": 84,
+   "h": 82,
+   "note": "star"
+  },
+  "rainbow": {
+   "w": 156,
+   "h": 84,
+   "note": "rainbow"
+  },
+  "rain": {
+   "w": 118,
+   "h": 112,
+   "note": "rain cloud"
+  },
+  "storm": {
+   "w": 118,
+   "h": 122,
+   "note": "thunder cloud"
+  },
+  "snowflake": {
+   "w": 84,
+   "h": 84,
+   "note": "snowflake: frozen, cold"
+  },
+  "fire": {
+   "w": 78,
+   "h": 96,
+   "note": "fire"
+  },
+  "campfire": {
+   "w": 98,
+   "h": 96,
+   "note": "campfire"
+  },
+  "globe": {
+   "w": 92,
+   "h": 92,
+   "note": "the earth"
+  },
+  "map": {
+   "w": 112,
+   "h": 78,
+   "note": "treasure map"
+  },
+  "pin": {
+   "w": 56,
+   "h": 84,
+   "note": "map pin"
+  },
+  "coin": {
+   "w": 58,
+   "h": 58,
+   "note": "gold coin"
+  },
+  "coins": {
+   "w": 88,
+   "h": 74,
+   "note": "piles of coins; level = how many"
+  },
+  "money-bag": {
+   "w": 78,
+   "h": 88,
+   "note": "sack of money"
+  },
+  "cash": {
+   "w": 92,
+   "h": 48,
+   "note": "banknote"
+  },
+  "card": {
+   "w": 92,
+   "h": 60,
+   "note": "credit / id card"
+  },
+  "piggy": {
+   "w": 98,
+   "h": 80,
+   "note": "piggy bank"
+  },
+  "safe": {
+   "w": 98,
+   "h": 98,
+   "note": "safe / vault; level = open"
+  },
+  "lock": {
+   "w": 68,
+   "h": 90,
+   "note": "padlock; level = open"
+  },
+  "key": {
+   "w": 88,
+   "h": 40,
+   "note": "key"
+  },
+  "shield": {
+   "w": 82,
+   "h": 96,
+   "note": "shield; broken = cracked"
+  },
+  "bomb": {
+   "w": 76,
+   "h": 92,
+   "note": "bomb with a burning fuse"
+  },
+  "siren": {
+   "w": 72,
+   "h": 66,
+   "note": "alarm light, flashes when on"
+  },
+  "stop-sign": {
+   "w": 66,
+   "h": 112,
+   "note": "stop paddle"
+  },
+  "traffic-light": {
+   "w": 46,
+   "h": 124,
+   "note": "traffic light; level 0 red, .5 yellow, 1 green"
+  },
+  "fence": {
+   "w": 132,
+   "h": 66,
+   "note": "fence / barrier"
+  },
+  "wall": {
+   "w": 132,
+   "h": 102,
+   "note": "brick wall (firewall when on)"
+  },
+  "chest": {
+   "w": 104,
+   "h": 84,
+   "note": "treasure chest; level = open"
+  },
+  "hammer": {
+   "w": 58,
+   "h": 96,
+   "note": "hammer"
+  },
+  "wrench": {
+   "w": 40,
+   "h": 100,
+   "note": "wrench"
+  },
+  "toolbox": {
+   "w": 98,
+   "h": 72,
+   "note": "toolbox"
+  },
+  "axe": {
+   "w": 56,
+   "h": 98,
+   "note": "axe"
+  },
+  "sword": {
+   "w": 36,
+   "h": 118,
+   "note": "sword"
+  },
+  "scissors": {
+   "w": 58,
+   "h": 92,
+   "note": "scissors, snip when on"
+  },
+  "broom": {
+   "w": 48,
+   "h": 122,
+   "note": "broom"
+  },
+  "trash": {
+   "w": 74,
+   "h": 92,
+   "note": "trash can; level = lid open"
+  },
+  "ladder": {
+   "w": 56,
+   "h": 152,
+   "note": "ladder"
+  },
+  "bucket": {
+   "w": 68,
+   "h": 74,
+   "note": "bucket; level = how full"
+  },
+  "funnel": {
+   "w": 98,
+   "h": 98,
+   "note": "filter funnel"
+  },
+  "tap": {
+   "w": 88,
+   "h": 88,
+   "note": "tap; level = flow"
+  },
+  "pipe": {
+   "w": 132,
+   "h": 44,
+   "note": "pipe; things flow through when on"
+  },
+  "conveyor": {
+   "w": 180,
+   "h": 48,
+   "note": "conveyor belt, runs when on"
+  },
+  "magnet": {
+   "w": 74,
+   "h": 82,
+   "note": "magnet"
+  },
+  "target": {
+   "w": 92,
+   "h": 98,
+   "note": "target; level 1 = arrow hits the bull's-eye"
+  },
+  "clock": {
+   "w": 84,
+   "h": 92,
+   "note": "alarm clock, hands turn; rings when on"
+  },
+  "stopwatch": {
+   "w": 74,
+   "h": 92,
+   "note": "stopwatch; level = elapsed"
+  },
+  "hourglass": {
+   "w": 62,
+   "h": 92,
+   "note": "hourglass; level = time left"
+  },
+  "scale": {
+   "w": 128,
+   "h": 108,
+   "note": "balance; level 0 left heavy, .5 even, 1 right heavy"
+  },
+  "thermometer": {
+   "w": 40,
+   "h": 112,
+   "note": "thermometer; level = temperature"
+  },
+  "gauge": {
+   "w": 112,
+   "h": 72,
+   "note": "speed / load dial; level = needle"
+  },
+  "flask": {
+   "w": 72,
+   "h": 92,
+   "note": "lab flask, bubbles when on"
+  },
+  "microscope": {
+   "w": 74,
+   "h": 98,
+   "note": "microscope"
+  },
+  "telescope": {
+   "w": 104,
+   "h": 102,
+   "note": "telescope"
+  },
+  "pill": {
+   "w": 74,
+   "h": 38,
+   "note": "pill"
+  },
+  "syringe": {
+   "w": 92,
+   "h": 38,
+   "note": "syringe"
+  },
+  "brain": {
+   "w": 98,
+   "h": 82,
+   "note": "brain / the model"
+  },
+  "heart": {
+   "w": 84,
+   "h": 78,
+   "note": "heart; beats when on, broken = cracked"
+  },
+  "eye": {
+   "w": 104,
+   "h": 64,
+   "note": "eye: watches, monitors"
+  },
+  "puzzle": {
+   "w": 78,
+   "h": 78,
+   "note": "puzzle piece"
+  },
+  "blocks": {
+   "w": 98,
+   "h": 92,
+   "note": "toy blocks; level = how many stacked"
+  },
+  "dice": {
+   "w": 64,
+   "h": 64,
+   "note": "dice: random, luck"
+  },
+  "atom": {
+   "w": 98,
+   "h": 98,
+   "note": "atom"
+  },
+  "dna": {
+   "w": 46,
+   "h": 112,
+   "note": "DNA"
+  },
+  "trophy": {
+   "w": 78,
+   "h": 98,
+   "note": "trophy"
+  },
+  "medal": {
+   "w": 58,
+   "h": 88,
+   "note": "medal (text = 1)"
+  },
+  "crown": {
+   "w": 82,
+   "h": 62,
+   "note": "crown"
+  },
+  "flag": {
+   "w": 88,
+   "h": 112,
+   "note": "flag on a pole (text)"
+  },
+  "gift": {
+   "w": 80,
+   "h": 88,
+   "note": "gift box; level = open"
+  },
+  "balloon": {
+   "w": 58,
+   "h": 118,
+   "note": "balloon"
+  },
+  "bell": {
+   "w": 74,
+   "h": 84,
+   "note": "bell, rings when on"
+  },
+  "megaphone": {
+   "w": 98,
+   "h": 72,
+   "note": "megaphone"
+  },
+  "guitar": {
+   "w": 58,
+   "h": 124,
+   "note": "guitar"
+  },
+  "ball": {
+   "w": 58,
+   "h": 58,
+   "note": "football"
+  },
+  "duck": {
+   "w": 78,
+   "h": 72,
+   "note": "rubber duck: debugging companion"
+  },
+  "bird": {
+   "w": 72,
+   "h": 62,
+   "note": "bird, flaps when on"
+  },
+  "fish": {
+   "w": 82,
+   "h": 48,
+   "note": "fish"
+  },
+  "snail": {
+   "w": 98,
+   "h": 68,
+   "note": "snail: slow"
+  },
+  "turtle": {
+   "w": 104,
+   "h": 58,
+   "note": "turtle: slow but steady"
+  },
+  "car": {
+   "w": 142,
+   "h": 72,
+   "note": "car, wheels turn when on"
+  },
+  "truck": {
+   "w": 168,
+   "h": 98,
+   "note": "delivery truck (text on the side)"
+  },
+  "bus": {
+   "w": 164,
+   "h": 92,
+   "note": "bus"
+  },
+  "train": {
+   "w": 168,
+   "h": 98,
+   "note": "train engine, smokes when on"
+  },
+  "bike": {
+   "w": 118,
+   "h": 76,
+   "note": "bicycle"
+  },
+  "rocket": {
+   "w": 72,
+   "h": 132,
+   "note": "rocket, fires when on; launch it with a move up"
+  },
+  "plane": {
+   "w": 142,
+   "h": 72,
+   "note": "airplane"
+  },
+  "boat": {
+   "w": 128,
+   "h": 116,
+   "note": "sail boat"
+  },
+  "ufo": {
+   "w": 118,
+   "h": 72,
+   "note": "UFO, beams when on"
+  },
+  "cart": {
+   "w": 98,
+   "h": 84,
+   "note": "shopping cart; level = how full"
+  },
+  "umbrella": {
+   "w": 98,
+   "h": 108,
+   "note": "umbrella; protects"
+  },
+  "sign": {
+   "w": 118,
+   "h": 112,
+   "note": "wooden sign (text)"
+  },
+  "signpost": {
+   "w": 118,
+   "h": 122,
+   "note": "two-way signpost (text = A|B)"
+  },
+  "stairs": {
+   "w": 132,
+   "h": 104,
+   "note": "stairs up"
+  },
+  "bridge": {
+   "w": 176,
+   "h": 76,
+   "note": "bridge; broken = gap"
+  },
+  "wand": {
+   "w": 22,
+   "h": 92,
+   "note": "magic wand, sparkles when on"
+  },
+  "tent": {
+   "w": 128,
+   "h": 88,
+   "note": "tent"
+  },
+  "sofa": {
+   "w": 164,
+   "h": 86,
+   "note": "sofa"
+  }
+ },
+ "states": [
+  "on",
+  "off",
+  "open",
+  "closed",
+  "full",
+  "half",
+  "low",
+  "empty",
+  "broken",
+  "red",
+  "yellow",
+  "green"
+ ],
+ "backdrops": {
+  "room": {
+   "note": "a cosy room: window, shelf, floor",
+   "floor": 800
+  },
+  "office": {
+   "note": "an office: big windows with the city behind",
+   "floor": 800
+  },
+  "classroom": {
+   "note": "a classroom: long green board on the wall",
+   "floor": 810
+  },
+  "city": {
+   "note": "a street with a skyline",
+   "floor": 800
+  },
+  "nature": {
+   "note": "green hills, clouds, a sun (its own: don't add another)",
+   "floor": 800
+  },
+  "sunset": {
+   "note": "evening: red sky, its own big red sun going down behind the hills",
+   "floor": 800
+  },
+  "sky": {
+   "note": "up in the clouds",
+   "floor": 780
+  },
+  "night": {
+   "note": "a dark night: bright moon (its own), stars, black hills",
+   "floor": 800
+  },
+  "space": {
+   "note": "outer space: black sky, stars, a ringed planet, the Earth far away",
+   "floor": 800
+  },
+  "sea": {
+   "note": "the sea with rolling waves",
+   "floor": 740
+  },
+  "lab": {
+   "note": "a science lab: shelves of flasks",
+   "floor": 800
+  },
+  "data": {
+   "note": "inside the machine: circuit lines and blinking nodes",
+   "floor": 800
+  },
+  "stage": {
+   "note": "a theatre stage: curtains and spotlight",
+   "floor": 790
+  },
+  "kitchen": {
+   "note": "a kitchen: stove, hanging pans, tiles",
+   "floor": 800
+  },
+  "library": {
+   "note": "a library: tall shelves full of books",
+   "floor": 800
+  },
+  "village": {
+   "note": "a village: little houses, trees, a path",
+   "floor": 800
+  },
+  "factory": {
+   "note": "a factory floor: pipes, gauges, turning wheels",
+   "floor": 800
+  },
+  "underwater": {
+   "note": "under the sea: light rays, bubbles, weeds",
+   "floor": 810
+  },
+  "desert": {
+   "note": "a desert: dunes and a hot sun (its own)",
+   "floor": 800
+  }
+ },
+ "fx": {
+  "confetti": {
+   "note": "paper confetti: success, launch",
+   "seconds": 2.4
+  },
+  "sparkle": {
+   "note": "twinkles: new, clean, magic",
+   "seconds": 1.6
+  },
+  "hearts": {
+   "note": "floating hearts",
+   "seconds": 2.2
+  },
+  "poof": {
+   "note": "puff of smoke: appears / disappears",
+   "seconds": 0.8
+  },
+  "smoke": {
+   "note": "smoke rising: overheated, broken",
+   "seconds": 2.6
+  },
+  "boom": {
+   "note": "explosion: crash",
+   "seconds": 1.1
+  },
+  "impact": {
+   "note": "comic impact lines: hit, land, stop",
+   "seconds": 0.6
+  },
+  "shine": {
+   "note": "rays behind something important",
+   "seconds": 2
+  },
+  "lightning": {
+   "note": "lightning strike: sudden, power",
+   "seconds": 0.9
+  },
+  "fire": {
+   "note": "on fire: urgent, overloaded",
+   "seconds": 2.6
+  },
+  "rain": {
+   "note": "rain over a sad scene",
+   "seconds": 3
+  },
+  "snow": {
+   "note": "snow: cold, frozen",
+   "seconds": 3
+  },
+  "money": {
+   "note": "coins raining: earn, cost",
+   "seconds": 2.2
+  },
+  "notes": {
+   "note": "music notes",
+   "seconds": 2.4
+  },
+  "speed": {
+   "note": "speed lines: fast",
+   "seconds": 0.9
+  },
+  "ripple": {
+   "note": "rings spreading: signal, impact",
+   "seconds": 1.4
+  },
+  "fireworks": {
+   "note": "fireworks: big celebration",
+   "seconds": 2.6
+  },
+  "angry": {
+   "note": "scribbled fury cloud",
+   "seconds": 1.4
+  }
+ },
+ "motions": {
+  "shake": {
+   "note": "shakes side to side: no, error",
+   "seconds": 0.7,
+   "loop": false
+  },
+  "nod": {
+   "note": "nods: yes",
+   "seconds": 0.8,
+   "loop": false
+  },
+  "jump": {
+   "note": "one jump with squash",
+   "seconds": 0.75,
+   "loop": false
+  },
+  "bounce": {
+   "note": "bounces and settles",
+   "seconds": 1.4,
+   "loop": false
+  },
+  "pop": {
+   "note": "swells once",
+   "seconds": 0.5,
+   "loop": false
+  },
+  "spin": {
+   "note": "one full turn",
+   "seconds": 0.9,
+   "loop": false
+  },
+  "flip": {
+   "note": "flips like a card",
+   "seconds": 0.7,
+   "loop": false
+  },
+  "wobble": {
+   "note": "wobbles",
+   "seconds": 1.1,
+   "loop": false
+  },
+  "tada": {
+   "note": "ta-da!",
+   "seconds": 1,
+   "loop": false
+  },
+  "squash": {
+   "note": "squashed and springs back",
+   "seconds": 0.6,
+   "loop": false
+  },
+  "recoil": {
+   "note": "knocked back",
+   "seconds": 0.7,
+   "loop": false
+  },
+  "drop": {
+   "note": "falls into place",
+   "seconds": 0.8,
+   "loop": false
+  },
+  "float": {
+   "note": "drifts gently",
+   "seconds": 2.4,
+   "loop": true
+  },
+  "sway": {
+   "note": "sways",
+   "seconds": 2.4,
+   "loop": true
+  },
+  "heartbeat": {
+   "note": "beats",
+   "seconds": 2,
+   "loop": true
+  },
+  "tremble": {
+   "note": "trembles: overloaded, afraid",
+   "seconds": 1.4,
+   "loop": true
+  }
+ }
+}

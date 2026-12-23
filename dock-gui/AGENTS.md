@@ -64,6 +64,7 @@
 - MCP App 界面只经 AppFrame（官方 AppBridge）：server 由宿主按实例定死，不信 iframe 传来的。
 - MCP App iframe 只给 allow-scripts；CSP 用 dock-core appCsp，权限只照给写剪贴板。
 - 桥要先 connect 再给 srcDoc：界面一加载就发 ui/initialize。
+- 界面的动画帧由主窗口借（mcp-apps/frames.ts）：WebKit 把没点过的跨源 iframe 减半，别删这段垫片。
 - 测试脚本的 addInitScript 会进所有 frame：只在 window.top 里塞假桥。
 - 会话 / 面板组件调 Dock 用 `useDockStore()` / `useDockClient()`，不用模块级 `store` / `dock`（那两个只认前台）。
 - Spatial 画别的主机的会话时外面包 `<GatewayScope host>`：里面的 hook 都连那台，不切前台网关。

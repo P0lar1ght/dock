@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { brief, idsOf, intersects, line, shapes, snapshotElements, sortByRemoteOrder, viewportOf, type El } from "../src/geometry.ts";
+import { brief, idsOf, intersects, line, shapes, snapshotElements, sortByRemoteOrder, viewportOf, wholeView, type El } from "../src/geometry.ts";
 
 const el = (o: Partial<El> & { id: string; type: string }): El => ({ x: 0, y: 0, width: 100, height: 50, ...o }) as El;
 
@@ -77,4 +77,21 @@ test("within：整个落在视野里、四边让出工具条（按缩放换算�
   assert.equal(within(box(100, 700), view, pad), true);
   // 负宽高（从右往左画的）按包围盒算。
   assert.equal(within(box(200, 200, -100, -50), view, pad), true);
+});
+
+test("整页正好放满：三格分镜不按 10% 取整，让开工具条；小图不放大，空板不动", () => {
+  const frames = [0, 1800, 3600].map((x, i) => ({ id: `s${i}`, type: "image", x, y: 0, width: 1600, height: 900 })) as unknown as El[];
+  const pad = { top: 72, right: 40, bottom: 80, left: 40 };
+  const view = { width: 860, height: 850 };
+  const cam = wholeView(frames, view, pad)!;
+  assert.ok(Math.abs(cam.zoom - 780 / 5200) < 1e-9);
+  const at = (x: number, y: number) => [(x - cam.cx) * cam.zoom + view.width / 2, (y - cam.cy) * cam.zoom + view.height / 2];
+  assert.ok(Math.abs(at(0, 0)[0] - 40) < 1e-6 && Math.abs(at(5200, 0)[0] - 820) < 1e-6);
+  assert.ok(at(0, 0)[1] >= 72 && at(0, 900)[1] <= 770);
+  assert.equal(wholeView([frames[0]].map((e) => ({ ...e, width: 200, height: 100 })), view, pad)!.zoom, 1);
+  assert.equal(wholeView([], view, pad), null);
+  // 场景的名字写在框外面：也要露在工具条底下。
+  const named = wholeView(frames.map((e) => ({ ...e, customData: { dockScene: { id: "a", title: "名字" } } })), view, pad)!;
+  const top = Math.min(...frames.map((e) => e.y)) - 50;
+  assert.ok((top - named.cy) * named.zoom + view.height / 2 >= pad.top, "名字被工具条压住了");
 });

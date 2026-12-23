@@ -4,6 +4,7 @@
 import { useCallback, useState, type ReactNode } from "react";
 import {
   Bot,
+  Brush,
   CalendarClock,
   Camera,
   ChevronDown,
@@ -42,6 +43,7 @@ import {
 } from "lucide-react";
 import { Markdown } from "../Markdown";
 import { fileType } from "../fileType";
+import { drawingOf, type Drawing } from "../../dock/drawing";
 import { programLabel } from "../../dock/programLabel";
 import { Badge, CodeView, FileRow, KeyValues, MoreBar, Panel, stripAnsi, usePeek, type BadgeTone } from "./parts";
 import { memoryLabelTone, parseMemoryHits } from "./memorySearch";
@@ -657,6 +659,16 @@ function mcpSpec(server: string, name: string, args: Record<string, unknown>, ou
   const action = name.replace(/^browser_/, "");
   if (server === "browser") return browserSpec(action, args, out);
   if (server === "cua-driver") return cuaSpec(name, args, out);
+  const drawing = server === "canvas" ? drawingOf(`mcp_canvas__${name}`, args) : null;
+  if (drawing) {
+    return {
+      icon: Brush,
+      verb: drawing.verb,
+      detail: drawing.about,
+      note: <Badge tone="blue">画布</Badge>,
+      body: (o) => <DrawingBody drawing={drawing} output={o} />,
+    };
+  }
   return {
     icon: Wrench,
     verb: titleCase(name),
@@ -664,6 +676,34 @@ function mcpSpec(server: string, name: string, args: Record<string, unknown>, ou
     note: <Badge tone="gray">{server}</Badge>,
     body: (o, a) => <GenericBody args={a} output={o} />,
   };
+}
+
+/** 画布：分步讲的列每一步说的话，一次画完的列画了什么；下面跟着工具自己的回话（版面提示在里面）。参数不摊开。 */
+function DrawingBody({ drawing, output }: { drawing: Drawing; output: string }) {
+  const { shown, bar } = usePeek(drawing.steps, 12);
+  const lines = output.split("\n");
+  return (
+    <div className="flex flex-col gap-2">
+      {drawing.steps.length > 0 && (
+        <Panel>
+          <ol className="flex flex-col py-1.5">
+            {shown.map((s) => (
+              <li key={s.n} className="flex min-w-0 gap-2.5 px-3 py-[3px] text-[12.5px] leading-[19px]">
+                <span className="w-4 shrink-0 text-right tabular-nums text-ink-5">{s.n}</span>
+                <span className="min-w-0 text-ink-2">
+                  {s.scene && <span className="mr-1.5 font-medium text-ink">「{s.scene}」</span>}
+                  {s.say || <span className="text-ink-4">{s.things.join("、") || "（只画不说）"}</span>}
+                </span>
+              </li>
+            ))}
+          </ol>
+          {bar}
+        </Panel>
+      )}
+      {drawing.things.length > 0 && <Panel><p className="px-3 py-2 text-[12.5px] leading-[19px] text-ink-2">{drawing.things.join("、")}</p></Panel>}
+      {output.trim() !== "" && <Plain lines={lines} />}
+    </div>
+  );
 }
 
 // ---- 浏览器（内置 MCP browser） ----

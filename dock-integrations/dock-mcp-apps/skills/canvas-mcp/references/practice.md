@@ -16,8 +16,9 @@ the Drawcast guide, MIT.)
 
 | Question | Picture | On the board |
 | --- | --- | --- |
-| What is it? What are its parts? | The thing itself, labelled | A stamp or an inline SVG `image`, names in `text` beside the parts |
-| Where does a request / material go? | A flow | `graph` with `layered_lr`, `send` along each arrow |
+| Why does it matter? How does it feel? | A small story | People and things on scenes: want → trouble → solved. The default for explaining to anyone |
+| What is it? What are its parts? | The thing itself, labelled | A `prop`, a stamp or an inline SVG `image`, names in `text` beside the parts |
+| Where does a request / material go? | A hand-over | The parts as characters, `send … as` a letter from one to the next; for many hops a `graph` with `layered_lr`, `send` along each arrow |
 | How do the parts of a system connect? | An architecture | `graph` + translucent zones; `camera` into one part and back |
 | What happened when? | A timeline | Hidden `axes` as a scale, a baseline, cards placed `on` dates |
 | How do two cases differ? | Aligned panels | Same scale, same baseline, same symbols in both |
@@ -33,10 +34,13 @@ Topic `patterns` has a worked script for each.
 
 Someone watching with the sound off should still get the idea.
 
-- Draw the things themselves: a person, a laptop, a database, a key, a coin — a stamp or a small SVG picture
-  with its name under it. A box with a word in it is the last resort, for parts with no shape of their own.
+- Draw the things themselves: a person (`actor`), a laptop, a database, a key, a coin (`prop`), a logo (`stamp`), with a
+  `label` under it. A box with a word in it is the last resort, for parts with no shape of their own.
 - Give an abstract idea an everyday picture that behaves the same way: a cache is a shelf by your desk, a
-  queue is a line of tickets, public-key encryption is an open padlock anyone can snap shut. Then name the real thing.
+  queue is a conveyor belt, public-key encryption is an open padlock anyone can snap shut. Then name the real thing.
+- Let them act. "The server is overloaded" is a server that trembles, goes dizzy and smokes; "the request is rejected"
+  is a guard with a stop sign and a courier who turns round. What a person's face shows needs no label.
+- Whoever is affected should be on stage and react: the user who waits, the developer who gets paged at night.
 - The scene that shows **how it works** needs the picture most. Don't switch to a flowchart of named boxes for
   the mechanism: draw the real thing (cut open if needed) and move what flows through it along its real path,
   changing colour as its state changes.
@@ -54,22 +58,23 @@ Someone watching with the sound off should still get the idea.
 
 ## Direct the eye
 
-- One signal per meaning: `point` for "this one", `pulse` for "this changed", `send` for "this travels",
-  `move` when the thing itself travels, a colour change for a new state. When everything pulses, nothing stands out.
+- One signal per meaning: `point` or a `mark` for "this one", `pulse` for "this changed", `send` for "this is handed
+  over", `move` when somebody goes there, a new `state` / `mood` / colour for a new state. When everything moves, nothing
+  stands out.
+- People look at what moves and at faces. Put the thing you talk about there, and let the others stand still.
 - Give each kind of thing one colour and keep it. When a thing changes state, change its colour rather than
   adding a note.
 - When the story moves on, dim (`opacity` 25–35) or delete what it is done with, so the newest thing is brightest.
 
 ## Scenes, like slides
 
-- One idea per scene, usually 3–6 scenes, each built over 1–3 steps.
-- At most about 6 things and 12 words of canvas text per scene. When the next idea would add more, start a new scene.
+- One idea per scene, usually 3–6 scenes, each played over 2–4 steps. Say `"scene": …` on the first step of each.
+- At most 4 characters or 6 shapes and 12 words of canvas text per scene. When the next idea would add more, start a
+  new scene.
 - Don't copy the last scene with new labels: while the story is about the same parts, keep them and change them.
-  Start a new scene for a new kind of picture (a chart after a diagram, a close-up, the takeaway).
-- Put the next scene beside the last (shift every `x` by about 1500) and move there with
-  `{ "at": "<first word of the scene>", "camera": { "fit": [ids of the new scene] } }`. To come back,
-  `camera` the earlier ids again.
-- Big and calm: labels 24–32, scene titles 36–44, a key number 56 or more. Make the main object large.
+  Start a new scene for a new place or a new kind of picture (a chart after a story, a close-up, the takeaway).
+- Come back to an earlier scene by its `id`: everyone is still there. Ending where you began is the best ending.
+- Big and calm: labels 28–36, a key number or word 56 or more, the star of the scene `size` 1.3–1.6.
 
 ## Open and close on the answer
 
@@ -81,7 +86,8 @@ Someone watching with the sound off should still get the idea.
 
 | Job | Viewer and goal | What to do |
 | --- | --- | --- |
-| A concept in a minute | A newcomer, to understand | One idea; name each part as it is drawn; skip edge cases. |
+| A concept in a minute | A newcomer, to understand | One idea as a story with one metaphor; skip edge cases. |
+| What you are doing right now | The user, to follow along | 2–4 steps, yourself as the narrator: what you found, where it breaks (`bug`, `broken`), what you will do. |
 | A code change / pull request | Reviewers, to approve | Open with what changed and why. Draw the touched parts at once (`enter: "none"`), the change in a contrasting colour, dash or dim what it replaces. Real identifiers in `fontFamily: "code"`. End on the risk and what to check. |
 | An architecture or protocol | Engineers, to understand | Introduce components in the order a request meets them; `send` each message; `camera` into one component, then back. |
 | An algorithm | Learners, to follow and predict | A small concrete input; `move` the data itself; say the invariant while it is on screen. |
@@ -92,4 +98,4 @@ Someone watching with the sound off should still get the idea.
 
 Fix every layout hint the result reports, then check: each step adds one idea, nothing on the board goes
 unmentioned, each `at` sits on the word that names its drawing, and the last step shows the picture the
-explanation ends on.
+explanation ends on. For a video, look at the frames too (`canvas_film { "preview": true }`, topic `film`).

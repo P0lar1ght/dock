@@ -25,6 +25,8 @@ pub const MAX_SCENE_BYTES: usize = 24 * 1024 * 1024;
 pub const MAX_OPS: usize = 300;
 
 const SHAPES: &[&str] = &[
+    "actor",
+    "prop",
     "rectangle",
     "ellipse",
     "diamond",
@@ -52,6 +54,8 @@ pub struct Scene {
     pub trace: Vec<Value>,
     /// HTML 卡片：磁盘上已有的和这次要写的（不进 `scene.json`，见 [`super::card`]）。
     pub cards: super::card::CardOps,
+    /// 分步讲解正在演的这一场（没给位置的东西就近放在它里面）；不落盘。
+    pub stage: Option<super::figures::Stage>,
 }
 
 impl Default for Scene {
@@ -64,6 +68,7 @@ impl Default for Scene {
             files: json!({}),
             trace: Vec::new(),
             cards: Default::default(),
+            stage: None,
         }
     }
 }
@@ -111,6 +116,7 @@ impl Scene {
             files: v.get("files").cloned().unwrap_or_else(|| json!({})),
             trace: list("trace"),
             cards: Default::default(),
+            stage: None,
         }
     }
 
@@ -468,8 +474,9 @@ pub fn apply_edit(scene: &mut Scene, args: &Value) -> Result<EditReport, String>
         ..Default::default()
     };
     // 模型写错的字段名：记下来，结果里说一句（不然图形成了空框还没人发现）。
-    for shape in adds.iter().chain(updates.iter()) {
-        for f in unknown_fields(shape) {
+    let adding = adds.iter().map(|s| (s, true));
+    for (shape, new) in adding.chain(updates.iter().map(|s| (s, false))) {
+        for f in unknown_fields(shape, new) {
             if !report.ignored.contains(&f) {
                 report.ignored.push(f);
             }
@@ -479,7 +486,9 @@ pub fn apply_edit(scene: &mut Scene, args: &Value) -> Result<EditReport, String>
         for e in next.elements.iter_mut().filter(|e| !is_deleted(e)) {
             tombstone(e);
         }
-        next.pending.clear();
+        for p in std::mem::take(&mut next.pending) {
+            bury(&mut next, &p);
+        }
         next.trace.clear();
         report.cleared = true;
     }
@@ -524,6 +533,8 @@ pub fn apply_edit(scene: &mut Scene, args: &Value) -> Result<EditReport, String>
                     i + 1
                 ));
             }
+            // 人物 / 物件的 x、y 是站的位置，换成元素的左上角。
+            let patch = super::figures::to_corner(&next, &id, &patch);
             update_one(&mut next, &id, &patch)
                 .map_err(|e| format!("第 {} 个修改：{e}（update[{i}]）", i + 1))?;
             report.updated.push(id);
@@ -984,6 +995,9 @@ fn add_stamp_one(scene: &mut Scene, shape: &Value, index: usize) -> Result<Strin
 
 fn add_one(scene: &mut Scene, shape: &Value, index: usize) -> Result<String, String> {
     let where_ = format!("add[{index}]");
+    // `{ "actor": "dev" }`、`{ "prop": "server" }`：不写 type 的简写。
+    let short = super::figures::shorthand(shape);
+    let shape = short.as_ref().unwrap_or(shape);
     for key in ["x", "y", "width", "height"] {
         check_num(shape, key, &where_)?;
     }
@@ -1242,6 +1256,10 @@ fn edge_toward(e: &Value, target: (f64, f64)) -> (f64, f64) {
 
 /// 图形的外框：`(中心 x, 中心 y, 半宽, 半高)`。
 pub(super) fn frame(e: &Value) -> (f64, f64, f64, f64) {
+    // 人物 / 物件的框四周留了边：箭头连到身体上，不连到留白上。
+    if let Some((x, y, w, h)) = super::figures::body_box(e) {
+        return (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+    }
     let (w, h) = (num(e, "width").abs(), num(e, "height").abs());
     (
         num(e, "x") + w / 2.0,
@@ -1329,7 +1347,7 @@ fn collect_obstacles(scene: &Scene, a: &Value, b: &Value) -> Vec<RectBox> {
             continue;
         }
         let opacity = opt_num(e, "opacity").unwrap_or(100.0);
-        if opacity < 80.0 {
+        if opacity < 80.0 || super::figures::backdrop_meta(e).is_some() || kind == "freedraw" {
             continue;
         }
         let (x, y, w, h) = frame_xywh(e);
@@ -1529,10 +1547,10 @@ pub(super) fn style_into(s: &mut Map<String, Value>, shape: &Value) -> Result<()
         }
     }
     if let Some(c) = shape.get("stroke").and_then(Value::as_str) {
-        s.insert("strokeColor".into(), json!(color(c)?));
+        s.insert("strokeColor".into(), json!(palette(c, true)?));
     }
     if let Some(c) = shape.get("fill").and_then(Value::as_str) {
-        let c = color(c)?;
+        let c = palette(c, false)?;
         s.insert("backgroundColor".into(), json!(c));
         if c != "transparent" {
             s.insert("fillStyle".into(), json!("solid"));
@@ -1667,6 +1685,14 @@ pub(super) fn resolve_palette(name: &str) -> Option<(&'static str, &'static str)
     }
 }
 
+/// 描边 / 填充写成颜色名（blue、red…）时用画板自己的那套颜色，不用刺眼的纯色。
+fn palette(c: &str, stroke: bool) -> Result<String, String> {
+    match resolve_palette(c) {
+        Some((dark, light)) => Ok((if stroke { dark } else { light }).to_string()),
+        None => color(c),
+    }
+}
+
 pub(super) fn color(c: &str) -> Result<String, String> {
     let c = c.trim();
     let hex = c.strip_prefix('#').is_some_and(|h| {
@@ -1682,7 +1708,7 @@ pub(super) fn color(c: &str) -> Result<String, String> {
     }
 }
 
-fn shift_stamp_parts(scene: &mut Scene, parent_id: &str, dx: f64, dy: f64) {
+pub(super) fn shift_stamp_parts(scene: &mut Scene, parent_id: &str, dx: f64, dy: f64) {
     if dx.abs() <= 1e-9 && dy.abs() <= 1e-9 {
         return;
     }
@@ -2014,10 +2040,54 @@ pub(super) fn tombstone(e: &mut Value) {
     e["version"] = json!(num(e, "version") as u64 + 1000);
 }
 
+/// 骨架记着的版本下限：重用了删掉的 id，画出来的要压过删除记录。
+fn min_version(p: &Value) -> Option<u64> {
+    p.pointer("/customData/dockMinVersion")
+        .and_then(Value::as_u64)
+}
+
+/// 收走一个还没画出来的骨架：和画好的一样留删除记录。界面手上可能有它（正在画、上一遍存过），
+/// 不留的话旧的会被当成最新的，或者重画时版本对不上、界面当成存过了不再存。
+fn bury(scene: &mut Scene, p: &Value) {
+    let Some(id) = id_of(p).filter(|id| scene.index_of(id).is_none()) else {
+        return;
+    };
+    let mut t = json!({
+        "id": id,
+        "type": "rectangle",
+        "x": num(p, "x"), "y": num(p, "y"),
+        "width": num(p, "width"), "height": num(p, "height"),
+        "version": min_version(p).unwrap_or(0).max(num(p, "version") as u64).max(1),
+    });
+    if let Some(parent) = stamp_parent_of(p) {
+        t["customData"] = json!({ "dockStampPart": parent });
+    }
+    tombstone(&mut t);
+    scene.elements.push(t);
+}
+
 pub(super) fn delete_one(scene: &mut Scene, id: &str) -> Result<(), String> {
+    // 画在它身上的圈、下划线一起去掉。
+    let marks: Vec<String> = scene
+        .live()
+        .chain(scene.pending.iter())
+        .filter(|e| super::figures::mark_target(e) == Some(id) && !is_stamp_part(e))
+        .filter_map(|e| id_of(e).map(str::to_string))
+        .filter(|m| m != id)
+        .collect();
+    for m in marks {
+        delete_one(scene, &m)?;
+    }
     if let Some(i) = scene.pending_index(id) {
-        scene.pending.remove(i);
-        scene.pending.retain(|p| stamp_parent_of(p) != Some(id));
+        let mut gone = vec![scene.pending.remove(i)];
+        let (parts, rest) = std::mem::take(&mut scene.pending)
+            .into_iter()
+            .partition(|p| stamp_parent_of(p) == Some(id));
+        scene.pending = rest;
+        gone.extend::<Vec<Value>>(parts);
+        for p in &gone {
+            bury(scene, p);
+        }
         return Ok(());
     }
     let i = scene
@@ -2159,12 +2229,32 @@ fn bound_text(id: &str, container: &Value, text: &str) -> Value {
 
 // ---- 界面存回来的 ----
 
-/// 界面存回来的：`elements` 按版本合并，`consumed` 是它画好的骨架 id，`appState` / `files` 覆盖 / 合并。
+/// 界面存回来的：`elements` 按版本合并，`consumed` 是它画好的骨架 id（要连图形一起交），
+/// `appState` / `files` 覆盖 / 合并。
 /// 回有没有变。
 pub fn merge_save(scene: &mut Scene, args: &Value) -> Result<bool, String> {
     let mut changed = false;
     if let Some(list) = args.get("elements").and_then(Value::as_array) {
+        // 界面画的是上一遍：这个 id 已经换成新的骨架在等着画，旧的（连同框里的字）不要。
+        let outdated: std::collections::HashSet<&str> = list
+            .iter()
+            .filter(|e| {
+                id_of(e)
+                    .and_then(|id| scene.pending_index(id))
+                    .and_then(|i| min_version(&scene.pending[i]))
+                    .is_some_and(|min| (num(e, "version") as u64) < min)
+            })
+            .filter_map(id_of)
+            .collect();
         for incoming in list {
+            let inside = incoming.get("containerId").and_then(Value::as_str);
+            if [id_of(incoming), inside]
+                .into_iter()
+                .flatten()
+                .any(|id| outdated.contains(id))
+            {
+                continue;
+            }
             // 最低限度的形状：有 id、type、数字版本。别的不认（缺字段会被当成版本 0 乱赢乱输）。
             let valid = incoming.get("type").and_then(Value::as_str).is_some()
                 && incoming.get("version").and_then(Value::as_f64).is_some();
@@ -2195,10 +2285,14 @@ pub fn merge_save(scene: &mut Scene, args: &Value) -> Result<bool, String> {
         }
     }
     if let Some(ids) = args.get("consumed").and_then(Value::as_array) {
+        // 图形真的交回来了才算画好：没交的留着骨架，下次再画，别两头都没有。
+        let drawn: std::collections::HashSet<&str> =
+            scene.elements.iter().filter_map(id_of).collect();
         let before = scene.pending.len();
-        scene
-            .pending
-            .retain(|p| !ids.iter().any(|id| id.as_str() == id_of(p)));
+        scene.pending.retain(|p| {
+            id_of(p)
+                .is_none_or(|id| !drawn.contains(id) || !ids.iter().any(|x| x.as_str() == Some(id)))
+        });
         changed |= scene.pending.len() != before;
     }
     if let Some(state) = args.get("appState").filter(|s| s.is_object()) {
@@ -4174,14 +4268,27 @@ pub fn apply_graph(scene: &mut Scene, args: &Value) -> Result<GraphReport, Strin
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let raw_kind = n.get("type").and_then(Value::as_str);
-        let kind = if stamp_name.is_some() && raw_kind.is_none() {
+        let figure = super::figures::shorthand(n);
+        let kind = if let Some(f) = &figure {
+            kind_of(f)
+        } else if stamp_name.is_some() && raw_kind.is_none() {
             "stamp"
         } else {
             raw_kind.unwrap_or("rectangle")
         };
-        if !["rectangle", "ellipse", "diamond", "text", "stamp"].contains(&kind) {
+        if ![
+            "rectangle",
+            "ellipse",
+            "diamond",
+            "text",
+            "stamp",
+            "actor",
+            "prop",
+        ]
+        .contains(&kind)
+        {
             return Err(format!(
-                "第 {} 个节点 type「{kind}」不支持（nodes[{i}]：rectangle|ellipse|diamond|text|stamp）",
+                "第 {} 个节点 type「{kind}」不支持（nodes[{i}]：rectangle|ellipse|diamond|text|stamp|actor|prop）",
                 i + 1
             ));
         }
@@ -4190,7 +4297,10 @@ pub fn apply_graph(scene: &mut Scene, args: &Value) -> Result<GraphReport, Strin
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let (w, h) = if kind == "stamp" {
+        let (w, h) = if let Some(f) = &figure {
+            super::figures::node_size(f)
+                .map_err(|e| format!("第 {} 个节点：{e}（nodes[{i}]）", i + 1))?
+        } else if kind == "stamp" {
             let sname = stamp_name.ok_or_else(|| {
                 format!(
                     "第 {} 个节点 type=\"stamp\" 但缺 stamp 字段（nodes[{i}]）",
@@ -4280,6 +4390,18 @@ pub fn apply_graph(scene: &mut Scene, args: &Value) -> Result<GraphReport, Strin
     let mut added = Vec::new();
     for (i, (id, kind, text, w, h)) in parsed.iter().enumerate() {
         let (x, y) = positions[i];
+        // 人物 / 物件：节点上的字是脚下的名字，位置是站的地方。
+        if let Some(mut f) = super::figures::shorthand(&nodes[i]) {
+            f["x"] = json!(x + w / 2.0);
+            f["y"] = json!(y + h);
+            if let Some(m) = f.as_object_mut() {
+                if let Some(t) = m.remove("text") {
+                    m.entry("label").or_insert(t);
+                }
+            }
+            added.push(add_one(&mut next, &f, i)?);
+            continue;
+        }
         let mut shape = json!({
             "type": kind, "id": id, "x": x, "y": y,
             "width": w, "height": h,
@@ -4664,8 +4786,8 @@ pub fn summary_with(scene: &Scene, only: Option<&[String]>, with_patches: bool) 
             .map(|s| {
                 let mut p = serde_json::Map::new();
                 for key in [
-                    "id", "type", "stamp", "x", "y", "width", "height", "text", "stroke", "fill",
-                    "from", "to",
+                    "id", "type", "role", "kind", "pose", "mood", "hold", "state", "level",
+                    "stamp", "x", "y", "width", "height", "text", "stroke", "fill", "from", "to",
                 ] {
                     if let Some(v) = s.get(key) {
                         if !v.is_null() {
@@ -4732,12 +4854,16 @@ fn describe(
             s.push_str(&format!(" {} → {}", from.unwrap_or("?"), to.unwrap_or("?")));
         }
     } else {
-        s.push_str(&format!(" ({:.0},{:.0})", num(e, "x"), num(e, "y")));
+        // 人物 / 物件报站的位置（和写的时候同一个口径）。
+        match super::figures::stand_of(e) {
+            Some((cx, base, _)) => s.push_str(&format!(" 站在({cx:.0},{base:.0})")),
+            None => s.push_str(&format!(" ({:.0},{:.0})", num(e, "x"), num(e, "y"))),
+        }
         if kind != "text" || num(e, "width") > 0.0 {
             s.push_str(&format!(" {:.0}×{:.0}", num(e, "width"), num(e, "height")));
         }
     }
-    if stamp.is_none() {
+    if stamp.is_none() && !super::figures::is_figure(e) {
         if let Some(c) = e.get("strokeColor").and_then(Value::as_str) {
             s.push_str(&format!(" 线{c}"));
         }
@@ -4777,6 +4903,22 @@ fn shape_json(
     });
     if let Some(sid) = stamp {
         out["stamp"] = json!(sid);
+    }
+    if let Some((cx, base, _)) = super::figures::stand_of(e) {
+        out["x"] = json!(cx.round());
+        out["y"] = json!(base.round());
+        for key in ["stroke", "fill", "text"] {
+            out[key] = Value::Null;
+        }
+        // 样子原样给回去：照抄就能再加一个。
+        if let Some(m) = super::figures::actor_meta(e)
+            .or_else(|| super::figures::prop_meta(e))
+            .and_then(Value::as_object)
+        {
+            for (k, v) in m {
+                out[k] = v.clone();
+            }
+        }
     }
     out
 }
@@ -4892,16 +5034,41 @@ const SHAPE_FIELDS: &[&str] = &[
     "share",
     "start",
     "after",
+    // 人物、物件与它们的站位（figures.rs）。
+    "actor",
+    "prop",
+    "role",
+    "kind",
+    "pose",
+    "mood",
+    "hold",
+    "holdText",
+    "emote",
+    "look",
+    "flip",
+    "facing",
+    "state",
+    "level",
+    "label",
+    "size",
+    "pos",
+    "beside",
+    "above",
+    "below",
+    "side",
+    "gap",
 ];
 
 /// 图形对象里不认识的键：模型写错字段名（`label` / `caption`）时至少回一句，
 /// 别让图形变成空框还没人发现。
-fn unknown_fields(shape: &Value) -> Vec<String> {
+fn unknown_fields(shape: &Value, new: bool) -> Vec<String> {
     let Some(m) = shape.as_object() else {
         return Vec::new();
     };
+    // `label` 只有人物 / 物件认（脚下的名字）；别的图形要写 `text`。
+    let figure = !new || super::figures::shorthand(shape).is_some();
     m.keys()
-        .filter(|k| !SHAPE_FIELDS.contains(&k.as_str()))
+        .filter(|k| !SHAPE_FIELDS.contains(&k.as_str()) || (*k == "label" && !figure))
         .cloned()
         .collect()
 }
@@ -4927,8 +5094,41 @@ pub(super) fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+thread_local! {
+    /// 定了种子就按它往下排（分步讲解的试算和真跑要画出同一套线条）。
+    static DICE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+/// 拿着它的时候，这个线程的 [`nonce`] 按种子来；放手恢复随机。
+pub(super) struct Dice;
+impl Dice {
+    /// 种子取自场景这一刻的样子：同一版上试算几次、真跑一次，数都一样。
+    pub(super) fn of(scene: &Scene) -> Self {
+        let mut h = 0xcbf2_9ce4_8422_2325u64 ^ scene.rev;
+        for id in scene.live().chain(scene.pending.iter()).filter_map(id_of) {
+            for b in id.bytes() {
+                h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        DICE.with(|d| d.set(Some(h | 1)));
+        Self
+    }
+}
+impl Drop for Dice {
+    fn drop(&mut self) {
+        DICE.with(|d| d.set(None));
+    }
+}
+
 /// Excalidraw 的 `versionNonce` / `seed`：31 位正整数，只要求「大概率不同」。
 pub(super) fn nonce() -> u64 {
+    if let Some(x) = DICE.with(|d| d.get()) {
+        let mut x = x;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        DICE.with(|d| d.set(Some(x)));
+        return x & 0x7fff_ffff;
+    }
     static COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9);
     let mut x = now_ms() ^ COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
     x ^= x << 13;
@@ -5625,6 +5825,81 @@ mod tests {
         apply_edit(&mut s, &json!({ "clear": true })).unwrap();
         assert!(s.elements.iter().all(|e| e["isDeleted"] == true));
         assert!(summary(&s).0.contains("空的"));
+    }
+
+    /// 同一批 id 连着重画、界面每次都没来得及画：每一遍的版本下限都要压过上一遍。
+    /// 回归：收走还没画的骨架时不留记录，第二次重画就没有下限了，界面拿它和自己存过的旧版本比，
+    /// 一样，当成存过了——图形和它引用的图片一起从盘上消失。
+    #[test]
+    fn replacing_undrawn_shapes_keeps_raising_the_version_floor() {
+        let add = json!({ "add": [{ "type": "rectangle", "id": "a" }, { "type": "image", "id": "p", "svg": "<svg viewBox='0 0 9 9'><circle r='3'/></svg>" }] });
+        let floor = |s: &Scene, id: &str| {
+            let p = &s.pending[s.pending_index(id).unwrap()];
+            p.pointer("/customData/dockMinVersion")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        };
+        let mut s = Scene::default();
+        apply_edit(&mut s, &add).unwrap();
+        merge_save(
+            &mut s,
+            &json!({ "elements": [full("a", "rectangle", 0.0, 1), full("p", "image", 0.0, 1)], "consumed": ["a", "p"] }),
+        )
+        .unwrap();
+        let mut last = 1;
+        for clear in [false, false, true, true] {
+            if clear {
+                apply_edit(&mut s, &json!({ "clear": true })).unwrap();
+            } else {
+                apply_edit(&mut s, &json!({ "delete": ["a", "p"] })).unwrap();
+            }
+            assert_eq!(s.live().count() + s.pending.len(), 0);
+            apply_edit(&mut s, &add).unwrap();
+            for id in ["a", "p"] {
+                assert!(
+                    floor(&s, id) > last,
+                    "{id}：{} 没压过 {last}",
+                    floor(&s, id)
+                );
+            }
+            assert_eq!(s.elements.len(), 0, "重用了 id，删除记录让位，不越攒越多");
+            last = floor(&s, "a");
+        }
+    }
+
+    /// 界面存回来的是上一遍画的：这一遍的骨架不能被顶掉，也不能当成画好了。
+    /// 界面说画好了却没交回图形：骨架留着，下次再画。
+    #[test]
+    fn a_late_save_of_the_previous_drawing_does_not_replace_the_new_one() {
+        let mut s = Scene::default();
+        let add =
+            |x: i32| json!({ "add": [{ "type": "rectangle", "id": "a", "x": x, "text": "字" }] });
+        apply_edit(&mut s, &add(0)).unwrap();
+        apply_edit(&mut s, &json!({ "delete": ["a"] })).unwrap();
+        apply_edit(&mut s, &add(500)).unwrap();
+        let mut label = full("a-label", "text", 0.0, 1);
+        label["containerId"] = json!("a");
+        merge_save(
+            &mut s,
+            &json!({ "elements": [full("a", "rectangle", 0.0, 1), label], "consumed": ["a"] }),
+        )
+        .unwrap();
+        assert_eq!(s.pending.len(), 1, "新的一遍还等着画");
+        assert_eq!(num(&s.pending[0], "x"), 500.0);
+        assert_eq!(s.live().count(), 0, "旧的那遍不回来：{:?}", s.elements);
+
+        merge_save(&mut s, &json!({ "elements": [], "consumed": ["a"] })).unwrap();
+        assert_eq!(s.pending.len(), 1, "没交回图形就不算画好");
+        let v = s.pending[0]["customData"]["dockMinVersion"]
+            .as_u64()
+            .unwrap();
+        merge_save(
+            &mut s,
+            &json!({ "elements": [full("a", "rectangle", 500.0, v)], "consumed": ["a"] }),
+        )
+        .unwrap();
+        assert!(s.pending.is_empty());
+        assert_eq!(s.live().count(), 1);
     }
 
     #[test]
@@ -6971,8 +7246,8 @@ mod tests {
         apply_edit(
             &mut s,
             &json!({ "add": [
-                { "stamp": "person/user", "id": "big", "text": "你", "fontSize": 30, "x": 0, "y": 0 },
-                { "stamp": "person/user", "id": "small", "text": "你", "x": 300, "y": 0 }
+                { "stamp": "logo/kubernetes", "id": "big", "text": "你", "fontSize": 30, "x": 0, "y": 0 },
+                { "stamp": "logo/kubernetes", "id": "small", "text": "你", "x": 300, "y": 0 }
             ] }),
         )
         .unwrap();
@@ -7053,12 +7328,12 @@ mod tests {
     #[test]
     fn stamp_acts_as_single_entity_and_folds_in_read_move_delete_and_graph() {
         let mut s = Scene::default();
-        // 1) 插入带自生底部字幕的 person/user（按高度等比缩放）与替换内置文字的 sys/relational-db
+        // 1) 插入带自生底部字幕的 logo/kubernetes（按高度等比缩放）与替换内置文字的 sys/relational-db
         let r = apply_edit(
             &mut s,
             &json!({
                 "add": [
-                    { "type": "stamp", "stamp": "person/user", "id": "u1", "x": 100, "y": 100, "height": 115, "text": "端侧用户" },
+                    { "type": "stamp", "stamp": "logo/kubernetes", "id": "u1", "x": 100, "y": 100, "height": 115, "text": "端侧用户" },
                     { "stamp": "sys/relational-db", "id": "pg1", "x": 360, "y": 100, "text": "Orders DB" }
                 ]
             }),
@@ -7070,7 +7345,7 @@ mod tests {
         let (summary_text, summary_sc) = summary(&s);
         let shapes = summary_sc["shapes"].as_array().unwrap();
         assert_eq!(shapes.len(), 2, "{summary_text}");
-        assert!(summary_text.contains("stamp[person/user] id=u1「端侧用户」"));
+        assert!(summary_text.contains("stamp[logo/kubernetes] id=u1「端侧用户」"));
         assert!(summary_text.contains("stamp[sys/relational-db] id=pg1「Orders DB」"));
 
         // 2) find 按 type=stamp 与按文字检索，均仅命中逻辑主体而不暴露子元素碎片

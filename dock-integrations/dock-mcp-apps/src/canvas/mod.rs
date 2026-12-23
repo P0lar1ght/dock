@@ -2,16 +2,22 @@
 //!
 //! - 结构图谱：`canvas_read`（读、找，不挂界面）、`canvas_edit`（增删改 + `ops` 排版：align/distribute/layout/place/
 //!   style/layer/group/fit_text/duplicate/graph）、`canvas_run_steps`、`canvas_graph`（改，挂界面 `ui://canvas/board.html`）；
+//! - 会动的人物、物件和一场场戏（[`figures`]、[`acts`]）：讲解里有人在演，不只是框和箭头；
+//! - 出片：`canvas_film`（把讲解做成带配音的 MP4，见 [`film`]）；
 //! - 交互网页：`canvas_html`（建 / 改 HTML 卡片，分版本；只换数据、只打开看也是它）；卡片是画板上的元素，
 //!   和结构图混排，界面里一键铺满面板当看板 / 原型看。HTML 与数据单独落盘（[`card`]），不进场景；
-//! - 界面用只给界面的 `canvas_load` / `canvas_save` 读写场景，`canvas_card` / `canvas_card_data` /
+//! - 界面用只给界面的 `canvas_load` / `canvas_save` 读写场景，`canvas_draft` 试算还没写完的讲解，`canvas_card` / `canvas_card_data` /
 //!   `canvas_card_rollback` 读卡片、存页面里改的数据、回滚版本；
 //! - 按 Dock 带来的 `_meta["dock/cwd"]` 分项目：`$DOCK_HOME/apps/canvas/<项目目录名>/`
 //!   （`scene.json` + `pages/<id>.json` 多页，`cards/<卡片 id>/` 卡片）。
 
+mod acts;
 mod card;
 mod charts;
+mod direct;
 mod expr;
+pub mod figures;
+mod film;
 pub mod library;
 mod lint;
 pub mod scene;
@@ -38,23 +44,26 @@ pub const SKILL_PRACTICE_URI: &str = "skill://canvas-mcp/references/practice.md"
 pub const SKILL_PATTERNS_URI: &str = "skill://canvas-mcp/references/patterns.md";
 pub const SKILL_LAYOUT_URI: &str = "skill://canvas-mcp/references/layout.md";
 pub const SKILL_CARDS_URI: &str = "skill://canvas-mcp/references/cards.md";
+pub const SKILL_FILM_URI: &str = "skill://canvas-mcp/references/film.md";
+pub const SKILL_CAST_URI: &str = "skill://canvas-mcp/references/cast.md";
 const MIME: &str = "text/html;profile=mcp-app";
 const MD_MIME: &str = "text/markdown";
 /// 支持从 `_meta` 读取的工作目录键（先 Dock 惯例，再通用 MCP 宿主惯例）。
 const META_CWDS: &[&str] = &["dock/cwd", "cwd", "workspaceFolder"];
 
 const INSTRUCTIONS: &str = concat!(
-    "Dock canvas: a persistent, multi-page infinite board shared live with the user. It holds two kinds of things side by side:\n",
-    "1. Structure — diagrams, architecture, flowcharts, sketches, whiteboard explanations on Excalidraw (`canvas_edit`, `canvas_graph`, `canvas_run_steps`).\n",
-    "2. Interactive web pages — HTML cards for dashboards, charts, tables, reports, comparisons, mini tools and UI prototypes (`canvas_html`; `{ id, data }` refreshes the numbers). A card sits on the board next to the diagrams; the user can open it to fill the panel.\n",
+    "Dock canvas: a persistent, multi-page infinite board shared live with the user. What it holds:\n",
+    "1. Performances — `canvas_run_steps`: hand-drawn people (`actor`) and things (`prop`) act out an explanation on scenes with backdrops: they walk in, talk in bubbles, throw letters, cry, cheer; captions, voice, sound and camera follow. `canvas_film` turns the last performance into a narrated MP4.\n",
+    "2. Structure — diagrams, architecture, flowcharts, sketches on Excalidraw (`canvas_edit`, `canvas_graph`, also inside steps).\n",
+    "3. Interactive web pages — HTML cards for dashboards, charts, tables, reports, comparisons, mini tools and UI prototypes (`canvas_html`; `{ id, data }` refreshes the numbers). A card sits on the board next to the drawings; the user can open it to fill the panel.\n",
+    "- User asks for a tutorial / explainer / video on a topic: read `canvas_guide { \"topics\": [\"film\"] }`, write the script as `canvas_run_steps` calls (`append: true` for each further chapter), check it with `canvas_film { \"preview\": true }`, fix, then `canvas_film`. Deliver the file; don't ask them to plan it.\n",
+    "- Explaining something in chat: `canvas_run_steps`, `steps: [{ scene?, say, who?, do }]`; put `at` (a word from `say`) on each action so it happens as it is said. Tell it as a small story with someone in it; every sentence changes the picture; it must make sense with the sound off.\n",
     "- Read before modifying an existing board (`canvas_read`; `find` locates shapes, `card` returns a card's HTML and data).\n",
-    "- Arrange with `canvas_edit` `ops` (align, distribute, layout, place, style, layer, group, fit_text, duplicate, graph) in the same atomic call as the edit; layout hints come with a ready `fix`.\n",
-    "- To explain or build something in parts, use `canvas_run_steps`: `steps: [{ say, do }]`; put `at` (a word from `say`) on each action so it appears as it is said; cues `send` / `move` / `pulse` / `point` / `camera` direct the eye.\n",
-    "- For node-and-edge topologies use `graph` (`canvas_graph`, or `{ \"op\": \"graph\" }` inside a step) instead of guessing coordinates; edges route around obstacles.\n",
-    "- Draw things, not labelled boxes: built-in hand-drawn stamps (`canvas_library`, then `{ \"type\": \"stamp\", \"stamp\": \"sys/relational-db\" }`), small inline SVG pictures (`type: \"image\"`, `svg`), LaTeX (`type: \"math\"`), function plots (`line` with `fn`), `axes`, pie `slice`s.\n",
-    "- Results list layout hints (`版面提示`, `structuredContent.warnings`): fix them before handing the board over.\n",
+    "- Arrange diagrams with `canvas_edit` `ops` in the same atomic call as the edit; for node-and-edge topologies use `graph` instead of guessing coordinates.\n",
+    "- Draw things, not labelled boxes: `{ \"actor\": \"dev\" }`, `{ \"prop\": \"server\" }`, software logos (`canvas_library`, `{ \"stamp\": \"logo/redis\" }`), LaTeX (`type: \"math\"`), function plots (`line` with `fn`), `axes`, pie `slice`s, small inline SVG (`type: \"image\"`, `svg`).\n",
+    "- Results list layout hints (`版面提示`, `structuredContent.warnings`) and, for performances, direction hints (`演出提示`): fix them before handing the board over. Sending a script again with the same ids replaces the last telling.\n",
     "- Pages: `canvas_pages`; every read/edit tool takes optional `page`.\n",
-    "- Playbook: `canvas_guide` (quick start; `topics` for `cards`, `steps`, `elements`, `practice`, `patterns`, `layout`, `palette`, `library`), also as resources `skill://canvas-mcp/SKILL.md` and `references/*.md`. See the rendered pixels with the UI `snapshot` view tool (`app_canvas__snapshot` in Dock)."
+    "- Playbook: `canvas_guide` (quick start; `topics` for `film`, `cast`, `steps`, `practice`, `patterns`, `cards`, `elements`, `layout`, `palette`, `library`), also as resources `skill://canvas-mcp/SKILL.md` and `references/*.md`. See the rendered pixels with `canvas_film { \"preview\": true }` (the performance) or the UI `snapshot` view tool (`app_canvas__snapshot` in Dock)."
 );
 
 /// 构建好的界面（`dock-integrations/dock-mcp-apps/web/canvas`，`npm run build` 生成）。
@@ -76,6 +85,7 @@ const EDIT_DESC: &str = concat!(
     "Edit the project's canvas — diagrams, architecture, flowcharts, sketches on an Excalidraw whiteboard the user sees live. ",
     "One atomic call: `clear`?, then `delete`? (ids), `update`? (objects with `id`; `id` may be a list), `add`? (objects), then `ops`? (layout operations in order). Flat arrays, NOT {\"item\": [...]}.\n",
     "Example: {\"add\": [{\"type\":\"rectangle\",\"id\":\"api\",\"x\":0,\"y\":0,\"color\":\"blue\",\"text\":\"API\"}], \"ops\": [{\"op\":\"align\",\"ids\":[\"api\",\"db\"],\"align\":\"center_y\"}]}\n\n",
+    "Living figures: `{ \"actor\": \"dev\", \"id\", \"x\", \"y\", \"pose\", \"mood\", \"hold\", \"label\" }`, `{ \"prop\": \"server\", \"id\", \"x\", \"y\", \"state\", \"level\", \"mood\" }` — their `x`/`y` is where they stand (centre, feet); `beside` / `above` / `on` another shape's id instead of coordinates; names: `canvas_guide` topic `cast`.\n",
     "Shapes: `type` ∈ rectangle|ellipse|diamond|text|arrow|line|stamp|image|math|slice|axes. Beyond the listed fields: `on` (a point/reference to centre on), `fontFamily` (hand|normal|code), `textAlign`, `stroke`/`fill` (#rrggbb|transparent), `fillStyle`, `strokeStyle` (solid|dashed|dotted), `strokeWidth`, `roughness` (0..3), `roundness`, `angle`; ",
     "arrows `via`, `startArrowhead`/`endArrowhead`; lines `points`; `image` `svg`; `math` `tex` (double backslashes); plot = `line` with `fn` (\"sin(x+p)\"), `domain`, `range`?, `p`?; `axes` `domain`/`range`/`xTicks`/`yTicks`/`xLabel`/`yLabel`; `slice` `center`+`radius` or `after`, `share` (%). ",
     "References: [\"shape\"] (centre), [\"plot\", x], [\"axes\", x, y]. Update also takes `dx`/`dy`, a plot's `p`/`fn`, a formula's `tex`.\n",
@@ -87,12 +97,24 @@ const EDIT_DESC: &str = concat!(
 );
 
 const RUN_STEPS_DESC: &str = concat!(
-    "Build or explain a diagram, architecture or flowchart on the canvas as a narrated sequence, applied atomically (`steps: [{ say, do, pause? }]`, 1..40 steps). ",
-    "The canvas plays it back like a short film: `say` becomes the caption (optionally read aloud), each action happens on cue, shapes are drawn in, things move, the camera follows; the final board stays editable.\n\n",
-    "Each action in `do` is one op plus timing: `at` (a word/phrase copied from this step's `say`, in spoken order — the action starts when it is said; or seconds; a phrase not found falls back to right after the previous action, with a note), `duration` (seconds), `enter` (draw|fade|none for added shapes).\n",
-    "- Scene ops: `edit` (`{ \"add\": ... }`, `{ \"update\": ... }`, `{ \"delete\": [...] }`), `graph` (`nodes`/`edges`/`layout`), `style`, `layer`, `align`, `distribute`, `layout`, `place`, `fit_text`, `duplicate`, `group` (same fields as canvas_edit `ops`), `html` (an HTML card: same fields as canvas_html, whole `html` or `data` — no old_string).\n",
-    "- Cues: `send` (`{ \"send\": { \"along\": \"arrowId\" | [ids], \"color\"?, \"reverse\"? } }` — a dot travels), `move` (`{ \"move\": \"id\", \"along\": \"arrowId\" | points, \"span\"? }` — the shape itself travels), `pulse` (id or ids), `point` (id, [x,y] or reference), `camera` (`{ \"fit\": [ids] | \"all\", \"padding\"? }` or `{ x, y, width }`), `focus` (ids).\n",
-    "Plan 3-6 scenes; draw each thing on the word that names it; one signal per meaning. Read `canvas_guide` (quick start) and topics `steps`, `practice`, `patterns` for worked scripts."
+    "Explain, tell or build something on the canvas as a narrated performance: hand-drawn people and things act it out while you talk. One atomic call, `steps: [{ scene?, say?, who?, host?, do?, pause? }]`, 1..40 steps; `append: true` continues the last run (long pieces: one call per chapter). ",
+    "It plays like an animated film: `say` is the caption and the voice, every action in `do` happens on the word in its `at`, a narrator walks around drawing, the camera follows; the final board stays editable. `canvas_film` renders it to MP4.\n\n",
+    "- `scene`: a backdrop name (room|office|classroom|city|nature|sky|night|space|sea|underwater|lab|data|stage|desert|kitchen|library|village|factory|paper) or `{ id?, title?, backdrop, transition? }` (page|pan|wipe|iris|fade|cut). Each scene is its own 1600×900 stage; coordinates inside are relative to it. Later steps stay in it; naming it again returns to it. Change scene when the place or the question changes.\n",
+    "- `say`: 1–2 short spoken sentences. `who`: the id of the actor/prop who says them (speech bubble, moving mouth); leave out for the narrator. `host`: false hides the narrator, or a pose / `{ pose, mood }`.\n",
+    "- Every action may carry `at` (a word copied from this step's `say`, in spoken order; or seconds), `duration` (seconds), `enter` (draw|pop|drop|grow|fly|walk|fade|none), `exit` for deletions (erase|pop|poof|fly|walk|fade).\n\n",
+    "Actions in `do`:\n",
+    "- Put on stage: `{ \"actor\": role, \"id\", \"pos\", \"pose\"?, \"mood\"?, \"hold\"?, \"emote\"?, \"label\"?, \"size\"? }`, `{ \"prop\": kind, \"id\", \"pos\", \"state\"?, \"level\"? 0..1, \"text\"?, \"mood\"? (gives it a face), \"label\"?, \"size\"? }`. `pos`: far-left|left|mid-left|center|mid-right|right|far-right, plus a height top|upper|middle|lower|floor (\"right top\"); or `beside`/`above`/`below`/`on`: id. Everyday nouns work (server, letter, rocket, coin, robot, chef…); poses, moods and all names: `canvas_guide` topic `cast`.\n",
+    "- `{ \"title\": \"…\", \"sub\"? }` big heading · `{ \"text\": \"…\", \"pos\" }` · `{ \"add\": [shapes] }`, `{ \"update\": [...] }`, `{ \"delete\": [...] }`, `{ \"clear\": true }` (this scene) as in canvas_edit · `{ \"nodes\", \"edges\", \"layout\" }` graph (nodes may be actors / props) · `html` cards · layout ops by `op`.\n",
+    "- Act: `{ \"act\": id, \"pose\"|\"mood\"|\"hold\"|\"emote\"|\"state\"|\"level\"… }` · `{ \"move\": id, \"to\": pos | id | [x,y], \"how\"?: walk|run|jump|fly|slide|sneak }` (or `along` a line) · `{ \"motion\": jump|shake|nod|spin|tada|tremble|…, \"id\" }` · `{ \"exit\": id, \"how\": walk|poof|… }`.\n",
+    "- Show: `{ \"send\": { \"from\", \"to\" }, \"as\"?: prop }` throws a thing across (or a dot `along` an arrow) · `{ \"bubble\": id, \"text\"|\"prop\", \"style\"?: speech|thought|shout|whisper }` · `{ \"fx\": confetti|boom|sparkle|poof|fire|rain|shine|…, \"id\"? }` · `{ \"mark\": id, \"how\": circle|underline|cross|check|highlight|box|strike }` drawn by hand · `{ \"point\": id }` · `{ \"camera\": { \"fit\": [ids] } }` close-up.\n\n",
+    "Make it a story: someone wants something, something gets in the way, it is solved. Change the picture with every sentence, react with moods, use one metaphor all the way through, few words on the board. Read `canvas_guide` (quick start) and topics `film`, `cast`, `practice` before the first one."
+);
+
+const FILM_DESC: &str = concat!(
+    "Turn the page's last `canvas_run_steps` performance into a finished video: narration in the user's configured voice, characters' voices, captions, sound effects, music, 1920×1080 MP4. ",
+    "Saved under Movies/Dock (or `path`); returns the file path and a poster. ",
+    "First call with `preview: true`: a contact sheet (one frame per step, seconds to make) — look at it, fix overlaps and empty stages, preview again, then render. ",
+    "Rendering takes a few minutes; a call returns after at most ~50 s with the progress — call again with the same arguments until it returns the path. Needs Chrome / Edge / Chromium on this machine."
 );
 
 const HTML_DESC: &str = concat!(
@@ -121,9 +143,24 @@ const SKILL_LAYOUT_MD: &str = include_str!("../../skills/canvas-mcp/references/l
 const SKILL_PALETTE_MD: &str = include_str!("../../skills/canvas-mcp/references/palette.md");
 const SKILL_LIBRARY_MD: &str = include_str!("../../skills/canvas-mcp/references/library.md");
 const SKILL_CARDS_MD: &str = include_str!("../../skills/canvas-mcp/references/cards.md");
+const SKILL_FILM_MD: &str = include_str!("../../skills/canvas-mcp/references/film.md");
+/// 由 `web/canvas/scripts/cast.mjs` 从 dock-core/sketch 的名单生成（`npm run build` 时一起）。
+const SKILL_CAST_MD: &str = include_str!("../../skills/canvas-mcp/references/cast.md");
 
 /// `(主题, 资源 uri, 正文, 资源标题)`。
 const SKILL_FILES: &[(&str, &str, &str, &str)] = &[
+    (
+        "film",
+        SKILL_FILM_URI,
+        SKILL_FILM_MD,
+        "From a topic to a finished video (canvas_film)",
+    ),
+    (
+        "cast",
+        SKILL_CAST_URI,
+        SKILL_CAST_MD,
+        "Every person, thing, pose, mood, backdrop and effect",
+    ),
     (
         "cards",
         SKILL_CARDS_URI,
@@ -134,7 +171,7 @@ const SKILL_FILES: &[(&str, &str, &str, &str)] = &[
         "steps",
         SKILL_STEPS_URI,
         SKILL_STEPS_MD,
-        "Narrated stepped drawing (canvas_run_steps)",
+        "Performances: scenes, narration, actions (canvas_run_steps)",
     ),
     (
         "elements",
@@ -152,7 +189,7 @@ const SKILL_FILES: &[(&str, &str, &str, &str)] = &[
         "patterns",
         SKILL_PATTERNS_URI,
         SKILL_PATTERNS_MD,
-        "Diagram patterns and worked scripts",
+        "Worked scripts by the question they answer",
     ),
     (
         "layout",
@@ -170,12 +207,14 @@ const SKILL_FILES: &[(&str, &str, &str, &str)] = &[
         "library",
         SKILL_LIBRARY_URI,
         SKILL_LIBRARY_MD,
-        "Built-in hand-drawn stamps",
+        "Software logos and system-design stamps",
     ),
 ];
 
 /// `patterns.md` 里按 `## <名字>` 分节的示例。
 const PATTERN_TOPICS: &[&str] = &[
+    "story",
+    "dialogue",
     "flow",
     "architecture",
     "timeline",
@@ -269,6 +308,11 @@ fn shape_fields() -> serde_json::Map<String, Value> {
         "color": { "type": "string", "enum": colors, "description": "Semantic stroke + fill pair." },
         "from": point.clone(),
         "to": point,
+        "actor": { "type": "string", "description": "A living hand-drawn person / creature: me, dev, boss, teacher, robot, cat … (instead of `type`)." },
+        "prop": { "type": "string", "description": "A living thing: server, letter, rocket, coin, brain … (instead of `type`)." },
+        "pose": { "type": "string" },
+        "mood": { "type": "string" },
+        "beside": { "type": "string", "description": "Stand next to this shape (also `above`, `below`, `on`)." },
         "stamp": { "type": "string", "description": "Built-in hand-drawn stamp id, e.g. sys/relational-db (see canvas_library)." },
         "opacity": { "type": "number" }
     });
@@ -279,7 +323,7 @@ fn shape_item_schema() -> Value {
     let mut props = shape_fields();
     props.insert(
         "type".into(),
-        json!({ "type": "string", "enum": ["rectangle", "ellipse", "diamond", "text", "arrow", "line", "stamp", "image", "math", "slice", "axes"] }),
+        json!({ "type": "string", "enum": ["actor", "prop", "rectangle", "ellipse", "diamond", "text", "arrow", "line", "stamp", "image", "math", "slice", "axes"] }),
     );
     json!({ "type": "object", "properties": props, "additionalProperties": true })
 }
@@ -314,7 +358,8 @@ pub struct Canvas {
     lock: Arc<Mutex<()>>,
     /// 读 `[tts]` 和存旁白缓存的地方。
     dock_home: PathBuf,
-    tts: dock_tts::Tts,
+    tts: Arc<dock_tts::Tts>,
+    studio: film::Studio,
 }
 
 impl Canvas {
@@ -329,14 +374,15 @@ impl Canvas {
             root,
             default_cwd,
             lock: Arc::default(),
-            tts: dock_tts::Tts::new(&dock_home),
+            tts: Arc::new(dock_tts::Tts::new(&dock_home)),
+            studio: film::Studio::default(),
             dock_home,
         }
     }
 
     /// 换一个 `$DOCK_HOME`（测试用，免得读到本机的配置）。
     pub fn with_dock_home(mut self, dock_home: PathBuf) -> Self {
-        self.tts = dock_tts::Tts::new(&dock_home);
+        self.tts = Arc::new(dock_tts::Tts::new(&dock_home));
         self.dock_home = dock_home;
         self
     }
@@ -382,6 +428,31 @@ impl Canvas {
             ),
             Err(e) => tool_result(e, None, true),
         }
+    }
+
+    /// 这一页最近一次讲解，拿去出片。
+    fn film_order(&self, args: &Value, cwd: Option<String>) -> Result<film::Order, String> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let proj = scene::project_dir(&self.root, cwd.as_deref());
+        let _file = lock_project(&proj)?;
+        let manifest = scene::PagesManifest::load(&proj)?;
+        let page = manifest
+            .resolve(args.get("page").and_then(Value::as_str))?
+            .clone();
+        let (scene, _) = Scene::load(&scene::page_scene_path(&proj, &page.id))?;
+        let run = scene.trace.last().and_then(|r| r.get("runId")).cloned();
+        Ok(film::Order {
+            trace: scene
+                .trace
+                .into_iter()
+                .filter(|r| r.get("runId") == run.as_ref())
+                .collect(),
+            files: scene.files,
+            rev: scene.rev,
+            page: format!("{}#{}", proj.display(), page.id),
+            page_title: page.title,
+            cwd,
+        })
     }
 
     /// 默认位置：`CANVAS_DATA_DIR` > `$DOCK_HOME/apps/canvas` > `~/.dock/apps/canvas`。
@@ -689,9 +760,26 @@ fn apply(
                 for note in &report.notes {
                     head.push_str(&format!("\n提示：{note}"));
                 }
+                if !report.layout.is_empty() {
+                    head.push_str("\n版面提示（画面里真有的问题：改脚本里那一步，整段重讲一遍）：");
+                    for (n, w) in report.layout.iter().take(24) {
+                        head.push_str(&format!("\n- 第 {n} 步 {}", w.hint()));
+                    }
+                    if report.layout.len() > 24 {
+                        head.push_str(&format!("\n- 还有 {} 条", report.layout.len() - 24));
+                    }
+                }
+                if !report.direction.is_empty() {
+                    head.push_str("\n演出提示（量出来的；要拿去出片就先照着改，同样的 id 整段重讲会自动换掉这一遍）：");
+                    for d in &report.direction {
+                        head.push_str(&format!("\n- {d}"));
+                    }
+                }
                 let mut ids = report.added.clone();
                 ids.extend(report.updated.clone());
                 let detail = scene::lines_for(&scene, &ids);
+                // 用了场的：每一步都量过了，最后不再重复。
+                let lint_ids = if report.staged { Vec::new() } else { ids };
                 save_ok(
                     &mut scene,
                     path,
@@ -704,11 +792,20 @@ fn apply(
                         "updated": report.updated,
                         "deleted": report.deleted,
                         "notes": report.notes,
+                        "direction": report.direction,
+                        "layout": report.layout.iter().map(|(n, w)| json!({ "step": n, "text": w.hint() })).collect::<Vec<_>>(),
                     })),
-                    &ids,
+                    &lint_ids,
                 )
             }
             Err(e) => not_changed(e, args),
+        },
+        "canvas_draft" => match steps::draft(&scene, args) {
+            Ok(mut d) => {
+                d["page"] = json!(target.id);
+                tool_result("试算", Some(d), false)
+            }
+            Err(e) => tool_result(e, None, true),
         },
         "canvas_load" => {
             let since = args.get("sinceRev").and_then(Value::as_u64);
@@ -1039,16 +1136,35 @@ impl App for Canvas {
                         "steps": {
                             "type": "array",
                             "items": free_object_schema(),
-                            "description": "Ordered construction steps [{ \"say\": string, \"do\": object[] }]."
-                        }
+                            "description": "Ordered steps [{ \"scene\"?, \"say\": string, \"who\"?, \"do\": object[] }]."
+                        },
+                        "append": { "type": "boolean", "description": "Continue the last run instead of starting a new one (same film)." }
                     },
                     "required": ["steps"]
                 },
                 "_meta": ui(),
             }),
             json!({
+                "name": "canvas_film",
+                "description": FILM_DESC,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "preview": { "type": "boolean", "description": "Contact sheet only: one frame per step, no video." },
+                        "steps": { "type": "array", "items": { "type": "integer" }, "description": "With `preview`: only these steps, several frames each." },
+                        "title": { "type": "string", "description": "File name (default: the first title in the performance)." },
+                        "path": { "type": "string", "description": "Where to save the MP4 (absolute, or relative to the project)." },
+                        "music": { "type": "string", "enum": ["bright", "calm", "curious", "none"] },
+                        "voice": { "type": "boolean", "description": "Narration (default true)." },
+                        "host": { "type": "boolean", "description": "Show the narrator (default true)." },
+                        "width": { "type": "integer" },
+                        "height": { "type": "integer" }
+                    }
+                },
+            }),
+            json!({
                 "name": "canvas_graph",
-                "description": "Draw a flowchart from nodes+edges without guessing coordinates. Args: `nodes` [{id, text?, type?, stamp?, color?, fill?, stroke?, roundness?, opacity?, strokeWidth?, width?, height?}] (type default rectangle; also ellipse|diamond|text|stamp; passing `stamp` e.g. \"logo/kubernetes\" inserts a curated hand-drawn stamp), `edges`? [{from, to, text?, id?, color?, stroke?, strokeStyle?, strokeWidth?, startArrowhead?, endArrowhead?}], `layout`? ∈ layered|layered_lr|row|column|grid (default layered: top-to-bottom longest path; layered_lr: left-to-right horizontal pipelines; back edges still draw without changing level), `columns`? (grid default 3), `gap_x`?/`gap_y`? (default 60/80, or 128 horizontally in layered_lr / 108 vertically when edges have labels). Regular boxes default 200×80 while stamps keep their natural aspect ratio. Edges automatically route around intermediate nodes. Atomic; unwraps exactly-one-key {item:[...]}. NOT {\"item\":...} wrappers for nodes/edges arrays.",
+                "description": "Draw a flowchart from nodes+edges without guessing coordinates. Args: `nodes` [{id, text?, type?, stamp?, color?, fill?, stroke?, roundness?, opacity?, strokeWidth?, width?, height?}] (type default rectangle; also ellipse|diamond|text|stamp, or `actor` / `prop` with a name for a living figure; passing `stamp` e.g. \"logo/kubernetes\" inserts a curated hand-drawn stamp), `edges`? [{from, to, text?, id?, color?, stroke?, strokeStyle?, strokeWidth?, startArrowhead?, endArrowhead?}], `layout`? ∈ layered|layered_lr|row|column|grid (default layered: top-to-bottom longest path; layered_lr: left-to-right horizontal pipelines; back edges still draw without changing level), `columns`? (grid default 3), `gap_x`?/`gap_y`? (default 60/80, or 128 horizontally in layered_lr / 108 vertically when edges have labels). Regular boxes default 200×80 while stamps keep their natural aspect ratio. Edges automatically route around intermediate nodes. Atomic; unwraps exactly-one-key {item:[...]}. NOT {\"item\":...} wrappers for nodes/edges arrays.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1065,12 +1181,12 @@ impl App for Canvas {
             }),
             json!({
                 "name": "canvas_library",
-                "description": "Search & visually inspect built-in curated Excalidraw stamps (57 hand-drawn System Design components, Software Logos, Architecture shapes, Stick Figures). Read-only, no UI. Pass `query` (keywords e.g. \"redis cache k8s\"), `category` (all|system|logos|arch|people), and/or `preview: true` to attach crisp ID-labeled catalog PNG images so you can see every stamp's exact look before inserting via `stamp`.",
+                "description": "Search & visually inspect built-in curated Excalidraw stamps (48 System Design components, Software Logos, Architecture shapes) and the names of living figures. Read-only, no UI. Pass `query` (keywords e.g. \"redis cache k8s\"), `category` (all|system|logos|arch; or roles|poses|moods|props|states|backdrops|fx|motions|emotes for the full list with notes), and/or `preview: true` to attach crisp ID-labeled catalog PNG images so you can see every stamp's exact look before inserting via `stamp`.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "query": { "type": "string", "description": "Space/comma-separated keywords matched against id/title/tags/visual." },
-                        "category": { "type": "string", "description": "Filter by category: all | system | logos | arch | people." },
+                        "category": { "type": "string", "description": "all | system | logos | arch, or a list of names: roles | poses | moods | props | states | backdrops | fx | motions | emotes." },
                         "preview": { "type": "boolean", "description": "Attach ID-labeled catalog PNG image(s) for visual inspection (default false)." }
                     }
                 },
@@ -1100,6 +1216,21 @@ impl App for Canvas {
                     }
                 },
                 "_meta": app_only,
+            }),
+            json!({
+                "name": "canvas_draft",
+                "description": "Dry-run the steps written so far, nothing is saved (for the canvas UI: the performance starts while the call is still being written).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "page": { "type": "string" },
+                        "steps": { "type": "array" },
+                        "append": { "type": "boolean" }
+                    },
+                    "required": ["steps"]
+                },
+                "_meta": app_only,
+                "annotations": { "readOnlyHint": true },
             }),
             json!({
                 "name": "canvas_card",
@@ -1182,6 +1313,7 @@ impl App for Canvas {
                     | "canvas_guide"
                     | "canvas_library"
                     | "canvas_load"
+                    | "canvas_draft"
                     | "canvas_save"
                     | "canvas_card"
                     | "canvas_card_data"
@@ -1281,6 +1413,20 @@ impl App for Canvas {
                 })
                 .or_else(|| self.default_cwd.clone());
             let me = self.clone();
+            if name == "canvas_film" {
+                let (a, c) = (args.clone(), cwd.clone());
+                let order = tokio::task::spawn_blocking(move || me.film_order(&a, c))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("画布工具没跑完：{e}")));
+                return match order {
+                    Ok(o) => {
+                        self.studio
+                            .film(&args, o, &self.dock_home, self.tts.clone())
+                            .await
+                    }
+                    Err(e) => tool_result(e, None, true),
+                };
+            }
             tokio::task::spawn_blocking(move || me.run(&name, &args, cwd.as_deref()))
                 .await
                 .unwrap_or_else(|e| tool_result(format!("画布工具没跑完：{e}"), None, true))

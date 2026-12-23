@@ -145,13 +145,17 @@ export function AgentTurnEnd({
   );
 }
 
-export function SystemReminderRow({ text, truncated, chars }: { text: string; truncated: boolean; chars: number }) {
+/** 发给模型的提醒，折成一行。连着来的几条可以一起给：并成一行，点开逐条看。 */
+export function SystemReminderRow({ items }: { items: { id: string; text: string; truncated: boolean; chars: number }[] }) {
   const [open, setOpen] = useState(false);
-  const body = unwrap(text);
-  const summary = body
-    .split("\n")
-    .map((l) => l.replace(/^#+\s*/, "").trim())
-    .find(Boolean);
+  const bodies = items.map((i) => ({ ...i, body: unwrap(i.text) }));
+  const summary =
+    items.length > 1
+      ? `${items.length} 条`
+      : bodies[0]?.body
+          .split("\n")
+          .map((l) => l.replace(/^#+\s*/, "").trim())
+          .find(Boolean);
   return (
     <div className="enter-fade flex min-w-0 shrink-0 flex-col">
       <button
@@ -175,10 +179,15 @@ export function SystemReminderRow({ text, truncated, chars }: { text: string; tr
       </button>
       <div className="fold" data-open={open}>
         <div>
-          <div className="mt-1.5 whitespace-pre-wrap break-words rounded-[10px] border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 font-mono text-[11.5px] leading-relaxed text-ink-3">
-            {body}
-            {truncated && <div className="mt-1 text-ink-4">（只显示了前一段，原文 {chars} 字）</div>}
-          </div>
+          {bodies.map(({ id, body, truncated, chars }) => (
+            <div
+              key={id}
+              className="mt-1.5 whitespace-pre-wrap break-words rounded-[10px] border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 font-mono text-[11.5px] leading-relaxed text-ink-3"
+            >
+              {body}
+              {truncated && <div className="mt-1 text-ink-4">（只显示了前一段，原文 {chars} 字）</div>}
+            </div>
+          ))}
         </div>
       </div>
     </div>

@@ -2,6 +2,7 @@
 // 测试在 dock-gui/test/one-d.test.ts。
 
 import type { CallChanges, PendingItem, TurnItem } from "dock-core";
+import { drawingOf } from "../../../dock/drawing.ts";
 
 export type ToolItem = Extract<TurnItem, { kind: "tool" }>;
 
@@ -245,13 +246,16 @@ export function targetOf(item: ToolItem): { text: string; mono: boolean; title: 
       const query = str(args.query);
       return { text: query || url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, ""), mono: !query, title: query || url };
     }
-    default:
+    default: {
+      const drawing = drawingOf(name, args);
+      if (drawing) return { text: drawing.about, mono: false, title: drawing.about };
       if (name === "handoff_to_user") return { text: str(args.reason), mono: false, title: str(args.reason) };
       if (name === "ask_user_question") {
         const said = (Array.isArray(args.questions) ? args.questions : []).map((q) => str((q as { question?: unknown })?.question)).filter(Boolean).join(" / ");
         return { text: said, mono: false, title: said };
       }
       return { text: "", mono: false, title: "" };
+    }
   }
 }
 
@@ -271,6 +275,8 @@ export function verbOf(item: ToolItem): string | null {
   if (name === "lsp") return null;
   if (name === "ask_user_question") return "问你";
   if (name === "handoff_to_user") return "请你接手";
+  const drawing = drawingOf(name, args);
+  if (drawing) return drawing.verb;
   const kind = kindOf(name);
   if (kind === "other") return null;
   if (kind === "web" && name !== "web_fetch" && name !== "web_search") return null;
@@ -284,6 +290,15 @@ export const looksLikeTest = (command: string): boolean =>
   /\b(?:npm|pnpm|yarn|bun|cargo|go|make|deno|swift)\s+(?:run\s+)?(?:nextest|test\S*)\b|\b(?:pytest|vitest|jest|mocha|playwright test|node --test)\b/.test(command);
 
 const plural = (n: number, unit: string) => `${n} ${unit}`;
+
+/** 画完了说画了多少，不念工具写给模型的回话。 */
+function drawnLine(name: string, args: Record<string, unknown>): string {
+  const drawing = drawingOf(name, args);
+  if (!drawing) return "";
+  const scenes = drawing.steps.filter((s) => s.scene).length;
+  if (drawing.steps.length) return `讲了 ${drawing.steps.length} 步${scenes > 1 ? ` · ${scenes} 场` : ""}`;
+  return drawing.things.length ? drawing.things.slice(0, 4).join("、") + (drawing.things.length > 4 ? "…" : "") : "";
+}
 
 /** 结果一句话（卡片收起时那一行）。空串 = 没什么可说的。 */
 export function resultLine(item: ToolItem, changed: CallChanges | null = null): string {
@@ -337,7 +352,7 @@ export function resultLine(item: ToolItem, changed: CallChanges | null = null): 
       // 问你的、请你接手的：原文是写给模型的整句，这里只露你怎么答的。
       if (name === "ask_user_question") return [...out.matchAll(/"[^"]+"="([^"]*)"/g)].map((m) => m[1]).join(" / ") || "没回答";
       if (name === "handoff_to_user") return out.startsWith("用户说已经") ? "做完了" : "没做完";
-      return out.split("\n").find((l) => l.trim())?.trim() ?? "";
+      return drawnLine(name, args) || (out.split("\n").find((l) => l.trim())?.trim() ?? "");
   }
 }
 

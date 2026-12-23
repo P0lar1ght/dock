@@ -64,8 +64,8 @@
 浏览器工具：内置 MCP `browser`（`dock mcp browser`，crate `dock-browser`）。
 公名 `mcp_browser__browser_*` 14 颗（含跑 Playwright 脚本的 `browser_js`），按会话分标签页，详见 [browser](docs/tools/browser.md)。
 
-画布：内置 MCP App `canvas`（`dock mcp canvas` / 独立二进制 `dock-canvas-mcp`，crate `dock-mcp-apps`），按项目存的无限画板，结构图谱和交互网页混排。
-公名 8 颗：`mcp_canvas__canvas_read`（含 `find` 查找、`card` 读卡片）/ `canvas_edit`（含 `ops` 排版：align / distribute / layout / place / style / layer / group / fit_text / duplicate / graph）/ `canvas_graph` / `canvas_run_steps` / `canvas_html` / `canvas_pages` / `canvas_library` / `canvas_guide`：多页 Tab、57 个开源精选手绘素材（`stamp`）、内联 SVG 图片 / LaTeX 公式 / 函数图像 / 饼图 / 坐标轴、带现成改法的版面提示、按字幕对时的分步讲解回放（可朗读、导出 MP4），以及 HTML 卡片（看板 / 图表 / 表格 / 原型，分版本、双层沙箱、`window.dock` 数据桥、离线 Chart.js、一键铺满面板，报错 / 被拦资源 / 用户改的数据交进模型上下文，截图和视频里画出页面），详见 [canvas](docs/tools/canvas.md)。
+画布：内置 MCP App `canvas`（`dock mcp canvas` / 独立二进制 `dock-canvas-mcp`，crate `dock-mcp-apps`），按项目存的无限画板，手绘人物的表演、结构图谱和交互网页混排。
+公名 9 颗：`mcp_canvas__canvas_read`（含 `find` 查找、`card` 读卡片）/ `canvas_edit`（含 `ops` 排版：align / distribute / layout / place / style / layer / group / fit_text / duplicate / graph）/ `canvas_graph` / `canvas_run_steps`（分场景边讲边演）/ `canvas_film`（出成带配音的 MP4 教程）/ `canvas_html` / `canvas_pages` / `canvas_library` / `canvas_guide`：多页 Tab、53 个手绘角色和 171 样物件（会动、有情绪、能说话）、48 个软件 Logo / 系统架构素材（`stamp`）、内联 SVG 图片 / LaTeX 公式 / 函数图像 / 饼图 / 坐标轴、带现成改法的版面提示、按字幕对时的回放（主持边走边画，可朗读、导出 MP4），以及 HTML 卡片（看板 / 图表 / 表格 / 原型，分版本、双层沙箱、`window.dock` 数据桥、离线 Chart.js、一键铺满面板，报错 / 被拦资源 / 用户改的数据交进模型上下文，截图和视频里画出页面），详见 [canvas](docs/tools/canvas.md)。
 
 另见 [工具结果图](docs/tools/images.md)（多模态，`ToolResult.images`）。
 

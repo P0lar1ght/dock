@@ -59,6 +59,9 @@ export const BROWSER_H = 400;
 /** 带界面的 MCP App（白板这类）：界面直接挂进卡片，和浏览器卡一列。 */
 export const EMBED_W = 600;
 export const EMBED_H = 440;
+/** 画布是演的地方：给一块 16:9 的大画面（一场戏就是 16:9），小了看不清人在干什么。 */
+export const BOARD_W = 960;
+export const BOARD_H = 616;
 export const LANE_GAP = 44;
 /** 折叠起来的应用（浏览器 / 桌面 / MCP）：缩成一个小标签，接在 TODO 那一列里。 */
 export const FOLD_W = 150;

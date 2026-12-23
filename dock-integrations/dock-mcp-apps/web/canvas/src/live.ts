@@ -7,6 +7,7 @@
 //   不会跳；还在写（`final` 为假）时数组最后一项可能没写完，先不画；
 // - 草稿 id 带 LIVE_PREFIX：不存回服务器、不交给模型，结果到了整批换掉。
 
+import { ACTOR_H, ACTOR_W, isProp, isRole, lookOf, propSize } from "dock-core/sketch";
 import type { El } from "./geometry";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -31,7 +32,7 @@ const GRAPH_H = 80;
 const GRAPH_GAP_X = 60;
 const GRAPH_GAP_Y = 80;
 const SHAPES = ["rectangle", "ellipse", "diamond", "text", "arrow", "line", "stamp"];
-const NODE_SHAPES = ["rectangle", "ellipse", "diamond", "text", "stamp"];
+const NODE_SHAPES = ["rectangle", "ellipse", "diamond", "text", "stamp", "actor", "prop"];
 
 // 与 assets/stamps.json 中的默认尺寸保持一致，用于流式草稿排版和光标落点预测。
 const STAMP_SIZES: Record<string, [number, number]> = {
@@ -47,9 +48,6 @@ const STAMP_SIZES: Record<string, [number, number]> = {
   "logo/github": [110.0, 110.0], "logo/server-rack": [115.0, 56.2], "logo/python": [105.1, 110.0], "logo/browser": [120.0, 80.2],
   "logo/dns-globe": [110.0, 110.0], "arch/hex-service": [105.0, 93.5], "arch/blue-db": [91.4, 115.0], "arch/layer-stack": [110.0, 69.1],
   "arch/green-pipe": [111.3, 120.0], "arch/docs": [75.1, 105.0], "arch/web-globe": [120.0, 71.2], "arch/mobile-cards": [75.2, 115.0],
-  "person/user": [49.0, 115.0], "person/gentleman": [47.9, 120.0], "person/girl": [52.8, 115.0], "person/guy": [57.9, 115.0],
-  "person/elder": [55.9, 125.0], "person/child": [43.7, 95.0], "person/shrug": [59.7, 115.0], "person/happy": [49.0, 115.0],
-  "person/sad": [49.0, 115.0],
 };
 
 function resolveStampBox(stampName: string | null, wArg: number | null, hArg: number | null): [number, number] {
@@ -58,11 +56,6 @@ function resolveStampBox(stampName: string | null, wArg: number | null, hArg: nu
   if (wArg !== null) return [wArg, Math.max(20, Math.round((wArg * (base[1] / Math.max(base[0], 1))) * 10) / 10)];
   if (hArg !== null) return [Math.max(20, Math.round((hArg * (base[0] / Math.max(base[1], 1))) * 10) / 10), hArg];
   return base;
-}
-
-export interface LiveStepItem {
-  say: string;
-  active: boolean;
 }
 
 export interface LivePlan {
@@ -74,9 +67,7 @@ export interface LivePlan {
   pointer: { x: number; y: number } | null;
   /** 一句话：Agent 在干什么。 */
   status: string;
-  /** `canvas_run_steps` 流式解析出的步骤列表。 */
-  steps?: LiveStepItem[];
-  /** 正在写的这一步画的草稿 id（镜头跟着它，而不是缩到看全部草稿）。 */
+  /** 镜头跟着这几个草稿，而不是缩到看全部。 */
   focus?: string[];
 }
 
@@ -232,6 +223,30 @@ function style(s: Record<string, any>, shape: Record<string, any>) {
   }
 }
 
+/** 旧的火柴人图章是谁（服务器 figures.rs 的 from_stamp）。 */
+const PERSON: Record<string, string> = { gentleman: "man", guy: "man", girl: "girl", elder: "grandpa", child: "kid" };
+/**
+ * 人物 / 物件（`type: "actor" | "prop"`，简写 `actor: "dev"`；老写法的图章 `person/…` 也是人物）→ 长什么样、多大。
+ * `feet`：给的 x / y 是脚底中点，不是左上角。
+ */
+function figureOf(shape: Record<string, any>): { custom: Record<string, any>; w: number; h: number; feet: boolean } | null {
+  const kind = str(shape.type);
+  const stamp = str(shape.stamp);
+  const person = stamp?.startsWith("person/") ? stamp.slice(7) : null;
+  const k = num(shape.size) ?? 1;
+  if (kind === "actor" || person || (!kind && str(shape.actor))) {
+    const said = person ? (PERSON[person] ?? "me") : (str(shape.role) ?? str(shape.actor) ?? "me");
+    const role = isRole(said) ? said : "me";
+    const spec = Object.fromEntries(["pose", "mood", "hold", "flip"].flatMap((f) => (shape[f] === undefined ? [] : [[f, shape[f]]])));
+    const own = person ? (num(shape.height) ?? 115) / ACTOR_H : lookOf(role).size * k;
+    return { custom: { dockActor: { role, ...spec } }, w: ACTOR_W * own, h: ACTOR_H * own, feet: !person };
+  }
+  const what = str(shape.kind) ?? str(shape.prop);
+  if ((kind && kind !== "prop") || !what || !isProp(what)) return null;
+  const size = propSize(what);
+  return { custom: { dockProp: { kind: what, ...(str(shape.mood) ? { mood: str(shape.mood) } : {}) } }, w: size.w * k, h: size.h * k, feet: true };
+}
+
 /** 一个要加的图形 → 草稿骨架（服务器 `add_one`）。认不出的类型回 null。 */
 function addShape(shape: Record<string, any>, index: number, frames: Frame[], byId: Map<string, Frame>): Record<string, any> | null {
   const stampId = str(shape.stamp);
@@ -239,6 +254,19 @@ function addShape(shape: Record<string, any>, index: number, frames: Frame[], by
   // 服务器算几何的新类型（函数图像、扇区、坐标轴、公式、图片）：草稿只画个占位，结果到了换成真的。
   if (rawKind === "line" && shape.fn !== undefined) return null;
   if (rawKind === "slice" || rawKind === "axes") return null;
+  const figure = figureOf(shape);
+  if (figure || rawKind === "actor" || rawKind === "prop") {
+    if (!figure) return null;
+    const { w, h, custom } = figure;
+    const [sx, sy] = [num(shape.x), num(shape.y)];
+    const feet = figure.feet && !shape.corner;
+    const [x, y] = sx === null || sy === null ? freeSlot(frames, w, h) : feet ? [sx - w / 2, sy - h] : [sx, sy];
+    const own = str(shape.id) ?? `#${index}`;
+    const frame = { id: own, x, y, w, h };
+    frames.push(frame);
+    byId.set(own, frame);
+    return { type: "image", id: `${LIVE_PREFIX}${own}`, x, y, width: w, height: h, customData: custom };
+  }
   if (rawKind === "image" || rawKind === "math" || rawKind === "html") {
     const w = num(shape.width) ?? (rawKind === "math" ? 200 : rawKind === "html" ? 720 : 160);
     const h = num(shape.height) ?? (rawKind === "math" ? 56 : rawKind === "html" ? 480 : 120);
@@ -459,8 +487,9 @@ function applyGraphArgs(
   const rawEdges = settled(list(args.edges).map(obj)).filter((e) => str(e.from) && str(e.to));
   const nodes = rawNodes.map((n) => {
     const stampId = str(n.stamp);
-    const kind = stampId && (!str(n.type) || str(n.type) === "stamp") ? "stamp" : NODE_SHAPES.includes(str(n.type) ?? "") ? str(n.type)! : "rectangle";
-    const [sw, sh] = kind === "stamp" ? resolveStampBox(stampId, num(n.width), num(n.height)) : [Math.max(1, num(n.width) ?? GRAPH_W), Math.max(1, num(n.height) ?? GRAPH_H)];
+    const figure = figureOf(n);
+    const kind = figure ? (figure.custom.dockActor ? "actor" : "prop") : stampId && (!str(n.type) || str(n.type) === "stamp") ? "stamp" : NODE_SHAPES.includes(str(n.type) ?? "") ? str(n.type)! : "rectangle";
+    const [sw, sh] = figure ? [figure.w, figure.h] : kind === "stamp" ? resolveStampBox(stampId, num(n.width), num(n.height)) : [Math.max(1, num(n.width) ?? GRAPH_W), Math.max(1, num(n.height) ?? GRAPH_H)];
     return {
       id: str(n.id)!,
       kind,
@@ -490,10 +519,10 @@ function applyGraphArgs(
     const [x, y] = positions[i];
     const rawNode = rawNodes[i] ?? {};
     const extra: Record<string, any> = {};
-    for (const k of ["color", "stroke", "fill", "strokeStyle", "strokeWidth", "opacity", "roundness", "fontSize", "stamp"]) {
+    for (const k of ["role", "kind", "pose", "mood", "hold", "color", "stroke", "fill", "strokeStyle", "strokeWidth", "opacity", "roundness", "fontSize", "stamp"]) {
       if (rawNode[k] !== undefined) extra[k] = rawNode[k];
     }
-    const s = addShape({ type: n.kind, id: n.id, x, y, width: n.w, height: n.h, ...(n.text ? { text: n.text } : {}), ...extra }, i, frames, byId);
+    const s = addShape({ type: n.kind, id: n.id, x, y, width: n.w, height: n.h, corner: true, ...(n.text ? { text: n.text } : {}), ...extra }, i, frames, byId);
     if (s) plan.skeletons.push(s);
   });
   rawEdges.forEach((e, i) => {
@@ -549,6 +578,13 @@ function applyEditArgs(
   return { clear: args.clear === true, deletes, updates, added };
 }
 
+/** 分步讲解写到哪了：哪几步已经写完（可以先演），正在写第几步、话说到哪。 */
+export function stepsWritten(args: Record<string, unknown>, final: boolean): { done: Record<string, any>[]; step: number; say: string } {
+  const steps = list(args.steps).map(obj);
+  const now = steps[steps.length - 1];
+  return { done: final ? steps : steps.slice(0, -1), step: steps.length, say: str(now?.say) ?? "" };
+}
+
 /**
  * 一次调用（补全过的参数）的预览。`final` = 参数已经写完（tool-input）：数组最后一项也画。
  * `scene` 是画布上现有的元素（草稿会被跳过）。
@@ -563,48 +599,6 @@ export function livePlan(args: Record<string, unknown>, final: boolean, scene: r
     const hit = ids.map((id) => byId.get(id)).filter((f): f is Frame => !!f);
     if (hit.length) plan.pointer = center(hit[hit.length - 1]);
   };
-
-  // canvas_run_steps：实时展开步骤清单，并按前几步完整动作 + 当前步增量动作构建草稿。
-  if (Array.isArray(args.steps)) {
-    const rawSteps = args.steps.map(obj);
-    const items: LiveStepItem[] = [];
-    let lastStart = 0;
-    rawSteps.forEach((step, idx) => {
-      const isLast = idx === rawSteps.length - 1;
-      if (isLast) lastStart = plan.skeletons.length;
-      const stepFinal = final || !isLast;
-      const say = str(step.say) ?? `步骤 ${idx + 1}`;
-      items.push({ say, active: !final && isLast });
-      const rawActions = Array.isArray(step.do) ? step.do.map(obj) : [];
-      rawActions.forEach((act, ai) => {
-        const actFinal = stepFinal || ai < rawActions.length - 1;
-        const payload = act.args && typeof act.args === "object" && !Array.isArray(act.args) ? (act.args as Record<string, unknown>) : act;
-        const opRaw = str(act.op) ?? str(act.tool) ?? str(act.action);
-        const op = opRaw ? opRaw.replace(/^canvas_/, "").toLowerCase() : null;
-        if (op === "graph" || (!op && ("nodes" in payload))) {
-          applyGraphArgs(payload, actFinal, frames, byId, plan);
-        } else if (op === "edit" || (!op && ["add", "update", "delete", "clear"].some((k) => k in payload))) {
-          applyEditArgs(payload, actFinal, frames, byId, plan);
-        } else if (op === "focus" || op === "pulse" || op === "point" || "pulse" in act || "focus" in act || "point" in act) {
-          const ids = [
-            ...list(payload.ids ?? payload.focus).map(str),
-            str(payload.id),
-            str(payload.pulse),
-            str(obj(payload.point).id ?? payload.point),
-          ].filter((id): id is string => !!id);
-          point(ids);
-        } else if (Array.isArray(payload.ids) || str(payload.id)) {
-          const ids = [...list(payload.ids).map(str), str(payload.id)].filter((id): id is string => !!id);
-          point(ids);
-        }
-      });
-    });
-    plan.steps = items;
-    plan.focus = plan.skeletons.slice(lastStart).map((s) => String(s.id));
-    const current = items.find((s) => s.active) ?? items[items.length - 1];
-    plan.status = current ? `正在规划步骤（${items.length} 步）：${current.say}` : "Agent 正在按步骤构思…";
-    return plan;
-  }
 
   // canvas_graph：节点照服务器排好，边从节点的边连到边。
   if (Array.isArray(args.nodes) || (args.nodes && typeof args.nodes === "object")) {

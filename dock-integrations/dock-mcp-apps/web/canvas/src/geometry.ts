@@ -128,3 +128,24 @@ export function sortByRemoteOrder<T extends { id: string }>(merged: readonly T[]
   remoteIds.forEach((id, i) => rank.set(id, i));
   return [...merged].sort((a, b) => (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER));
 }
+
+/** 场景名字占的高度（写在框外，见 stage.ts）。 */
+const SCENE_TITLE = 64;
+
+/** 整页正好放满时的镜头：四周留出工具条的地方（`pad`），小图不放大；内容太长也不小于 10%（编辑器的下限）。 */
+export function wholeView(els: readonly El[], view: { width: number; height: number }, pad: { top: number; right: number; bottom: number; left: number }): { cx: number; cy: number; zoom: number } | null {
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const e of els) {
+    if (e.isDeleted) continue;
+    x0 = Math.min(x0, e.x, e.x + e.width);
+    // 场景的名字写在框的上沿外面。
+    const above = e.customData?.dockScene?.title ? SCENE_TITLE : 0;
+    y0 = Math.min(y0, e.y - above, e.y + e.height);
+    x1 = Math.max(x1, e.x, e.x + e.width);
+    y1 = Math.max(y1, e.y, e.y + e.height);
+  }
+  if (x1 < x0) return null;
+  const [w, h] = [Math.max(80, view.width - pad.left - pad.right), Math.max(80, view.height - pad.top - pad.bottom)];
+  const zoom = Math.max(0.1, Math.min(1, w / Math.max(1, x1 - x0), h / Math.max(1, y1 - y0)));
+  return { cx: (x0 + x1) / 2 - (pad.left - pad.right) / 2 / zoom, cy: (y0 + y1) / 2 - (pad.top - pad.bottom) / 2 / zoom, zoom };
+}

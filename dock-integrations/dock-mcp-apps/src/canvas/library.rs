@@ -1,7 +1,7 @@
 //! 内置精选开源素材库（来自 `assets/stamps.json` 与 Chrome 渲染的分类图鉴 PNG）。
 //!
 //! 职责：
-//! 1. 解析一次打包好的 57 个精选 Excalidraw 手绘素材及其语义视觉描述；
+//! 1. 解析一次打包好的 48 个精选 Excalidraw 手绘素材及其语义视觉描述；
 //! 2. 为 `canvas_library` 工具提供关键词检索、分类过滤以及多模态图鉴 PNG 返回；
 //! 3. 为 `scene.rs` 提供 `stamp` 查找与实例化所需的默认尺寸与原始元素模板。
 
@@ -14,7 +14,6 @@ const STAMPS_JSON: &str = include_str!("../../assets/stamps.json");
 const CATALOG_SYSTEM_PNG: &[u8] = include_bytes!("../../assets/catalog_system.png");
 const CATALOG_LOGOS_PNG: &[u8] = include_bytes!("../../assets/catalog_logos.png");
 const CATALOG_ARCH_PNG: &[u8] = include_bytes!("../../assets/catalog_arch.png");
-const CATALOG_PEOPLE_PNG: &[u8] = include_bytes!("../../assets/catalog_people.png");
 
 #[derive(Debug, Clone)]
 pub struct Stamp {
@@ -37,7 +36,6 @@ static CATALOG: OnceLock<StampCatalog> = OnceLock::new();
 static B64_SYSTEM: OnceLock<String> = OnceLock::new();
 static B64_LOGOS: OnceLock<String> = OnceLock::new();
 static B64_ARCH: OnceLock<String> = OnceLock::new();
-static B64_PEOPLE: OnceLock<String> = OnceLock::new();
 
 pub fn catalog() -> &'static StampCatalog {
     CATALOG.get_or_init(|| {
@@ -113,7 +111,6 @@ fn category_png_base64(cat: &str) -> Option<&'static str> {
         "system" => Some(B64_SYSTEM.get_or_init(|| encode_base64(CATALOG_SYSTEM_PNG))),
         "logos" => Some(B64_LOGOS.get_or_init(|| encode_base64(CATALOG_LOGOS_PNG))),
         "arch" => Some(B64_ARCH.get_or_init(|| encode_base64(CATALOG_ARCH_PNG))),
-        "people" => Some(B64_PEOPLE.get_or_init(|| encode_base64(CATALOG_PEOPLE_PNG))),
         _ => None,
     }
 }
@@ -124,7 +121,6 @@ pub fn normalize_category(raw: &str) -> Option<&'static str> {
         "system" | "sys" | "system-design" | "infra" => Some("system"),
         "logos" | "logo" | "software-logos" => Some("logos"),
         "arch" | "architecture" | "software-architecture" => Some("arch"),
-        "people" | "person" | "stick-figures" | "actor" | "actors" => Some("people"),
         _ => None,
     }
 }
@@ -230,11 +226,15 @@ pub fn apply_library(args: &Value) -> Value {
         .get("category")
         .and_then(Value::as_str)
         .unwrap_or("all");
+    // 人物、物件、布景、特效……的名单（figures.rs）。
+    if let Some(list) = super::figures::list_named(cat_raw) {
+        return crate::stdio::tool_result(super::figures::list_text(list), None, false);
+    }
     let category = match normalize_category(cat_raw) {
         Some(c) => c,
         None => {
             return crate::stdio::tool_result(
-                format!("不认识分类 `{cat_raw}`（可选：all、system、logos、arch、people）"),
+                format!("不认识分类 `{cat_raw}`（可选：all、system、logos、arch；人物物件：roles、poses、moods、props、states、backdrops、fx、motions、emotes）"),
                 None,
                 true,
             );
@@ -297,12 +297,25 @@ pub fn apply_library(args: &Value) -> Value {
             s.visual
         ));
     }
-    if matched.is_empty() {
+    // 会动的人物和物件也一起找：能用它们就别用静止的图章。
+    let figures = if terms.is_empty() || category != "all" {
+        Vec::new()
+    } else {
+        super::figures::search(&terms)
+    };
+    if !figures.is_empty() {
+        lines.push(String::new());
+        lines.push("会动的人物 / 物件（有姿势、表情、状态；优先用）：".into());
+        for (kind, name, note) in &figures {
+            lines.push(format!("- {{\"{kind}\":\"{name}\"}} — {note}"));
+        }
+    }
+    if matched.is_empty() && figures.is_empty() {
         lines.push(
-            "未命中关键词。可放宽 query 或传 `preview: true` 查看完整视觉图鉴（system / logos / arch / people）。"
+            "未命中关键词。可放宽 query 或传 `preview: true` 查看完整视觉图鉴（system / logos / arch）。"
                 .into(),
         );
-    } else {
+    } else if !matched.is_empty() {
         lines.push(String::new());
         lines.push(
             "用法示例：canvas_edit/canvas_run_steps 用 `{\"type\":\"stamp\",\"stamp\":\"logo/kubernetes\",\"id\":\"k8s\",\"text\":\"集群\"}`；或在 canvas_graph 节点里直接写 `{\"id\":\"db\",\"stamp\":\"sys/relational-db\",\"text\":\"用户库\"}`。"
@@ -319,13 +332,13 @@ pub fn apply_library(args: &Value) -> Value {
             for s in &matched {
                 uniq.insert(s.category.as_str());
             }
-            for order in ["system", "logos", "arch", "people"] {
+            for order in ["system", "logos", "arch"] {
                 if uniq.contains(order) {
                     preview_cats.push(order);
                 }
             }
         } else {
-            preview_cats.extend(["system", "logos", "arch", "people"]);
+            preview_cats.extend(["system", "logos", "arch"]);
         }
     }
 

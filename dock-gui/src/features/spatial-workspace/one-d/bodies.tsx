@@ -4,6 +4,7 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import type { ToolOutputStream } from "dock-core";
 import { diffLines, type DiffRow } from "../../../components/tools/specs";
+import type { Drawing } from "../../../dock/drawing";
 import { INK, TONES, TYPE, ex } from "../theme";
 import { baseName, called, filePath, grepHits, newText, parseTests, pattern, patternRe, readRows, readWindow, shellOutput, termLines, type ToolItem } from "./acts";
 import { boilAt, clamp, ring, stroke, wobble } from "./ink";
@@ -258,5 +259,35 @@ export function ShellBody({ item, live }: { item: ToolItem; live: ToolOutputStre
         running && <Waiting text="还没有输出" />
       )}
     </div>
+  );
+}
+
+// ---- 画布：边画边讲 ----
+
+const SAID = 5;
+/**
+ * 一步一句，正写着的那句在最下面、颜色最深（字还在往外冒）；换场写在那句前面，像分镜本。
+ * 一次画完的写画了什么。参数和坐标不给人看。
+ */
+export function DrawingBody({ drawing, writing }: { drawing: Drawing; writing: boolean }) {
+  const { steps, things } = drawing;
+  const shown = steps.slice(-SAID);
+  const last = steps[steps.length - 1];
+  if (!steps.length) return <div className={`${TYPE.body} sw-hand !leading-[22px]`}>{things.length ? things.join("、") : writing ? "想好了，正要落笔…" : "画好了"}</div>;
+  return (
+    <ol className="sw-hand flex flex-col gap-1">
+      {steps.length > shown.length && <li className={`${TYPE.meta} pl-6`}>前面 {steps.length - shown.length} 步</li>}
+      {shown.map((s) => (
+        <li key={s.n} className="flex min-w-0 gap-2 text-[14px] leading-[21px]">
+          <span className="w-4 shrink-0 text-right tabular-nums" style={{ color: TONES.running.stroke }}>
+            {s.n}
+          </span>
+          <span className={`line-clamp-2 min-w-0 ${writing && s === last ? "text-ink" : "text-ink-3"}`}>
+            {s.scene && <span style={{ color: TONES.running.text }}>【{s.scene}】</span>}
+            {s.say || s.things.join("、") || (writing && s === last ? "…" : "只画不说")}
+          </span>
+        </li>
+      ))}
+    </ol>
   );
 }

@@ -1,5 +1,9 @@
 # Layout
 
+**On a stage** (`scene` in `canvas_run_steps`) the frame is always 1600 × 900: place with `pos` / `beside`, keep the top
+150 free for titles, leave the outer 40 empty, and give every speaker about 180 above the head for the bubble. The rest of
+this page is about diagrams on the open board.
+
 The canvas panel is usually 600–1000 px wide and fits the drawing into it. A scene that is 1200 units wide
 is drawn at roughly half size, so plan every scene as a frame of about **1200 × 700** units and keep text large.
 
@@ -24,9 +28,8 @@ Shapes fully inside a zone are fine; a shape that pokes out of it is reported.
 
 ## Scenes and camera
 
-- One scene per idea, about 6 things. Put the next scene beside the last (`x` + 1500) or below (`y` + 900) and
-  move the view with `{ "camera": { "fit": [...] } }` on the word that starts it; `{ "camera": { "fit": "all" } }`
-  shows everything again.
+- In `canvas_run_steps`, start a new `scene` for a new idea: it gets its own stage and the camera goes there.
+  `{ "camera": { "fit": [...] } }` moves in on a detail, `{ "camera": "reset" }` back out.
 - Without camera cues, playback frames each step on what it draws, zooming out only as far as stays readable.
 
 ## Layout hints

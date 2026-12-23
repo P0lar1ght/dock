@@ -4,8 +4,13 @@ Choose the pattern by the relationship the viewer needs to see; one subject can 
 different questions. Ask `canvas_guide { "topics": ["<name>"] }` for one, or read on. Every script here is a
 complete `canvas_run_steps` argument that draws on an empty page without layout hints.
 
+`story` and `dialogue` are the default for explaining something to a person; the others are pictures for a particular
+relationship, and they fit into a story as one of its scenes (put them on `"scene": "paper"`). A whole film: topic `film`.
+
 | Topic | Questions it fits |
 | --- | --- |
+| `story` | What does a load balancer do? Why do we need tests? Anything with a trouble and a way out |
+| `dialogue` | Why can't I just store the password? Anything people get wrong |
 | `flow` | Where does a support ticket go after I submit it? How does a browser find a website? |
 | `architecture` | How do the services of this app fit together? Where does the cache sit? |
 | `timeline` | How did AI develop? When did these releases ship? |
@@ -17,6 +22,76 @@ complete `canvas_run_steps` argument that draws on an empty page without layout 
 | `algorithm` | How does binary search narrow the field? |
 | `code-change` | What does this pull request change, and what should reviewers check? |
 
+## story
+
+What does a load balancer do? Somebody suffers, somebody helps, the first one is fine again. The same place before and
+after makes the difference visible.
+
+```json
+{
+  "steps": [
+    { "scene": { "id": "one", "backdrop": "data", "title": "One server" },
+      "say": "One server, and a sale that starts at noon.", "do": [
+      { "prop": "server", "id": "s", "pos": "right", "state": "on", "mood": "happy", "label": "Server", "size": 1.4, "at": 0 },
+      { "actor": "woman", "id": "w", "pos": "far-left", "enter": "walk", "at": "sale" },
+      { "actor": "man", "id": "m", "pos": "left", "enter": "walk", "at": "noon" },
+      { "actor": "student", "id": "k", "pos": "mid-left", "enter": "walk", "at": "noon" }
+    ] },
+    { "say": "Everyone asks at once, and it falls over.", "do": [
+      { "send": { "from": "w", "to": "s" }, "as": "letter", "at": "Everyone" },
+      { "send": { "from": "m", "to": "s" }, "as": "letter" },
+      { "act": "s", "mood": "dizzy", "state": "broken", "at": "falls" },
+      { "fx": "smoke", "id": "s", "at": "falls" },
+      { "act": ["w", "m", "k"], "mood": "annoyed", "at": "over" }
+    ] },
+    { "scene": { "id": "many", "backdrop": "data", "title": "A load balancer", "transition": "wipe" },
+      "say": "So put someone at the door who can see which server is free.", "do": [
+      { "actor": "police", "id": "lb", "pos": "mid-left", "pose": "stop", "label": "Load balancer", "enter": "walk", "at": "someone" },
+      { "prop": "server", "id": "s1", "pos": "right", "state": "on", "mood": "calm", "at": "server" },
+      { "prop": "server", "id": "s2", "pos": "far-right", "state": "on", "mood": "sleepy", "at": "free" }
+    ] },
+    { "who": "lb", "say": "You go left. You go right. Next, please!", "do": [
+      { "send": { "from": "lb", "to": "s1" }, "as": "letter", "at": "left" },
+      { "send": { "from": "lb", "to": "s2" }, "as": "letter", "at": "right" },
+      { "act": ["s1", "s2"], "mood": "joy", "at": "Next" }
+    ], "pause": 1 }
+  ]
+}
+```
+
+## dialogue
+
+Why can't I just store the password? One asks what the viewer would ask, the other shows instead of lecturing. Short
+lines, and every answer changes the picture.
+
+```json
+{
+  "steps": [
+    { "scene": { "id": "desk", "backdrop": "office", "title": "Why hash a password?" }, "who": "kid",
+      "say": "I just write the passwords down. What could go wrong?", "do": [
+      { "actor": "student", "id": "kid", "pos": "left", "pose": "shrug", "at": 0 },
+      { "prop": "notebook", "id": "list", "pos": "center", "text": "1234", "size": 1.4, "enter": "pop", "at": "passwords" },
+      { "actor": "teacher", "id": "pro", "pos": "right", "pose": "facepalm", "enter": "walk", "at": "wrong" }
+    ] },
+    { "who": "pro", "say": "This.", "do": [
+      { "actor": "thief", "id": "th", "pos": "mid-right", "pose": "sneak", "mood": "smug", "enter": "fly", "at": 0 },
+      { "exit": "list", "how": "poof" },
+      { "act": "th", "pose": "cheer", "hold": "notebook" },
+      { "act": "kid", "pose": "panic", "mood": "shocked" }
+    ] },
+    { "who": "pro", "say": "So put each one through a grinder first. You can compare the powder, but nobody can turn it back.", "do": [
+      { "exit": "th", "how": "walk", "at": 0 },
+      { "prop": "gears", "id": "hash", "pos": "center", "state": "on", "label": "Hash", "size": 1.4, "enter": "drop", "at": "grinder" },
+      { "text": "1234 → 9f86d0", "id": "sum", "pos": "mid-left top", "fontSize": 52, "at": "powder" }
+    ] },
+    { "who": "kid", "say": "Then even we don't know it. Clever!", "do": [
+      { "act": "kid", "pose": "idea", "mood": "star", "at": "Clever" },
+      { "act": "pro", "pose": "thumbs", "mood": "wink", "at": "Clever" }
+    ], "pause": 1 }
+  ]
+}
+```
+
 ## flow
 
 Where does a support ticket go after I submit it? Lay the stages out left to right with `graph`
@@ -27,11 +102,11 @@ Where does a support ticket go after I submit it? Lay the stages out left to rig
   "steps": [
     { "say": "A ticket you submit passes through three hands before anyone answers it.", "do": [
       { "at": "ticket", "op": "graph", "layout": "layered_lr", "nodes": [
-        { "id": "you", "stamp": "person/user", "text": "You" },
+        { "id": "you", "actor": "me", "text": "You" },
         { "id": "form", "text": "Help form", "color": "blue", "fontSize": 24 },
         { "id": "bot", "text": "Triage bot", "color": "violet", "fontSize": 24 },
         { "id": "queue", "stamp": "sys/message-queue", "text": "Billing queue" },
-        { "id": "agent", "stamp": "person/girl", "text": "Agent" }
+        { "id": "agent", "actor": "support", "text": "Agent" }
       ], "edges": [
         { "id": "e1", "from": "you", "to": "form" },
         { "id": "e2", "from": "form", "to": "bot" },
@@ -47,7 +122,7 @@ Where does a support ticket go after I submit it? Lay the stages out left to rig
     ] },
     { "say": "An agent picks it up and writes back to you directly.", "do": [
       { "at": "picks", "send": { "along": "e4", "color": "green" } },
-      { "at": "writes", "add": { "type": "arrow", "id": "reply", "from": "agent", "to": "you", "via": [[1240, 330], [60, 330]], "text": "reply", "fontSize": 24, "color": "green", "strokeStyle": "dashed" } },
+      { "at": "writes", "add": { "type": "arrow", "id": "reply", "from": "agent", "to": "you", "via": [[1240, 380], [60, 380]], "text": "reply", "fontSize": 24, "color": "green", "strokeStyle": "dashed" } },
       { "at": "you", "send": { "along": "reply", "color": "green" } }
     ], "pause": 1 }
   ]
@@ -63,7 +138,7 @@ in translucent zones, then zoom into one part and come back.
 {
   "steps": [
     { "say": "Requests come in through a load balancer to two app servers.", "do": [
-      { "at": "requests", "add": { "type": "stamp", "stamp": "person/user", "id": "user", "x": 60, "y": 260, "text": "Users" } },
+      { "at": "requests", "add": { "actor": "me", "id": "user", "x": 110, "y": 400, "label": "Users" } },
       { "at": "load balancer", "add": { "type": "stamp", "stamp": "sys/load-balancer", "id": "lb", "x": 300, "y": 230, "text": "LB" } },
       { "add": { "type": "arrow", "id": "in", "from": "user", "to": "lb" } },
       { "at": "two app servers", "add": [
