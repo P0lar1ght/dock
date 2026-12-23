@@ -5,6 +5,7 @@ import type { PendingItem } from "dock-core";
 import type { Person } from "../figure";
 import type { Director } from "./director";
 import type { StageLayout } from "./place";
+import type { Showing } from "./stage";
 
 export interface StageValue {
   director: Director;
@@ -16,6 +17,9 @@ export interface StageValue {
   cards: HTMLElement | null;
   setCards: (el: HTMLElement | null) => void;
   claims: Claims;
+  /** 正在用动画看哪一轮（theater/）；没在看是 `null`。 */
+  showing: Showing;
+  onShow: (next: Showing) => void;
 }
 
 export const StageContext = createContext<StageValue | null>(null);

@@ -117,6 +117,8 @@
   - 改对话流（Transcript / ToolCard / Pending）时两边都看一眼：舞台复用它们的正文和行为。
   - 每帧动的东西写进 `director.ts`，别放进 React state。
   - 还在写的参数、还在滚的输出从 `src/dock/liveTools.ts` 取（按 `DockClient` 存），跑完以时间线里那条为准。
+- 1D 的「动画」（spatial-workspace/theater/）是另一种看法，对话那种 1D 不改；规则见 STYLE.md「1D 动画」。
+  - 对话流的 `stage.Cover` 盖住它；多一种工具、多一种结果时，看一眼 `compile.ts` 认不认得。
 - 画布上新出现的线条、图形、字都由全局的笔画出来（pen.tsx / handwrite.tsx），规则见 STYLE.md。
 - 别的主机上的会话不切前台：输入区、1D、浏览器 / MCP App 卡都包 `GatewayScope`；
   离开 Spatial 回经典（`openClassic(id, host)`）、或别台会话要开经典面板时，宿主才切前台。
@@ -126,7 +128,7 @@
   选中的提及高亮留在输入框，发送时去掉提及、经那台的连接发过去（`send` 回没发出去的）。
 - 画布初次铺全景要等视口就绪（onInit）+ 节点量完；用户拖过 / 缩放过就不再自动挪，视口存着下次还在那。
 - 会话卡和分叉的位置只定一次（layout.ts 的 `settle`），不在重画时现算；规则见 STYLE.md「位置」。
-- 摆放是纯函数，改它先跑 `npm test`（`test/spatial-layout.test.ts`、`test/one-d.test.ts`）。
+- 摆放是纯函数，改它先跑 `npm test`（`test/spatial-layout.test.ts`、`test/one-d.test.ts`、`test/theater.test.ts`）。
 - 登记都在启动时完成：工具卡的 `useIcon` 是 hook，宿主按固定顺序调。
 - 老组件碰到再迁，不搬家式重构。
 - 登记的面板 `poppable: true` 才能弹出：Rust 侧 open_panel_window 也要认那种 kind。

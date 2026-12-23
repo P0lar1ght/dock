@@ -2,16 +2,18 @@
 // 左边站着小人、钉着 TODO。对话流还是那一份（components/Transcript）：滚动、补历史、分叉、撤回、出错都是它的，
 // 这里只经 TranscriptOptionsContext 换画法。规则见 ../STYLE.md「1D 舞台」。
 
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { pendingItems, visibleReasoningText, type PendingItem, type ThreadState, type TurnItem } from "dock-core";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Play } from "lucide-react";
+import { pendingItems, visibleReasoningText, type PendingItem, type ThreadState, type Turn, type TurnItem } from "dock-core";
 import { TranscriptOptionsContext, type TranscriptStage } from "../../../components/Transcript";
 import { doingOf, type Doing } from "../../../dock/activity";
 import { useWritingItems } from "../../../dock/liveTools";
 import { useDarkTheme } from "../../../dock/prefs";
 import type { Person } from "../figure";
 import { lastSentence } from "../nodes";
+import { Theater } from "../theater/Theater";
 import { THOUGHT, TONES } from "../theme";
-import { called, itemForPermission, kindOf, parseTests } from "./acts";
+import { askLine, itemForPermission, parseTests } from "./acts";
 import { StageChanges } from "./changes";
 import { Claims, StageContext, useStage, type StageValue } from "./context";
 import { Director } from "./director";
@@ -27,8 +29,14 @@ import "./one-d.css";
 /** 宽度按这么多像素一档：拖窗口时不用每个像素都重排整段对话。 */
 const STEP = 8;
 
-/** `person`：左边站着的是谁——和 2D 画布上那个会话是同一个人。 */
-export function OneDStage({ threadId, person, children }: { threadId: string; person: Person; children: ReactNode }) {
+/** 正在用动画看这个会话（theater/）：看哪一轮，`null` = 最新那一轮。没在看是 `null`。 */
+export type Showing = { turnId: string | null } | null;
+
+/**
+ * `person`：左边站着的是谁——和 2D 画布上那个会话是同一个人。
+ * `showing`：换成动画看。对话流照常挂着、照常往下走，只是看不见：回来时接着看。
+ */
+export function OneDStage({ threadId, person, showing, onShow, children }: { threadId: string; person: Person; showing: Showing; onShow: (next: Showing) => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -45,7 +53,8 @@ export function OneDStage({ threadId, person, children }: { threadId: string; pe
   const [claims] = useState(() => new Claims());
   useLayoutEffect(() => director.setLayout(layout), [director, layout]);
   const [cards, setCards] = useState<HTMLElement | null>(null);
-  const value = useMemo<StageValue>(() => ({ director, layout, threadId, person, cards, setCards, claims }), [director, layout, threadId, person, cards, claims]);
+  const value = useMemo<StageValue>(() => ({ director, layout, threadId, person, cards, setCards, claims, showing, onShow }), [director, layout, threadId, person, cards, claims, showing, onShow]);
+  const covered = showing !== null;
 
   const base = useContext(TranscriptOptionsContext);
   const options = useMemo(() => {
@@ -60,20 +69,48 @@ export function OneDStage({ threadId, person, children }: { threadId: string; pe
       Reply: StageReply,
       Changes: StageChanges,
       Layer: StageLayer,
+      Replay: ReplayButton,
+      Cover: covered ? StageCover : null,
       claims,
     };
     return { ...base, stage };
-  }, [base, layout, claims]);
+  }, [base, layout, claims, covered]);
   return (
     <StageContext.Provider value={value}>
       <TranscriptOptionsContext.Provider value={options}>
-        <div ref={box} data-od-mode={layout.mode} className="od-stage relative flex min-h-0 min-w-0 flex-1 flex-col" style={{ "--od-x": `${layout.col.x}px`, "--od-w": `${layout.col.w}px` } as React.CSSProperties}>
+        <div ref={box} data-od-mode={layout.mode} data-theater-on={covered ? "" : undefined} className="od-stage relative flex min-h-0 min-w-0 flex-1 flex-col" style={{ "--od-x": `${layout.col.x}px`, "--od-w": `${layout.col.w}px` } as React.CSSProperties}>
           {width > 0 && children}
-          <TodoSheet />
-          <Perch director={director} />
+          <div inert={covered} className={covered ? "opacity-0" : "contents"}>
+            <TodoSheet />
+            <Perch director={director} />
+          </div>
         </div>
       </TranscriptOptionsContext.Provider>
     </StageContext.Provider>
+  );
+}
+
+/** 盖在对话流上的动画。 */
+function StageCover({ thread, threadId }: { thread: ThreadState; threadId: string }) {
+  const { person, showing, onShow } = useStage();
+  const turn = useCallback((turnId: string | null) => onShow({ turnId }), [onShow]);
+  const close = useCallback(() => onShow(null), [onShow]);
+  return <Theater thread={thread} threadId={threadId} person={person} turnId={showing?.turnId ?? null} onTurn={turn} onClose={close} />;
+}
+
+/** 「用时」那一行右边：把这一轮用动画放一遍。 */
+function ReplayButton({ turn }: { turn: Turn }) {
+  const { onShow } = useStage();
+  return (
+    <button
+      type="button"
+      title="把这一轮用动画放一遍"
+      onClick={() => onShow({ turnId: turn.id })}
+      className="motion-colors flex shrink-0 items-center gap-1 rounded-[7px] px-1.5 py-0.5 text-[13.5px] text-ink-4 hover:bg-[#f1f0ff] hover:text-[#6965db]"
+    >
+      <Play size={12} />
+      回放
+    </button>
   );
 }
 
@@ -99,10 +136,7 @@ type Bubble = { kind: "think" | "ask" | "bad"; text: string } | null;
 function direct(thread: ThreadState, items: readonly TurnItem[], extra: readonly TurnItem[], claimed: string | null, pending: PendingItem | null): { doing: Doing; bubble: Bubble } {
   const doing = doingOf(thread, extra);
   if (pending) {
-    const tool = items.find((i) => i.id === claimed);
-    const kind = tool?.kind === "tool" ? kindOf(called(tool).name) : "other";
-    const text = pending.kind !== "permission" ? "想问你一句" : kind === "shell" ? "能跑吗？" : kind === "edit" || kind === "write" ? "能改吗？" : "可以吗？";
-    return { doing: { ...doing, at: claimed ?? doing.at }, bubble: { kind: "ask", text } };
+    return { doing: { ...doing, at: claimed ?? doing.at }, bubble: { kind: "ask", text: askLine(items, pending) } };
   }
   const last = items.find((i) => i.id === doing.at);
   if (doing.kind === "think" && last?.kind === "reasoning" && last.endedAt === null) {
@@ -117,7 +151,7 @@ function direct(thread: ThreadState, items: readonly TurnItem[], extra: readonly
 }
 
 function StageLayer({ thread, threadId }: { thread: ThreadState; threadId: string }) {
-  const { director, layout, person, claims, setCards } = useStage();
+  const { director, layout, person, claims, setCards, showing } = useStage();
   const root = useRef<HTMLDivElement>(null);
   const ink = useRef<SVGSVGElement>(null);
   const trail = useRef<SVGSVGElement>(null);
@@ -137,9 +171,11 @@ function StageLayer({ thread, threadId }: { thread: ThreadState; threadId: strin
   // 等批准的那条画到它那次调用的卡上。
   const pending = running ? (pendingItems(thread)[0] ?? null) : null;
   const claimed = pending ? itemForPermission(turn?.items ?? [], pending) : null;
+  const covered = showing !== null;
   useLayoutEffect(() => {
-    claims.set(pending && claimed ? { pending, itemId: claimed } : null);
-  }, [claims, pending, claimed]);
+    // 正用动画看着：没有那张卡，照常出在输入框上面。
+    claims.set(pending && claimed && !covered ? { pending, itemId: claimed } : null);
+  }, [claims, pending, claimed, covered]);
 
   useEffect(() => {
     // 开跑、跑完时折叠区、留白都在动：那一会儿每帧重量。

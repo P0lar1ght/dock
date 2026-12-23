@@ -405,6 +405,15 @@ export function itemForPermission(items: readonly TurnItem[], pending: PendingIt
   return said[0]?.id ?? null;
 }
 
+/** 等你点头时他问的那句。 */
+export function askLine(items: readonly TurnItem[], pending: PendingItem): string {
+  if (pending.kind !== "permission") return "想问你一句";
+  const claimed = itemForPermission(items, pending);
+  const tool = items.find((i): i is ToolItem => i.kind === "tool" && i.id === claimed);
+  const kind = tool ? kindOf(called(tool).name) : "other";
+  return kind === "shell" ? "能跑吗？" : kind === "edit" || kind === "write" ? "能改吗？" : "可以吗？";
+}
+
 /** 一组路径各取认得出的最短写法：平时只写文件名，重名的往前带上目录。 */
 export function shortNames(paths: readonly string[]): string[] {
   const parts = paths.map((p) => p.split("/").filter(Boolean));

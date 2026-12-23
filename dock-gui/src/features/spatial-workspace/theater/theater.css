@@ -1,0 +1,28 @@
+/* 1D 动画（theater/）。台面是透明的：底下是 Spatial 自己的点阵。 */
+
+/* 他写给你的那张纸：框由 canvas 画，字是真的 Markdown。 */
+.th-paper {
+  padding: 14px clamp(14px, 3cqw, 30px) 20px;
+  overscroll-behavior: contain;
+}
+.th-paper[data-short] {
+  display: grid;
+  place-content: safe center;
+  text-wrap: balance;
+}
+
+.th-tip {
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.th-tip[data-on] {
+  opacity: 1;
+}
+.th-tip:empty {
+  visibility: hidden;
+}
+
+/* 动画开着：正文那一列垫的淡白也收起来。 */
+.od-stage[data-theater-on]::before {
+  display: none;
+}

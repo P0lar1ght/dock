@@ -1,6 +1,7 @@
 // 工具卡正文的公用零件：输出面板（头几行 + 展开全部 + 悬停复制）、高亮代码、
 // 可点的文件行、状态徽标、键值表。各工具的画法（renderers.tsx）只拼这些。
 
+import type { DockClient } from "../../dock/client";
 import { useDockClient } from "../../dock/store";
 import { useContext, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, ChevronDown, Copy, Folder, Image as ImageIcon } from "lucide-react";
@@ -223,6 +224,18 @@ export function stripAnsi(s: string): string {
 // ---- 工具结果里的图（截图等） ----
 
 const imageCache = new Map<string, string>();
+const imageKey = (threadId: string, itemId: string, index: number) => `${threadId}\u0000${itemId}\u0000${index}`;
+
+/** 工具结果里的第几张图 → data URL；取过的直接用。 */
+export async function loadToolImage(dock: DockClient, threadId: string, itemId: string, index: number): Promise<string> {
+  const key = imageKey(threadId, itemId, index);
+  const had = imageCache.get(key);
+  if (had) return had;
+  const r = await dock.call<{ mimeType: string; data: string }>("item/image", { threadId, itemId, index });
+  const url = `data:${r.mimeType};base64,${r.data}`;
+  imageCache.set(key, url);
+  return url;
+}
 
 /** 工具结果里的图：展开时才按 `item/image` 取像素，点开看大图。取不到就画尺寸占位。 */
 export function ToolImages({
@@ -253,20 +266,15 @@ function ToolImage({
   image: { index: number; width: number; height: number; mimeType: string };
 }) {
   const dock = useDockClient();
-  const key = `${threadId}\u0000${itemId}\u0000${image.index}`;
+  const key = imageKey(threadId, itemId, image.index);
   const [src, setSrc] = useState<string | null>(() => imageCache.get(key) ?? null);
   const [failed, setFailed] = useState(false);
   const [viewing, setViewing] = useState(false);
   useEffect(() => {
     if (src) return;
     let alive = true;
-    dock
-      .call<{ mimeType: string; data: string }>("item/image", { threadId, itemId, index: image.index })
-      .then((r) => {
-        const url = `data:${r.mimeType};base64,${r.data}`;
-        imageCache.set(key, url);
-        if (alive) setSrc(url);
-      })
+    loadToolImage(dock, threadId, itemId, image.index)
+      .then((url) => alive && setSrc(url))
       .catch(() => alive && setFailed(true));
     return () => {
       alive = false;
