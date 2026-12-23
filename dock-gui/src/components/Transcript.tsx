@@ -124,6 +124,10 @@ export interface TranscriptStage {
   Changes: ComponentType<TurnChangesView>;
   /** 铺在对话内容上、跟着一起滚的一层（内容是它的定位父级，正文列左上角是原点）。 */
   Layer: ComponentType<{ thread: ThreadState; threadId: string }>;
+  /** 「用时」那一行右边的操作。 */
+  Replay: ComponentType<{ turn: Turn }>;
+  /** 整个盖住对话流的另一种看法（1D 的动画）；没在看是 `null`。盖着时对话流照常挂着，只是看不见、点不到。 */
+  Cover: ComponentType<{ thread: ThreadState; threadId: string }> | null;
   /** 已经画在对话流里的那条等待处理的请求：输入框上面不再放一张。 */
   claims: { subscribe: (fn: () => void) => () => void; getShown: () => string | null };
 }
@@ -382,6 +386,7 @@ export function Transcript({
           anchor.current = { node: button, top: button.getBoundingClientRect().top, until: performance.now() + ANCHOR_MS };
         }}
         onKeyDown={() => (userUntil.current = performance.now() + 600)}
+        inert={!!options.stage?.Cover}
         onScroll={(e) => {
           const el = e.currentTarget;
           const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -395,7 +400,7 @@ export function Transcript({
         // 底边渐隐：内容滚到输入框边上时淡出，「回到底部」不压在字上（贴底时那一截是 pb-6 的留白）。
         className={`thin-scroll enter-fade flex min-h-0 shrink flex-col overflow-y-auto pb-6 pt-4 select-text [overflow-anchor:none] [mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)] ${
           options.compact ? "px-4 [--chat-text:14px]" : options.stage ? "overflow-x-hidden" : "px-8"
-        }`}
+        } ${options.stage?.Cover ? "opacity-0" : ""}`}
       >
         <div
           ref={contentRef}
@@ -456,12 +461,12 @@ export function Transcript({
         onClick={toBottom}
         tabIndex={atBottom ? -1 : 0}
         className={`glass-popover absolute bottom-3 left-1/2 flex size-9 -translate-x-1/2 items-center justify-center rounded-full border border-line-strong bg-white text-ink-2 shadow-[0px_4px_14px_rgba(0,0,0,0.1)] transition-[opacity,transform] duration-[var(--dur-base)] ease-[var(--ease-out)] hover:bg-hover ${
-          atBottom ? "pointer-events-none translate-y-2 opacity-0" : "translate-y-0 opacity-100"
+          atBottom || options.stage?.Cover ? "pointer-events-none translate-y-2 opacity-0" : "translate-y-0 opacity-100"
         }`}
       >
         <ArrowDown size={17} />
       </button>
-      {!options.compact && (
+      {!options.compact && !options.stage?.Cover && (
         <TurnNav
           key={`nav:${sessionKey}`}
           entries={nav}
@@ -469,6 +474,11 @@ export function Transcript({
           onJump={toTurn}
           formatTime={(ms) => formatDate(ms, false)}
         />
+      )}
+      {options.stage?.Cover && (
+        <PathLinkContext.Provider value={linker}>
+          <options.stage.Cover thread={thread} threadId={sessionKey} />
+        </PathLinkContext.Provider>
       )}
     </div>
   );
@@ -584,16 +594,23 @@ const TurnView = memo(function TurnView({
         ))}
         <Items items={incoming} />
         {done && turn.endedAt && !onlyCompaction && (
-          <button
-            type="button"
-            disabled={process.length === 0}
-            onClick={() => setOpen((o) => !o)}
-            className="enter-fade group flex items-center gap-1 border-b border-line pb-2 pt-1 text-left text-[14px] text-ink-4 enabled:hover:text-ink-2"
-          >
-            用时 {formatElapsed(turn.endedAt - turn.startedAt)}
-            {turn.steered ? <span> · 收到插话，接着往下</span> : END_NOTE[turn.status] && <span>{END_NOTE[turn.status]}</span>}
-            {process.length > 0 && <ChevronRight size={15} className="rotate-open" data-open={open} />}
-          </button>
+          <div className="relative flex flex-col">
+            <button
+              type="button"
+              disabled={process.length === 0}
+              onClick={() => setOpen((o) => !o)}
+              className="enter-fade group flex items-center gap-1 border-b border-line pb-2 pt-1 text-left text-[14px] text-ink-4 enabled:hover:text-ink-2"
+            >
+              用时 {formatElapsed(turn.endedAt - turn.startedAt)}
+              {turn.steered ? <span> · 收到插话，接着往下</span> : END_NOTE[turn.status] && <span>{END_NOTE[turn.status]}</span>}
+              {process.length > 0 && <ChevronRight size={15} className="rotate-open" data-open={open} />}
+            </button>
+            {stage && work.some((i) => i.kind === "tool" || i.kind === "reasoning") && (
+              <div className="absolute right-0 top-0">
+                <stage.Replay turn={turn} />
+              </div>
+            )}
+          </div>
         )}
         {process.length > 0 && (
           <div className="fold" data-open={!done || open} aria-hidden={done && !open}>

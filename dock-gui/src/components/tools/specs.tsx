@@ -50,6 +50,9 @@ import { memoryLabelTone, parseMemoryHits } from "./memorySearch";
 import { memoryWriteFeedback, splitMemoryGet, unnumbered, type MemorySource, type MemoryWriteFeedback } from "./memoryNotes";
 import { splitFrontmatter } from "../../features/memory-graph/frontmatter";
 import { useDockStore } from "../../dock/store";
+import { todoItems, type TodoStatus } from "../../dock/todos";
+
+export { todoItems, type TodoStatus };
 
 export interface Spec {
   icon: LucideIcon;
@@ -1606,17 +1609,6 @@ function parseJson(s: string): unknown {
 }
 
 /** `awaiting_user`：在等用户回答或确认（不算完成，也不是模型欠的活）。 */
-export type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled" | "awaiting_user";
-
-/** todo_write 输出里的「- [状态] id: 内容」行；后面给模型的提示不要。 */
-export function todoItems(output: string): { status: TodoStatus; text: string }[] {
-  return output
-    .split("\n")
-    .map((l) => l.match(/^- \[(\w+)\] [^:]+: (.*)$/))
-    .filter((m): m is RegExpMatchArray => !!m)
-    .map((m) => ({ status: m[1] as TodoStatus, text: m[2] }));
-}
-
 function Todos({ items }: { items: { status: TodoStatus; text: string }[] }) {
   const done = items.filter((t) => t.status === "completed").length;
   return (

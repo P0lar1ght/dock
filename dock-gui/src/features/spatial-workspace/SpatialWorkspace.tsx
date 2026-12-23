@@ -28,7 +28,7 @@ import {
   type NodeMouseHandler,
   type OnNodeDrag,
 } from "@xyflow/react";
-import { ArrowLeft, Columns2, MessageSquare, PanelRight, X } from "lucide-react";
+import { ArrowLeft, Clapperboard, Columns2, MessageSquare, PanelRight, X } from "lucide-react";
 import type { SessionSummary } from "../../model";
 import type { TodoStatus } from "../../components/tools/specs";
 import { focusGateway, GatewayScope, gatewayStore, openGateway, store, useGatewayId } from "../../dock/store";
@@ -169,7 +169,7 @@ import {
   type SessionNode,
   type WorkspaceActions,
 } from "./nodes";
-import { OneDStage } from "./one-d/stage";
+import { OneDStage, type Showing } from "./one-d/stage";
 import { RoughEdge, type RoughEdgeType } from "./edges";
 import { roughLine, seedOf } from "./rough";
 import { NoteCard, ZoneCard, type NoteNode, type ZoneNode } from "./annotations";
@@ -2037,13 +2037,13 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
             }}
             closeRef={closeZoom}
           >
-            {(close) => (
+            {(close, showing, onShow) => (
               <GatewayScope host={zoomed.host}>
                 {zoomed.agentId ? (
                   <SubagentPage session={zoomedSession} agentId={zoomed.agentId} onBack={() => setZoomed({ ...zoomed, agentId: null, from: null })} windowControls={null} />
                 ) : (
                   <ComposerMentionsContext.Provider value={composerMentions}>
-                    <OneDStage threadId={zoomed.id} person={personOf(zoomedSession, zoomKey!)}>{renderSession(zoomedSession, close)}</OneDStage>
+                    <OneDStage threadId={zoomed.id} person={personOf(zoomedSession, zoomKey!)} showing={showing} onShow={onShow}>{renderSession(zoomedSession, close)}</OneDStage>
                   </ComposerMentionsContext.Provider>
                 )}
               </GatewayScope>
@@ -2890,8 +2890,10 @@ function OneD({
   onLeave: () => void;
   onClose: () => void;
   closeRef: { current: (() => void) | null };
-  children: (close: () => void) => ReactNode;
+  children: (close: () => void, showing: Showing, onShow: (next: Showing) => void) => ReactNode;
 }) {
+  // 换成动画看（theater/）。每次打开都先是对话；子代理页没有动画。
+  const [showing, setShowing] = useState<Showing>(null);
   const body = useRef<HTMLDivElement>(null);
   const head = useRef<HTMLDivElement>(null);
   const closing = useRef(false);
@@ -2953,13 +2955,13 @@ function OneD({
       >
         <button
           type="button"
-          title="回到 2D（Esc）"
+          title={showing ? "回到 2D" : "回到 2D（Esc）"}
           onClick={close}
           className="sw-island motion-colors flex h-8 shrink-0 items-center gap-1.5 rounded-[8px] bg-white px-2.5 text-[13.5px] text-ink-2 hover:text-[#6965db]"
         >
           <ArrowLeft size={14} />
           2D
-          <kbd className="rounded border border-[#dee2e6] px-1 font-mono text-[11px] text-ink-4">Esc</kbd>
+          {!showing && <kbd className="rounded border border-[#dee2e6] px-1 font-mono text-[11px] text-ink-4">Esc</kbd>}
         </button>
         <span className="sw-hand shrink-0 text-[22px] leading-none" style={{ color }}>
           {mention}
@@ -2967,6 +2969,22 @@ function OneD({
         <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{title}</span>
         {agent && <span className="shrink-0 text-[13.5px] text-ink-4">· 子代理</span>}
         <StatusPill status={status} />
+        {!agent && (
+          <button
+            type="button"
+            data-sw-theater
+            aria-pressed={!!showing}
+            title={showing ? "回到对话（Esc）" : "用动画看它在干什么：在跑的看现场，跑完的看回放"}
+            onClick={() => setShowing(showing ? null : { turnId: null })}
+            className={`sw-island motion-colors flex h-8 shrink-0 items-center gap-1 rounded-[8px] px-2 text-[13px] ${
+              showing ? "bg-[#e0dfff] font-medium text-[#030064]" : "bg-white text-ink-3 hover:text-[#6965db]"
+            }`}
+          >
+            <Clapperboard size={13} />
+            <span className="@max-[640px]/head:hidden">动画</span>
+            {showing && <kbd className="rounded border border-[#6965db55] px-1 font-mono text-[11px]">Esc</kbd>}
+          </button>
+        )}
         <button
           type="button"
           title={split ? "恢复全屏 1D 对话" : "并排画布：左侧对话，右侧保持画布浏览器/白板可操作"}
@@ -2993,7 +3011,7 @@ function OneD({
         )}
       </div>
       <div ref={body} className="sw-1d-body relative flex min-h-0 flex-1 flex-col">
-        {children(close)}
+        {children(close, showing, setShowing)}
       </div>
     </div>
   );

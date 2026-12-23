@@ -5,6 +5,8 @@
 // - 量：内容高度变了、卡片高度变了、折叠了，标脏；下一帧一次量完（只读 offsetTop，不受变换影响）；
 // - 走：一个 rAF 循环。有东西在动就每帧画；只剩「在做」的抖动时按 BOIL_FPS 画；都停了就停下来；
 // - 行自己移动（上面补了更早的轮次、折叠动画）时卡片立刻跟上，只有「错开」的那一截是慢慢滑的；
+// - 这一层里的东西看不见也算进滚动区的长度：谁不画了就 `display: none` 或挪回原处，不能留在老位置
+//   （过程折起来以后内容短了一大截，它还在原来那么靠下的地方，底下就撑出一片空白）；
 // - 小人是 canvas（folk/sprite.ts），在干什么就演什么（dock-core/sketch 的 Performer）；位置在这里走；
 // - 减少动效：直接到位，不抖、不走。
 
@@ -580,7 +582,7 @@ export class Director {
     if (Math.abs(this.up - to) < 0.004) this.up = to;
     perch.style.visibility = this.up > 0 ? "visible" : "hidden";
     if (this.up > 0) {
-      const stage = perch.parentElement!;
+      const stage = perch.closest<HTMLElement>(".od-stage")!;
       const tops = [...stage.querySelectorAll<HTMLElement>("[data-composer], [data-composer-strip]")].map((el) => el.getBoundingClientRect()).filter((r) => r.height > 0);
       if (tops.length) {
         const base = stage.getBoundingClientRect();
@@ -633,6 +635,7 @@ export class Director {
     if (off) {
       if (this.up > 0) lead.paint(now, { k: figure.k, dark: this.dark, still, force: last });
       if (this.trailKey !== "" && this.trail) this.trail.innerHTML = this.trailKey = "";
+      if (this.cloud) this.cloud.style.transform = "";
       return;
     }
     const put = (p: Player, x: number, y: number) => void (p.sprite.el.style.translate = `${x.toFixed(1)}px ${y.toFixed(1)}px`);
@@ -643,7 +646,7 @@ export class Director {
     let trails = "";
     for (const kid of this.kids.values()) {
       const el = kid.who.sprite.el;
-      el.style.visibility = kid.y < 0 ? "hidden" : "";
+      el.style.display = kid.y < 0 ? "none" : "";
       if (kid.y < 0) continue;
       const far = col.w + card.gap - 24;
       const kx = mix(figure.x + 20, far, kid.p);
@@ -670,8 +673,8 @@ export class Director {
   private placeCloud() {
     const cloud = this.cloud!;
     const w = cloud.offsetWidth;
+    // 云里没字时也跟着小人走：停在老地方会把滚动区撑长。
     const h = cloud.offsetHeight;
-    if (!w) return;
     const { figure } = this.layout;
     const head = this.figY - 165 * figure.k;
     let y = head - 6 - h / 2;
