@@ -17,6 +17,21 @@ const MAX_SCRIPT: usize = 1024 * 1024;
 /// 编译 `script`，抽出工作流的 `meta`、流程图节点和 `host.register_tool` 登记。
 /// 编译失败时返回 Rhai 的错误原文。
 pub fn outline_script(script: &str) -> Result<Value, String> {
+    let ast = compile(script)?;
+    Ok(json!({
+        "meta": flow::meta_json(&ast),
+        "nodes": flow::flow_json(&ast, script),
+        "tools": tools::tools_json(&tools::tools_of(&ast)),
+    }))
+}
+
+/// 工作流脚本里缺的展示说明（阶段说明、子代理的 `title`、`// @flow`），一条一句。
+/// 只影响流程图和运行卡好不好读，不影响运行。空的就是都写齐了。
+pub fn display_hints(script: &str) -> Result<Vec<String>, String> {
+    Ok(flow::hints(&compile(script)?, script))
+}
+
+fn compile(script: &str) -> Result<rhai::AST, String> {
     if script.len() > MAX_SCRIPT {
         return Err(format!("脚本超过 {MAX_SCRIPT} 字节"));
     }
@@ -32,12 +47,7 @@ pub fn outline_script(script: &str) -> Result<Value, String> {
     engine.set_max_map_size(65_536);
     // 空模块：import 不读磁盘，编译也不因此整份失败，后面的语句照样进图。
     engine.set_module_resolver(EmptyModules);
-    let ast = engine.compile(script).map_err(|e| e.to_string())?;
-    Ok(json!({
-        "meta": flow::meta_json(&ast),
-        "nodes": flow::flow_json(&ast, script),
-        "tools": tools::tools_json(&tools::tools_of(&ast)),
-    }))
+    engine.compile(script).map_err(|e| e.to_string())
 }
 
 /// `import` 不读盘。大纲不执行脚本，模块里有什么要等真跑才知道。

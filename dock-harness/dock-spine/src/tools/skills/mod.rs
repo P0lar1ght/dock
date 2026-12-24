@@ -21,16 +21,18 @@ use crate::session::log::Sessions;
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use dock_base::types::{LogEvent, PreStep, ToolCall, ToolResult, ToolSpec};
 
+use discover::GlobalSkills;
 pub use discover::{
-    apply_substitutions, extract_skill_body, scan_all_with_shadowed, SkillInfo, SkillScope,
+    apply_substitutions, extract_skill_body, scan_every_layer, scan_projects, LayeredSkill,
+    SkillInfo, SkillScope,
 };
 pub use listing::{listable, listing_budget_chars, overlay_body, render_listing};
 
 const SKILL_TOOL_DESC: &str = "Load a skill's SKILL.md body into this turn. Prefer `/name` (user slash) when the user invoked it; use this tool when a listed skill matches the task. `name` is the skill id from the catalog. Optional `args` fill $ARGUMENTS.";
 const SKILL_TOOL_PARAMS: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"Skill id (slash name)."},"args":{"type":"string","description":"Optional arguments substituted for $ARGUMENTS."}},"required":["name"]}"#;
 
-/// 一个项目目录看得到的技能：内置 + 用户级 + 这个目录的 `skills/` `.agents/skills/`
-/// `.dock/skills/`。桌面 GUI 每个会话一个项目，所以按目录各存一份。
+/// 一个项目目录看得到的技能：内置 + 共享（`~/.agents/skills`）+ 用户级 + 这个目录的
+/// `skills/` `.agents/skills/` `.dock/skills/`。桌面 GUI 每个会话一个项目，所以按目录各存一份。
 struct Catalog {
     skills: Vec<SkillInfo>,
     /// First rendered listing, per preset skill filter (`skills` in the preset
@@ -41,15 +43,49 @@ struct Catalog {
     frozen_listing: std::collections::HashMap<Option<Vec<String>>, String>,
     /// 冻结那一刻那份目录覆盖的技能名（含超出预算没列出来的）：之后才可用的就是「新增」。
     frozen_names: std::collections::HashMap<Option<Vec<String>>, HashSet<String>>,
+    /// 扫的时候盘上的样子：装了、删了、改了技能就对不上，见 [`Skills::refresh`]。
+    stamp: discover::Stamp,
 }
 
 impl Catalog {
-    fn scan(cwd: &std::path::Path) -> Self {
+    fn scan(globals: &GlobalSkills, cwd: &std::path::Path) -> Self {
+        let skills = discover::scan_all_at(globals, cwd);
         Self {
-            skills: discover::scan_all_at(cwd),
+            stamp: discover::Stamp::take(cwd, &skills),
+            skills,
             frozen_listing: std::collections::HashMap::new(),
             frozen_names: std::collections::HashMap::new(),
         }
+    }
+
+    /// 重扫。中途在别处发现的（不在那几层里，扫不出来）还在就留着。
+    ///
+    /// 冻结的目录：列过的一个没少也没变（只是多装了新的）就不动，新的走「新增技能」那条
+    /// 增量；不然作废，正在聊的会话下一步收到新的一份。
+    fn rescan(&mut self, globals: &GlobalSkills, cwd: &std::path::Path) {
+        let disabled = discover::Disabled::load();
+        let mut fresh = Self::scan(globals, cwd);
+        for old in &self.skills {
+            if old.path.is_file()
+                && !disabled.has(&old.dir)
+                && !fresh.skills.iter().any(|s| s.name == old.name)
+            {
+                fresh.skills.push(old.clone());
+            }
+        }
+        let find =
+            |skills: &[SkillInfo], name: &str| skills.iter().find(|s| s.name == name).cloned();
+        for (filter, names) in self.frozen_names.drain() {
+            let intact = names.iter().all(|name| {
+                let before = find(&self.skills, name);
+                before.is_some() && before == find(&fresh.skills, name)
+            });
+            if let Some(text) = self.frozen_listing.remove(&filter).filter(|_| intact) {
+                fresh.frozen_listing.insert(filter.clone(), text);
+                fresh.frozen_names.insert(filter, names);
+            }
+        }
+        *self = fresh;
     }
 }
 
@@ -71,7 +107,7 @@ pub struct Skills {
 impl Skills {
     fn discover(ctx: Context) -> Self {
         let cwd = crate::session::cwd::current_cwd();
-        let catalog = Catalog::scan(&cwd);
+        let catalog = Catalog::scan(&GlobalSkills::scan(), &cwd);
         let skills = Self {
             ctx,
             inner: Arc::new(Mutex::new(SkillsInner {
@@ -100,7 +136,9 @@ impl Skills {
             let mut inner = self.inner.lock().unwrap();
             let fresh = !inner.catalogs.contains_key(cwd);
             if fresh {
-                inner.catalogs.insert(cwd.to_path_buf(), Catalog::scan(cwd));
+                inner
+                    .catalogs
+                    .insert(cwd.to_path_buf(), Catalog::scan(&GlobalSkills::scan(), cwd));
             }
             let SkillsInner {
                 catalogs,
@@ -182,10 +220,12 @@ impl Skills {
             if let Some(frozen) = c.frozen_listing.get(&filter) {
                 return frozen.clone();
             }
-            let list: Vec<&SkillInfo> = listable(&c.skills, activated)
+            let mut list: Vec<&SkillInfo> = listable(&c.skills, activated)
                 .into_iter()
                 .filter(|s| skill_in(filter.as_deref(), &s.name))
                 .collect();
+            // 离项目越近的越靠前：放不下时从后面丢，丢的先是哪都能用的那些。
+            list.sort_by_key(|s| std::cmp::Reverse(s.scope));
             let text = render_listing(&list, listing_budget_chars(window));
             c.frozen_names.insert(
                 filter.clone(),
@@ -283,6 +323,70 @@ impl Skills {
         Ok((skill, body))
     }
 
+    /// 设置页的开关：`path` 是那份 SKILL.md，`projects` 是界面列得出的项目目录。记在用户配置
+    /// 的 `[skills] disabled`，立刻生效：斜杠、技能目录、`skill` 工具都跟着变。
+    pub fn set_enabled(
+        &self,
+        projects: &[PathBuf],
+        path: &std::path::Path,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let (rows, at) = find_row(projects, path)?;
+        remember_disabled(&rows[at].skill.dir, !enabled)?;
+        self.reload();
+        Ok(())
+    }
+
+    /// 卸载：整个技能目录移到系统废纸篓（没有废纸篓就报错，不硬删）。自带的不能卸载。
+    pub fn uninstall(&self, projects: &[PathBuf], path: &std::path::Path) -> Result<(), String> {
+        let (rows, _) = find_row(projects, path)?;
+        let dir = discover::uninstall_dir(&rows, path)?;
+        let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
+            return Err(format!("{} 不是技能目录", dir.display()));
+        };
+        dock_base::workspace_files::move_to_trash(parent, &name.to_string_lossy())
+            .map_err(|e| e.to_string())?;
+        // 关掉的记录一起去掉：以后装回同一个位置的，不该一装上就是关着的。
+        let forgot = remember_disabled(&dir, false);
+        self.reload();
+        forgot
+    }
+
+    /// 盘上或开关变了：扫过的项目全部重扫，斜杠表跟着换。
+    pub fn reload(&self) {
+        self.rescan(|_, _| true);
+    }
+
+    /// `cwd` 那个项目的技能在盘上变过（别的工具刚装了一个、用户手改了配置）就重扫，没变
+    /// 只花几十次 `stat`。每次开轮、列命令之前叫一次，所以装完新技能不用重启。
+    pub fn refresh(&self, cwd: &std::path::Path) {
+        self.rescan(|at, catalog| at == cwd && catalog.stamp.is_stale());
+    }
+
+    /// 同 [`Self::refresh`]，看所有扫过的项目（打开设置页时）。
+    pub fn refresh_all(&self) {
+        self.rescan(|_, catalog| catalog.stamp.is_stale());
+    }
+
+    fn rescan(&self, wanted: impl Fn(&std::path::Path, &Catalog) -> bool) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let mut due = inner
+                .catalogs
+                .iter_mut()
+                .filter(|(cwd, catalog)| wanted(cwd, catalog))
+                .peekable();
+            if due.peek().is_none() {
+                return;
+            }
+            let globals = GlobalSkills::scan();
+            for (cwd, catalog) in due {
+                catalog.rescan(&globals, cwd);
+            }
+        }
+        self.sync_slash();
+    }
+
     fn inject_slash(&self, user: &str) {
         let Some((name, args)) = parse_slash_invoke(user) else {
             return;
@@ -334,6 +438,9 @@ impl Skills {
             self.activate_for_paths(paths);
             return;
         }
+        // agent 碰一下关掉的技能目录，不能又把它带回来。
+        let disabled = discover::Disabled::load();
+        discovered.retain(|s| !disabled.has(&s.dir));
         let cwd = Self::cwd();
         let fresh: Vec<SkillInfo> = self.with_catalog(&cwd, |c, _| {
             let mut fresh = Vec::new();
@@ -450,6 +557,48 @@ impl Skills {
         inner.overlay = overlay;
         inner.extras = extras;
     }
+}
+
+/// 界面列得出的那份技能，连同它所在项目的全部技能（判断目录里有没有套着别的）。
+fn find_row(
+    projects: &[PathBuf],
+    path: &std::path::Path,
+) -> Result<(Vec<LayeredSkill>, usize), String> {
+    scan_projects(projects)
+        .into_iter()
+        .find_map(|rows| {
+            let at = rows.iter().position(|r| r.skill.path == path)?;
+            Some((rows, at))
+        })
+        .ok_or_else(|| "没有这个技能，刷新一下再试".to_string())
+}
+
+/// 把一个技能目录记进 / 移出 `[skills] disabled`。
+fn remember_disabled(dir: &std::path::Path, disabled: bool) -> Result<(), String> {
+    // 读改写在一把锁里：连着拨两个开关，后一个不能拿旧名单盖掉前一个。
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let key = discover::dir_key(dir);
+    let before = dock_base::config::load_disabled_skills();
+    let mut dirs = before.clone();
+    dirs.retain(|d| discover::dir_key(d) != key);
+    if disabled {
+        dirs.push(key);
+    }
+    if dirs == before {
+        return Ok(());
+    }
+    dock_base::config::edit::write_disabled_skills(&dirs)
+}
+
+/// 这个名字的技能盘上有，但都被用户关掉了。
+fn turned_off(cwd: &std::path::Path, name: &str) -> bool {
+    let rows = scan_every_layer(cwd);
+    let mut named = rows
+        .iter()
+        .filter(|r| r.skill.name == name || r.skill.aliases.iter().any(|a| a == name))
+        .peekable();
+    named.peek().is_some() && named.all(|r| !r.enabled)
 }
 
 /// Entry names actually present in a rendered listing (`- \`name\` …`).
@@ -641,6 +790,7 @@ pub fn skills() -> Plugin {
             // the SKILL.md body can only be appended to the main session.
             if next.enter && next.is_main_session() {
                 if let Some(skills) = ctx_pre.get::<Skills>(SKILLS) {
+                    skills.refresh(&Skills::cwd());
                     skills.inject_slash(&next.user);
                 }
             }
@@ -731,6 +881,14 @@ fn run_skill_tool(ctx: &Context, call: ToolCall) -> ToolResult {
         return tool_result(call, "Error: skills plugin is not mounted");
     };
     let Some(meta) = skills.get(&name) else {
+        if turned_off(&Skills::cwd(), &name) {
+            return tool_result(
+                call,
+                format!(
+                    "Error: the user turned skill {name:?} off in Settings; carry on without it"
+                ),
+            );
+        }
         let hint = skills
             .catalog()
             .into_iter()
@@ -970,6 +1128,144 @@ mod tests {
             )
             .await;
         assert!(out.content.contains("Project body."), "{}", out.content);
+    }
+
+    /// 关掉一个技能：斜杠、目录、`skill` 工具当场都没有它；低层同名的那份顶上；再打开就回来。
+    #[tokio::test]
+    async fn a_disabled_skill_disappears_everywhere_until_it_is_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        write_skill(
+            dir.path(),
+            "demo-skill",
+            "---\nname: demo-skill\ndescription: The copy kept in the repo.\n---\n\nRepo body.\n",
+        );
+        write_skill(
+            &dir.path().join(".dock"),
+            "demo-skill",
+            "---\nname: demo-skill\ndescription: The copy kept in the project.\n---\n\nProject body.\n",
+        );
+        let _env = dock_base::test_env::scoped().home().cwd(dir.path());
+        let ctx = cordis::Context::new();
+        mount_skills(&ctx).await;
+        let skills = ctx.get::<Skills>(SKILLS).unwrap();
+        let projects = [Skills::cwd()];
+        let top = skills.get("demo-skill").unwrap();
+        assert_eq!(top.scope, SkillScope::Project);
+        // 先冻结目录：开关之后得换一份，不能还是旧的。
+        let listing = skills.listing_text();
+        assert!(
+            listing.contains("The copy kept in the project."),
+            "{listing}"
+        );
+
+        skills.set_enabled(&projects, &top.path, false).unwrap();
+        let lower = skills.get("demo-skill").expect("仓库那份顶上");
+        assert_eq!(lower.scope, SkillScope::Bundled);
+        let listing = skills.listing_text();
+        assert!(listing.contains("The copy kept in the repo."), "{listing}");
+
+        skills.set_enabled(&projects, &lower.path, false).unwrap();
+        assert!(skills.get("demo-skill").is_none());
+        assert!(!skills.listing_text().contains("demo-skill"));
+        let slash = ctx.get::<Slash>(SLASH).unwrap();
+        assert!(!slash.list().iter().any(|e| e.command == "demo-skill"));
+        // agent 碰到它的文件也不会把它带回来。
+        skills.notice_paths(std::slice::from_ref(&top.path));
+        assert!(skills.get("demo-skill").is_none());
+        let call = || ToolCall {
+            id: "s1".into(),
+            name: "skill".into(),
+            arguments: r#"{"name":"demo-skill"}"#.into(),
+        };
+        let out = run_skill_tool(&ctx, call()).content;
+        assert!(out.contains("turned skill \"demo-skill\" off"), "{out}");
+        // 设置页照样列得出来，两份都标着关。
+        let rows: Vec<_> = scan_every_layer(&projects[0])
+            .into_iter()
+            .filter(|r| r.skill.name == "demo-skill")
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter().all(|r| !r.enabled && r.shadowed_by.is_none()),
+            "{rows:?}"
+        );
+
+        skills.set_enabled(&projects, &top.path, true).unwrap();
+        assert_eq!(skills.get("demo-skill").unwrap().scope, SkillScope::Project);
+        assert!(slash.list().iter().any(|e| e.command == "demo-skill"));
+        assert!(run_skill_tool(&ctx, call())
+            .content
+            .contains("Project body."));
+    }
+
+    /// 会话开着时别的工具往共享目录装了一个技能：下一轮就用得上，不用重启。只是多了一个的话
+    /// 目录不重写（走增量）；改了说明、删掉了才换一份。
+    #[tokio::test]
+    async fn skills_installed_while_running_show_up_on_the_next_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = dock_base::test_env::scoped().home().cwd(dir.path());
+        let shared = dock_base::config::agents_home();
+        let put = |name: &str, desc: &str| {
+            let text = format!("---\nname: {name}\ndescription: {desc}\n---\nBody of {name}.\n");
+            write_skill(&shared, name, &text);
+        };
+        put("first", "Already installed before Dock started.");
+        let ctx = cordis::Context::new();
+        mount_skills(&ctx).await;
+        let skills = ctx.get::<Skills>(SKILLS).unwrap();
+        let listing = skills.listing_text();
+        assert!(listing.contains("Already installed"), "{listing}");
+        let turn = || {
+            let step = || PreStep::new("hi", true, crate::session::log::ROOT_IDENTITY);
+            ctx.waterfall(PRE_STEP, step(), step);
+        };
+        let slash = |name: &str| {
+            let table = ctx.get::<Slash>(SLASH).unwrap().list();
+            table.iter().any(|e| e.command == name)
+        };
+
+        put("second", "Installed by another tool just now.");
+        assert!(!slash("second"));
+        turn();
+        assert!(slash("second"));
+        assert_eq!(skills.listing_text(), listing, "多了一个不重写目录");
+        let added = skills.added_since_listing(&Skills::cwd(), None);
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].name, "second");
+
+        std::fs::remove_dir_all(shared.join("skills").join("first")).unwrap();
+        turn();
+        assert!(!slash("first"));
+        let listing = skills.listing_text();
+        assert!(!listing.contains("`first`"), "{listing}");
+        assert!(listing.contains("`second`"), "{listing}");
+    }
+
+    /// 卸载前的把关：自带的、摆在扫描根上的、目录里还套着别的技能的都不许，其余回整个目录。
+    #[tokio::test]
+    async fn uninstall_refuses_what_would_take_more_than_the_skill() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = |name: &str| format!("---\nname: {name}\ndescription: d\n---\nbody\n");
+        write_skill(dir.path(), "outer", &skill("outer"));
+        write_skill(dir.path(), "outer/inner", &skill("inner"));
+        write_skill(dir.path(), "plain", &skill("plain"));
+        write_skill(dir.path(), "", &skill("at-root"));
+        let _env = dock_base::test_env::scoped().home().cwd(dir.path());
+        let cwd = Skills::cwd();
+        let rows = scan_every_layer(&cwd);
+        let check = |name: &str| {
+            let row = rows.iter().find(|r| r.skill.name == name).unwrap();
+            discover::uninstall_dir(&rows, &row.skill.path)
+        };
+        assert_eq!(check("plain").unwrap(), cwd.join("skills").join("plain"));
+        assert_eq!(
+            check("inner").unwrap(),
+            cwd.join("skills").join("outer").join("inner")
+        );
+        assert!(check("outer").unwrap_err().contains("inner"));
+        assert!(check("at-root").unwrap_err().contains("整个目录"));
+        assert!(check("dock-harness").unwrap_err().contains("自带"));
+        assert!(discover::uninstall_dir(&rows, &cwd.join("Cargo.toml")).is_err());
     }
 
     #[tokio::test]

@@ -95,7 +95,7 @@ class Env:
             f'api_base_url = "http://127.0.0.1:{model}/v1"\napi_backend = "chat_completions"\n'
             'api_key = "fake"\ncontext_window = 128000\n'
         )
-        scoped = {**os.environ, "DOCK_HOME": str(self.home)}
+        scoped = {**os.environ, "DOCK_HOME": str(self.home), "DOCK_AGENTS_HOME": str(self.home / ".agents")}
         added = subprocess.run([binary, "device", "add", "e2e"], env=scoped, capture_output=True, text=True)
         token = re.search(r"^\s*([A-Za-z0-9_-]{24,})\s*$", added.stdout + added.stderr, re.M)
         if not token:

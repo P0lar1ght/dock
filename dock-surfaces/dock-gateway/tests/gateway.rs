@@ -158,6 +158,7 @@ fn isolated_home() {
         let dir = std::env::temp_dir().join(format!("dock-gateway-test-{}", std::process::id()));
         fresh_home(&dir);
         std::env::set_var("DOCK_HOME", &dir);
+        std::env::set_var("DOCK_AGENTS_HOME", dir.join(".agents"));
         std::env::set_var("DOCK_CUA_DRIVER", "off");
     });
 }
@@ -1085,6 +1086,17 @@ async fn reasoning_and_goal_project_dock_services() {
         .await;
     assert_eq!(paused["result"]["goal"]["status"], "paused");
     assert!(h.ctx.require::<Goal>(GOAL).unwrap().paused());
+    let resumed = rpc
+        .call("thread/goal/resume", json!({ "threadId": "live" }))
+        .await;
+    assert_eq!(resumed["result"]["goal"]["status"], "active", "{resumed}");
+    let again = rpc
+        .call("thread/goal/resume", json!({ "threadId": "live" }))
+        .await;
+    assert_eq!(
+        again["error"]["details"]["code"], "not_found",
+        "没暂停的目标没什么可继续：{again}"
+    );
     let cleared = rpc
         .call("thread/goal/clear", json!({ "threadId": "live" }))
         .await;
@@ -6178,10 +6190,11 @@ async fn workflows_project_onto_the_thread_that_started_them() {
         .expect("thread/start 开出的那一页");
 
     let script = r#"
-let meta = #{ name: "page-probe", description: "两个子代理", phases: [#{ title: "Look" }] };
+let meta = #{ name: "page-probe", title: "探一下", description: "两个子代理", phases: [#{ title: "Look" }] };
 phase("Look");
-let a = agent("first", #{ label: "a" });
+let a = agent("first", #{ label: "a", title: "先看  一遍" });
 let b = agent("second", #{ label: "b" });
+log("看了 2 处");
 complete(#{ report: "done", data: #{ kind: "probe", n: 2 } });
 "#;
     let tools = h.ctx.require::<Tools>(TOOLS).unwrap();
@@ -6217,6 +6230,13 @@ complete(#{ report: "done", data: #{ kind: "probe", n: 2 } });
     );
     assert_eq!(run["name"], "page-probe");
     assert_eq!(run["phases"][0]["title"], "Look");
+    assert_eq!(run["title"], "探一下");
+    assert_eq!(run["phaseRuns"][0]["title"], "Look");
+    assert_eq!(run["phaseRuns"][0]["note"], "看了 2 处");
+    assert!(run["phaseRuns"][0]["durationMs"].is_u64(), "{run}");
+    assert_eq!(run["agents"][0]["title"], "先看 一遍", "多余的空白收掉");
+    assert!(run["agents"][1]["title"].is_null(), "{run}");
+    assert_eq!(run["resultView"]["report"], "done");
     assert_eq!(run["result"], "report: done", "data 不进给人看的结果");
     assert_eq!(run["resultData"], json!({ "kind": "probe", "n": 2 }));
     let agents = run["agents"].as_array().unwrap();
@@ -6262,7 +6282,8 @@ complete(#{ report: "done", data: #{ kind: "probe", n: 2 } });
     assert_eq!(nodes[0]["type"], "phase", "{outlined}");
     assert_eq!(nodes[1]["agent"]["label"], "a", "{outlined}");
     assert_eq!(nodes[2]["agent"]["label"], "b", "{outlined}");
-    assert_eq!(nodes[3]["type"], "finish", "{outlined}");
+    assert_eq!(nodes[3]["type"], "log", "{outlined}");
+    assert_eq!(nodes[4]["type"], "finish", "{outlined}");
     assert_eq!(outlined["result"]["meta"]["name"], "page-probe");
     let foreign_outline = rpc
         .call(
@@ -7297,6 +7318,140 @@ async fn project_plugins_follow_session_projects_not_the_process_cwd() {
     let deleted = gui.call("plugin/delete", json!({ "path": path })).await;
     assert!(deleted["result"]["disk"].is_array(), "{deleted}");
     assert!(!plugin.exists());
+}
+
+/// 设置页的技能开关：项目技能关掉后列表里还在、标着关，斜杠当场没了，再打开就回来；会话开着
+/// 时装的共享技能当场列得出；自带的不能卸载；列表里没有的路径都不认。（真的移进废纸篓那一步不在这里跑：会动本机的废纸篓。）
+#[tokio::test]
+async fn skills_can_be_switched_off_and_on_but_builtin_ones_cannot_be_uninstalled() {
+    let root = harness_root().await;
+    for plugin in [
+        agent_presets(),
+        dock_spine::skills(),
+        dock_spine::tool_skills(),
+    ] {
+        root.plugin(plugin, ()).unwrap().wait().await.unwrap();
+    }
+    root.plugin(
+        dock_spine::tabs(),
+        dock_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let _ = gui.call("initialize", json!({})).await;
+
+    let project = project_dir("skill-switch");
+    let dir = project.join(".dock").join("skills").join("switch-me");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: switch-me\ndescription: A project skill to switch off.\n---\nbody\n",
+    )
+    .unwrap();
+    let started = gui
+        .call(
+            "thread/start",
+            json!({ "cwd": project.display().to_string() }),
+        )
+        .await;
+    assert!(started["result"]["thread"]["id"].is_string(), "{started}");
+
+    let row = |reply: &Value, name: &str| -> Value {
+        reply["result"]["skills"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{reply}"))
+            .iter()
+            .find(|s| s["name"] == json!(name))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let listed = gui.call("skill/list", json!({})).await;
+    let mine = row(&listed, "switch-me");
+    assert_eq!(mine["enabled"], true, "{mine}");
+    assert_eq!(mine["project"], json!(project.display().to_string()));
+    let path = mine["path"].clone();
+    let skills = root.get::<dock_spine::Skills>(dock_spine::SKILLS).unwrap();
+    let live = || {
+        skills
+            .catalog_at(&project)
+            .iter()
+            .any(|s| s.name == "switch-me")
+    };
+    assert!(live());
+
+    let off = gui
+        .call("skill/enable", json!({ "path": path, "enabled": false }))
+        .await;
+    assert_eq!(row(&off, "switch-me")["enabled"], false, "{off}");
+    assert!(!live(), "关掉就不在这个项目的技能里了");
+    let on = gui
+        .call("skill/enable", json!({ "path": path, "enabled": true }))
+        .await;
+    assert_eq!(row(&on, "switch-me")["enabled"], true, "{on}");
+    assert!(live());
+
+    // 会话开着时装进共享目录（`~/.agents/skills`）的：列命令、开设置页就看得到，不用重启；
+    // 和 `~/.dock/skills` 撞名时让着后者。
+    let put = |root: std::path::PathBuf, name: &str| {
+        let dir = root.join("skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Installed while running.\n---\nbody\n"),
+        )
+        .unwrap();
+    };
+    put(dock_base::config::agents_home(), "from-other-tool");
+    put(dock_base::config::agents_home(), "in-both-homes");
+    put(dock_base::config::dock_home(), "in-both-homes");
+    let commands = gui.call("slash/list", json!({})).await;
+    assert!(
+        commands["result"]["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "from-other-tool"),
+        "{commands}"
+    );
+    let shared = gui.call("skill/list", json!({})).await;
+    let other = row(&shared, "from-other-tool");
+    assert_eq!(other["shared"], true, "{other}");
+    assert_eq!(other["project"], Value::Null, "{other}");
+    assert_eq!(other["shadowed"], false, "{other}");
+    let both: Vec<(bool, bool)> = shared["result"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["name"] == "in-both-homes")
+        .map(|s| (s["shared"] == true, s["shadowed"] == true))
+        .collect();
+    assert_eq!(both, [(true, true), (false, false)], "{shared}");
+
+    let builtin = row(&listed, "dock-harness");
+    assert_eq!(builtin["builtin"], true, "{builtin}");
+    let refused = gui
+        .call("skill/delete", json!({ "path": builtin["path"] }))
+        .await;
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("自带")),
+        "{refused}"
+    );
+    for method in ["skill/delete", "skill/enable"] {
+        let unknown = gui
+            .call(
+                method,
+                json!({ "path": project.display().to_string(), "enabled": false }),
+            )
+            .await;
+        assert!(unknown["error"].is_object(), "{method}: {unknown}");
+    }
+    assert!(dir.join("SKILL.md").is_file());
 }
 
 /// `plugin_dir` 规范化之后才比根：不存在的路径、压平后落在插件根之外的、
@@ -9297,7 +9452,7 @@ async fn workflow_catalog_returns_builtin_scripts_without_a_session() {
     assert!(
         research["script"]
             .as_str()
-            .is_some_and(|s| s.contains("phase(\"Plan\")")),
+            .is_some_and(|s| s.contains("phase(\"拆问题\")")),
         "{research}"
     );
 }

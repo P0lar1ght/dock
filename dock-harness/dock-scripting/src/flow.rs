@@ -10,6 +10,12 @@
 //! - 提示词、`label`、`output_schema` 是变量时，按 `let` / `=` / `+=` 跟回字面量。
 //!   运行时才知道的值写成 `{表达式}`：界面拿它当占位，也拿它对上运行时子代理的名字。
 //!
+//! 给人看的说明从脚本里读，不猜：
+//! - `// @flow 说明`：写在 `if` / `for` / `while` / `switch` / `catch` / `complete` 那一行行尾，或紧挨着的上一行。
+//!   别的注释不读，免得把写给开发者看的话露到界面上。
+//! - `agent(…, #{ title })`：这个子代理在做什么；`output_schema` 顶层和字段的 `title`：交回的是什么。
+//! - 都没写时界面用通用说法，[`hints`] 列出缺在哪。
+//!
 //! 按名字调用的函数、能对上的闭包 `.call()` 在调用处展开（递归会停住）。函数里的 `return`
 //! 只是回到调用处，不算结束。入口没走到、但里面有 agent 流程的函数和闭包附在最后。
 
@@ -29,6 +35,10 @@ const MAX_DEPTH: usize = 4;
 #[derive(Clone, Default)]
 struct AgentSpec {
     label: String,
+    /// 在做什么（`title`）。
+    title: Option<String>,
+    /// 交回的是什么（`output_schema` 顶层的 `title`）。
+    output: Option<String>,
     mode: Option<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -39,13 +49,22 @@ struct AgentSpec {
     schema: Vec<Field>,
     /// 并行任务是在哪几层循环里 push 进表的（外层在前，只算任务表声明之后进的循环）。
     /// 直接 `agent()` 的不填：它外面的循环本身就是一个节点。
-    over: Vec<String>,
+    over: Vec<Lap>,
     line: Option<usize>,
+}
+
+/// 一层循环：原文，和它的 `// @flow` 说明。
+#[derive(Clone)]
+struct Lap {
+    hint: String,
+    note: Option<String>,
 }
 
 #[derive(Clone)]
 struct Field {
     name: String,
+    /// 给人看的名字（JSON Schema 的 `title`）。
+    title: Option<String>,
     /// `string` / `integer` / `string[]` / `object[]`…
     ty: String,
     required: bool,
@@ -59,13 +78,30 @@ struct Field {
 #[derive(Clone)]
 struct Node {
     line: Option<usize>,
+    /// `// @flow` 说明。
+    note: Option<String>,
     kind: Kind,
+}
+
+impl Node {
+    fn new(line: Option<usize>, kind: Kind) -> Self {
+        Self {
+            line,
+            note: None,
+            kind,
+        }
+    }
+
+    fn noted(mut self, note: Option<String>) -> Self {
+        self.note = note;
+        self
+    }
 }
 
 #[derive(Clone)]
 enum Kind {
     Phase(String),
-    Agent(AgentSpec),
+    Agent(Box<AgentSpec>),
     Parallel {
         source: String,
         agents: Vec<AgentSpec>,
@@ -121,6 +157,36 @@ fn matters(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| !matches!(n.kind, Kind::Log(_)))
 }
 
+/// `// @flow 说明`：先看 `line` 这一行行尾，再看上一行（整行只有这条注释才算）。
+fn note_at(lines: &[&str], line: Option<usize>) -> Option<String> {
+    const MARK: &str = "// @flow";
+    let at = line?.checked_sub(1)?;
+    let own = lines
+        .get(at)
+        .and_then(|l| l.rfind(MARK).map(|i| &l[i + MARK.len()..]));
+    let above = || {
+        lines
+            .get(at.checked_sub(1)?)
+            .and_then(|l| l.trim_start().strip_prefix(MARK))
+    };
+    let text = own
+        .or_else(above)?
+        .trim_start_matches([':', '：'])
+        .trim()
+        .to_string();
+    (!text.is_empty()).then(|| clip(&text, 120))
+}
+
+/// 写在一行里的 `if x { complete(…); } // @flow 说明`：说明是给外层的，里面那几个不重复带。
+fn outer_note(line: Option<usize>, mut body: Vec<Node>) -> Vec<Node> {
+    for node in &mut body {
+        if node.line == line {
+            node.note = None;
+        }
+    }
+    body
+}
+
 struct FnDef {
     name: String,
     params: Vec<String>,
@@ -145,8 +211,8 @@ struct Cx<'a> {
     /// `opts.model = …` / `opts["label"] = …`：map 变量后补的键（`let` 重置）。
     patches: HashMap<String, Vec<(String, Expr)>>,
     /// 外面套着的循环，里层在后。
-    loops: Vec<String>,
-    /// 脚本原文按行。只拿来读 switch 分支的取值（语法树里只剩哈希）。
+    loops: Vec<Lap>,
+    /// 脚本原文按行。拿来读 switch 分支的取值（语法树里只剩哈希）和 `// @flow` 说明（注释不进语法树）。
     lines: Vec<&'a str>,
     /// 正在展开的函数层数。大于 0 时 `return` 只是回到调用处。
     depth: usize,
@@ -181,8 +247,14 @@ pub(super) fn meta_json(ast: &AST) -> Value {
                 .collect(),
             _ => Vec::new(),
         };
+        let examples: Vec<String> = match entry(&map.0, "examples") {
+            Some(E::Array(items, _)) => items.iter().filter_map(const_string).collect(),
+            _ => Vec::new(),
+        };
         return json!({
             "name": get("name"),
+            "title": get("title"),
+            "examples": examples,
             "description": get("description"),
             "whenToUse": get("when_to_use"),
             "phases": phases,
@@ -232,10 +304,10 @@ fn flow_of(ast: &AST, script: &str) -> Vec<Node> {
         } else {
             format!("函数 {}（入口没有调用）", def.name)
         };
-        nodes.push(Node {
-            line: def.body.position().line(),
-            kind: Kind::Group { title, body },
-        });
+        nodes.push(Node::new(
+            def.body.position().line(),
+            Kind::Group { title, body },
+        ));
     }
     nodes
 }
@@ -256,21 +328,20 @@ fn walk_block(block: &rhai::StmtBlock, cx: &mut Cx<'_>) -> Vec<Node> {
     nodes
 }
 
-fn in_loop(hint: &str, cx: &mut Cx<'_>, walk: impl FnOnce(&mut Cx<'_>) -> Vec<Node>) -> Vec<Node> {
-    cx.loops.push(hint.to_string());
+fn in_loop(lap: &Lap, cx: &mut Cx<'_>, walk: impl FnOnce(&mut Cx<'_>) -> Vec<Node>) -> Vec<Node> {
+    cx.loops.push(lap.clone());
     let body = walk(cx);
     cx.loops.pop();
     body
 }
 
-fn looped(line: Option<usize>, hint: String, body: Vec<Node>) -> Option<Node> {
+fn looped(line: Option<usize>, lap: Lap, body: Vec<Node>) -> Option<Node> {
     if !matters(&body) {
         return None;
     }
-    Some(Node {
-        line,
-        kind: Kind::Loop { hint, body },
-    })
+    let body = outer_note(line, body);
+    let Lap { hint, note } = lap;
+    Some(Node::new(line, Kind::Loop { hint, body }).noted(note))
 }
 
 fn walk_stmt(stmt: &Stmt, cx: &mut Cx<'_>) -> Vec<Node> {
@@ -282,14 +353,20 @@ fn walk_stmt(stmt: &Stmt, cx: &mut Cx<'_>) -> Vec<Node> {
             let yes = walk_block(&flow.body, cx);
             let no = walk_block(&flow.branch, cx);
             if matters(&yes) || matters(&no) {
-                out.push(Node {
-                    line,
-                    kind: Kind::Branch {
-                        cond: expr_text(&flow.expr),
-                        yes,
-                        no,
-                    },
-                });
+                // 条件折成几行写的，说明在最后那行的 `{` 后面。
+                let note = note_at(&cx.lines, line)
+                    .or_else(|| note_at(&cx.lines, flow.body.position().line()));
+                out.push(
+                    Node::new(
+                        line,
+                        Kind::Branch {
+                            cond: expr_text(&flow.expr),
+                            yes: outer_note(line, yes),
+                            no: outer_note(line, no),
+                        },
+                    )
+                    .noted(note),
+                );
             }
             out
         }
@@ -299,12 +376,14 @@ fn walk_stmt(stmt: &Stmt, cx: &mut Cx<'_>) -> Vec<Node> {
             } else {
                 format!("while {}", expr_text(&flow.expr))
             };
-            let body = in_loop(&hint, cx, |cx| {
+            let note = note_at(&cx.lines, line);
+            let lap = Lap { hint, note };
+            let body = in_loop(&lap, cx, |cx| {
                 let mut body = walk_expr(&flow.expr, cx);
                 body.extend(walk_block(&flow.body, cx));
                 body
             });
-            looped(line, hint, body).into_iter().collect()
+            looped(line, lap, body).into_iter().collect()
         }
         Stmt::Do(flow, options, _) => {
             let word = if options.contains(ASTFlags::NEGATED) {
@@ -313,29 +392,34 @@ fn walk_stmt(stmt: &Stmt, cx: &mut Cx<'_>) -> Vec<Node> {
                 "do while"
             };
             let hint = format!("{word} {}", expr_text(&flow.expr));
-            let body = in_loop(&hint, cx, |cx| {
+            let note = note_at(&cx.lines, line);
+            let lap = Lap { hint, note };
+            let body = in_loop(&lap, cx, |cx| {
                 let mut body = walk_block(&flow.body, cx);
                 body.extend(walk_expr(&flow.expr, cx));
                 body
             });
-            looped(line, hint, body).into_iter().collect()
+            looped(line, lap, body).into_iter().collect()
         }
         Stmt::For(boxed, _) => {
             let (var, _, flow) = boxed.as_ref();
             let mut out = walk_expr(&flow.expr, cx);
             let hint = format!("for {} in {}", var.as_str(), expr_text(&flow.expr));
-            let body = in_loop(&hint, cx, |cx| walk_block(&flow.body, cx));
-            out.extend(looped(line, hint, body));
+            let note = note_at(&cx.lines, line);
+            let lap = Lap { hint, note };
+            let body = in_loop(&lap, cx, |cx| walk_block(&flow.body, cx));
+            out.extend(looped(line, lap, body));
             out
         }
         Stmt::TryCatch(flow, _) => {
             let body = walk_block(&flow.body, cx);
             let catch = walk_block(&flow.branch, cx);
             if matters(&body) || matters(&catch) {
-                vec![Node {
-                    line,
-                    kind: Kind::Try { body, catch },
-                }]
+                // 说的是「出错时怎么办」，写在 `catch` 那一行；写在 `try` 上也认。
+                let caught = flow.branch.position().line();
+                let note = note_at(&cx.lines, caught).or_else(|| note_at(&cx.lines, line));
+                let (body, catch) = (outer_note(line, body), outer_note(caught, catch));
+                vec![Node::new(line, Kind::Try { body, catch }).noted(note)]
             } else {
                 Vec::new()
             }
@@ -347,16 +431,13 @@ fn walk_stmt(stmt: &Stmt, cx: &mut Cx<'_>) -> Vec<Node> {
             for (index, pair) in cases.expressions.iter().enumerate() {
                 let mut body = walk_expr(&pair.lhs, cx);
                 body.extend(walk_expr(&pair.rhs, cx));
-                arms.push((arm_label(index, pair, cases, &cx.lines), body));
+                let label = arm_label(index, pair, cases, &cx.lines);
+                arms.push((label, outer_note(line, body)));
             }
             if arms.iter().any(|(_, body)| matters(body)) {
-                out.push(Node {
-                    line,
-                    kind: Kind::Switch {
-                        subject: expr_text(expr),
-                        arms,
-                    },
-                });
+                let subject = expr_text(expr);
+                let note = note_at(&cx.lines, line);
+                out.push(Node::new(line, Kind::Switch { subject, arms }).noted(note));
             }
             out
         }
@@ -416,16 +497,14 @@ fn walk_stmt(stmt: &Stmt, cx: &mut Cx<'_>) -> Vec<Node> {
             let mut nodes = expr.as_ref().map(|e| walk_expr(e, cx)).unwrap_or_default();
             let throwing = options.contains(ASTFlags::BREAK);
             if throwing || cx.depth == 0 {
-                nodes.push(Node {
-                    line,
-                    kind: Kind::Stop {
-                        how: if throwing { "throw" } else { "return" },
-                        text: expr
-                            .as_ref()
-                            .map(|e| clip(&tpl(e, cx, 0), 400))
-                            .unwrap_or_default(),
-                    },
-                });
+                let kind = Kind::Stop {
+                    how: if throwing { "throw" } else { "return" },
+                    text: expr
+                        .as_ref()
+                        .map(|e| clip(&tpl(e, cx, 0), 400))
+                        .unwrap_or_default(),
+                };
+                nodes.push(Node::new(line, kind).noted(note_at(&cx.lines, line)));
             }
             nodes
         }
@@ -574,7 +653,8 @@ fn call_nodes(
         }
         "phase" => first.map(|e| Kind::Phase(tpl(e, cx, 0))),
         "agent" => first
-            .map(|prompt| Kind::Agent(agent_spec(Some(prompt), args.get(1).copied(), line, cx))),
+            .map(|prompt| agent_spec(Some(prompt), args.get(1).copied(), line, cx))
+            .map(|spec| Kind::Agent(Box::new(spec))),
         "parallel" => first.map(|jobs| Kind::Parallel {
             source: expr_text(jobs),
             agents: jobs_of(jobs, cx),
@@ -596,7 +676,15 @@ fn call_nodes(
         }),
         _ => None,
     };
-    out.extend(kind.map(|kind| Node { line, kind }));
+    out.extend(kind.map(|kind| {
+        // 收尾的那几种才带说明：别的步骤各有自己的字段（`title`、`detail`）。
+        let ends = matches!(
+            kind,
+            Kind::Finish { .. } | Kind::Gate { .. } | Kind::Stop { .. }
+        );
+        let note = ends.then(|| note_at(&cx.lines, line)).flatten();
+        Node::new(line, kind).noted(note)
+    }));
     out
 }
 
@@ -741,6 +829,11 @@ fn agent_spec(
     let text = |key: &str| get(key).map(|e| tpl(e, cx, 0)).filter(|s| !s.is_empty());
     AgentSpec {
         label: text("label").map(|s| clip(&s, 120)).unwrap_or_default(),
+        title: text("title").map(|s| clip(&s, 200)),
+        output: get("output_schema")
+            .and_then(|e| resolve_map(e, cx, 0))
+            .and_then(|m| entry(m, "title"))
+            .and_then(const_string),
         mode: text("capability_mode"),
         model: text("model"),
         effort: text("effort"),
@@ -861,7 +954,10 @@ fn jobs_of(expr: &Expr, cx: &mut Cx<'_>) -> Vec<AgentSpec> {
                 let Some(element) = def.params.get(captured) else {
                     return Vec::new();
                 };
-                let over = format!("for {element} in {receiver}");
+                let over = Lap {
+                    hint: format!("for {element} in {receiver}"),
+                    note: note_at(&cx.lines, pos.line()),
+                };
                 let args: Vec<&Expr> = Vec::new();
                 let sub = FnDef {
                     name: def.name.clone(),
@@ -994,6 +1090,7 @@ fn field_of(name: &str, expr: &Expr, required: bool, cx: &Cx<'_>, depth: usize) 
     }
     Field {
         name: name.to_string(),
+        title: get("title").and_then(const_string),
         ty,
         required,
         description: get("description")
@@ -1226,12 +1323,15 @@ fn node_json(node: &Node) -> Value {
         }
     };
     value["line"] = json!(node.line);
+    value["note"] = json!(node.note);
     value
 }
 
 fn spec_json(spec: &AgentSpec) -> Value {
     json!({
         "label": spec.label,
+        "title": spec.title,
+        "output": spec.output,
         "mode": spec.mode,
         "model": spec.model,
         "effort": spec.effort,
@@ -1240,15 +1340,176 @@ fn spec_json(spec: &AgentSpec) -> Value {
         "prompt": spec.prompt,
         "schema": spec.schema.iter().map(|f| json!({
             "name": f.name,
+            "title": f.title,
             "type": f.ty,
             "required": f.required,
             "description": f.description,
             "values": f.values,
             "fields": f.fields,
         })).collect::<Vec<_>>(),
-        "over": spec.over,
+        "over": spec.over.iter().map(|l| &l.hint).collect::<Vec<_>>(),
+        "overNotes": spec.over.iter().map(|l| &l.note).collect::<Vec<_>>(),
         "line": spec.line,
     })
+}
+
+// ---- 缺哪些说明 ----
+
+/// 最多列这么多条，再多就只报个数。
+const MAX_HINTS: usize = 16;
+
+/// 界面要给人看、脚本里却没写的说明。不影响运行：缺了就显示通用说法或变量名。
+pub(super) fn hints(ast: &AST, script: &str) -> Vec<String> {
+    let nodes = flow_of(ast, script);
+    let meta = meta_json(ast);
+    let mut out = Vec::new();
+    if meta["title"].as_str().is_none_or(|t| t.trim().is_empty()) {
+        out.push("meta 没写 title（给人看的名字，如「代码审查」）：界面只能显示 name".to_string());
+    }
+    let mut seen = Seen::default();
+    collect_hints(&nodes, &mut seen, &mut out);
+    let declared: Vec<(&str, &str)> = meta["phases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p["title"].as_str()?, p["detail"].as_str()?)))
+        .collect();
+    for (title, detail) in &declared {
+        if !seen.phases.iter().any(|(t, _)| t == title) && !seen.templated {
+            out.push(format!(
+                "meta.phases 声明了「{title}」，脚本里没有 phase(\"{title}\")：这一步会一直显示成没走到"
+            ));
+        } else if detail.trim().is_empty() {
+            out.push(format!("阶段「{title}」没写 detail（这一步做什么）"));
+        }
+    }
+    for (title, line) in &seen.phases {
+        if !declared.iter().any(|(t, _)| t == title) {
+            out.push(format!(
+                "{}phase(\"{title}\") 不在 meta.phases 里：起跑前看不到这一步",
+                at_line(*line)
+            ));
+        }
+    }
+    if seen.phases.is_empty() && !seen.templated && seen.agents > 1 {
+        out.push("没有 phase()：几个子代理会混在一起，看不出分几步".to_string());
+    }
+    if out.len() > MAX_HINTS {
+        let more = out.len() - MAX_HINTS;
+        out.truncate(MAX_HINTS);
+        out.push(format!("还有 {more} 处"));
+    }
+    out
+}
+
+#[derive(Default)]
+struct Seen {
+    /// `phase()` 的标题和行号，按出现顺序，不重复。
+    phases: Vec<(String, Option<usize>)>,
+    /// 有标题是运行时才拼出来的 `phase()`：对不对得上声明说不准，不报。
+    templated: bool,
+    agents: usize,
+    /// 报过的循环（一张任务表里几项共用同一层）。
+    laps: HashSet<String>,
+}
+
+fn at_line(line: Option<usize>) -> String {
+    line.map(|n| format!("第 {n} 行：")).unwrap_or_default()
+}
+
+fn collect_hints(nodes: &[Node], seen: &mut Seen, out: &mut Vec<String>) {
+    for node in nodes {
+        let at = at_line(node.line);
+        let bare = node.note.is_none();
+        match &node.kind {
+            Kind::Phase(title) if title.contains('{') => seen.templated = true,
+            Kind::Phase(title) => {
+                if !seen.phases.iter().any(|(t, _)| t == title) {
+                    seen.phases.push((title.clone(), node.line));
+                }
+            }
+            Kind::Agent(spec) => agent_hints(std::slice::from_ref(&**spec), seen, out),
+            Kind::Parallel { agents, .. } => agent_hints(agents, seen, out),
+            Kind::Branch { cond, yes, no } => {
+                // 停下时给用户看的那句话已经说清了原因。
+                let told = [yes, no].iter().any(|side| {
+                    matches!(side.last().map(|n| &n.kind), Some(Kind::Gate { message, .. }) if !message.is_empty())
+                });
+                if bare && !told {
+                    out.push(format!(
+                        "{at}if {} 没有 `// @flow` 说明：流程图上只会写「特定情况下」",
+                        clip(cond, 60)
+                    ));
+                }
+                collect_hints(yes, seen, out);
+                collect_hints(no, seen, out);
+            }
+            Kind::Switch { subject, arms } => {
+                if bare {
+                    out.push(format!(
+                        "{at}switch {} 没有 `// @flow` 说明（按什么分）",
+                        clip(subject, 60)
+                    ));
+                }
+                for (_, body) in arms {
+                    collect_hints(body, seen, out);
+                }
+            }
+            Kind::Loop { hint, body } => {
+                if bare {
+                    out.push(format!(
+                        "{at}{} 没有 `// @flow` 说明（重复做什么）",
+                        clip(hint, 60)
+                    ));
+                }
+                collect_hints(body, seen, out);
+            }
+            Kind::Try { body, catch } => {
+                if bare && !matters(catch) {
+                    out.push(format!(
+                        "{at}try 的 catch 没有 `// @flow` 说明（出错时怎么办）"
+                    ));
+                }
+                collect_hints(body, seen, out);
+                collect_hints(catch, seen, out);
+            }
+            Kind::Group { body, .. } => collect_hints(body, seen, out),
+            _ => {}
+        }
+    }
+}
+
+fn agent_hints(specs: &[AgentSpec], seen: &mut Seen, out: &mut Vec<String>) {
+    for spec in specs {
+        seen.agents += 1;
+        let at = at_line(spec.line);
+        let mut missing = Vec::new();
+        if spec.label.is_empty() {
+            missing.push("label（它是谁）");
+        }
+        if spec.title.is_none() {
+            missing.push("title（它在做什么）");
+        }
+        if !spec.schema.is_empty() && spec.output.is_none() {
+            missing.push("output_schema 顶层的 title（交回的是什么）");
+        }
+        if !missing.is_empty() {
+            let who = if spec.label.is_empty() {
+                "子代理".to_string()
+            } else {
+                format!("子代理 {}", spec.label)
+            };
+            out.push(format!("{at}{who} 没写 {}", missing.join("、")));
+        }
+        for lap in spec.over.iter().filter(|l| l.note.is_none()) {
+            if seen.laps.insert(lap.hint.clone()) {
+                out.push(format!(
+                    "{} 没有 `// @flow` 说明（每个什么派一个）",
+                    clip(&lap.hint, 60)
+                ));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1626,6 +1887,184 @@ mod tests {
         assert!(outline("phase(\"x\");")["meta"].is_null());
     }
 
+    /// 给人看的说明都从脚本里读：`// @flow`（行尾或上一行）、`title`、schema 的 `title`。
+    #[test]
+    fn display_notes_come_from_the_script() {
+        let value = outline(
+            r#"
+            let meta = #{ name: "demo", title: "演示", description: "d", examples: ["/demo a"] };
+            let schema = #{ "title": "清单", "type": "object",
+                "properties": #{ "items": #{ "title": "条目", "type": "array" } } };
+            // 写给开发者看的话，不该出现在图上。
+            if args == () { pause("user", "x"); }
+            // @flow 没有要做的
+            if args.items.len() == 0 { complete("空"); }
+            if args.a == 1
+                && args.b == 2 { // @flow: 两个条件都满足
+                agent("a", #{ label: "甲", title: "先看一遍", output_schema: schema });
+            } else if args.c { // @flow 另一种情况
+                agent("b", #{ label: "乙" });
+            }
+            let jobs = [];
+            for f in args.files { // @flow 每个文件
+                jobs.push(#{ prompt: f, label: "看-" + f, title: "看 " + f });
+            }
+            parallel(jobs);
+            for round in 0..3 { // @flow 最多三轮
+                agent("again", #{ label: "丙" });
+            }
+            try {
+                agent("c", #{ label: "丁" });
+            } catch (e) { // @flow 跳过，接着往下
+                log("失败：" + e);
+            }
+            complete(#{ status: "ok" }); // @flow 都做完了
+            "#,
+        );
+        assert_eq!(value["meta"]["title"], "演示");
+        assert_eq!(value["meta"]["examples"], json!(["/demo a"]));
+        let nodes = &value["nodes"];
+        assert_eq!(
+            types(nodes),
+            ["branch", "branch", "branch", "parallel", "loop", "try", "finish"]
+        );
+        assert!(nodes[0]["note"].is_null(), "普通注释不读：{}", nodes[0]);
+        assert_eq!(nodes[1]["note"], "没有要做的");
+        assert!(
+            nodes[1]["yes"][0]["note"].is_null(),
+            "同一行的说明只给外层：{}",
+            nodes[1]
+        );
+        assert_eq!(nodes[2]["note"], "两个条件都满足", "条件折行也认");
+        let first = &nodes[2]["yes"][0]["agent"];
+        assert_eq!(first["title"], "先看一遍");
+        assert_eq!(first["output"], "清单");
+        assert_eq!(first["schema"][0]["title"], "条目");
+        assert_eq!(nodes[2]["no"][0]["note"], "另一种情况");
+        let job = &nodes[3]["agents"][0];
+        assert_eq!(job["title"], "看 {f}");
+        assert_eq!(job["over"], json!(["for f in args.files"]));
+        assert_eq!(job["overNotes"], json!(["每个文件"]));
+        assert_eq!(nodes[4]["note"], "最多三轮");
+        assert_eq!(nodes[5]["note"], "跳过，接着往下");
+        assert_eq!(nodes[6]["note"], "都做完了");
+    }
+
+    /// 回归：整块写在一行里，行尾那句说明只给外层。`switch` 漏过，臂里的 complete 跟着带上，
+    /// 图上这一步的结局就写成了「按档位分」。四种块一起守。
+    #[test]
+    fn a_one_line_block_keeps_its_note_to_itself() {
+        for (script, kind, side) in [
+            (r#"if a { complete("x"); } // @flow 说明"#, "branch", "yes"),
+            (
+                r#"for x in xs { complete(x); } // @flow 说明"#,
+                "loop",
+                "body",
+            ),
+            (
+                r#"try { complete("x"); } catch { complete("y"); } // @flow 说明"#,
+                "try",
+                "body",
+            ),
+            (
+                r#"switch a { 1 => complete("x"), _ => pause("user", "y") } // @flow 说明"#,
+                "switch",
+                "arms",
+            ),
+        ] {
+            let node = &outline(script)["nodes"][0];
+            assert_eq!(node["type"], kind, "{node}");
+            assert_eq!(node["note"], "说明", "{node}");
+            let inner: Vec<&Value> = if side == "arms" {
+                let arms = node["arms"].as_array().unwrap();
+                assert_eq!(arms.len(), 2, "{node}");
+                arms.iter().map(|arm| &arm["body"][0]).collect()
+            } else {
+                vec![&node[side][0]]
+            };
+            for step in inner {
+                assert!(step["type"].is_string(), "{node}");
+                assert!(step["note"].is_null(), "{kind} 里面那步不该带：{step}");
+            }
+        }
+    }
+
+    /// 没写说明的列出来、说清在哪一行；写齐了就一条都没有。
+    #[test]
+    fn hints_point_at_what_is_missing() {
+        let bare = super::super::display_hints(
+            r#"let meta = #{ name: "x", description: "d", phases: [#{ title: "Scan" }, #{ title: "Gone", detail: "d" }] };
+phase("Scan");
+let r = agent("a", #{ output_schema: #{ "type": "object", "properties": #{ "n": #{} } } });
+if r == () { complete("none"); }
+let jobs = [];
+for f in r.files { jobs.push(#{ prompt: f, label: "看-" + f, title: f }); }
+parallel(jobs);
+phase("Fix");
+complete("ok");"#,
+        )
+        .unwrap();
+        let has = |line: &str, word: &str| {
+            assert!(
+                bare.iter().any(|h| h.contains(line) && h.contains(word)),
+                "没提到 {line} / {word}：{bare:#?}"
+            );
+        };
+        has("meta", "title");
+        has("Scan", "detail");
+        has("Gone", "没走到");
+        has("第 8 行", "不在 meta.phases");
+        has("第 3 行", "output_schema 顶层的 title");
+        has("第 4 行", "@flow");
+        has("for f in r.files", "@flow");
+        assert_eq!(bare.len(), 7, "{bare:#?}");
+
+        let told = super::super::display_hints(
+            r#"let meta = #{ name: "x", title: "例子", description: "d", phases: [#{ title: "看", detail: "看一遍" }] };
+if args == () { pause("user", "请给参数"); }
+phase("看");
+let r = agent("a", #{ label: "甲", title: "看一遍" });
+if r == () { // @flow 没结果
+    complete("none");
+}
+complete("ok");"#,
+        )
+        .unwrap();
+        assert!(told.is_empty(), "{told:#?}");
+    }
+
+    /// 内置的两份是样板：说明必须写齐。
+    #[test]
+    fn builtin_workflows_need_no_hints() {
+        for script in [
+            include_str!("../../dock-spine/src/tools/workflow/workflows/deep_research.rhai"),
+            include_str!("../../dock-spine/src/tools/workflow/workflows/code_review.rhai"),
+        ] {
+            let hints = super::super::display_hints(script).unwrap();
+            assert!(hints.is_empty(), "{hints:#?}");
+        }
+    }
+
+    /// 手册教别人写，自己的例子先得写对：能解析、说明一条不缺。
+    #[test]
+    fn the_authoring_guide_practises_what_it_preaches() {
+        let guide = include_str!(
+            "../../dock-spine/src/tools/skills/builtin/dock-harness/references/workflows.md"
+        );
+        let examples: Vec<&str> = guide
+            .split("```rhai\n")
+            .skip(1)
+            .filter_map(|rest| rest.split("\n```").next())
+            .filter(|code| code.starts_with("let meta"))
+            .collect();
+        assert_eq!(examples.len(), 2, "手册里的完整例子");
+        for example in examples {
+            let hints =
+                super::super::display_hints(example).unwrap_or_else(|e| panic!("{e}\n{example}"));
+            assert!(hints.is_empty(), "{hints:#?}");
+        }
+    }
+
     /// 调试构建的默认深度盖不住内置脚本，这里直接编那两份。图要小、agent 流程要全。
     /// 样本就是 dock-spine 随产品发的内置工作流（跨 crate 读源文件，只在测试里）。
     /// `OUTLINE_DIR` 有值时把两份大纲写到那个目录，给界面的无头检查用。
@@ -1639,7 +2078,7 @@ mod tests {
             .iter()
             .map(|p| p["title"].as_str().unwrap())
             .collect();
-        assert_eq!(titles, ["Plan", "Research", "Verify", "Report"]);
+        assert_eq!(titles, ["拆问题", "调研", "核实", "报告"]);
         assert!(count(&deep["nodes"]) < 40, "节点太多：{}", deep["nodes"]);
 
         let agents = all(&deep, "agent");
@@ -1647,7 +2086,7 @@ mod tests {
             .iter()
             .map(|a| a["agent"]["label"].as_str().unwrap())
             .collect();
-        assert_eq!(labels, ["research-planner", "report-synthesizer"]);
+        assert_eq!(labels, ["规划员", "撰稿员"]);
         assert!(agents[0]["agent"]["prompt"]
             .as_str()
             .unwrap()
@@ -1668,9 +2107,9 @@ mod tests {
         assert_eq!(
             fanned,
             [
-                ("researcher-{i}", "for q in questions"),
+                ("调研员-{i + 1}", "for q in questions"),
                 (
-                    "evidence-verifier-{verifier_idx}",
+                    "核实员-{verifier_idx + 1}",
                     "for shard_claims in verifier_claims"
                 ),
             ]
@@ -1687,7 +2126,7 @@ mod tests {
             "{last}"
         );
         assert!(!deep["nodes"].to_string().contains("type_of(s)"));
-        assert_eq!(deep["meta"]["phases"][0]["title"], "Plan");
+        assert_eq!(deep["meta"]["phases"][0]["title"], "拆问题");
 
         let review = outline(include_str!(
             "../../dock-spine/src/tools/workflow/workflows/code_review.rhai"
@@ -1696,7 +2135,7 @@ mod tests {
             .iter()
             .map(|a| a["agent"]["label"].as_str().unwrap())
             .collect();
-        assert_eq!(review_agents, ["reviewer", "verifier"]);
+        assert_eq!(review_agents, ["审查员", "核实员"]);
         let reviewer = &all(&review, "agent")[0]["agent"];
         assert!(reviewer["prompt"]
             .as_str()

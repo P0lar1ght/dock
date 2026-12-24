@@ -1,15 +1,22 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    MAX_PHASE_DETAIL_LEN, MAX_PHASE_TITLE_LEN, MAX_WORKFLOW_DESCRIPTION_LEN, MAX_WORKFLOW_NAME_LEN,
-    MAX_WORKFLOW_PHASES, MAX_WORKFLOW_WHEN_TO_USE_LEN,
+    MAX_PHASE_DETAIL_LEN, MAX_PHASE_TITLE_LEN, MAX_WORKFLOW_DESCRIPTION_LEN,
+    MAX_WORKFLOW_EXAMPLE_LEN, MAX_WORKFLOW_EXAMPLES, MAX_WORKFLOW_NAME_LEN, MAX_WORKFLOW_PHASES,
+    MAX_WORKFLOW_TITLE_LEN, MAX_WORKFLOW_WHEN_TO_USE_LEN,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowMeta {
     pub name: String,
+    /// 给人看的名字（「代码审查」）。没有就显示 `name`。
+    #[serde(default)]
+    pub title: Option<String>,
     pub description: String,
+    /// 几条能直接照抄的用法（`/code-review #42`），界面列成「试试」。
+    #[serde(default)]
+    pub examples: Vec<String>,
     #[serde(default)]
     pub when_to_use: Option<String>,
     #[serde(default)]
@@ -44,6 +51,8 @@ pub enum MetaError {
     },
     #[error("meta.phases must contain at most {max} entries (got {actual})")]
     TooManyPhases { max: usize, actual: usize },
+    #[error("meta.examples must contain at most {max} entries (got {actual})")]
+    TooManyExamples { max: usize, actual: usize },
 }
 
 const META_PROBE_MAX_OPS: u64 = 100_000;
@@ -101,6 +110,23 @@ fn validate_meta(meta: &WorkflowMeta) -> Result<(), MetaError> {
             "meta.when_to_use",
             when_to_use,
             MAX_WORKFLOW_WHEN_TO_USE_LEN,
+        )?;
+    }
+
+    if let Some(title) = &meta.title {
+        validate_len("meta.title", title, MAX_WORKFLOW_TITLE_LEN)?;
+    }
+    if meta.examples.len() > MAX_WORKFLOW_EXAMPLES {
+        return Err(MetaError::TooManyExamples {
+            max: MAX_WORKFLOW_EXAMPLES,
+            actual: meta.examples.len(),
+        });
+    }
+    for (index, example) in meta.examples.iter().enumerate() {
+        validate_len(
+            &format!("meta.examples[{index}]"),
+            example,
+            MAX_WORKFLOW_EXAMPLE_LEN,
         )?;
     }
 
@@ -206,6 +232,26 @@ mod tests {
         assert_eq!(meta.name, "demo");
         assert_eq!(meta.phases.len(), 2);
         assert_eq!(meta.phases[1].detail.as_deref(), Some("apply"));
+    }
+
+    /// 展示用的两个字段是可选的，也有长度上限。
+    #[test]
+    fn display_fields_are_optional_and_bounded() {
+        let meta = extract_meta(
+            r#"let meta = #{ name: "n", title: "代码审查", description: "d", examples: ["/n a"] };"#,
+        )
+        .unwrap();
+        assert_eq!(meta.title.as_deref(), Some("代码审查"));
+        assert_eq!(meta.examples, ["/n a"]);
+        let bare = extract_meta(r#"let meta = #{ name: "n", description: "d" };"#).unwrap();
+        assert!(bare.title.is_none() && bare.examples.is_empty());
+        let many = ["\"/n\""; MAX_WORKFLOW_EXAMPLES + 1].join(",");
+        assert!(matches!(
+            extract_meta(&format!(
+                r#"let meta = #{{ name: "n", description: "d", examples: [{many}] }};"#
+            )),
+            Err(MetaError::TooManyExamples { .. })
+        ));
     }
 
     #[test]

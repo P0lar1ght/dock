@@ -231,10 +231,10 @@ async fn a_sufficient_budget_runs_every_agent() {
 const PARALLEL_FOUR: &str = r#"
 let meta = #{ name: "fanout-probe", description: "four parallel agents" };
 let jobs = [
-    #{ prompt: "one" },
-    #{ prompt: "two" },
-    #{ prompt: "three" },
-    #{ prompt: "four" },
+    #{ prompt: "one", label: "one" },
+    #{ prompt: "two", label: "two" },
+    #{ prompt: "three", label: "three" },
+    #{ prompt: "four", label: "four" },
 ];
 let results = parallel(jobs);
 complete("done");
@@ -279,6 +279,13 @@ async fn a_wide_pool_lets_the_same_fanout_run_concurrently() {
     let (run, peak) = fanout_peak(4).await;
     assert_eq!(run.status, "complete", "{run:?}");
     assert!(peak > 1, "池子放开后应当观察到并发，实际 peak={peak}");
+    // 四个抢着起跑，界面上仍按脚本里的先后排。
+    let labels: Vec<&str> = run
+        .agents_in_order()
+        .iter()
+        .map(|row| row.label.as_str())
+        .collect();
+    assert_eq!(labels, ["one", "two", "three", "four"]);
 }
 
 /// 停掉一次在跑的 run：run 以 `cancelled` 收尾，它的子代理不许活下来。
@@ -1213,7 +1220,8 @@ complete("done");
 "#;
     let run_id = launch(&h, script, 4).await;
     tokio::time::sleep(Duration::from_millis(60)).await;
-    gate.notify_waiters();
+    // 机器忙时子代理可能还没走到等的那一步：`notify_one` 会留着，`notify_waiters` 只叫醒已经在等的。
+    gate.notify_one();
     let run = wait_terminal(&h, &run_id).await;
     assert_eq!(run.status, "complete", "{run:?}");
     assert!(run.elapsed_ms >= 60, "用时定在了 {} ms", run.elapsed_ms);

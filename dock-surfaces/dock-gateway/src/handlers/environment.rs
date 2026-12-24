@@ -105,6 +105,15 @@ pub fn pause_goal(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcEr
     Ok(json!({ "goal": goal_object(&ctx) }))
 }
 
+pub fn resume_goal(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
+    let ctx = page_ctx(gateway, &params)?;
+    let goal = goal_service(&ctx)?;
+    if !goal.resume() {
+        return Err(RpcError::app("not_found", "no paused goal to resume"));
+    }
+    Ok(json!({ "goal": goal_object(&ctx) }))
+}
+
 pub fn clear_goal(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let ctx = page_ctx(gateway, &params)?;
     goal_service(&ctx)?.clear();

@@ -11,9 +11,9 @@
    - 项目级：`<仓库根>/.dock/workflows/<name>.rhai` —— 跟着这个仓库走，可以和同事共享（在 git 仓库里默认选它）。
    - 用户级：`~/.dock/workflows/<name>.rhai` —— 所有项目都能用。
    - 名字用小写字母、数字、连字符（如 `review-changes`）。不能盖掉内置的 `deep-research` / `code-review`。
-3. **写草稿、先冒烟**。从下面的例子起手，照着后面的参考章节写。形状是：`let meta` 头（纯字面量）→ schema 常量 → 一个阶段一段。子代理 prompt 要写成祈使句且自足（见「踩过的坑」）。还没写盘时用 `workflow` 工具发 `{ source: { type: "script", script: "<rhai>" }, validate_only: true }` 加有代表性的 `args` 冒烟草稿。
+3. **写草稿、先冒烟**。从下面的例子起手，照着后面的参考章节写。形状是：`let meta` 头（纯字面量）→ schema 常量 → 一个阶段一段。写的时候就把「让人看得懂」那几样带上：用户在桌面端看到的流程图和运行卡全靠它们，漏了就只剩变量名。子代理 prompt 要写成祈使句且自足（见「踩过的坑」）。还没写盘时用 `workflow` 工具发 `{ source: { type: "script", script: "<rhai>" }, validate_only: true }` 加有代表性的 `args` 冒烟草稿。
 4. **贴草稿、等确认**：把整段脚本贴给用户，说清阶段、每阶段起几个子代理、一次最多多少、什么情况会 pause。问清楚问题 ≠ 用户同意了这份脚本；点头之前不写进用户的项目。
-5. **写盘、再冒烟**。`python3 $SKILL_DIR/scripts/scaffold.py workflow <name> --scope project|user` 生成骨架后填进确认过的内容，然后 `sh $SKILL_DIR/scripts/check.sh workflow <文件> --args '<JSON>'`——和 `validate_only` 是同一个检查：元数据、编译、那一条 canned-host 路径。每个分支各给一组 `args` 跑一次（缺参数那条用 `--args 'null'`；不给 `--args` 时引擎塞的是每个字段都有值的占位参数）。**这不等于每个分支和真实工具都验过**——见「迭代」。
+5. **写盘、再冒烟**。`python3 $SKILL_DIR/scripts/scaffold.py workflow <name> --scope project|user` 生成骨架后填进确认过的内容，然后 `sh $SKILL_DIR/scripts/check.sh workflow <文件> --args '<JSON>'`——和 `validate_only` 是同一个检查：元数据、编译、那一条 canned-host 路径。每个分支各给一组 `args` 跑一次（缺参数那条用 `--args 'null'`；不给 `--args` 时引擎塞的是每个字段都有值的占位参数）。它还会列出**展示说明**缺在哪一行（见「让人看得懂」），补到一条不剩再交给用户——`validate_only` 不查这一项。**这不等于每个分支和真实工具都验过**——见「迭代」。
 6. **存好**之后它就能用 `/<name>` 或 `/workflow <name> ...` 启动。注意 `/workflow` 是**运行看板**，不是已存脚本的目录；名字要等第一次运行起来才会出现在那儿。
 7. **问用户要不要真跑一次**（写完再问，别在设计阶段就问），带有代表性的参数。它在后台跑，用户在 `/workflow` 里看进度。用户不跑就停在这儿，并说清楚只做了路径冒烟。
 8. **汇报**：文件路径、冒烟输出和它的局限、怎么运行、一次运行最多起多少子代理。
@@ -23,17 +23,19 @@
 ```rhai
 let meta = #{
     name: "review-changes",
+    title: "改动评审",
     description: "分维度评审一份改动，再逐条对抗验证",
+    examples: ["/review-changes HEAD~3..HEAD"],
     phases: [
-        #{ title: "Review", detail: "一个维度一个评审员" },
-        #{ title: "Verify", detail: "一条发现一个质疑者" },
+        #{ title: "评审", detail: "每个维度派一个评审员通读改动" },
+        #{ title: "验证", detail: "每条发现派一个质疑者去证伪" },
     ],
 };
 
 let findings_schema = #{
-    "type": "object", "required": ["findings"],
+    "title": "问题清单", "type": "object", "required": ["findings"],
     "properties": #{
-        "findings": #{ "type": "array", "maxItems": 8, "items": #{
+        "findings": #{ "title": "问题", "type": "array", "maxItems": 8, "items": #{
             "type": "object", "required": ["file", "issue"],
             "properties": #{
                 "file": #{ "type": "string" },
@@ -43,7 +45,7 @@ let findings_schema = #{
     },
 };
 let verdict_schema = #{
-    "type": "object", "required": ["real", "reason", "evidence"],
+    "title": "是否属实", "type": "object", "required": ["real", "reason", "evidence"],
     "properties": #{
         "real": #{ "type": "boolean" },
         "reason": #{ "type": "string" },
@@ -56,15 +58,16 @@ let verdict_schema = #{
 let target = if args == () { () } else { args.target };
 if target == () { pause("verification", "请传 args.target：要评审的 diff、分支或路径。"); }
 
-phase("Review");
+phase("评审");
 let dimensions = ["正确性缺陷", "错误处理缺口", "性能问题"];
 let jobs = [];
-for d in dimensions {
+for d in dimensions { // @flow 每个维度
     jobs.push(#{
         prompt: "评审 " + target + " 的" + d + "。用只读工具（read_file、grep、git diff）"
             + "看真实代码，不要凭记忆回答。最多报 8 条具体发现，格式 {file, issue}；"
             + "只有在你确实读过代码之后，空列表才是有效答案。",
-        label: "review:" + d,
+        label: "评审员-" + d,
+        title: "查" + d,
         capability_mode: "read-only",
         output_schema: findings_schema,
     });
@@ -77,15 +80,17 @@ for r in results {
         for f in r.output.findings { findings.push(f); }
     }
 }
-if findings.len() == 0 { complete(#{ summary: "没有发现。", confirmed: [] }); }
+log(findings.len().to_string() + " 条发现");
+if findings.len() == 0 { complete(#{ status: "clean", summary: "没有发现。" }); } // @flow 一条都没发现
 
-phase("Verify");
+phase("验证");
 let vjobs = [];
-for f in findings {
+for f in findings { // @flow 每条发现
     vjobs.push(#{
         prompt: "读已落地的代码，对抗性地验证这条评审发现：\"" + f.issue + "\"，位于 "
             + f.file + "。只有拿到你自己查证的具体证据才把 real 设成 true，否则默认 false。",
-        label: "verify:" + f.file,
+        label: "质疑者-" + f.file,
+        title: f.issue,
         capability_mode: "read-only",
         output_schema: verdict_schema,
     });
@@ -101,8 +106,12 @@ for v in verdicts {
     }
     i += 1;
 }
-log(confirmed.len().to_string() + "/" + findings.len().to_string() + " 条发现通过了验证");
-complete(#{ summary: confirmed.len().to_string() + " 条确认发现", confirmed: confirmed });
+log(findings.len().to_string() + " 条里 " + confirmed.len().to_string() + " 条属实");
+complete(#{
+    status: if confirmed.len() == 0 { "clean" } else { "issues" },
+    summary: confirmed.len().to_string() + " 条确认发现",
+    confirmed: confirmed,
+});
 ```
 
 ## 脚本形状
@@ -112,16 +121,72 @@ complete(#{ summary: confirmed.len().to_string() + " 条确认发现", confirmed
 ```rhai
 let meta = #{
     name: "find-flaky-tests",
+    title: "找不稳定的测试",
     description: "找出不稳定的测试并给出修法",
-    phases: [ #{ title: "Scan", detail: "翻 CI 日志" }, #{ title: "Fix" } ],
+    phases: [ #{ title: "扫描", detail: "翻 CI 日志，找重试过的测试" } ],
 };
-phase("Scan");
+phase("扫描");
 let r = agent("在 CI 日志里找重试标记，列出不稳定的测试。",
-    #{ label: "scanner", capability_mode: "read-only" });
-if r.success { complete(r.output); }
+    #{ label: "扫描员", title: "翻 CI 日志", capability_mode: "read-only" });
+if !r.success { complete(#{ status: "failed", summary: "扫描员没交回结果" }); } // @flow 没拿到结果
+complete(#{ report: r.output });
 ```
 
-`meta.name` 用小写字母、数字、连字符。`meta.phases` 可选，但里面的 title 应当和正文的 `phase()` 调用对得上，`/workflow` 详情页左栏才不会错位（没有任何东西强制两者一致，打错字就只是把那一栏晾在那儿）。`when_to_use` 是可选字符串，列目录时显示。
+`meta.name` 用小写字母、数字、连字符。`meta.phases` 可选，但里面的 title 应当和正文的 `phase()` 调用对得上，`/workflow` 详情页左栏才不会错位（没有任何东西强制两者一致，打错字就只是把那一栏晾在那儿）。`when_to_use` 是可选字符串，列目录时给模型看。`meta` 只认 `name` / `title` / `description` / `when_to_use` / `examples` / `phases`，写别的键整份脚本加载失败。
+
+## 让人看得懂
+
+用户在桌面端看到两样东西，内容全部来自脚本，界面不猜：
+
+- **流程图**（插件页，运行卡的「看流程」）：这条工作流会做什么。
+- **运行卡**（对话里）：跑到哪一步、每个子代理在做什么、得出了什么。
+
+下面这些不影响运行，但缺了界面就只能显示 `researcher-{i}`、「特定情况下」这样的话。用**用户的语言**写，写给没看过脚本的人：短、说事、不带变量名。
+
+| 写在哪 | 显示成什么 | 例子 |
+|---|---|---|
+| `meta.title` | 流程图和运行卡的名字 | `title: "代码审查"` |
+| `meta.examples` | 流程图上的「试试」，最多 8 条 | `examples: ["/code-review #42"]` |
+| `meta.phases[].title` / `detail` | 一步的名字 / 这一步做什么 | `#{ title: "核实", detail: "逐条对照真实代码，去掉误报" }` |
+| `agent` 的 `label` | 它是谁。并行的加编号或对象，去掉编号后像个称呼 | `label: "调研员-" + (i + 1).to_string()` |
+| `agent` 的 `title` | 它在做什么；并行时写它分到的那一份 | `title: question` |
+| `output_schema` 顶层的 `"title"` | 流程图上「交出 …」 | `"title": "问题清单"` |
+| 数组字段的 `"title"` | 跑完数成「6 条论据」 | `"claims": #{ "title": "论据", "type": "array", … }` |
+| 每个阶段最后一句 `log()` | 这一步做完后的结论，只取最后一条 | `log("5 条里 3 条成立")` |
+| `complete` 的 `status` / `summary` / `path` / `report` | 结局、一句话结论、能点开的文件、正文（Markdown） | `complete(#{ status: "issues", summary: "2 个问题", path: p })` |
+| 注释 `// @flow` | 条件、循环、出错时的说明 | 见下 |
+
+`// @flow 说明` 写在那一行**行尾**，或紧挨着的**上一行**单独一行。别的注释不会显示。
+
+```rhai
+if out.empty == true { // @flow 没有改动
+    complete(#{ status: "clean", summary: "没有要审查的改动" });
+}
+if level == "quick" { // @flow 快速模式
+    // …
+} else if found.len() > 0 { // @flow 有可疑问题
+    phase("核实");
+    // …
+}
+for q in questions { // @flow 每个小问题
+    jobs.push(#{ prompt: q, label: "调研员-" + (i + 1).to_string(), title: q });
+    i += 1;
+}
+try {
+    // …
+} catch (e) { // @flow 不拆了，直接查原来的问题
+    log("规划员出错：" + e);
+}
+```
+
+- `if`：写条件**成立时**的情况（「没有改动」），不是要做的动作。界面自己接上「→ 到此结束」「时跳过」。
+- `for` / `while`：写重复的单位（「每个小问题」「最多三轮」）。给 `parallel` 攒任务的循环也要写。
+- `catch`：写出错时怎么办。`switch`：写按什么分。
+- `complete(…)` 行尾也能写，盖掉界面默认的「到此结束」。
+- 停下来的（`pause` / `await_user`）自带给用户看的话，不用另写。
+- `status` 认得的词会翻成中文：`clean` 没问题、`issues` 有问题、`verified` 已核实、`partial` 部分完成、`failed` 失败、`ok` / `success` / `done` 完成。别的词原样显示，可以直接写中文。
+
+整个阶段都在 `if` 里时（像上面的「核实」），流程图把它画成主线上「可能跳过」的一步，编号照排。`phase()` 的标题要和 `meta.phases` 一字不差，对不上的那一步会一直显示成没走到。
 
 ## 方言
 
@@ -138,14 +203,14 @@ if r.success { complete(r.output); }
 ## Host API
 
 - `agent(prompt)` / `agent(prompt, opts)` → `#{ agent_id, success, output, cancelled, tokens_used, duration_ms }`。`output` 是子代理的最终文本；设了 `output_schema`（一个 JSON Schema map）就是校验过的对象。
-  - **生效的 opts**：`label`（详情页那一行的名字）、`phase`（归到哪个阶段；不写就继承脚本当前的 `phase()`）、`capability_mode`（`"read-only"` / `"read-write"` / `"execute"` / `"all"`，读写与执行互不包含）、`output_schema`、`agent_type`（角色名，见下）、`model`、`effort`、`max_output_tokens`。
+  - **生效的 opts**：`label`（它是谁）、`title`（它在做什么，运行卡和子代理面板显示）、`phase`（归到哪个阶段；不写就继承脚本当前的 `phase()`）、`capability_mode`（`"read-only"` / `"read-write"` / `"execute"` / `"all"`，读写与执行互不包含）、`output_schema`、`agent_type`（角色名，见下）、`model`、`effort`、`max_output_tokens`。
   - `model` 必须是**本机 `config.toml` 模型目录里真有的 id**；认不出来的会退回父会话的模型并记一条 warn（不会让 run 失败）。不写就跟父会话走。
   - `agent_type` 取当前预设的角色名：`code` / `cordis` 预设是 `general-purpose`、`explore`、`plan`。不写就是 `general-purpose`。角色名写错会让这次 `agent()` 失败（`success: false`），详情页那一行显示原因。
   - **被忽略的 opts**：`isolation_worktree`、`fork_context`、`resume_from`。dock 的子代理没有独立 worktree，也不继承父会话上下文——prompt 必须自足。
   - 子代理级别的失败是数据（`success: false`）；基础设施失败才抛异常。验证类面板要**失败即不通过**，可选的建议类面板才可以失败即放过。
 - `parallel([#{ prompt: "...", label: "..." }, ...])` → 按输入顺序返回结果，失败的槽位是 `()`，用之前先过滤。整个面板对 `agent_budget` 是**一次性**记账：会超预算就在任何一个孩子起跑前整批失败。
 - `phase(title)` 把后面的子代理归到一组（详情页左栏）。标题超过 256 字节会被截断。
-- `log(message)` 给用户发一行进度。快照只留最近 50 条、单条 4KB；任务条和 `/workflow` 显示最新一条。**不进模型上下文**。
+- `log(message)` 给用户发一行进度。快照只留最近 50 条、单条 4KB；任务条和 `/workflow` 显示最新一条；一个阶段里最后那条是运行卡上这一步的结论。**不进模型上下文**。
 - `complete(value)` 以成功收尾，`value` 成为运行结果（如 `complete(#{ path: p, report: text })`）。结果会摊成可读文本再交给用户和主线程，不用自己 JSON 编码。顶层的 `data` 键例外：它原样交给界面（结构化结果，比如批注列表），**不**摊进给主线程的文本——大块结构化数据放 `data`，别让它挤占模型上下文。
 - `budget()` → `#{ total, spent, reserved, remaining }`。`total` 是逻辑子代理调用的绝对上限（默认 128，可显式设 1–1024）。每个 `agent()` 和 `parallel()` 的每一项在起跑前都会 `spent += 1`；schema 纠错重试不算。`reserved` 恒为 0。
 - `write_scratch_file(name, content)` → 返回**绝对路径**；`read_scratch_file(name)` 按同一个名字读回来。`name` 必须是单个相对路径组件（不能有 `/`、`.`、`..`），拒符号链接，配额是 64 个文件 / 单文件 10MB / 总量 64MB。报告写这儿，然后 `complete(#{ path: p, report: text })`，用户就能拿到文件路径。
@@ -196,7 +261,8 @@ if r.success { complete(r.output); }
 
 - **prompt 太短的子代理只会返回垃圾。** 一个冷启动的子代理被告知「数一下 TODO 注释」，可能一个工具都不调就回 `{"findings": []}`。prompt 必须命令它用工具（「用 grep / read_file」「回答前先读代码」），并写明什么样的空答案才算有效。
 - **护住每一个 agent 产出**：`r != () && r.success && r.output.x != ()`。`parallel()` 里失败的槽位是 `()`；作为证据闸门时，要把它们算作「未验证」，而不是悄悄从分母里去掉。
-- **meta 必须是纯字面量**——`let meta = #{...}` 里不能有变量或函数调用。`meta.phases` 的 title 和 `phase()` 调用保持一致，详情页左栏才对得上。
+- **meta 必须是纯字面量**——`let meta = #{...}` 里不能有变量或函数调用。`meta.phases` 的 title 和 `phase()` 调用保持一致，流程图、运行卡、详情页左栏才对得上。
+- **能跑通不等于看得懂。** 脚本没报错，用户看到的却是 `job-0`、`candidate_claims.len() == 0`。交付前跑 `check.sh workflow`，把它列的展示说明补齐。
 - **别把 `pause` 当成可恢复的门**（dock 没有 resume，见上）。
 - **静默截断读起来像全覆盖。** 自己加上限（`MAX_*`）的时候，把丢掉了什么 `log()` 出来。
 - **子代理不会替你守不变式，脚本才会。** 一个被告知「只看 crates/codegen 下面」的扫描员，仍然会把它发现步骤喂给它的任何东西报上来。运行依赖的每一条范围规则，都要写成对 agent 输出的纯 Rhai 检查（一个 filter，或者一个 assert 加 `log()` 记丢弃），不能只写在 prompt 里。

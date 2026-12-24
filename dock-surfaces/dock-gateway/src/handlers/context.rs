@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use dock_spine::{
     snapshot_context, ContextBook, ContextCategory, ContextSnapshot, DetailGroup, OccupancyKind,
-    CONTEXT,
+    Sessions, CONTEXT, SESSIONS,
 };
 
 use crate::handle::GatewayHandle;
@@ -43,6 +43,7 @@ pub fn get(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
         "turnCount": snap.turn_count,
         "toolCallCount": snap.tool_call_count,
         "compactionCount": snap.compaction_count,
+        "usage": ctx.get::<Sessions>(SESSIONS).map(|s| s.prompt_usage()),
         "slices": slices(&snap, &detail),
         "onDemand": on_demand(&snap, &detail),
     }))

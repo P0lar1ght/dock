@@ -14,7 +14,6 @@ import {
   MessageSquareText,
   Pin,
   Plus,
-  Puzzle,
   Server,
   Sparkles,
   Trash2,
@@ -22,6 +21,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { PluginIcon } from "../icons";
 import type { CatalogTool, PresetDraft } from "../../model";
 import { store, type McpServerInfo } from "../../dock/store";
 import { pluginList, skillList, type DiskPlugin, type SkillRow } from "../../dock/settingsApi";
@@ -233,10 +233,10 @@ export function SkillsSection({ draft, patch }: { draft: PresetDraft; patch: Pat
   const { data, error } = useCatalog(skillList);
   const items = useMemo<ScopeItem[] | null>(() => {
     if (!data) return null;
-    // 同名技能只列一次（项目层的同名会盖住内置 / 用户级）。
+    // 同名技能只列一次（项目层的同名会盖住内置 / 用户级）；用户关掉的谁也用不了，不列。
     const seen = new Set<string>();
     return data
-      .filter((s) => !s.shadowed && seen.has(s.name) === false && seen.add(s.name))
+      .filter((s) => s.enabled && !s.shadowed && seen.has(s.name) === false && seen.add(s.name))
       .map((s: SkillRow) => ({
         id: s.name,
         label: s.name,
@@ -537,7 +537,7 @@ export function ReviewSection({
     { id: "mcp", icon: Server, label: "MCP 服务", value: scopeLabel(draft.mcpServers, "全部开着的服务", "服务"), show: scopes },
     {
       id: "plugins",
-      icon: Puzzle,
+      icon: PluginIcon,
       label: "行为插件",
       value: `${scopeLabel(draft.plugins, "全部已加载的插件", "插件")} · hooks ${draft.hooks === false ? "不跑" : "照常跑"}`,
       show: scopes,

@@ -4,6 +4,7 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Check, ChevronDown, LoaderCircle } from "lucide-react";
 import { imeComposing } from "../../dock/ime";
+import { useEscape } from "../escape";
 
 // ---- 保存状态：右上角「已保存」+ 页顶「写入失败」红条 ----
 
@@ -460,18 +461,8 @@ export function Tabs<T extends string>({
 
 /** 盖住整个窗口（含左栏）的弹窗。 */
 export function Modal({ children, onClose, width = 420 }: { children: ReactNode; onClose?: () => void; width?: number }) {
-  useEffect(() => {
-    if (!onClose) return;
-    // 捕获阶段拦 Esc：不然先关掉了整个设置页。
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  // 叠在 Esc 的层上：里面开着菜单时先收菜单，再关弹窗，最后才轮到设置页。
+  useEscape(!!onClose, () => onClose?.());
   return (
     <div className="enter-fade fixed inset-0 z-[60] flex items-center justify-center bg-black/40" onMouseDown={onClose}>
       <div

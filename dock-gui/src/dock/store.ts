@@ -58,9 +58,10 @@ import type {
   Project,
   PresetOption,
   SessionSummary,
-  SlashCommand,
+  CommandTable,
   SlashResult,
 } from "../model";
+import { splitCommands } from "../components/composerCommands.ts";
 import { RpcError, type ConnectionState, type DockClient } from "./client";
 import type { Remote } from "./remote";
 import { notify, prefs } from "./prefs";
@@ -70,7 +71,9 @@ import { prepareImage } from "../components/imageInput";
 import type { PathTarget } from "../components/markdown/pathLink";
 
 /** 输入框的外部填充：别的面板塞一段话、撤回消息时连图一起放回。 */
-type ComposerFill = (text: string, mode: "replace" | "append", images?: ImageInput[]) => void;
+/** `append` 接在打了一半的字后面；`command` 放到最前面（换掉原来开头的命令），后面的字留着。 */
+type FillMode = "replace" | "append" | "command";
+type ComposerFill = (text: string, mode: FillMode, images?: ImageInput[]) => void;
 
 /** 一题的回答（`interaction/respond`）：选中的选项（多选题可以多个），外加自己写的回答。 */
 export interface QuestionAnswer {
@@ -144,50 +147,6 @@ const GOAL_RESUME_MESSAGE = "继续完成目标。";
 
 /** 发送方式：`auto` 空闲就发、在跑就排队；`stop` 停掉在跑的这一轮，立即发这一条。 */
 export type SendMode = "auto" | "stop";
-
-/**
- * 不进下拉的斜杠命令：/new、/resume 会换掉这一页的会话，和侧栏打架；
- * /help 由输入框自己处理（打开下拉就是帮助，Dock 的帮助文本还混着终端专用命令）。
- */
-/**
- * 输入框命令菜单里不列的（照样能手打执行，只是不进菜单）：
- * - GUI 有自己的入口：/new /resume /help、/model /effort（右下菜单）、/context（上下文环）、
- *   /goal 的暂停 / 恢复 / 清除 / 编辑（目标条）、/auth（设置 › 账号）、/browser /computer（面板）、
- *   /sandbox graph（行为轨迹）、/skills（技能本来就在菜单里）、/tree（来源树 / 来源箭头）、/dock（= /dock-harness）；
- * - 低频、偏高级：/think /protocol /hooks、/goal budget、/sandbox 的放行 / 直通 / 工作树 / 导出；
- * - GUI 用不了：/workflow（终端专用）、/timestamps（只管终端滚动区）。
- */
-const SLASH_HIDDEN = new Set([
-  "new",
-  "resume",
-  "help",
-  "model",
-  "effort",
-  "context",
-  "goal pause",
-  "goal resume",
-  "goal clear",
-  "goal edit",
-  "auth",
-  "browser",
-  "computer",
-  "sandbox graph",
-  "skills",
-  "tree",
-  "dock",
-  "think",
-  "protocol",
-  "hooks",
-  "goal budget",
-  "sandbox allow",
-  "sandbox allow-cmd",
-  "sandbox passthrough",
-  "sandbox worktree",
-  "sandbox inplace",
-  "sandbox export",
-  "workflow",
-  "timestamps",
-]);
 
 export interface AppState {
   connection: ConnectionState;
@@ -432,13 +391,13 @@ export class DockStore {
   private previews = new Map<string, string[]>();
   /** 发出去、还没等到 `item/user_message` 的预览，按线程排队（一条消息一组）。 */
   private pendingPreviews = new Map<string, string[][]>();
-  private slashCache: SlashCommand[] | null = null;
+  private commandCache: CommandTable | null = null;
   private listeners = new Set<() => void>();
   private started = false;
   /** 别的面板要往某个会话的输入框里填字（浏览器面板的示例）。 */
   private fills = new Map<string, Set<ComposerFill>>();
   /** 输入框还没挂上时送来的填充（见 fillComposer）。 */
-  private pendingFills = new Map<string, { text: string; mode: "replace" | "append"; images?: ImageInput[]; at: number }>();
+  private pendingFills = new Map<string, { text: string; mode: FillMode; images?: ImageInput[]; at: number }>();
   /** 要切到某个会话（分叉出来的新会话）：App 在听。 */
   private threadOpeners = new Set<(threadId: string) => void>();
   private fileOpeners = new Set<(threadId: string, target: PathTarget) => void>();
@@ -486,7 +445,7 @@ export class DockStore {
    * 填这个会话的输入框。输入框还没挂上（刚切过去、会话还在开页）就先存着，挂上登记时再交给它；
    * 存的只留最近一次、5 秒内有效，免得很久以后打开会话冒出一段旧话。
    */
-  fillComposer = (id: string, text: string, mode: "replace" | "append" = "replace", images?: ImageInput[]) => {
+  fillComposer = (id: string, text: string, mode: FillMode = "replace", images?: ImageInput[]) => {
     const set = this.fills.get(id);
     if (set?.size) return set.forEach((fn) => fn(text, mode, images));
     this.pendingFills.set(id, { text, mode, images, at: Date.now() });
@@ -550,7 +509,7 @@ export class DockStore {
       if (s === "open" && !wasOpen) this.initialLoad().catch(this.fail);
       // 断线重连：推送可能漏了，Dock 也可能重启过（seq 重新编号）——已加载的会话整份重拉。
       // Dock 可能重启过（换了版本）：命令表重拉。
-      if (s === "open") this.slashCache = null;
+      if (s === "open") this.commandCache = null;
       if (s === "open" && wasOpen) this.reloadLoaded();
       if (s === "open") wasOpen = true;
     });
@@ -1223,31 +1182,25 @@ export class DockStore {
   /** 这条用户消息的图在本窗口的预览（本窗口发的才有）；没有回 `null`。 */
   imagePreviews = (threadId: string, itemId: string) => this.previews.get(`${threadId}#${itemId}`) ?? null;
 
-  // ---- 斜杠命令 ----
+  // ---- 命令 ----
 
-  /** 输入框下拉用的命令表（连上后拉一次）。只留这里能跑的，GUI 自己有入口的去掉。 */
-  slashCommands = async (): Promise<SlashCommand[]> => {
-    if (!this.slashCache) {
-      const r = await this.client.call<{ commands: SlashCommand[] }>("slash/list");
-      this.slashCache = r.commands.filter((c) => c.surface === "gateway" && !SLASH_HIDDEN.has(c.name));
+  /** Dock 的命令表（连上后拉一次）。桌面端自己的命令不在这里，见 features/commands。 */
+  commandTable = async (): Promise<CommandTable> => {
+    if (!this.commandCache) {
+      const r = await this.client.call<{ commands: Parameters<typeof splitCommands>[0] }>("slash/list");
+      this.commandCache = splitCommands(r.commands);
     }
-    return this.slashCache;
+    return this.commandCache;
   };
 
   /**
-   * 跑一条斜杠命令（整行原样给 Dock）。结果归成四种：发出去了 / 填回输入框 / 提示一段话 /
-   * 不是命令（当普通消息发）。设置类命令跑完重读环境（模型、计划、强度可能变了）。
+   * 跑一条扩展命令（技能、工作流、插件），整行原样给 Dock。开了一轮的回 `submitted`：
+   * 用户那句话和结果都在会话里。桌面端自己的命令不走这里。
    */
-  runSlash = async (id: string, text: string): Promise<SlashResult | null> => {
+  runExtension = async (id: string, text: string): Promise<SlashResult | null> => {
     try {
       await this.ensureOpen(id);
-      const r = await this.client.call<{
-        kind: string;
-        fill?: string;
-        menu?: string;
-        slot?: string;
-        notice?: { title?: string; body?: string };
-      }>("slash/execute", { threadId: id, text });
+      const r = await this.client.call<{ kind: string; fill?: string; slot?: string; notice?: { title?: string; body?: string } }>("slash/execute", { threadId: id, text });
       await this.loadEnv(id).catch(() => {});
       switch (r.kind) {
         case "submitted":
@@ -1258,40 +1211,14 @@ export class DockStore {
           return { kind: "passthrough" };
         case "openSlot":
           return { kind: "openSlot", slot: r.slot ?? "" };
-        case "notice":
-        case "applied":
-          return { kind: "notice", title: r.notice?.title ?? "", body: r.notice?.body ?? "" };
-        case "menu":
-          return await this.menuNotice(id, r.menu ?? "");
         default:
-          return { kind: "notice", title: "", body: `Dock 回了不认识的结果：${r.kind}` };
+          return { kind: "notice", title: r.notice?.title ?? "", body: r.notice?.body || `Dock 回了不认识的结果：${r.kind}` };
       }
     } catch (e) {
       this.fail(e);
       return null;
     }
   };
-
-  /** Dock 让客户端「打开某个菜单」：GUI 没有对应面板，就把那份信息写成一段提示。 */
-  private async menuNotice(id: string, menu: string): Promise<SlashResult> {
-    if (menu === "model") return { kind: "notice", title: "模型", body: "用输入框右下角的模型菜单切换。" };
-    const env = await this.client.call<Environment>("thread/environment/get", { threadId: id });
-    if (menu === "context") {
-      const c = env.context ?? {};
-      const used = (c.estimatedTokens ?? 0).toLocaleString();
-      const total = (c.maxContextTokens ?? 0).toLocaleString();
-      return { kind: "notice", title: "上下文", body: `已用 ${used} / ${total} tokens（${c.usagePercent ?? 0}%）` };
-    }
-    if (menu === "goal") {
-      const g = env.goal ?? {};
-      if (!g.status || g.status === "none") return { kind: "notice", title: "目标", body: "没有目标。用 /goal <目标> 设一个。" };
-      const state = g.status === "paused" ? "已暂停" : "进行中";
-      const progress = g.progressSummary ? `\n进度：${g.progressSummary}` : "";
-      return { kind: "notice", title: `目标（${state}）`, body: `${g.summary ?? ""}${progress}` };
-    }
-    return { kind: "notice", title: "", body: `这个命令要打开「${menu}」面板，桌面端还没有。` };
-  }
-
 
   // ---- 目标 / 上下文 ----
 
@@ -1384,7 +1311,7 @@ export class DockStore {
   /** 继续暂停的目标：空闲时开一轮让它接着干；在跑就只把目标接上，这一轮结束后自己续。 */
   resumeGoal = async (id: string) => {
     if (isRunning(this.getThread(id))) {
-      await this.runSlash(id, "/goal resume");
+      await this.setEnv(id, "thread/goal/resume", {});
       return;
     }
     if (await this.send(id, GOAL_RESUME_MESSAGE, [], "auto", { goal: { operation: "resume" } })) this.envSoon(id, true);
@@ -1406,8 +1333,18 @@ export class DockStore {
       compactionCount?: number;
       slices?: ContextBreakdown["slices"];
       onDemand?: ContextBreakdown["onDemand"];
+      usage?: { modelCalls?: number; inputTokens?: number; cachedReadTokens?: number; outputTokens?: number; reasoningTokens?: number } | null;
     }>("thread/context/get", { threadId: id });
     return {
+      usage: r.usage
+        ? {
+            calls: r.usage.modelCalls ?? 0,
+            input: r.usage.inputTokens ?? 0,
+            cached: r.usage.cachedReadTokens ?? 0,
+            output: r.usage.outputTokens ?? 0,
+            reasoning: r.usage.reasoningTokens ?? 0,
+          }
+        : null,
       model: r.model ?? "",
       used: r.usedTokens ?? 0,
       total: r.maxContextTokens ?? 0,

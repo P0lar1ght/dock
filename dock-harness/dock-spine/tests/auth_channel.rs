@@ -12,6 +12,7 @@ async fn auth_command_and_provider_are_mounted() {
     // `~/.dock/auth_models.json`。本二进制只有这一个测试，直接设环境变量就行。
     let home = tempfile::tempdir().unwrap();
     std::env::set_var("DOCK_HOME", home.path());
+    std::env::set_var("DOCK_AGENTS_HOME", home.path().join(".agents"));
     std::env::set_var("DOCK_CUA_DRIVER", "off");
 
     let ctx = Context::new();

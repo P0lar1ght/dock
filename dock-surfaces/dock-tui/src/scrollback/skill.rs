@@ -117,7 +117,7 @@ fn first_line(text: &str) -> String {
 
 /// 技能结果信封里的来源层 + 用户传入的 args：
 /// `bundled/skills/…` → 内置，`skills/…` → 仓库，`~/.dock/skills/…` → 用户，
-/// `.agents/skills/…` → agents，`.dock/skills/…` → 项目。
+/// `~/.agents/skills/…` → 共享，`.agents/skills/…` → agents，`.dock/skills/…` → 项目。
 fn skill_meta(content: &str, arguments: &str) -> Option<String> {
     let header = content.lines().next()?;
     let path = attr(header, "path=\"")?;
@@ -127,6 +127,8 @@ fn skill_meta(content: &str, arguments: &str) -> Option<String> {
         "仓库"
     } else if path.starts_with("~/.dock/") {
         "用户"
+    } else if path.starts_with("~/.agents/") {
+        "共享"
     } else if path.starts_with(".agents/") {
         "agents"
     } else if path.starts_with(".dock/") {
@@ -202,6 +204,7 @@ mod tests {
             ("bundled/skills/dock-config/SKILL.md", "内置"),
             ("skills/mcp-builder/SKILL.md", "仓库"),
             ("~/.dock/skills/my-skill/SKILL.md", "用户"),
+            ("~/.agents/skills/x/SKILL.md", "共享"),
             (".agents/skills/x/SKILL.md", "agents"),
             (".dock/skills/y/SKILL.md", "项目"),
         ];

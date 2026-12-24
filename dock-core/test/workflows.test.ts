@@ -11,7 +11,7 @@ import {
   workflowElapsedMs,
   workflowForToolCall,
   workflowOfAgent,
-  workflowPhases,
+  workflowSteps,
   type DockEvent,
 } from '../src/index.ts';
 
@@ -82,23 +82,66 @@ test('用时：在跑算到现在，结束用定住的', () => {
   assert.equal(workflowElapsedMs(done.run, 99999), 7000);
 });
 
-test('按声明的阶段分组：空阶段留着，阶段外的归最后', () => {
-  const e = updated('running', {
-    agents: [
-      { agentId: 'a', label: 'planner', phase: 'Plan', status: 'completed' },
-      { agentId: 'b', label: 'stray', phase: null, status: 'running' },
+const parsed = (status: string, extra: Record<string, unknown> = {}) => {
+  const e = updated(status, extra);
+  assert.equal(e.method, 'workflow/updated');
+  if (e.method !== 'workflow/updated') throw new Error('不会到这');
+  return e.run;
+};
+const agent = (agentId: string, phase: string | null, status: string) => ({ agentId, label: agentId, phase, status });
+
+test('分步：走过的、正在走的、还没到的；结论取这一步最后一条日志', () => {
+  const r = parsed('running', {
+    phases: [{ title: '拆', detail: '拆问题' }, { title: '查' }, { title: '写' }],
+    currentPhase: '查',
+    startedAt: 1000,
+    durationMs: 5000,
+    phaseRuns: [
+      { title: '拆', note: '拆成 2 个', durationMs: 2000 },
+      { title: '查', note: null, durationMs: 3000 },
     ],
+    agents: [agent('a', '拆', 'completed'), agent('b', '查', 'running'), agent('c', null, 'completed')],
   });
-  if (e.method !== 'workflow/updated') return;
-  const groups = workflowPhases(e.run);
+  // 推送是 6000 时的样子，又过了 1 秒：只有正在走的那一步接着走。
+  const steps = workflowSteps(r, 7000);
   assert.deepEqual(
-    groups.map((g) => [g.phase, g.agents.map((a) => a.agentId)]),
+    steps.map((s) => [s.title, s.state, s.durationMs, s.agents.map((a) => a.agentId)]),
     [
-      ['Plan', ['a']],
-      ['Research', []],
-      [null, ['b']],
+      ['拆', 'done', 2000, ['a']],
+      ['查', 'current', 4000, ['b']],
+      ['写', 'pending', null, []],
+      [null, 'done', null, ['c']],
     ],
   );
+  assert.equal(steps[0].note, '拆成 2 个');
+  assert.equal(steps[0].detail, '拆问题');
+});
+
+test('分步：跳过的、提前结束没走到的、停在半路的', () => {
+  const phases = [{ title: '审查' }, { title: '核实' }, { title: '报告' }];
+  const states = (status: string, currentPhase: string, entered: string[]) =>
+    workflowSteps(parsed(status, { phases, currentPhase, agents: [], phaseRuns: entered.map((title) => ({ title, durationMs: 1 })) }), 0).map((s) => s.state);
+  // 快速模式不核实：已经走到报告，中间那步算跳过，不是「还没到」。
+  assert.deepEqual(states('running', '报告', ['审查', '报告']), ['done', 'skipped', 'current']);
+  assert.deepEqual(states('completed', '审查', ['审查']), ['done', 'skipped', 'skipped']);
+  assert.deepEqual(states('failed', '核实', ['审查', '核实']), ['done', 'stopped', 'skipped']);
+});
+
+test('分步：没声明的阶段接在后面；老网关不报走过哪几步也能分', () => {
+  const loop = parsed('running', { phases: [], currentPhase: '修', phaseRuns: [{ title: '查', durationMs: 1 }, { title: '修', durationMs: 1 }], agents: [] });
+  assert.deepEqual(workflowSteps(loop, 0).map((s) => [s.title, s.state]), [['查', 'done'], ['修', 'current']]);
+
+  const old = parsed('running', { currentPhase: 'Research' });
+  assert.equal(old.phaseRuns, null);
+  assert.equal(old.agents[0].title, null);
+  assert.deepEqual(workflowSteps(old, 0).map((s) => [s.title, s.state, s.durationMs]), [['Plan', 'current', null], ['Research', 'current', null]]);
+});
+
+test('结果里认得的几样单独解析，没有就是 null', () => {
+  assert.equal(parsed('completed', { result: 'x' }).resultView, null);
+  const r = parsed('completed', { title: '代码审查', resultView: { status: 'clean', path: '/x/review.md', summary: null, report: '# 好' } });
+  assert.equal(r.title, '代码审查');
+  assert.deepEqual(r.resultView, { status: 'clean', path: '/x/review.md', summary: null, report: '# 好' });
 });
 
 test('workflow/updated 不进线程自己的时间线', () => {

@@ -278,8 +278,8 @@ export function SessionInput({
         onSetModel={(m) => store.setModel(id, m)}
         onSetApproval={(mode) => store.setApproval(id, mode)}
         onSetReasoning={(effort) => store.setReasoning(id, effort)}
-        loadSlash={store.slashCommands}
-        onSlash={(text) => store.runSlash(id, text)}
+        loadCommands={store.commandTable}
+        onExtension={(text) => store.runExtension(id, text)}
         onOpenSlot={onOpenSlot}
         onStartGoal={(text, images) => store.startGoal(id, text, images)}
         loadContext={() => store.contextBreakdown(id)}

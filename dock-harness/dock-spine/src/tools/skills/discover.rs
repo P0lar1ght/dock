@@ -7,11 +7,16 @@ use indexmap::IndexMap;
 pub const MAX_NAME_LEN: usize = 64;
 pub const MAX_DESCRIPTION_LEN: usize = 1024;
 pub const MAX_WALK_DEPTH: usize = 5;
+/// 一层最多看多少个目录：指到别处的链接、误放进来的整个仓库都不能把启动拖住。
+const MAX_WALK_DIRS: usize = 2000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum SkillScope {
     /// 编译期嵌入、启动时物化到 `$DOCK_HOME/bundled/skills/`（最低优先级）
     Builtin,
+    /// `~/.agents/skills/`：各家 agent 共用的。排在这么低，是为了多出这一层之后，
+    /// 原来就在用的同名技能一个都不换。
+    Shared,
     /// `{cwd}/skills/`
     Bundled,
     /// `~/.dock/skills/`
@@ -26,11 +31,17 @@ impl SkillScope {
     pub fn label(self) -> &'static str {
         match self {
             Self::Builtin => "内置",
+            Self::Shared => "共享",
             Self::Bundled => "仓库",
             Self::User => "用户",
             Self::Agents => "agents",
             Self::Project => "项目",
         }
+    }
+
+    /// 跟项目无关：每个项目都看得到。
+    pub fn is_global(self) -> bool {
+        matches!(self, Self::Builtin | Self::Shared | Self::User)
     }
 }
 
@@ -63,6 +74,7 @@ impl SkillInfo {
     pub fn display_path(&self) -> String {
         match self.scope {
             SkillScope::Builtin => format!("bundled/skills/{}/SKILL.md", self.name),
+            SkillScope::Shared => format!("~/.agents/skills/{}/SKILL.md", self.name),
             SkillScope::Bundled => format!("skills/{}/SKILL.md", self.name),
             SkillScope::User => format!("~/.dock/skills/{}/SKILL.md", self.name),
             SkillScope::Agents => format!(".agents/skills/{}/SKILL.md", self.name),
@@ -71,47 +83,214 @@ impl SkillInfo {
     }
 }
 
-/// 在 `cwd` 这个项目目录看得到的技能（内置 + 用户级 + 这个目录的三层）。
-pub fn scan_all_at(cwd: &Path) -> Vec<SkillInfo> {
+/// 在 `cwd` 这个项目目录看得到的技能（内置 + 共享 + 用户级 + 这个目录的三层），不含用户
+/// 关掉的：关掉的那份让位，低层的同名技能照常顶上。
+pub fn scan_all_at(globals: &GlobalSkills, cwd: &Path) -> Vec<SkillInfo> {
+    let disabled = Disabled::load();
     let mut map = IndexMap::new();
-    for layer in scan_layers(cwd) {
-        merge_scope(&mut map, layer);
+    for skill in every_layer(globals, cwd) {
+        if !disabled.has(&skill.dir) {
+            map.insert(skill.name.clone(), skill);
+        }
     }
     map.into_values().collect()
 }
 
-/// 各层原样（低优先级在前）。内置最先合并：同名技能被任何更高层覆盖（对齐
-/// Grok bundled 语义）。
-fn scan_layers(cwd: &Path) -> Vec<Vec<SkillInfo>> {
-    vec![
-        scan_dir(&materialize_bundled(), SkillScope::Builtin),
-        scan_dir(&cwd.join("skills"), SkillScope::Bundled),
-        scan_dir(
-            &dock_base::config::dock_home().join("skills"),
-            SkillScope::User,
-        ),
-        scan_dir(&cwd.join(".agents").join("skills"), SkillScope::Agents),
-        scan_dir(&cwd.join(".dock").join("skills"), SkillScope::Project),
-    ]
+/// 用户关掉的技能目录（`config.toml` 的 `[skills] disabled`）。
+pub struct Disabled(std::collections::HashSet<PathBuf>);
+
+impl Disabled {
+    pub fn load() -> Self {
+        Self(
+            dock_base::config::load_disabled_skills()
+                .iter()
+                .map(|d| dir_key(d))
+                .collect(),
+        )
+    }
+
+    pub fn has(&self, dir: &Path) -> bool {
+        // 绝大多数人一个都没关：不为这个去碰盘。
+        !self.0.is_empty() && self.0.contains(&dir_key(dir))
+    }
 }
 
-/// 设置页用：每一层发现的技能都列出来，被更高层同名技能遮住的标 `true`。
-pub fn scan_all_with_shadowed(cwd: &Path) -> Vec<(SkillInfo, bool)> {
-    let layers = scan_layers(cwd);
-    let mut winner: std::collections::HashMap<String, (usize, usize)> = Default::default();
-    for (li, layer) in layers.iter().enumerate() {
-        for (si, skill) in layer.iter().enumerate() {
-            winner.insert(skill.name.clone(), (li, si));
-        }
+/// 一个技能目录的身份：上级目录解析到底，最后一段原样。`/tmp` 和 `/private/tmp` 算同一处；
+/// 两个指到同一份文件的链接算两个技能（关一个不连累另一个）。
+pub fn dir_key(dir: &Path) -> PathBuf {
+    match (dir.parent().map(Path::canonicalize), dir.file_name()) {
+        (Some(Ok(parent)), Some(name)) => parent.join(name),
+        _ => dir.to_path_buf(),
     }
-    let mut out = Vec::new();
-    for (li, layer) in layers.into_iter().enumerate() {
-        for (si, skill) in layer.into_iter().enumerate() {
-            let shadowed = winner.get(&skill.name) != Some(&(li, si));
-            out.push((skill, shadowed));
+}
+
+/// 跟项目无关的那几层。一次看好几个项目时只扫一遍。
+pub struct GlobalSkills(Vec<SkillInfo>);
+
+impl GlobalSkills {
+    pub fn scan() -> Self {
+        let mut all = scan_dir(&materialize_bundled(), SkillScope::Builtin);
+        all.extend(scan_dir(&shared_root(), SkillScope::Shared));
+        all.extend(scan_dir(&user_root(), SkillScope::User));
+        Self(all)
+    }
+}
+
+fn shared_root() -> PathBuf {
+    dock_base::config::agents_home().join("skills")
+}
+
+fn user_root() -> PathBuf {
+    dock_base::config::dock_home().join("skills")
+}
+
+/// 项目自己的几层。项目就是主目录时，它的 `.agents/skills` 和共享那层是同一个目录
+/// （`.dock/skills` 同理），不算两遍。
+fn project_roots(cwd: &Path) -> Vec<(PathBuf, SkillScope)> {
+    let globals = [shared_root(), user_root()].map(|r| r.canonicalize().unwrap_or(r));
+    [
+        (cwd.join("skills"), SkillScope::Bundled),
+        (cwd.join(".agents").join("skills"), SkillScope::Agents),
+        (cwd.join(".dock").join("skills"), SkillScope::Project),
+    ]
+    .into_iter()
+    .filter(|(root, _)| {
+        root.canonicalize()
+            .map_or(true, |real| !globals.contains(&real))
+    })
+    .collect()
+}
+
+/// 各层的技能原样排好，低优先级在前（同名的后者覆盖前者）。内置最低：被任何更高层覆盖
+/// （对齐 Grok bundled 语义）。
+fn every_layer(globals: &GlobalSkills, cwd: &Path) -> Vec<SkillInfo> {
+    let mut all = globals.0.clone();
+    for (root, scope) in project_roots(cwd) {
+        all.extend(scan_dir(&root, scope));
+    }
+    // 稳定排序：同一层里仍按发现的先后。
+    all.sort_by_key(|s| s.scope);
+    all
+}
+
+/// 扫描结果旧没旧，看这些文件和目录的修改时间：各层的根、放着技能的目录（装、删技能会动
+/// 到它）、每份 SKILL.md、用户配置（开关在里面）。只 `stat`，每次开轮看一眼也不贵。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Stamp(Vec<(PathBuf, Option<std::time::SystemTime>)>);
+
+impl Stamp {
+    pub fn take(cwd: &Path, skills: &[SkillInfo]) -> Self {
+        let mut paths = vec![
+            dock_base::config::dock_home().join("config.toml"),
+            shared_root(),
+            user_root(),
+        ];
+        paths.extend(project_roots(cwd).into_iter().map(|(root, _)| root));
+        for skill in skills {
+            paths.extend(skill.dir.parent().map(Path::to_path_buf));
+            paths.push(skill.path.clone());
         }
+        paths.sort();
+        paths.dedup();
+        Self(
+            paths
+                .into_iter()
+                .map(|p| {
+                    let at = modified(&p);
+                    (p, at)
+                })
+                .collect(),
+        )
+    }
+
+    pub fn is_stale(&self) -> bool {
+        self.0.iter().any(|(path, at)| modified(path) != *at)
+    }
+}
+
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+/// 设置页的一行：某一层的一份技能。
+#[derive(Clone, Debug)]
+pub struct LayeredSkill {
+    pub skill: SkillInfo,
+    /// 被更高层的同名技能盖住了，盖住它的那份在哪一层（只在开着的里面算：关掉的不盖别人，
+    /// 自己也不算被盖）。
+    pub shadowed_by: Option<SkillScope>,
+    pub enabled: bool,
+}
+
+/// 设置页用：一个项目里每一层发现的技能都列出来（关掉的也列）。
+pub fn scan_every_layer(cwd: &Path) -> Vec<LayeredSkill> {
+    scan_projects(&[cwd.to_path_buf()]).remove(0)
+}
+
+/// 同 [`scan_every_layer`]，一次看好几个项目，和 `projects` 一一对应。
+pub fn scan_projects(projects: &[PathBuf]) -> Vec<Vec<LayeredSkill>> {
+    let globals = GlobalSkills::scan();
+    let disabled = Disabled::load();
+    projects
+        .iter()
+        .map(|cwd| layered(every_layer(&globals, cwd), &disabled))
+        .collect()
+}
+
+fn layered(skills: Vec<SkillInfo>, disabled: &Disabled) -> Vec<LayeredSkill> {
+    let mut out: Vec<LayeredSkill> = skills
+        .into_iter()
+        .map(|skill| LayeredSkill {
+            enabled: !disabled.has(&skill.dir),
+            shadowed_by: None,
+            skill,
+        })
+        .collect();
+    // 低到高排的：同名里最后一个开着的赢。
+    let mut winner: std::collections::HashMap<String, (usize, SkillScope)> = Default::default();
+    for (i, row) in out.iter().enumerate().filter(|(_, r)| r.enabled) {
+        winner.insert(row.skill.name.clone(), (i, row.skill.scope));
+    }
+    for (i, row) in out.iter_mut().enumerate().filter(|(_, r)| r.enabled) {
+        row.shadowed_by = winner
+            .get(&row.skill.name)
+            .filter(|(at, _)| *at != i)
+            .map(|(_, scope)| *scope);
     }
     out
+}
+
+/// 能不能卸载这个技能：能就回要扔掉的目录，不能就说清为什么。
+///
+/// 扔的是整个目录，所以目录里不许有别的技能，也不许就是扫描根本身（SKILL.md 直接摆在
+/// `skills/` 里的那种：扔掉会连同目录里无关的东西一起没了）。
+pub fn uninstall_dir(rows: &[LayeredSkill], path: &Path) -> Result<PathBuf, String> {
+    let skill = &rows
+        .iter()
+        .find(|r| r.skill.path == path)
+        .ok_or("没有这个技能，刷新一下再试")?
+        .skill;
+    if skill.scope == SkillScope::Builtin {
+        return Err("Dock 自带的技能不能卸载，不想用就关掉".into());
+    }
+    if skill.dir.file_name().is_some_and(|n| n == "skills") {
+        return Err(format!(
+            "SKILL.md 直接放在 {} 里，卸载会带走整个目录，请自己处理",
+            skill.dir.display()
+        ));
+    }
+    let nested: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.skill.path != skill.path && r.skill.dir.starts_with(&skill.dir))
+        .map(|r| r.skill.name.as_str())
+        .collect();
+    if !nested.is_empty() {
+        return Err(format!(
+            "这个目录里还有别的技能（{}），先处理它们",
+            nested.join("、")
+        ));
+    }
+    Ok(skill.dir.clone())
 }
 
 /// 把编译期嵌入的内置技能物化到 `$DOCK_HOME/bundled/skills/`，返回缓存目录。
@@ -159,12 +338,6 @@ fn prune_bundled(root: &Path, dir: &Path, files: &[(&str, &str)]) {
     }
 }
 
-fn merge_scope(map: &mut IndexMap<String, SkillInfo>, skills: Vec<SkillInfo>) {
-    for skill in skills {
-        map.insert(skill.name.clone(), skill);
-    }
-}
-
 pub fn scan_dir(dir: &Path, scope: SkillScope) -> Vec<SkillInfo> {
     find_skill_md_paths(dir)
         .into_iter()
@@ -178,11 +351,11 @@ pub fn find_skill_md_paths(dir: &Path) -> Vec<PathBuf> {
     if root.is_file() {
         paths.push(root);
     }
-    walk_for_skill_md(dir, &mut paths, 0);
+    walk_for_skill_md(dir, &mut paths, 0, &mut 0);
     paths
 }
 
-fn walk_for_skill_md(dir: &Path, paths: &mut Vec<PathBuf>, depth: usize) {
+fn walk_for_skill_md(dir: &Path, paths: &mut Vec<PathBuf>, depth: usize, walked: &mut usize) {
     if depth > MAX_WALK_DEPTH {
         return;
     }
@@ -191,16 +364,24 @@ fn walk_for_skill_md(dir: &Path, paths: &mut Vec<PathBuf>, depth: usize) {
     };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
+        .filter(|e| e.file_name() != ".git" && e.file_name() != "node_modules")
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .collect();
     dirs.sort();
-    for path in dirs {
+    // 先把这一层的都认完再往下走：数量到顶时，丢的是深处的，不是排在后面的技能。
+    for path in &dirs {
         let skill_md = path.join("SKILL.md");
         if skill_md.is_file() {
             paths.push(skill_md);
         }
-        walk_for_skill_md(&path, paths, depth + 1);
+    }
+    for path in &dirs {
+        *walked += 1;
+        if *walked > MAX_WALK_DIRS {
+            return;
+        }
+        walk_for_skill_md(path, paths, depth + 1, walked);
     }
 }
 
@@ -274,7 +455,9 @@ fn parse_frontmatter(raw: &str) -> Frontmatter {
     let Some(yaml) = frontmatter_yaml(raw) else {
         return out;
     };
-    let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(yaml) else {
+    let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(yaml)
+        .or_else(|_| serde_yaml::from_str(&quote_plain_values(yaml)))
+    else {
         return out;
     };
     let Some(map) = value.as_mapping() else {
@@ -295,6 +478,27 @@ fn parse_frontmatter(raw: &str) -> Frontmatter {
         || yaml_true(map.get(yaml_key("disable_model_invocation")));
     out.aliases = string_list(map.get(yaml_key("aliases"))).unwrap_or_default();
     out
+}
+
+/// 给别家写的 frontmatter 兜底：`description: Use when: the user asks` 严格说不是合法 YAML
+/// （值里又有一个冒号），很多解析器照收。把顶层没加引号的值加上引号再试一次。
+fn quote_plain_values(yaml: &str) -> String {
+    yaml.lines()
+        .map(|line| match line.split_once(": ") {
+            Some((key, value))
+                if !line.starts_with([' ', '\t', '#', '-'])
+                    && !value.trim().is_empty()
+                    && !value
+                        .trim_start()
+                        .starts_with(['"', '\'', '[', '{', '|', '>', '&', '*', '!', '#']) =>
+            {
+                let value = value.trim().replace('\\', "\\\\").replace('"', "\\\"");
+                format!("{key}: \"{value}\"")
+            }
+            _ => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn yaml_key(s: &str) -> serde_yaml::Value {
@@ -581,6 +785,74 @@ mod tests {
         assert!(fm.user_invocable);
     }
 
+    /// 值里带冒号的说明是别家技能里最常见的坏 YAML：照样读得出来，开关类的键也不受影响。
+    #[test]
+    fn a_description_with_a_colon_still_parses() {
+        let raw = "---\nname: pdf\ndescription: Use when: the user says \"PDF\" or C:\\x\nuser-invocable: false\npaths: [\"*.pdf\"]\n---\nbody\n";
+        assert!(serde_yaml::from_str::<serde_yaml::Value>(frontmatter_yaml(raw).unwrap()).is_err());
+        let fm = parse_frontmatter(raw);
+        assert_eq!(fm.name.as_deref(), Some("pdf"));
+        assert_eq!(
+            fm.description.as_deref(),
+            Some("Use when: the user says \"PDF\" or C:\\x")
+        );
+        assert!(!fm.user_invocable);
+        assert_eq!(fm.paths, Some(vec!["*.pdf".to_string()]));
+    }
+
+    /// 共享目录（`~/.agents/skills`）：读得到，但同名时让着项目和 `~/.dock/skills`；项目就是
+    /// 主目录时同一个目录不算两遍。
+    #[test]
+    fn shared_skills_are_found_and_yield_to_everything_but_the_builtin_ones() {
+        let _env = dock_base::test_env::scoped().home();
+        let project = tempfile::tempdir().unwrap();
+        let put = |root: &Path, name: &str| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let at = root.display();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: from {at}\n---\nbody\n"),
+            )
+            .unwrap();
+        };
+        for name in ["only-shared", "in-repo", "in-user", "dock-harness"] {
+            put(&shared_root(), name);
+        }
+        put(&project.path().join("skills"), "in-repo");
+        put(&user_root(), "in-user");
+        // 别的工具留下的依赖目录里有 SKILL.md 也不算。
+        put(&shared_root().join("node_modules"), "vendored");
+
+        let found = scan_all_at(&GlobalSkills::scan(), project.path());
+        let scope = |name: &str| found.iter().find(|s| s.name == name).map(|s| s.scope);
+        assert_eq!(scope("only-shared"), Some(SkillScope::Shared));
+        assert_eq!(scope("in-repo"), Some(SkillScope::Bundled));
+        assert_eq!(scope("in-user"), Some(SkillScope::User));
+        assert_eq!(scope("dock-harness"), Some(SkillScope::Shared));
+        assert_eq!(scope("vendored"), None);
+
+        let rows = scan_every_layer(project.path());
+        let by = |name: &str| {
+            rows.iter()
+                .find(|r| r.skill.name == name && r.skill.scope == SkillScope::Shared)
+                .unwrap()
+                .shadowed_by
+        };
+        assert_eq!(by("in-repo"), Some(SkillScope::Bundled));
+        assert_eq!(by("in-user"), Some(SkillScope::User));
+        assert_eq!(by("only-shared"), None);
+
+        let home = dock_base::config::agents_home();
+        let rows = scan_every_layer(home.parent().unwrap());
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.skill.name == "only-shared")
+                .count(),
+            1
+        );
+    }
+
     #[test]
     fn extracts_body_after_frontmatter() {
         let raw = "---\nname: n\ndescription: d\n---\n\nHello $ARGUMENTS\n";
@@ -788,7 +1060,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&stale).unwrap(), shipped);
         assert!(!leftover.exists() && !leftover.parent().unwrap().exists());
         assert!(!retired.exists() && !retired.parent().unwrap().exists());
-        let skills = scan_all_at(&std::env::current_dir().unwrap());
+        let skills = scan_all_at(&GlobalSkills::scan(), &std::env::current_dir().unwrap());
         let names: Vec<_> = skills.iter().map(|s| s.name.as_str()).collect();
         // `workflow` 工具、`task` 的名册提示、`cordis_*` 工具的描述都指着 dock-harness：装了
         // dock 就得有这一份，不能只在仓库 `skills/` 里躺着。合并之前的五份不再出货。
@@ -818,7 +1090,7 @@ mod tests {
             "---\nname: dock-harness\ndescription: user override\n---\nUser body.\n",
         )
         .unwrap();
-        let skills = scan_all_at(&std::env::current_dir().unwrap());
+        let skills = scan_all_at(&GlobalSkills::scan(), &std::env::current_dir().unwrap());
         let sc = skills.iter().find(|s| s.name == "dock-harness").unwrap();
         assert_eq!(sc.scope, SkillScope::User);
         assert_eq!(sc.description, "user override");

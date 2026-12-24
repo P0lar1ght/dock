@@ -18,6 +18,7 @@ fn isolated_home() {
     HOME.get_or_init(|| {
         let path = tempfile::tempdir().unwrap().keep();
         std::env::set_var("DOCK_HOME", &path);
+        std::env::set_var("DOCK_AGENTS_HOME", path.join(".agents"));
         std::env::set_var("DOCK_CUA_DRIVER", "off");
         path
     });

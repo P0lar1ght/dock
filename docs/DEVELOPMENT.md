@@ -28,6 +28,7 @@ cargo run -p dock-cli -- --help
 | 环境变量 | 作用 |
 |---|---|
 | `DOCK_HOME` | 用户配置目录，默认 `~/.dock` |
+| `DOCK_AGENTS_HOME` | 各家 agent 共用的目录，默认 `~/.agents`（读它的 `skills/`）。不跟着 `DOCK_HOME` 走；跑隔离环境、测试时要一起另指（`test_env` 换 `DOCK_HOME` 时自动带上） |
 | `DOCK_BUNDLED_DIR` | 开发用，不写进二进制。指到**自己这份克隆**里的 `dock-harness/dock-spine/src/tools/dynamic_runner/builtin`，写成绝对路径（相对路径按进程当前目录解析；桌面端拉起的 `dock serve` 当前目录通常不是 Dock 仓库）。每次扫插件根，同名 `source.rhai` 用这个目录盖住编译进二进制的那份（`plugin.toml` 已经有就不重写，停用留得住）；目录里多出来的合法插件一并物化。改完 `cordis_plugin reload <id>` 即生效，不用重编，也不用复制到 `~/.dock/plugins` 再抄回来。没设、为空、不是目录或读失败时，仍用二进制里的那份。不改 Dock 源码就不要设：换策略用 `~/.dock/plugins/<id>/` 盖住自带插件 |
 | `DOCK_MODEL` | 覆盖 `[models].default` |
 | `DOCK_API_KEY` / `DOCK_API_BASE` | 覆盖当前模型的 key / base URL |
@@ -315,7 +316,7 @@ npm run pack:skin      # 打包 pet skin
 | 插件（`.dock/plugins/<id>/`，`cordis_plugin` 热装） | 内置 skill `dock-harness` 的 `references/plugins.md`（`dock-harness/dock-spine/src/tools/skills/builtin/dock-harness/`） |
 | Agent 预设 YAML | 内置在 `dock-harness/dock-spine/presets/`；用户 / 项目覆盖在 `~/.dock/presets/`、`.dock/presets/` |
 
-`.agents/skills/` 与 `skills/` 都会被运行时扫描（前者 Agents scope，后者 Bundled）。同名时项目 `.dock/skills` > `.agents/skills` > `~/.dock/skills` > `skills/` > 内置 `$DOCK_HOME/bundled/skills/`（编译期嵌入，启动物化到缓存）。
+`.agents/skills/` 与 `skills/` 都会被运行时扫描（前者 Agents scope，后者 Bundled）。同名时项目 `.dock/skills` > `.agents/skills` > `~/.dock/skills` > `skills/` > 共享 `~/.agents/skills` > 内置 `$DOCK_HOME/bundled/skills/`（编译期嵌入，启动物化到缓存）。
 
 ## 调试
 

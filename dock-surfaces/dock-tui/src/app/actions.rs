@@ -8,7 +8,7 @@ use crate::theme::ThemeKind;
 use dock_spine::{
     extra_tool_slash_arguments, loop_composer_fill, loop_usage_message, lsp_composer_fill,
     workflow_command_arguments, ApiBackend, CuaAction, ExtraSlashKind, SlashEntry, SlashOutcome,
-    GOAL_RESERVED_SUBCOMMANDS, WORKFLOW_TOOL_NAME,
+    GOAL_RESERVED_SUBCOMMANDS,
 };
 
 /// Text submitted from the prompt, plus any A6 unbound-image toast.
@@ -311,12 +311,6 @@ pub enum Effect {
     OpenSlot {
         id: String,
     },
-    /// Async: TUI spawns `Tools::execute` then queues a Notice on `"slash"`.
-    RunTool {
-        name: String,
-        arguments: String,
-        title: String,
-    },
     /// Async: persist + connect/disconnect an MCP server (`Space` on `/mcps` server row).
     ToggleMcpServer {
         name: String,
@@ -542,11 +536,7 @@ pub fn effect_for_slash(cmd: SlashCmd, args: &str) -> Effect {
                     Effect::ToggleWorkflows
                 } else {
                     match workflow_command_arguments(args) {
-                        Ok((name, arguments)) => Effect::RunTool {
-                            name: WORKFLOW_TOOL_NAME.into(),
-                            arguments,
-                            title: format!("/{name}"),
-                        },
+                        Ok(_) => send_command(format!("/workflow {}", args.trim())),
                         Err(body) => Effect::ShowNotice {
                             title: "工作流".into(),
                             body,
@@ -610,6 +600,17 @@ pub fn effect_for_pick(pick: SlashPick, args: &str, extras: &[SlashEntry]) -> Ef
     }
 }
 
+/// 直接跑工具的命令：当一条消息发，这一轮开头 spine 认出它、只跑那颗工具（不经模型）。
+/// 用户那句话和结果都在滚动区里。在跑就排队，不打断正在跑的这一轮。
+fn send_command(text: String) -> Effect {
+    Effect::SendPrompt {
+        text,
+        send_now: false,
+        unbound_image_notice: None,
+        images: Vec::new(),
+    }
+}
+
 pub fn effect_for_extra(entry: &SlashEntry, args: &str) -> Effect {
     let text = entry.expand(args);
     match entry.kind {
@@ -633,11 +634,7 @@ pub fn effect_for_extra(entry: &SlashEntry, args: &str) -> Effect {
         },
         ExtraSlashKind::Slot => Effect::OpenSlot { id: text },
         ExtraSlashKind::Tool => match extra_tool_slash_arguments(entry, args) {
-            Ok(arguments) => Effect::RunTool {
-                name: entry.text.trim().to_string(),
-                arguments,
-                title: entry.tool_title(),
-            },
+            Ok(_) => send_command(entry.line(args)),
             Err(body) => Effect::ShowNotice {
                 title: entry.tool_title(),
                 body,
@@ -813,7 +810,7 @@ pub fn interpret_loop_composer(text: &str) -> LoopComposer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dock_spine::goal_composer_fill;
+    use dock_spine::{goal_composer_fill, WORKFLOW_TOOL_NAME};
 
     /// 命令表的结果落成终端效果：选择器、目标面板按终端自己的样子开，
     /// 要发的话先闪回执再发。
@@ -1048,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn extra_slash_tool_runs_named_tool() {
+    fn extra_slash_tool_is_sent_as_a_message() {
         let entry = SlashEntry {
             command: "test".into(),
             description: "试调".into(),
@@ -1058,25 +1055,21 @@ mod tests {
             send: false,
         };
         match effect_for_extra(&entry, "") {
-            Effect::RunTool {
-                name,
-                arguments,
-                title,
-            } => {
-                assert_eq!(name, "dyn_echo");
-                assert_eq!(arguments, "{}");
-                assert_eq!(title, "/test → dyn_echo");
+            // 当消息发，会话里才有这句话和结果；不打断正在跑的一轮。
+            Effect::SendPrompt { text, send_now, .. } => {
+                assert_eq!(text, "/test");
+                assert!(!send_now);
             }
             other => panic!("{other:?}"),
         }
         match effect_for_extra(&entry, r#"{"x":1}"#) {
-            Effect::RunTool { arguments, .. } => assert_eq!(arguments, r#"{"x":1}"#),
+            Effect::SendPrompt { text, .. } => assert_eq!(text, r#"/test {"x":1}"#),
             other => panic!("{other:?}"),
         }
     }
 
     #[test]
-    fn extra_slash_workflow_builds_named_source() {
+    fn extra_slash_workflow_is_sent_as_a_message() {
         let entry = SlashEntry {
             command: "deep-research".into(),
             description: "调研".into(),
@@ -1085,20 +1078,15 @@ mod tests {
             title: "deep-research".into(),
             send: false,
         };
+        // 参数在 spine 那边拼（`tool_command`），这里只管把整行当消息发出去。
         match effect_for_extra(&entry, "why rust") {
-            Effect::RunTool {
-                name,
-                arguments,
-                title,
-            } => {
-                assert_eq!(name, WORKFLOW_TOOL_NAME);
-                assert_eq!(title, "deep-research");
-                let v: serde_json::Value = serde_json::from_str(&arguments).unwrap();
-                assert_eq!(v["source"]["type"], "name");
-                assert_eq!(v["source"]["name"], "deep-research");
-                assert_eq!(v["args"]["query"], "why rust");
-            }
+            Effect::SendPrompt { text, .. } => assert_eq!(text, "/deep-research why rust"),
             other => panic!("{other:?}"),
         }
+        // 参数写错当场说，不发出去。
+        assert!(matches!(
+            effect_for_extra(&entry, "--agent-budget 0 x"),
+            Effect::ShowNotice { .. }
+        ));
     }
 }

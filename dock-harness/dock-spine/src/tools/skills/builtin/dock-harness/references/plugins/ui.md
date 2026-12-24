@@ -14,7 +14,7 @@ host.register_slash(#{ command: "memo", kind: "slot", text: "memo", description:
 | `prompt` | 模板，`{args}` 换成用户敲的参数 | 发给模型；`send: false` 只填进输入框 |
 | `overlay` | 正文 | 只读弹层，`title` 可选 |
 | `slot` | 面板 id | 打开那个面板 |
-| `tool` | 活着的工具名 | 不经模型直接跑工具，结果进 Notice |
+| `tool` | 活着的工具名 | 在会话里开一轮，直接跑这颗工具（不经模型）；结果是一张工具卡，模型之后也看得到 |
 
 - 只能新增：保留名（`/help`、`/quit`、`/agents` …）会在插入**前**失败。
   想让脚本先失败再做别的，就把 `register_slash` 放在 `apply` 最前面。

@@ -60,7 +60,7 @@ pub fn render_listing(skills: &[&SkillInfo], budget_chars: usize) -> String {
 
 pub fn overlay_body(skills: &[SkillInfo]) -> String {
     if skills.is_empty() {
-        return "没有发现技能。\n把 SKILL.md 放到 skills/、~/.dock/skills/、.dock/skills/ 或 .agents/skills/。".into();
+        return "没有发现技能。\n把「技能名/SKILL.md」放到项目的 .dock/skills/、.agents/skills/ 或 skills/，或者 ~/.dock/skills/、~/.agents/skills/（所有项目都能用）。".into();
     }
     let mut lines = vec![format!("{} 个技能", skills.len()), String::new()];
     for skill in skills {

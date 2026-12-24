@@ -812,6 +812,22 @@ pub(super) fn any_live_task(ctx: &Context) -> bool {
 }
 
 pub(super) fn to_tui_workflow(snap: dock_spine::WorkflowRunSnap) -> WorkflowRunSnapshot {
+    let agents = snap
+        .agents_in_order()
+        .into_iter()
+        .map(|row| WorkflowAgentRowView {
+            agent_id: row.agent_id.clone(),
+            label: row.label.clone(),
+            title: row.title.clone(),
+            phase: row.phase.clone(),
+            // dock 的子代理共享父模型，没有 per-agent 覆盖。
+            model: None,
+            state: row.state.clone(),
+            tokens_used: row.tokens_used,
+            duration_ms: row.duration_ms,
+            latest_report: row.latest_report.clone(),
+        })
+        .collect();
     WorkflowRunSnapshot {
         run_id: snap.run_id,
         name: snap.name,
@@ -821,21 +837,7 @@ pub(super) fn to_tui_workflow(snap: dock_spine::WorkflowRunSnap) -> WorkflowRunS
         builtin: snap.builtin,
         phases: snap.phases.as_ref().clone(),
         current_phase: snap.current_phase,
-        agents: snap
-            .agents
-            .iter()
-            .map(|row| WorkflowAgentRowView {
-                agent_id: row.agent_id.clone(),
-                label: row.label.clone(),
-                phase: row.phase.clone(),
-                // dock 的子代理共享父模型，没有 per-agent 覆盖。
-                model: None,
-                state: row.state.clone(),
-                tokens_used: row.tokens_used,
-                duration_ms: row.duration_ms,
-                latest_report: row.latest_report.clone(),
-            })
-            .collect(),
+        agents,
         agent_budget: Some(snap.agent_budget),
         // 预留即扣减，一个池子：`agents_used` 已含在跑的那些，所以 reserved 记 0。
         agents_used: snap.agents_used,

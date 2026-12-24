@@ -37,7 +37,7 @@ export interface ToolCardProps {
  * - 已拒绝（muid）：红色「已拒绝」角标，展开的输出放红框（Dock 报 denied）。
  */
 export function ToolCard({ tool, args, output = "", status, startedAt, endedAt, initialOpen = false, threadId, itemId, images = [], approval }: ToolCardProps) {
-  // 功能登记的头部图标（插件工具 → Puzzle）。登记顺序固定，按顺序调 hook。
+  // 功能登记的头部图标（插件工具 → PluginIcon）。登记顺序固定，按顺序调 hook。
   const featureIcon = toolCardFeatures().reduce<LucideIcon | null>((found, f) => f.useIcon?.(tool, args) ?? found, null);
   const [open, setOpen] = useState(initialOpen);
   // 展开过一次就保留正文，收起时才有折叠动画可看。

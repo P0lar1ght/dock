@@ -57,7 +57,7 @@ import { focusPanelWindow } from "./components/PanelChrome";
 import { surfaceKind } from "./features/plugins/panelKind";
 import { PanelRight } from "lucide-react";
 import { PullRequestsPage } from "./components/PullRequestsPage";
-import { SchedulesPage } from "./components/SchedulesPage";
+import { SchedulesPage, type ScheduleSeed } from "./components/SchedulesPage";
 import { prefetchPrList } from "./dock/prApi";
 import type { NavPage } from "./components/Sidebar";
 
@@ -96,6 +96,8 @@ interface WorkspaceSnap {
 interface NewChatSeed {
   cwd: string | null;
   presetId: string | null;
+  /** 输入框开头先填好的命令（技能页「立即试用」）。 */
+  command?: string;
   key: number;
 }
 
@@ -141,6 +143,8 @@ export default function App() {
   const [navPage, setNavPage] = useState<NavPage | null>(null);
   // 「Agent 预设」整页要打开谁（`dock:open-presets { id?, create? }`）。
   const [presetIntent, setPresetIntent] = useState<PresetPageIntent | null>(null);
+  // 「定时任务」整页一打开就新建的那一条（`dock:new-schedule`）。
+  const [scheduleSeed, setScheduleSeed] = useState<ScheduleSeed | null>(null);
   /** 正从工作区模式去某个整页：模式卸下时会让经典界面打开它在看的会话，那会把整页收起，跳过这一次。 */
   const leavingTo = useRef(false);
   useEffect(() => {
@@ -165,14 +169,28 @@ export default function App() {
       setNavPage("plugins");
     };
     // 连接横条「连接设置」：令牌失效时去网关页换一个。
-    const openSection = (e: Event) => setSettings((e as CustomEvent<SettingsSection>).detail);
+    const openSection = (e: Event) => {
+      e.preventDefault();
+      setSettings((e as CustomEvent<SettingsSection>).detail);
+    };
+    // 输入框 `/schedule …`：去定时任务页，新建对话框里先填好。
+    const newSchedule = (e: Event) => {
+      e.preventDefault();
+      leave();
+      setSettings(null);
+      setBenchOpen(false);
+      setScheduleSeed({ ...(e as CustomEvent<Omit<ScheduleSeed, "key">>).detail, key: Date.now() });
+      setNavPage("schedules");
+    };
     window.addEventListener("dock:open-presets", openPresets);
     window.addEventListener("dock:open-plugins", openPlugins);
     window.addEventListener("dock:open-settings", openSection);
+    window.addEventListener("dock:new-schedule", newSchedule);
     return () => {
       window.removeEventListener("dock:open-presets", openPresets);
       window.removeEventListener("dock:open-plugins", openPlugins);
       window.removeEventListener("dock:open-settings", openSection);
+      window.removeEventListener("dock:new-schedule", newSchedule);
     };
   }, []);
   // 拆到工作台的会话（会话头「单独面板」）；`benchOpen` = 会话区正在画工作台。
@@ -803,6 +821,33 @@ export default function App() {
     },
   };
 
+  // 输入框 `/new`、`/resume`：和点侧栏的「新对话」「搜索」一样；技能页「立即试用」多带要填的命令
+  // （项目技能再带上项目）。处理函数每次渲染都是新的，从 ref 里取。
+  const sidebarRef = useRef(sidebarProps);
+  sidebarRef.current = sidebarProps;
+  const projectDirRef = useRef(projectDir);
+  projectDirRef.current = projectDir;
+  useEffect(() => {
+    const newChat = (e: Event) => {
+      e.preventDefault();
+      const seed = (e as CustomEvent<{ cwd: string | null; text: string } | null>).detail;
+      if (!seed) return sidebarRef.current.onNewChat();
+      setSettings(null);
+      sidebarRef.current.onNewChat();
+      setNewChatSeed({ cwd: seed.cwd ?? (projectDirRef.current || null), presetId: null, command: seed.text, key: Date.now() });
+    };
+    const find = (e: Event) => {
+      e.preventDefault();
+      sidebarRef.current.onSearch(true);
+    };
+    window.addEventListener("dock:new-chat", newChat);
+    window.addEventListener("dock:find-session", find);
+    return () => {
+      window.removeEventListener("dock:new-chat", newChat);
+      window.removeEventListener("dock:find-session", find);
+    };
+  }, []);
+
   // 功能登记的整页（记忆图谱）：宿主只按 key 找，不认识具体是哪一页。
   const FeaturePage = navPageFor(navPage);
   // 整页（Pull Request、定时任务、插件、预设、记忆图谱）只盖会话列：开着时右侧那一栏收起，整页照旧占满到窗口右边，
@@ -895,6 +940,8 @@ export default function App() {
               sessions={dock.sessions}
               onOpenSession={navigate}
               initialSessionId={activeSessionId}
+              seed={scheduleSeed}
+              onSeeded={() => setScheduleSeed(null)}
               insetLeft={sidebarCollapsed}
             />
           )}
@@ -979,6 +1026,7 @@ export default function App() {
                       projects={dirProjects}
                       initialCwd={newChatSeed ? newChatSeed.cwd : projectDir || null}
                       initialPreset={newChatSeed?.presetId ?? null}
+                      initialCommand={newChatSeed?.command ?? null}
                       remoteName={dock.remote?.name ?? null}
                       onPickComputer={pickComputer}
                       canChat={dock.connection !== "open" || store.canChat()}

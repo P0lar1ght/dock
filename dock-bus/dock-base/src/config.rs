@@ -1577,6 +1577,42 @@ pub fn load_sandbox_config_from(path: &Path) -> SandboxConfig {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct SkillsFile {
+    #[serde(default)]
+    skills: SkillsSection,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SkillsSection {
+    disabled: Option<Vec<String>>,
+}
+
+/// `[skills] disabled`：用户关掉的技能，记的是技能目录（SKILL.md 所在的那个），每次现读。
+/// **只认用户配置**：关不关是你的事，项目里的 `.dock/config.toml` 说了不算。
+///
+/// 按目录记而不是按名字：同名技能可以每层各有一份，关掉项目里那份，用户级的那份照常。
+pub fn load_disabled_skills() -> Vec<PathBuf> {
+    load_disabled_skills_from(&dock_home().join("config.toml"))
+}
+
+pub fn load_disabled_skills_from(path: &Path) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| toml::from_str::<SkillsFile>(&raw).ok())
+        .and_then(|f| f.skills.disabled)
+        .unwrap_or_default()
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| match (s.strip_prefix("~/"), &home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(s),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod sandbox_config_tests {
     use super::*;
@@ -2138,6 +2174,19 @@ impl PricingRow {
         };
         (!pricing.is_zero()).then_some(pricing)
     }
+}
+
+/// 各家 agent 共用的用户级目录，默认 `~/.agents`（Agent Skills 的约定：技能装在它的
+/// `skills/` 里，Codex、Cursor 这些都读）。它不归 Dock 管，所以不跟着 `DOCK_HOME` 走；
+/// `DOCK_AGENTS_HOME` 另指一处，测试和隔离环境用。
+pub fn agents_home() -> PathBuf {
+    if let Some(p) = std::env::var_os("DOCK_AGENTS_HOME").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".agents")
 }
 
 pub fn dock_home() -> PathBuf {

@@ -113,10 +113,34 @@ async fn grok_turn(ctx: &Context, prompt: String) -> Result<TurnOutcome> {
         return Err(Error::PreStepRejected);
     }
     sessions.append(LogEvent::PreStep);
+    if let Some(call) = decision.command {
+        return run_command(ctx, &sessions, &tools, call).await;
+    }
 
     let system = system_prompt.assemble_on(ctx);
     sessions.append(LogEvent::Prompt(system.clone()));
     grok_sample_loop(ctx, &sessions, &llm, &tools, system).await
+}
+
+/// 用户敲的是一条直接跑工具的命令（[`PreStep::command`]）：这一轮只跑这一次，不问模型。
+/// 走的是同一套工具执行（权限门、钩子、停止），结果照样落进会话。
+async fn run_command(
+    ctx: &Context,
+    sessions: &Sessions,
+    tools: &Tools,
+    call: dock_base::types::ToolCall,
+) -> Result<TurnOutcome> {
+    abort_if_cancelled(ctx, sessions)?;
+    let arguments = call.arguments.clone();
+    let (result, stopped) = match execute_cancellable(ctx, tools, call).await {
+        Executed::Done(result) => (result, false),
+        Executed::Stopped(result) => (result, true),
+    };
+    append_tool_result(sessions, arguments, result);
+    if stopped {
+        return Err(Error::Cancelled);
+    }
+    Ok(TurnOutcome::Text(String::new()))
 }
 
 /// Parent mailbox: sample without a new user bubble so a child's message reaches the model.

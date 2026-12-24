@@ -1,7 +1,8 @@
 // 输入框。设计：wonder-ui/chat/{ComposerV2,ComposerRunning,Images}。
 // Enter 发送、Shift+Enter 换行，输入法组字时不发送。运行中 Enter 排队（排队条上可改插话）、
 // ⌘Enter 停止并发送。
-// 「+」/ 粘贴 / 拖进来加图（最多 4 张）；「/」开头弹命令下拉，整行交给 Dock 的 slash/execute。
+// 「+」/ 粘贴 / 拖进来加图（最多 4 张）；「/」开头弹命令下拉：桌面端自己的（features/registry 登记的）
+// 在这里跑，技能 / 工作流 / 插件的整行交给 Dock。
 // 「目标」胶囊（或 /goal）：这一条发出去就立成目标；模型左边的圆环看上下文占用（或 /context）。
 // 设计：wonder-ui/chat/ComposerGoalContext。
 
@@ -20,17 +21,22 @@ import {
 import { ArrowUp, ChevronDown, Goal, Hand, Mic, Plus, X } from "lucide-react";
 import { useEscape } from "./escape";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { ComposerSettings, ContextBreakdown, ImageInput, SlashCommand, SlashResult } from "../model";
+import type { CommandTable, ComposerSettings, ContextBreakdown, ImageInput, SlashResult } from "../model";
 import { useGatewayId, type SendMode, useDockStore } from "../dock/store";
 import { COMING_SOON } from "./chrome";
+import { filterCommands, findOwn, routeCommand } from "./composerCommands";
 import { ContextRing } from "./ContextRing";
 import {
   ComposerMentionsContext,
+  commandEntries,
   findMentions,
   stripMentions,
   useComposerInputs,
   useComposerItems,
+  useFeatureHost,
   useThreadWatchers,
+  type CommandEntry,
+  type CommandHost,
   type ComposerEditor,
 } from "../features/registry";
 import { ImageViewer } from "./ImageViewer";
@@ -74,10 +80,10 @@ export interface ComposerActions {
   onSetModel: (modelId: string) => void;
   onSetApproval: (mode: string) => void;
   onSetReasoning: (effort: string) => void;
-  /** 命令表（第一次敲「/」时拉）。 */
-  loadSlash: () => Promise<SlashCommand[]>;
-  /** 跑一行斜杠命令；`null` = 出错了（错误已经显示在别处）。 */
-  onSlash: (text: string) => Promise<SlashResult | null>;
+  /** Dock 的命令表（第一次敲「/」时拉）。 */
+  loadCommands: () => Promise<CommandTable>;
+  /** 跑一条扩展命令（技能 / 工作流 / 插件）；`null` = 出错了（错误已经显示在别处）。 */
+  onExtension: (text: string) => Promise<SlashResult | null>;
   /** Dock 让打开一个插件面板（`kind: slot` 的斜杠命令，如 /cyberspace）。 */
   onOpenSlot?: (slot: string) => void;
   /** 把这一条立成目标发出去；成功回 true。 */
@@ -89,7 +95,7 @@ export interface ComposerActions {
 
 const GOAL_PLACEHOLDER = "描述你的目标，定义可衡量的成果，以获得最佳效果";
 
-/** 下拉里的一项：命令，或者 /model、/effort 后面的可选值。 */
+/** 下拉里的一项：命令，或者命令后面的可选值（/model、/effort）。 */
 interface Choice {
   key: string;
   label: string;
@@ -157,6 +163,10 @@ export function Composer({
   const [images, setImages] = useState<ImageInput[]>(() => (draftScope ? (imageDrafts.get(draftId) ?? []) : []));
   const imagesRef = useRef(images);
   imagesRef.current = images;
+  // 命令结果 / 图片出错：浮在输入框上方的一张卡（不挤输入框）。短回执几秒后自己收起。
+  const [notice, setNotice] = useState<{ title: string; body: string } | null>(null);
+  // 「目标」胶囊开着：这一条发出去就立成目标。
+  const [goalArmed, setGoalArmed] = useState(false);
   const draftKey = useRef(draftId);
   if (draftKey.current !== draftId) {
     drafts.set(draftKey.current, textRef.current);
@@ -164,6 +174,9 @@ export function Composer({
     draftKey.current = draftId;
     setText(drafts.get(draftId) ?? "");
     if (draftScope) setImages(imageDrafts.get(draftId) ?? []);
+    // 胶囊和提示是对着刚才那个会话的：留着的话，下一句会被立成这个会话的目标。
+    setGoalArmed(false);
+    setNotice(null);
   }
   useEffect(
     () => () => {
@@ -185,16 +198,13 @@ export function Composer({
   const [focused, setFocused] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
-  // 命令结果 / 图片出错：浮在输入框上方的一张卡（不挤输入框）。短回执几秒后自己收起。
-  const [notice, setNotice] = useState<{ title: string; body: string } | null>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [preview, setPreview] = useState<ImageInput | null>(null);
-  const [commands, setCommands] = useState<SlashCommand[] | null>(null);
+  const [table, setTable] = useState<CommandTable | null>(null);
+  const features = useFeatureHost();
   const [pick, setPick] = useState(0);
   const [slashClosed, setSlashClosed] = useState(false);
-  // 「目标」胶囊开着：这一条发出去就立成目标。
-  const [goalArmed, setGoalArmed] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -219,7 +229,12 @@ export function Composer({
     () =>
       store.onFill(threadId, (t, mode, imgs) => {
         setText((cur) => {
-          const next = mode === "append" && cur.trim() ? `${cur.replace(/\s*$/, " ")}${t}` : t;
+          const next =
+            mode === "append" && cur.trim()
+              ? `${cur.replace(/\s*$/, " ")}${t}`
+              : mode === "command"
+                ? t + cur.trimStart().replace(/^\/\S*\s*/, "")
+                : t;
           textRef.current = next;
           return next;
         });
@@ -264,8 +279,10 @@ export function Composer({
 
   // 「/」开头、还没敲空格：按前缀（再按包含）筛命令。
   const slashQuery = /^\/[^\s]*$/.test(text) ? text.slice(1).toLowerCase() : null;
-  // 「/model 」「/effort 」后面：直接列可选的模型 / 档位，选了就切（和右下角菜单同一个接口）。
-  const argMatch = /^\/(model|effort)\s+(\S*)$/.exec(text);
+  // 「/model 」这类参数是几选一的：敲了空格直接列出来，选了就跑。
+  const argTyped = /^\/([^\s/]+)\s+(\S*)$/.exec(text);
+  const argCommand = argTyped ? findOwn(commandEntries(), argTyped[1].toLowerCase()) : null;
+  const argMatch = argTyped && argCommand?.options ? { command: argCommand, query: argTyped[2].toLowerCase() } : null;
   // 「@xxx」在末尾（行首或空格后）：外面给了提及（Spatial Workspace 的画布会话）就列出来补全。
   const mentions = useContext(ComposerMentionsContext);
   const atMatch = mentions && slashQuery === null && !argMatch ? /(^|\s)@([^\s@]*)$/.exec(text) : null;
@@ -295,43 +312,53 @@ export function Composer({
   );
   const mentionHits = mentions ? findMentions(text, mentions.items()) : [];
   useEffect(() => {
-    if (slashQuery !== null && !commands) on.loadSlash().then(setCommands, () => setCommands([]));
+    if (slashQuery !== null && !table) on.loadCommands().then(setTable, () => setTable({ extensions: [], terminal: [] }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slashQuery !== null]);
 
-  const finish = (message: string) => {
+  /** 命令跑的时候能做的事。每次现拼：里面的设置要是最新的。 */
+  const commandHost = (): CommandHost => ({
+    threadId,
+    store,
+    settings,
+    draft: draftScope !== undefined,
+    openPanel: features.openPanel,
+    fill: (next) => {
+      setText(next);
+      setSlashClosed(false);
+      ref.current?.focus();
+    },
+    say: (body, title = "") => setNotice({ title, body }),
+    startGoal: (goal) => on.onStartGoal(goal, []),
+    armGoal: () => {
+      setGoalArmed(true);
+      ref.current?.focus();
+    },
+    openContext: () => setContextOpen(true),
+    setModel: on.onSetModel,
+    setReasoning: on.onSetReasoning,
+    compact: on.onCompact,
+  });
+  const runCommand = async (command: CommandEntry, args: string) => {
     setText("");
-    setNotice({ title: "", body: message });
+    setNotice(null);
+    if (command.needsSession && draftScope !== undefined) {
+      setNotice({ title: "", body: `先发一句话，会话开始后再用 /${command.name}。` });
+      return;
+    }
+    setBusy(true);
+    try {
+      await command.run(commandHost(), args);
+    } finally {
+      setBusy(false);
+    }
   };
   let choices: Choice[] = [];
   if (argMatch) {
-    const q = argMatch[2].toLowerCase();
-    choices =
-      argMatch[1] === "model"
-        ? settings.models
-            .filter((m) => `${m.id} ${m.label}`.toLowerCase().includes(q))
-            .map((m) => ({
-              key: m.id,
-              label: m.label,
-              desc: m.id === settings.modelId ? "当前" : m.id === m.label ? "" : m.id,
-              group: "切换模型",
-              run: () => {
-                on.onSetModel(m.id);
-                finish(`已切换到 ${m.label}`);
-              },
-            }))
-        : settings.reasoningOptions
-            .filter((e) => e.includes(q) || (EFFORT[e] ?? "").includes(q))
-            .map((e) => ({
-              key: e,
-              label: EFFORT[e] ?? e,
-              desc: e === settings.reasoning ? `${e} · 当前` : e,
-              group: "推理强度",
-              run: () => {
-                on.onSetReasoning(e);
-                finish(`推理强度：${EFFORT[e] ?? e}`);
-              },
-            }));
+    const { command, query } = argMatch;
+    choices = (command.options?.(commandHost()) ?? [])
+      .filter((o) => `${o.value} ${o.label}`.toLowerCase().includes(query))
+      .map((o) => ({ key: o.value, label: o.label, desc: o.note ?? "", group: command.description, run: () => void runCommand(command, o.value || o.label) }));
   } else if (atMatch && mentions) {
     const q = atMatch[2].toLowerCase();
     const rest = text.slice(0, atMatch.index + atMatch[1].length).trimEnd();
@@ -354,25 +381,40 @@ export function Composer({
           ref.current?.focus();
         },
       }));
-  } else if (slashQuery !== null && commands) {
-    const hit = [
-      ...commands.filter((c) => c.name.startsWith(slashQuery)),
-      ...commands.filter((c) => !c.name.startsWith(slashQuery) && c.name.includes(slashQuery)),
+  } else if (slashQuery !== null) {
+    const own = commandEntries();
+    choices = [
+      ...filterCommands(own.filter((c) => !c.hidden), slashQuery).map((c) => ({
+        key: `own:${c.name}`,
+        label: `/${c.name}`,
+        desc: c.description,
+        group: "命令",
+        run: () => {
+          // 几选一的接着列可选项；别的不带参数也能跑（`/goal` 开胶囊、`/schedule` 开对话框）。
+          if (c.options) setText(`/${c.name} `);
+          else void runCommand(c, "");
+        },
+      })),
+      // 和桌面端自己的重名的不列：敲了也是跑自己的。
+      ...filterCommands((table?.extensions ?? []).filter((c) => !findOwn(own, c.name)), slashQuery).map((c) => ({
+        key: `ext:${c.name}`,
+        label: c.display,
+        desc: c.description,
+        group: "技能与工作流",
+        run: () => {
+          if (!c.takesArgs) return void submit(`/${c.name}`, "auto");
+          setText(`/${c.name} `);
+          setSlashClosed(true);
+          ref.current?.focus();
+        },
+      })),
     ];
-    // 命令在前，技能 / 工作流在后，各自保持 Dock 给的顺序。
-    choices = [...hit.filter((c) => c.kind === "command"), ...hit.filter((c) => c.kind !== "command")].map((c) => ({
-      key: c.name,
-      label: c.display,
-      desc: c.description,
-      group: c.kind === "command" ? "命令" : "技能与工作流",
-      run: () => complete(c),
-    }));
   }
   const slashOpen = choices.length > 0 && !slashClosed;
   useEffect(() => {
     setPick(0);
     setSlashClosed(false);
-  }, [slashQuery, argMatch?.[0], atMatch?.[0]]);
+  }, [slashQuery, argMatch && text, atMatch?.[0]]);
   useEffect(() => {
     if (slashOpen) itemRefs.current[pick]?.scrollIntoView({ block: "nearest" });
   }, [pick, slashOpen]);
@@ -411,46 +453,18 @@ export function Composer({
     setImages((prev) => [...prev, ...added].slice(0, MAX_IMAGES));
   };
 
-  const complete = (c: SlashCommand) => {
-    if (c.name === "goal" || c.name === "context") {
-      // 在下拉里选中：直接开胶囊 / 开详情，不用再敲回车。
-      void submit(`/${c.name}`, "auto");
-    } else if (c.name === "model" || c.name === "effort") {
-      // 接着列可选项（上面的 argMatch），不关下拉。
-      setText(`/${c.name} `);
-      ref.current?.focus();
-    } else if (c.takesArgs) {
-      setText(`/${c.name} `);
-      setSlashClosed(true);
-      ref.current?.focus();
-    } else {
-      void submit(`/${c.name}`, "auto");
-    }
-  };
-
   const submit = async (raw: string, mode: SendMode) => {
     const trimmed = raw.trim();
     if ((!trimmed && images.length === 0) || busy) return;
-    // /help：下拉就是帮助，不去问 Dock（它的帮助文本混着终端专用命令）。
-    if (trimmed === "/help" || trimmed === "/?") {
-      setText("/");
-      setSlashClosed(false);
-      ref.current?.focus();
-      return;
-    }
-    // /goal 不带目标：打开「目标」胶囊（Dock 那边只会回一段填空模板）；/context：打开上下文详情。
-    if (trimmed === "/goal") {
-      setText("");
-      setGoalArmed(true);
-      ref.current?.focus();
-      return;
-    }
-    if (trimmed === "/context") {
-      setText("");
-      setContextOpen(true);
-      return;
-    }
     setNotice(null);
+    // 带着图的消息不当命令。命令表还没拉过（粘贴整行就回车）：先拉，才认得出是不是命令。
+    const known = table ?? (trimmed.startsWith("/") && images.length === 0 ? await on.loadCommands().catch(() => null) : null);
+    const route = images.length === 0 ? routeCommand(trimmed, commandEntries(), known ?? { extensions: [], terminal: [] }) : ({ to: "message" } as const);
+    if (route.to === "own") return runCommand(route.command, route.args);
+    if (route.to === "terminal") {
+      setNotice({ title: "", body: `/${route.name} 是终端里的命令，这里没有。敲「/」看这里能用的。` });
+      return;
+    }
     // 消息里有提及（`@vps:s1`）：去掉提及，发到那几个会话，不发给这个输入框自己的会话。
     const hits = mentions && !goalArmed && !trimmed.startsWith("/") ? findMentions(trimmed, mentions.items()) : [];
     if (mentions && hits.length > 0) {
@@ -487,16 +501,19 @@ export function Composer({
         }
         return;
       }
-      // 斜杠命令整行交给 Dock；带着图的消息不当命令。
-      if (trimmed.startsWith("/") && images.length === 0) {
-        const r = await on.onSlash(trimmed);
+      // 扩展命令整行交给 Dock；带着图的消息不当命令。
+      if (route.to === "extension") {
+        const r = await on.onExtension(trimmed);
         if (!r) return;
         if (r.kind === "filled") {
           setText(r.fill);
           ref.current?.focus();
           return;
         }
-        if (r.kind === "openSlot") on.onOpenSlot?.(r.slot);
+        if (r.kind === "openSlot") {
+          if (on.onOpenSlot) on.onOpenSlot(r.slot);
+          else setNotice({ title: "", body: "先发一句话，会话开始后再打开这个面板。" });
+        }
         if (r.kind === "notice") setNotice({ title: r.title, body: r.body });
         if (r.kind !== "passthrough") {
           setText("");
@@ -624,7 +641,7 @@ export function Composer({
             </div>
           ))}
           <div className="glass-popover-fill sticky -bottom-1.5 bg-white/95 px-2.5 pb-0.5 pt-1.5 text-[11px] text-ink-5">
-            ↑↓ 选择 · Tab / Enter {argMatch ? "确定" : "补全"} · Esc 收起
+            ↑↓ 选择 · Tab / Enter 确定 · Esc 收起
           </div>
         </div>
       ) : (

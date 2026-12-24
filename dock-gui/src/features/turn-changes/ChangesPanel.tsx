@@ -106,9 +106,10 @@ export function ChangesPanel({ kind, sessionId, onClose, lead, controls }: Panel
     if (!sessionId || asking) return;
     setAsking(true);
     const focus = changes ? ` 只看这一轮改的文件：${changes.files.map((f) => f.path).join("、")}` : "";
-    const r = await store.runSlash(sessionId, `/code-review${focus}`);
+    const r = await store.runExtension(sessionId, `/code-review${focus}`);
     setAsking(false);
-    if (r) host.toast("已让 Agent 开始审查，批注出来后落在这里");
+    if (r?.kind === "notice") host.toast(r.body);
+    else if (r) host.toast("已让 Agent 开始审查，批注出来后落在这里");
   };
 
   return (

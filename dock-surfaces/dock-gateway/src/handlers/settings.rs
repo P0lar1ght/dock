@@ -1057,67 +1057,97 @@ pub fn boot_project_plugins(
     tokio::spawn(async move { runner.boot_project(&page, &project).await });
 }
 
-/// `skill/list`：内置 / 用户级的技能列一次；每个已知项目自己那几层（`skills/`、
-/// `.agents/skills/`、`.dock/skills/`）按项目列。被更高层同名遮住的标出来。
+/// `skill/list`：跟项目无关的（内置、共享 `~/.agents/skills`、用户级）列一次；每个已知项目
+/// 自己那几层（`skills/`、`.agents/skills/`、`.dock/skills/`）按项目列。关掉的也列
+/// （`enabled: false`），被同名盖住的标出来。
 pub fn skill_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
-    use dock_spine::SkillScope;
-    let global = |scope: SkillScope| matches!(scope, SkillScope::Builtin | SkillScope::User);
-    let mut globals: Vec<(dock_spine::SkillInfo, Vec<String>)> = Vec::new();
+    use dock_spine::{LayeredSkill, SkillScope};
+    // 打开设置页时顺便把会话里用的那份对齐：页上看得到的，会话里就用得了。
+    if let Ok(skills) = skills(gateway) {
+        skills.refresh_all();
+    }
+    let row = |s: &LayeredSkill, project: Option<&str>, shadowed: bool, shadowed_in: &[String]| {
+        json!({
+            "name": s.skill.name,
+            "description": s.skill.description,
+            "scope": s.skill.scope.label(),
+            "path": s.skill.path.display().to_string(),
+            "userInvocable": s.skill.user_invocable,
+            "enabled": s.enabled,
+            "builtin": s.skill.scope == SkillScope::Builtin,
+            // 别的 agent 工具也在用的那个目录。
+            "shared": s.skill.scope == SkillScope::Shared,
+            "project": project,
+            "shadowed": shadowed,
+            // 跟项目无关的：在这些项目里被项目自己的同名技能盖住。
+            "shadowedIn": shadowed_in
+        })
+    };
+    // 跟项目无关的一份：被同样跟项目无关的盖住了没有，以及在哪些项目里被项目自己的盖住。
+    let mut globals: Vec<(LayeredSkill, bool, Vec<String>)> = Vec::new();
     let mut rows: Vec<Value> = Vec::new();
-    for project in known_projects(gateway) {
+    let mut seen = std::collections::HashSet::new();
+    let projects = known_projects(gateway);
+    for (project, skills) in projects.iter().zip(dock_spine::scan_projects(&projects)) {
         let shown = project.display().to_string();
-        for (skill, shadowed) in dock_spine::scan_all_with_shadowed(&project) {
-            if global(skill.scope) {
-                match globals.iter_mut().find(|(s, _)| s.path == skill.path) {
-                    Some((_, by)) if shadowed => by.push(shown.clone()),
-                    Some(_) => {}
-                    None => globals.push((
-                        skill,
-                        if shadowed {
-                            vec![shown.clone()]
-                        } else {
-                            Vec::new()
-                        },
-                    )),
+        for skill in skills {
+            if !skill.skill.scope.is_global() {
+                if seen.insert(skill.skill.path.clone()) {
+                    rows.push(row(&skill, Some(&shown), skill.shadowed_by.is_some(), &[]));
                 }
                 continue;
             }
-            if rows
+            let at = match globals
                 .iter()
-                .any(|r| r["path"] == json!(skill.path.display().to_string()))
+                .position(|(s, ..)| s.skill.path == skill.skill.path)
             {
-                continue;
+                Some(at) => at,
+                None => {
+                    globals.push((skill.clone(), false, Vec::new()));
+                    globals.len() - 1
+                }
+            };
+            match skill.shadowed_by {
+                Some(by) if by.is_global() => globals[at].1 = true,
+                Some(_) => globals[at].2.push(shown.clone()),
+                None => {}
             }
-            rows.push(json!({
-                "name": skill.name,
-                "description": skill.description,
-                "scope": skill.scope.label(),
-                "path": skill.path.display().to_string(),
-                "userInvocable": skill.user_invocable,
-                "project": shown,
-                "shadowed": shadowed,
-                "shadowedIn": []
-            }));
         }
     }
     let mut skills: Vec<Value> = globals
-        .into_iter()
-        .map(|(s, by)| {
-            json!({
-                "name": s.name,
-                "description": s.description,
-                "scope": s.scope.label(),
-                "path": s.path.display().to_string(),
-                "userInvocable": s.user_invocable,
-                "project": null,
-                "shadowed": false,
-                // 在这些项目里被项目自己的同名技能盖住。
-                "shadowedIn": by
-            })
-        })
+        .iter()
+        .map(|(s, shadowed, by)| row(s, None, *shadowed, by))
         .collect();
     skills.extend(rows);
     Ok(json!({ "skills": skills }))
+}
+
+fn skills(gateway: &GatewayHandle) -> Result<std::sync::Arc<dock_spine::Skills>, RpcError> {
+    gateway
+        .ctx()
+        .get::<dock_spine::Skills>(dock_spine::SKILLS)
+        .ok_or_else(|| RpcError::app("unavailable", "技能服务没有挂载"))
+}
+
+/// `skill/enable { path, enabled }`：开关一份技能（`path` 是它的 SKILL.md，得是 `skill/list`
+/// 列得出的）。记在用户配置 `[skills] disabled`，所有会话立刻跟着变。
+pub fn skill_enable(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
+    let path = std::path::PathBuf::from(text(&params, "path")?);
+    let enabled = flag(&params, "enabled")?;
+    skills(gateway)?
+        .set_enabled(&known_projects(gateway), &path, enabled)
+        .map_err(|e| RpcError::app("skill_failed", e))?;
+    skill_list(gateway)
+}
+
+/// `skill/delete { path }`：卸载一份技能——整个目录移到系统废纸篓。自带的、目录里还套着别的
+/// 技能的不行。
+pub fn skill_delete(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
+    let path = std::path::PathBuf::from(text(&params, "path")?);
+    skills(gateway)?
+        .uninstall(&known_projects(gateway), &path)
+        .map_err(|e| RpcError::app("skill_failed", e))?;
+    skill_list(gateway)
 }
 
 /// `secret/list`：插件密钥的名字（不回值）。
@@ -1354,6 +1384,16 @@ pub fn gateway_settings() -> Plugin {
                         protocol::SKILL_LIST,
                         TRUSTED,
                         method(|gw, _| async move { skill_list(&gw) }),
+                    ),
+                    (
+                        protocol::SKILL_ENABLE,
+                        TRUSTED,
+                        method(|gw, params| async move { skill_enable(&gw, params) }),
+                    ),
+                    (
+                        protocol::SKILL_DELETE,
+                        TRUSTED,
+                        method(|gw, params| async move { skill_delete(&gw, params) }),
                     ),
                     (
                         protocol::SECRET_LIST,

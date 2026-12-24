@@ -25,6 +25,7 @@ fn home_with_rules() -> &'static std::path::Path {
     HOME.get_or_init(|| {
         let path = tempfile::tempdir().unwrap().keep();
         std::env::set_var("DOCK_HOME", &path);
+        std::env::set_var("DOCK_AGENTS_HOME", path.join(".agents"));
         std::env::set_var("DOCK_CUA_DRIVER", "off");
         std::fs::write(path.join("AGENTS.md"), RULE).unwrap();
         path

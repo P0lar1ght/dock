@@ -2,7 +2,7 @@
 // 只在这里往宿主登记，宿主不 import 本目录。
 
 import { GitCompareArrows } from "lucide-react";
-import { registerPanel, registerPanelMenuItem, registerTurnFooter } from "../registry";
+import { registerCommand, registerPanel, registerPanelMenuItem, registerTurnFooter } from "../registry";
 import { ChangesPanel } from "./ChangesPanel";
 import { TurnChangesCard } from "./TurnChangesCard";
 
@@ -11,3 +11,4 @@ registerTurnFooter(TurnChangesCard);
 registerPanel({ prefix: "changes", Panel: ChangesPanel, poppable: false, single: true, label: "审查", icon: GitCompareArrows });
 // 「再叠一页」菜单里也列一行。
 registerPanelMenuItem({ kind: "changes:worktree", prefix: "changes", label: "审查", icon: GitCompareArrows });
+registerCommand({ name: "changes", aliases: ["diff"], description: "看改了哪些文件", needsSession: true, run: (host) => host.openPanel("changes:worktree") });

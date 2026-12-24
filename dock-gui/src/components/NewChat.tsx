@@ -29,6 +29,7 @@ export function NewChat({
   projects,
   initialCwd,
   initialPreset,
+  initialCommand = null,
   remoteName,
   onPickComputer,
   canChat,
@@ -48,6 +49,8 @@ export function NewChat({
   initialCwd: string | null;
   /** 从侧栏某个项目进来时带的预设。 */
   initialPreset: string | null;
+  /** 一打开就放到输入框开头的命令（技能页的「立即试用」）；打了一半的字留在它后面。 */
+  initialCommand?: string | null;
   /** 连的是远程 Dock：「此计算机」换成它的名字。 */
   remoteName: string | null;
   /** 换计算机（`"local"` 或远程连接 id）：切到那台的新对话页。 */
@@ -135,12 +138,21 @@ export function NewChat({
   // 开会话之前点的开场示例：Composer 挂上再填。之后换项目不重填，免得盖掉正在打的字。
   useEffect(() => {
     if (!threadId) return;
-    if (!seeded.current && draft) {
-      store.fillComposer(threadId, draft, "replace");
+    if (!seeded.current) {
+      if (draft) store.fillComposer(threadId, draft, "replace");
+      else if (initialCommand) store.fillComposer(threadId, initialCommand, "command");
       draft = "";
     }
     seeded.current = true;
   }, [threadId]);
+
+  /** 会话里有东西了：忘掉草稿，露到侧栏，进去。 */
+  const started = async (id: string) => {
+    draft = "";
+    forgetDraft(gw, draftScope);
+    await store.revealPending(id);
+    onStarted(id);
+  };
 
   return (
     <div className={bare ? "flex flex-col" : "flex min-h-0 flex-1 flex-col"}>
@@ -241,34 +253,29 @@ export function NewChat({
             onSend={async (text, images, mode) => {
               keep.current = true;
               const ok = await store.send(threadId, text, images, mode);
-              if (!ok) {
-                keep.current = false;
-                return false;
-              }
-              draft = "";
-              forgetDraft(gw, draftScope);
-              await store.revealPending(threadId);
-              onStarted(threadId);
-              return true;
+              if (ok) await started(threadId);
+              else keep.current = false;
+              return ok;
             }}
             onStop={() => store.cancel(threadId)}
             onSetModel={(m) => store.setModel(threadId, m)}
             onSetApproval={(mode) => store.setApproval(threadId, mode)}
             onSetReasoning={(effort) => store.setReasoning(threadId, effort)}
-            loadSlash={store.slashCommands}
-            onSlash={(text) => store.runSlash(threadId, text)}
+            loadCommands={store.commandTable}
+            onExtension={async (text) => {
+              keep.current = true;
+              const r = await store.runExtension(threadId, text);
+              // 开了一轮（技能、工作流）：这就是一个会话了，进去看。
+              if (r?.kind === "submitted") await started(threadId);
+              else keep.current = false;
+              return r;
+            }}
             onStartGoal={async (text, images) => {
               keep.current = true;
               const ok = await store.startGoal(threadId, text, images);
-              if (!ok) {
-                keep.current = false;
-                return false;
-              }
-              draft = "";
-              forgetDraft(gw, draftScope);
-              await store.revealPending(threadId);
-              onStarted(threadId);
-              return true;
+              if (ok) await started(threadId);
+              else keep.current = false;
+              return ok;
             }}
             loadContext={() => store.contextBreakdown(threadId)}
             onCompact={() => void store.compact(threadId)}

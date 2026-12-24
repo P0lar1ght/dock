@@ -193,6 +193,12 @@ prompt_cache = true
 # Default headless (CI-safe). Toggle from /browser with `h`, or set here.
 # DOCK_BROWSER_HEADED (any non-empty) overrides to headed at launch; empty/unset → use [browser].headed.
 #
+# 关掉的技能：写技能目录（SKILL.md 所在的那个），绝对路径或 ~/ 开头。只认用户配置。
+# 桌面端 设置 › 技能 的开关写的就是这里；同名技能别的层还有一份的，那份照常。
+# ~/.agents/skills（Codex 等工具共用的那个目录）里的默认也读，不想用的在这里关。
+# [skills]
+# disabled = ["~/.agents/skills/aws-cdk", "~/.dock/skills/release-notes"]
+
 # 智能授权（审批选「智能授权」时）：规则拿不准的操作交给判断模型给四维评估，策略引擎按阈值裁。
 # 优先用 SystemOne 决策模型（模型目录里 api_backends = ["systemone"] 的条目）：实测 72 条错放行 0、准确 95.8%、
 # P50 约 0.4s。带思考的生成式 LLM 很难稳定使用（慢、常判不成），只作保守兜底、不保证体验；

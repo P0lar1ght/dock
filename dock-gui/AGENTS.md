@@ -58,8 +58,16 @@
 - 媒体的字节走 `fs/read { raw }` 拼 Blob（chat-media/load.ts）：本机远程同一条路；读出来会变高的块用 useHoldScroll。
 - 回复里路径可点要有 PathLinkContext（Transcript / 子代理面板给）；没给就是普通行内代码。
 - 工具卡画法在 components/tools/specs.tsx：按 Dock 实际输出写，认不出就退回原文，别丢信息。
-- 工作流流程图在 components/workflow/（插件页、运行卡共用）：节点来自 Dock 的 rhai/outline，GUI 只排版。
+- 工作流分两处画，别再共用一张图：
+  - 流程图（components/workflow/，插件页 + 右侧面板 `flow:<runId>`）说「它会做什么」：节点来自 rhai/outline，GUI 只排版；
+  - 运行卡（features/workflows/WorkflowCard.tsx）说「到哪了、得出了什么」：只用 run 的数据，分步在 dock-core 的 workflowSteps。
+- 流程图平时只出人话；条件原文、日志、行号放在「判断细节」里。没写说明的给通用说法（model.ts，有测试），不显示变量名。
 - 流程图缺语义（新的步骤、变量跟不回来）先改 dock-harness/dock-scripting 的 src/flow.rs，别在 GUI 里扫脚本文本。
+- 输入框命令：桌面端自己登记（`registerCommand`，基本的一套在 features/commands），做桌面端的动作。
+  - 终端的命令（`slash/list` 里 `kind: command` 的）不列、不跑，也不当 API 用：缺方法就去网关加一个，别发 `/sandbox on` 这种文字。
+  - 技能 / 工作流 / 插件的命令走 `store.runExtension`；回 `submitted` 就是开了一轮，新对话页要跟着进会话。
+  - 归谁管在 components/composerCommands.ts（纯函数，有测试）；要主窗口做的事用 `askApp("dock:…")`，没人接要给提示。
+- 图标用 lucide；没有合适的画在 components/icons.ts（同样 24 网格、圆头、2px）。代表插件一律用那里的 PluginIcon。
 - 新工具卡先录真实输出（docs/TOOL-CARDS.md「重跑实测」），样本放 src/preview/fixtures/。
 - MCP App 界面只经 AppFrame（官方 AppBridge）：server 由宿主按实例定死，不信 iframe 传来的。
 - MCP App iframe 只给 allow-scripts；CSP 用 dock-core appCsp，权限只照给写剪贴板。
@@ -189,7 +197,11 @@
 - 没保存就离开整页：草稿留在内存（PresetStudio 的 stashes），回来接着改。
 - 技能 / MCP / 插件 / 开场示例那几步看网关能力 `presetScopes`，老 Dock 不画。
 - 插件在侧栏「插件」整页（components/plugins/PluginsPage.tsx），不放回设置页。
-- 设置页「技能与密钥」只留技能和全局密钥。单颗插件的设置卡在插件页，经 registry 的 pluginSettingsPanelEntry 挂上，宿主不 import features/plugins。
+- 技能页（settings/Skills.tsx）：按 个人 / 各项目 / Dock 自带 分组；点一行开详情，看全文、开关、卸载、立即试用。
+- 个人 = `~/.dock/skills` + 各工具共用的 `~/.agents/skills`（行上 `shared`）；卸载共用的要说清别的工具也会没有。
+- 开关和卸载都在 Dock 侧（`skill/enable`、`skill/delete`），回整张表就地换；自带的只能关。
+- 「立即试用」发 `dock:new-chat { cwd, text }`：开新对话，命令放到输入框最前面，打了一半的字留着。
+- 设置页「技能」「密钥」各一页：密钥页列全部名字，写明谁在用（模型供应商 / 插件）。单颗插件的设置卡在插件页，经 registry 的 pluginSettingsPanelEntry 挂上，宿主不 import features/plugins。
 - 别处打开插件页发 `dock:open-plugins`。
 - 插件源码按绝对路径走 fs/read、fs/write（components/plugins/files.ts），不绑会话。用户级 ~/.dock/plugins 也能在这一页改。
 - 工具中文简介在 preset/toolGroups.ts；Dock 给的是英文。

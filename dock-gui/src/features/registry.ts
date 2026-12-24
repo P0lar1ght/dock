@@ -14,6 +14,7 @@
 // - 文件编辑器：文件面板里改文本文件用的编辑器（只有一个）。
 // - 侧栏整页：导航里多一项，点开盖住会话区的一整页（记忆图谱）。
 // - 独立窗口：按 URL 查询参数认领一扇窗整页画什么（CUA 悬浮画中画）。
+// - 输入框命令：敲「/」列出来的桌面端命令（基本的一套在 features/commands）。
 // - 主窗口后台：主窗口启动时跑、不画东西，看所有网关上的会话（CUA 画中画什么时候开）。
 //
 // 加新类型：在这里加一张表 + 一个宿主插槽，别让宿主 import 功能目录。
@@ -21,8 +22,8 @@
 import { createContext, useContext, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { DiffFile, ToolStatus, TurnChanges } from "dock-core";
-import type { ImageInput, SessionSummary } from "../model";
-import type { SendMode } from "../dock/store";
+import type { ComposerSettings, ImageInput, SessionSummary } from "../model";
+import type { DockStore, SendMode } from "../dock/store";
 import type { PathTarget } from "../components/markdown/pathLink";
 import type { MediaItem, MediaLayout } from "../components/markdown/media";
 import { prefs } from "../dock/prefs.ts";
@@ -40,6 +41,65 @@ export interface FeatureHost {
 const noHost: FeatureHost = { openPanel() {}, closePanel() {}, toast() {} };
 export const FeatureHostContext = createContext<FeatureHost>(noHost);
 export const useFeatureHost = () => useContext(FeatureHostContext);
+
+// ---- 输入框命令 ----
+// 桌面端自己的命令：做的是桌面端的动作（开页面、开面板、改这个会话的设置），不借终端的。
+// 终端的命令归终端，这里不列也不跑；技能、工作流、插件登记的命令由 Dock 报上来，各端共用。
+
+export interface CommandHost {
+  threadId: string;
+  store: DockStore;
+  settings: ComposerSettings;
+  /** 新对话页：会话还没开始。 */
+  draft: boolean;
+  /** 右侧开一个面板。 */
+  openPanel: (kind: string) => void;
+  /** 填进输入框，不发。 */
+  fill: (text: string) => void;
+  /** 输入框上方的一条提示。 */
+  say: (body: string, title?: string) => void;
+  /** 输入框自己的几样。 */
+  startGoal: (text: string) => Promise<boolean>;
+  armGoal: () => void;
+  openContext: () => void;
+  setModel: (id: string) => void;
+  setReasoning: (effort: string) => void;
+  compact: () => void;
+}
+
+export interface CommandOption {
+  /** 选中后当参数交给 `run`。 */
+  value: string;
+  label: string;
+  note?: string;
+}
+
+export interface CommandEntry {
+  /** 不带「/」，小写。 */
+  name: string;
+  aliases?: string[];
+  description: string;
+  /** 参数是几选一：敲了空格就列出来。 */
+  options?: (host: CommandHost) => CommandOption[];
+  /** 要有会话才用得上（右侧面板这类）：新对话页里敲了给一句提示。 */
+  needsSession?: boolean;
+  /** 不进菜单（`/help`：菜单本身就是帮助）。 */
+  hidden?: boolean;
+  run: (host: CommandHost, args: string) => void | Promise<unknown>;
+}
+
+const commands: CommandEntry[] = [];
+
+export function registerCommand(...entries: CommandEntry[]) {
+  commands.push(...entries);
+}
+
+export const commandEntries = () => commands;
+
+/** 叫主窗口做一件事（`dock:…` 事件）；没人接（单独的会话窗）回 `false`。 */
+export function askApp(name: string, detail?: unknown): boolean {
+  return !window.dispatchEvent(new CustomEvent(name, { detail, cancelable: true }));
+}
 
 // ---- 侧栏整页 ----
 

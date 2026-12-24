@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -18,7 +19,9 @@ use crate::session::compaction::{
     CompactPhase, CompactProgress, CompactStatus, CompactTrigger, PageCompaction,
 };
 pub use dock_base::types::{is_main_identity, ROOT_IDENTITY, TAB_IDENTITY_PREFIX};
-use dock_base::types::{LogEvent, COMPACT_NOTICE, STEER_REMINDER, TURN_STOPPED_REMINDER};
+use dock_base::types::{
+    LogEvent, COMMAND_CALL_PREFIX, COMPACT_NOTICE, STEER_REMINDER, TURN_STOPPED_REMINDER,
+};
 use dock_base::usage::{PromptUsage, TokenUsage as CallUsage, UsageLedger, UsageTotals};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -181,6 +184,37 @@ fn user_image_rows(events: &[LogEvent]) -> Vec<Vec<dock_base::types::UserImage>>
 
 fn model_visible(event: &LogEvent) -> bool {
     !matches!(event, LogEvent::Notice { .. } | LogEvent::TurnEnd(_))
+}
+
+/// 命令结果给模型看最多这么多字；用户那边的卡片是全文。
+const COMMAND_RESULT_CHARS: usize = 8_000;
+
+/// 这条事件在模型历史里的样子，`None` = 模型看不到。
+///
+/// 用户用命令直接跑的工具（[`COMMAND_CALL_PREFIX`]）改写成一条说明：它前面没有模型的
+/// `tool_calls`，原样发是一条没人认领的工具结果；替模型补一条调用也不行——开着思考的
+/// 上游要求带工具调用的消息附上推理内容，补不出来。只看事件本身，每次改写出来都一样，
+/// 不会动已经发出去的前缀。
+fn for_model(event: &LogEvent) -> Option<Cow<'_, LogEvent>> {
+    match event {
+        LogEvent::ToolExecute {
+            id,
+            name,
+            arguments,
+            content,
+            ..
+        } if id.starts_with(COMMAND_CALL_PREFIX) => {
+            let mut shown: String = content.chars().take(COMMAND_RESULT_CHARS).collect();
+            if shown.len() < content.len() {
+                shown.push_str("\n…（后面还有，用户看得到全文）");
+            }
+            Some(Cow::Owned(LogEvent::SystemReminder(format!(
+                "<system-reminder>\n上面这句是用户的命令，已经直接跑了工具 {name}（参数 {arguments}），\
+                 不是你调用的，不用再跑一遍。结果：\n{shown}\n</system-reminder>"
+            ))))
+        }
+        _ => model_visible(event).then_some(Cow::Borrowed(event)),
+    }
 }
 
 fn llm_output_is_empty(out: &dock_base::types::LlmOutput) -> bool {
@@ -1537,22 +1571,22 @@ impl Sessions {
     pub(crate) fn for_each_model_event(&self, mut f: impl FnMut(&LogEvent)) {
         let prefix = self.compact_prefix.lock().unwrap();
         let Some(prefix) = prefix.as_ref() else {
-            for event in self.events.lock().unwrap().iter() {
-                if model_visible(event) {
-                    f(event);
-                }
-            }
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(for_model)
+                .for_each(|event| f(&event));
             return;
         };
         let from = *self.compact_from.lock().unwrap();
         let events = self.events.lock().unwrap();
         let start = from.min(events.len());
-        for event in prefix
+        prefix.iter().for_each(&mut f);
+        events[start..]
             .iter()
-            .chain(events[start..].iter().filter(|e| model_visible(e)))
-        {
-            f(event);
-        }
+            .filter_map(for_model)
+            .for_each(|event| f(&event));
     }
 
     /// History sent to the sampler. After compact this is the summary prefix
@@ -1560,15 +1594,23 @@ impl Sessions {
     pub fn model_history(&self) -> Vec<LogEvent> {
         let prefix = self.compact_prefix.lock().unwrap();
         let Some(prefix) = prefix.as_ref() else {
-            let mut out = self.events();
-            out.retain(model_visible);
-            return out;
+            let events = self.events.lock().unwrap();
+            return events
+                .iter()
+                .filter_map(for_model)
+                .map(Cow::into_owned)
+                .collect();
         };
         let from = *self.compact_from.lock().unwrap();
         let events = self.events.lock().unwrap();
         let start = from.min(events.len());
         let mut out = prefix.clone();
-        out.extend(events[start..].iter().filter(|e| model_visible(e)).cloned());
+        out.extend(
+            events[start..]
+                .iter()
+                .filter_map(for_model)
+                .map(Cow::into_owned),
+        );
         out
     }
 

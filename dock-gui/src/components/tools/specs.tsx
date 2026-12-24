@@ -31,8 +31,7 @@ import {
   Navigation,
   NotebookPen,
   Pencil,
-  Puzzle,
-  Radar,
+    Radar,
   Search,
   Sparkles,
   Square,
@@ -41,6 +40,7 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
+import { PluginIcon } from "../icons";
 import { Markdown } from "../Markdown";
 import { fileType } from "../fileType";
 import { drawingOf, type Drawing } from "../../dock/drawing";
@@ -581,7 +581,7 @@ SIMPLE.cordis_plugin = (a, out) => {
   const failed = /没跑起来|^错误/.test(out);
   const disabled = /^已停用/.test(out);
   return {
-    icon: Puzzle,
+    icon: PluginIcon,
     verb: str(a.action) === "disable" ? "Disable" : "Reload",
     detail: str(a.id) || firstString(a),
     note: out ? <Badge tone={failed ? "red" : disabled ? "gray" : "green"}>{failed ? "失败" : disabled ? "已停用" : "运行中"}</Badge> : undefined,
@@ -589,16 +589,16 @@ SIMPLE.cordis_plugin = (a, out) => {
   };
 };
 for (const name of ["cordis_call", "cordis_promote", "cordis_stop", "cordis_undefine"]) {
-  SIMPLE[name] = (a) => ({ icon: Puzzle, verb: titleCase(name.replace("cordis_", "")), detail: str(a.pluginId) || str(a.name) || firstString(a), body: (o, x) => <GenericBody args={x} output={o} /> });
+  SIMPLE[name] = (a) => ({ icon: PluginIcon, verb: titleCase(name.replace("cordis_", "")), detail: str(a.pluginId) || str(a.name) || firstString(a), body: (o, x) => <GenericBody args={x} output={o} /> });
 }
 SIMPLE.cordis_inspect = (a) => ({
-  icon: Puzzle,
+  icon: PluginIcon,
   verb: "Inspect",
   detail: str(a.plugin) || str(a.what) || str(a.pluginId) || str(a.path) || "插件",
   body: (o) => <Plain lines={o.split("\n")} tone="ink" />,
 });
 SIMPLE.cordis_define = (a, out) => ({
-  icon: Puzzle,
+  icon: PluginIcon,
   verb: "Define",
   detail: str(a.name) || str(a.purpose),
   note: str(a.factory) ? <Badge tone="purple">{str(a.factory)}</Badge> : undefined,
@@ -614,7 +614,7 @@ SIMPLE.cordis_define = (a, out) => ({
 SIMPLE.cordis_run = (a, out) => {
   const r = parseJson(out) as { status?: string; pluginId?: string; packageId?: string; pluginRunId?: string; host?: { fiberState?: string; provides?: string[]; waitingFor?: string[] } } | undefined;
   return {
-    icon: Puzzle,
+    icon: PluginIcon,
     verb: "Run",
     detail: [str(a.pluginId), str(a.packageId)].filter(Boolean).join(" · "),
     note: r?.status ? <Badge tone={r.status === "running" ? "green" : r.status === "failed" ? "red" : "gray"}>{r.status}</Badge> : undefined,

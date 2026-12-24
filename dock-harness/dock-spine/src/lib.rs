@@ -91,7 +91,7 @@ pub use host::permissions::{
     permissions, permissions_on, Decision, GateHost, PermissionPrompt, Permissions, RunApproval,
 };
 pub use host::plugin_settings::{plugin_settings, FieldErrors, PluginSettings};
-pub use host::sandbox::sandbox as sandbox_plugin;
+pub use host::sandbox::{export_sandbox, sandbox as sandbox_plugin, set_sandbox};
 pub use host::session_port::{QueuedItem, SessionPort, SessionRef};
 pub use host::settings::{settings, AppSettings, MermaidEngineKind, ModelOverride, PermissionMode};
 pub use host::settings_commands::settings_commands;
@@ -241,7 +241,7 @@ pub use tools::sched::{
     parse_interval, tool_scheduler, FireNote, LoopFireMode, SCHEDULER_CREATE_TOOL_NAME,
 };
 pub use tools::skills::{
-    scan_all_with_shadowed, skills, tool_skills, SkillInfo, SkillScope, Skills,
+    scan_projects, skills, tool_skills, LayeredSkill, SkillInfo, SkillScope, Skills,
 };
 pub use tools::task::admission::SubagentLimits;
 pub use tools::task::detach::{open_independent, Open as OpenIndependent};
@@ -263,6 +263,6 @@ pub use tools::web_fetch::{tool_web, web_fetch_params, WebFetchParams};
 pub use tools::workflow::{
     check_workflow_script, extra_tool_slash_arguments, tool_workflow, workflow_catalog,
     workflow_command, workflow_command_arguments, workflow_slash_arguments, WorkflowAgentRow,
-    WorkflowCatalogEntry, WorkflowChanged, WorkflowCheck, WorkflowInfo, WorkflowRunSnap, Workflows,
-    WORKFLOW_TOOL_NAME,
+    WorkflowCatalogEntry, WorkflowChanged, WorkflowCheck, WorkflowInfo, WorkflowPhaseRun,
+    WorkflowResultView, WorkflowRunSnap, Workflows, WORKFLOW_TOOL_NAME,
 };

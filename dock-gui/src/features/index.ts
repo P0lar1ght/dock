@@ -1,5 +1,6 @@
 // 各功能目录在这里引一次，各自往 registry 登记（见 features/registry.ts）。
 
+import "./commands";
 import "./plugins";
 import "./side-chat";
 import "./file-preview";

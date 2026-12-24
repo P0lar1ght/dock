@@ -33,9 +33,13 @@ pub struct WorkflowRunSnap {
     /// 每变一次加一（同 grok）。客户端拿它丢掉比手上旧的快照——拉列表和推送会交错到达。
     pub revision: u64,
     pub name: String,
+    /// 给人看的名字（脚本 `meta.title`）。没写是 `None`，界面显示 `name`。
+    pub title: Option<String>,
     pub objective: String,
     pub status: String,
     pub current_phase: Option<String>,
+    /// 走过的每一步：用时、这一步最后一条 `log()`。按第一次进去的先后。
+    pub phase_runs: Arc<Vec<WorkflowPhaseRun>>,
     pub elapsed_ms: u64,
     pub received_at: Instant,
     /// 墙钟启动时刻（界面显示「几点起的」、按它排序）。
@@ -46,6 +50,8 @@ pub struct WorkflowRunSnap {
     /// `complete(#{ …, data: … })` 里的 `data`：给界面的结构化结果（比如 code-review 的批注），
     /// 不摊进 `result_summary`——那份要进模型上下文。
     pub result_data: Option<Arc<serde_json::Value>>,
+    /// 从 `complete()` 的结果里认出来的几样，给界面分开摆。
+    pub result_view: Option<WorkflowResultView>,
     pub agents_running: u32,
     /// 本次 run 的子代理调用上限（`workflow` 工具的 `agent_budget`）。
     pub agent_budget: u64,
@@ -65,12 +71,48 @@ pub struct WorkflowRunSnap {
     pub script: Arc<str>,
 }
 
+/// 走过的一步。同一个标题再进一次（循环里的 `phase()`）接着算，不另起一条。
+#[derive(Clone, Debug)]
+pub struct WorkflowPhaseRun {
+    pub title: String,
+    /// 在这一步里脚本最后 `log()` 的那句：界面拿它当这一步的结论。
+    pub note: Option<String>,
+    /// 之前几次进出攒下的用时。
+    past_ms: u64,
+    /// 正在这一步里：这次进来的时刻。
+    since: Option<Instant>,
+}
+
+impl WorkflowPhaseRun {
+    /// 这一步用了多久，正在走的算到现在。
+    pub fn elapsed_ms(&self) -> u64 {
+        self.past_ms + self.since.map_or(0, |at| at.elapsed().as_millis() as u64)
+    }
+}
+
+/// `complete(#{ … })` 里界面认得的几个键；都没有时界面退回整段 `result_summary`。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkflowResultView {
+    /// `status`：`clean` / `partial` / `verified`…，脚本自己定。
+    pub status: Option<String>,
+    /// `path`：产出的文件。
+    pub path: Option<String>,
+    /// `summary`：一两句结论。
+    pub summary: Option<String>,
+    /// `report`：正文（Markdown）；结果就是一段文字时是它本身。
+    pub report: Option<String>,
+}
+
 /// run 里一个子代理的状态行。overlay 详情页右栏按它渲染。
 #[derive(Clone, Debug)]
 pub struct WorkflowAgentRow {
+    /// 脚本派它的先后。`parallel` 的几个抢着起跑，行的先后不等于脚本里的先后。
+    pub order: u64,
     pub agent_id: String,
     /// `agent(label:)`，没给就是角色名。
     pub label: String,
+    /// `agent(title:)`：它在做什么。
+    pub title: Option<String>,
     /// `agent(phase:)`——这个孩子属于哪个阶段。
     pub phase: Option<String>,
     /// `running` / `done` / `failed` / `cancelled`。
@@ -79,12 +121,59 @@ pub struct WorkflowAgentRow {
     pub duration_ms: u64,
     /// 这个孩子发给父级的最后一条消息。不进主线程上下文，只做可见进度。
     pub latest_report: Option<String>,
+    /// 做完交回了什么（「6 条论据」），按 `output_schema` 数出来。
+    pub outcome: Option<String>,
 }
 
 impl WorkflowRunSnap {
+    /// 进到 `title` 这一步：前一步的用时先结清。
+    pub(super) fn enter_phase(&mut self, title: String) {
+        if self.current_phase.as_deref() == Some(title.as_str()) {
+            return;
+        }
+        self.leave_phase();
+        let runs = Arc::make_mut(&mut self.phase_runs);
+        let since = Some(Instant::now());
+        match runs.iter_mut().find(|p| p.title == title) {
+            Some(phase) => phase.since = since,
+            None => runs.push(WorkflowPhaseRun {
+                title: title.clone(),
+                note: None,
+                past_ms: 0,
+                since,
+            }),
+        }
+        self.current_phase = Some(title);
+    }
+
+    /// 结清正在走的那一步（换步、收尾时）。
+    fn leave_phase(&mut self) {
+        for phase in Arc::make_mut(&mut self.phase_runs) {
+            phase.past_ms = phase.elapsed_ms();
+            phase.since = None;
+        }
+    }
+
+    /// 脚本 `log()` 了一句：记成当前这一步的结论，后来的盖掉前面的。
+    pub(super) fn note_phase(&mut self, message: &str) {
+        if let Some(phase) = Arc::make_mut(&mut self.phase_runs)
+            .iter_mut()
+            .find(|p| p.since.is_some())
+        {
+            phase.note = Some(message.to_string());
+        }
+    }
+
     /// 最新一条脚本进度，给任务条和 overlay 行用。
     pub fn latest_log(&self) -> Option<&str> {
         self.logs.last().map(String::as_str)
+    }
+
+    /// 子代理行，按脚本派它们的先后（`agents` 是起跑先后）。
+    pub fn agents_in_order(&self) -> Vec<&WorkflowAgentRow> {
+        let mut rows: Vec<_> = self.agents.iter().collect();
+        rows.sort_by_key(|row| row.order);
+        rows
     }
 
     /// 还在跑的子代理数。
@@ -490,12 +579,14 @@ async fn handle_launch(
         tool_call_id,
         revision: 0,
         name: display.clone(),
+        title: resolved.meta.title.clone().filter(|t| !t.trim().is_empty()),
         // 这次要做什么（同 grok 取 `args.objective`；deep-research 的入参叫 `query`），
         // 没有才退回脚本自己的描述。界面上 run 的那一行显示的就是它。
         objective: objective_of(input.args.as_ref())
             .unwrap_or_else(|| resolved.meta.description.clone()),
         status: "active".into(),
         current_phase: None,
+        phase_runs: Arc::new(Vec::new()),
         elapsed_ms: 0,
         received_at: Instant::now(),
         started_wall: std::time::SystemTime::now(),
@@ -503,6 +594,7 @@ async fn handle_launch(
         pause_message: None,
         result_summary: None,
         result_data: None,
+        result_view: None,
         agents_running: 0,
         agent_budget,
         agents_used: 0,
@@ -600,6 +692,7 @@ fn objective_of(args: Option<&serde_json::Value>) -> Option<String> {
 
 /// 引擎的结局落到快照上。
 fn settle(snap: &mut WorkflowRunSnap, outcome: &WorkflowOutcome) {
+    snap.leave_phase();
     match outcome {
         WorkflowOutcome::Completed { result } => {
             snap.status = "complete".into();
@@ -607,6 +700,7 @@ fn settle(snap: &mut WorkflowRunSnap, outcome: &WorkflowOutcome) {
             if let Some(data) = shown.as_object_mut().and_then(|map| map.remove("data")) {
                 snap.result_data = Some(Arc::new(data));
             }
+            snap.result_view = result_view(&shown);
             snap.result_summary = Some(readable_result(&shown));
         }
         WorkflowOutcome::Paused { kind, message } => {
@@ -625,6 +719,31 @@ fn settle(snap: &mut WorkflowRunSnap, outcome: &WorkflowOutcome) {
             snap.pause_message = Some(error.clone());
         }
     }
+}
+
+/// 结果里界面认得的几个键（见 [`WorkflowResultView`]）。一个都没有就是 `None`。
+fn result_view(value: &serde_json::Value) -> Option<WorkflowResultView> {
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let view = match value {
+        serde_json::Value::String(s) => WorkflowResultView {
+            report: Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+            ..Default::default()
+        },
+        _ => WorkflowResultView {
+            status: text("status"),
+            path: text("path"),
+            summary: text("summary"),
+            report: text("report"),
+        },
+    };
+    (view != WorkflowResultView::default()).then_some(view)
 }
 
 /// run 收尾：把结果与过程交给主线程，并叫醒它一次。
@@ -762,9 +881,11 @@ mod tests {
             tool_call_id: None,
             revision: 0,
             name: run_id.into(),
+            title: None,
             objective: String::new(),
             status: status.into(),
             current_phase: None,
+            phase_runs: Arc::new(Vec::new()),
             elapsed_ms: 0,
             received_at: at,
             started_wall: std::time::SystemTime::now(),
@@ -772,6 +893,7 @@ mod tests {
             pause_message: None,
             result_summary: None,
             result_data: None,
+            result_view: None,
             agents_running: 0,
             agent_budget: 1,
             agents_used: 0,
@@ -862,6 +984,42 @@ mod tests {
         // 嵌套结构缩进，不然 `output: ok: true` 像两层键挤在一起。
         let nested = readable_result(&serde_json::json!({ "output": { "ok": true } }));
         assert_eq!(nested, "output:\n  ok: true");
+    }
+
+    /// 每一步记自己最后一句 `log()`；同名的再进一次接着算；收尾后用时定住。
+    #[test]
+    fn phases_keep_their_last_log_and_their_time() {
+        let mut run = snap("wf_1", "active", Instant::now());
+        run.note_phase("还没进任何一步");
+        run.enter_phase("查".into());
+        run.note_phase("查到 1 处");
+        run.note_phase("查到 2 处");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        run.enter_phase("修".into());
+        let first = run.phase_runs[0].elapsed_ms();
+        assert!(first >= 15, "{first}");
+        run.enter_phase("查".into());
+        run.note_phase("没有了");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        settle(
+            &mut run,
+            &WorkflowOutcome::Completed {
+                result: serde_json::json!({ "status": "clean", "path": "/x/r.md", "report": "# 好" }),
+            },
+        );
+        let titles: Vec<&str> = run.phase_runs.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["查", "修"], "再进一次不另起一条");
+        assert_eq!(run.phase_runs[0].note.as_deref(), Some("没有了"));
+        assert_eq!(run.phase_runs[1].note, None);
+        let settled = run.phase_runs[0].elapsed_ms();
+        assert!(settled >= first + 15, "两次进去的用时要加起来：{settled}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(run.phase_runs[0].elapsed_ms(), settled, "收尾后不再走");
+        let view = run.result_view.unwrap();
+        assert_eq!(view.path.as_deref(), Some("/x/r.md"));
+        assert_eq!(view.report.as_deref(), Some("# 好"));
+        assert_eq!(view.summary, None);
+        assert_eq!(result_view(&serde_json::json!({ "ok": true })), None);
     }
 
     /// 两个 dock 同时开着，各自的 `wf_1` 不能共用一个 scratch 目录。

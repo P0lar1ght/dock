@@ -81,8 +81,8 @@ ticket 由 `PairingStore::issue_trusted` 签出：不要求绑定、不经 TUI �
 - **功能**是插件：挂载时往 `"gateway.methods"`（`GatewayMethods`）登记方法，
   随插件 fiber 注销。用 `register_methods` + `method`；给 GUI 加一页 = 再写一颗。
 - 核心方法名（`rpc::CORE_METHODS`）登记不进来。
-- 设置页命名空间（`config/` `secret/` `mcp/` `model/` `plugin/` `pairing/` `device/`
-  `cua/`、`browser/status`、`skill/list`）只能登记成 `trusted_only`。
+- 设置页命名空间（`config/` `secret/` `mcp/` `model/` `plugin/` `skill/` `pairing/` `device/`
+  `cua/`、`browser/status`）只能登记成 `trusted_only`。
 - `memory/`（记忆笔记）同样只能登记成 `trusted_only`。
 - 每个方法带 `MethodPolicy`：
   - `detached`：放到连接锁外跑；
@@ -165,7 +165,9 @@ ticket 由 `PairingStore::issue_trusted` 签出：不要求绑定、不经 TUI �
 | `plugin/list` | 插件目录（Dock 自带 + 用户级 + 每个已知项目，按根分组、按目录认；`scope` 是 `bundled` / `user` / `project`，`policy: true` = 这个 id 是 Dock 自带的策略，预设名单管不住它；顶层带 `bundledRoot`），带运行状态与最近的错误；项目自带、还没点过头的插件 `untrusted: true`（`plugin/enable` 就是同意） |
 | `plugin/enable` / `plugin/delete { path }` | 按插件目录启停 / 删除；启用 = 读最新文件重载，失败回到上一版；目录必须在某个插件根下。自带插件不能删；删的是盖住自带策略的那份时，自带的装回来 |
 | `plugin/customize { path }` | 把 Dock 自带的插件复制到 `~/.dock/plugins/<id>/` 并换上它（自带的源码随 Dock 更新、启动时重写，要改就改这份）；回列表，外加 `path` = 复制出来的目录。用户级已有同名的报错；复制的那份跑不起来就换回自带的并报错 |
-| `skill/list` | 每层发现的技能，被同名遮住的标 `shadowed` |
+| `skill/list` | 每层发现的技能：关掉的也列（`enabled: false`），被同名盖住的标 `shadowed`，Dock 自带的标 `builtin`，`~/.agents/skills` 里的标 `shared` |
+| `skill/enable { path, enabled }` | 开关一份技能（`path` 是 `skill/list` 给的 SKILL.md）；记在用户配置 `[skills] disabled`，所有会话立刻跟着变；回整张列表 |
+| `skill/delete { path }` | 卸载：整个技能目录移到这台机器的废纸篓（没有废纸篓就报错，不硬删）。自带的、目录里还套着别的技能的、SKILL.md 直接摆在 `skills/` 里的不行；回整张列表 |
 | `secret/list` / `secret/set` / `secret/delete` | `$DOCK_HOME/secrets.json`（0600） |
 | `pairing/list` / `pairing/resolve` / `pairing/revoke` / `pairing/accept` | `dock serve` 没有 TUI：网页配对在 GUI 里批；`accept` 不落盘 |
 | `device/list` / `device/add` / `device/revoke` | 同 `dock device`；令牌只在 `add` 的回包里出现一次 |
@@ -846,29 +848,35 @@ run 只在 Dock 内存里（不落盘），Dock 重启后 `workflow/list` 是空
 | 推送 `workflow/updated { run }` | run 出现了或变了（阶段、子代理行、日志、收尾）；只推不记，`seq` 为 0 |
 
 - `rhai/outline` 的结果：
-  - `meta`：脚本顶层 `let meta = #{ … }` 的 `name` / `description` / `whenToUse` / `phases`，没有是 `null`；
+  - `meta`：脚本顶层 `let meta = #{ … }` 的 `name` / `title` / `description` / `whenToUse` / `examples` / `phases`，没有是 `null`；
   - `nodes`：agent 流程，不是语法树原样。只留 `phase` / `agent` / `parallel` / `gate`（`pause`、`await_user`）/
     `finish`（`complete`）/ `stop`（顶层 `return`、`throw`、`exit`）/ `file`（scratch 读写）；
   - 含这些步骤的 `branch` / `switch` / `loop` / `try` / `group` 才留，`log` 只在留下的块里当旁注；
   - `parallel` 的 `agents` 按变量连回任务表：`push` / `append` / `+=`、返回任务表的脚本函数、`.map(|x| #{ … })`；
-  - `over`：任务是在哪几层循环里加进表的（外层在前，只算任务表声明之后进的循环）；
-  - `agent` / `agents[]` 带 `label`、`mode`、`model`、`effort`、`phase`、`role`（`agent_type`）、`prompt`、`schema`（`output_schema` 的字段）；
+  - `over`：任务是在哪几层循环里加进表的（外层在前，只算任务表声明之后进的循环）；`overNotes` 和它一一对应，是那层循环的说明；
+  - `note`：脚本里 `// @flow` 写的说明（`branch` / `switch` / `loop` / `try` / `finish` / `gate` / `stop` 才有），没写是 `null`；
+  - `agent` / `agents[]` 带 `label`、`mode`、`model`、`effort`、`phase`、`role`（`agent_type`）、`prompt`、`schema`（`output_schema` 的字段，各带 `title`）、
+    `title`（在做什么，可能带占位）、`output`（`output_schema` 顶层的 `title`）；
   - 选项是变量时后补的键（`opts.model = …`）也算；
   - `switch` 的每一支带取值（`"bug"`）：语法树里只剩哈希，从原文那一支的 `=>` 左边读；
   - 提示词和 label 是拼出来的：字面量照抄，运行时的值写成 `{表达式}`；每个节点带源码 `line`；
   - 优化关掉；深度和大小上限同跑工作流、跑插件的引擎里更宽的那一档；`import` 当空模块，不读盘；
   - `tools`：插件 `host.register_tool` 的登记。
 - `Run` 的字段：
-  - `runId`、`toolCallId`（起它的那次 `workflow` 调用）、`name`（显示名）、`builtin`；
+  - `runId`、`toolCallId`（起它的那次 `workflow` 调用）、`name`（显示名）、`title`（脚本 `meta.title`，没写是 `null`）、`builtin`；
   - `description`：这次要做什么（`args.objective` / `args.query`，没有就是脚本描述）；
   - `revision`：每变一次加一，不会倒退；拉列表和推送交错到达时，客户端丢掉比手上旧的；
   - `status`：`running` / `completed` / `failed` / `cancelled` / `paused`；
   - `phases: [{ title, detail }]`（脚本声明的）、`currentPhase`；
+  - `phaseRuns: [{ title, note, durationMs }]`：走过的每一步，按第一次进去的先后；`note` 是这一步里最后一条 `log()`，
+    `durationMs` 正在走的算到那次推送，再进一次接着加；
   - `startedAt`（毫秒）、`durationMs`（在跑时算到那次推送，结束就定住）、`agentBudget`、`agentsUsed`；
-  - `agents: [{ agentId, label, phase, status, durationMs, tokensUsed, latestReport }]`，`status` 同子代理行的
-    `running` / `completed` / `failed` / `cancelled`，`latestReport` 截到 2000 字（失败时是原因）；
+  - `agents: [{ agentId, label, title, phase, status, durationMs, tokensUsed, latestReport, outcome }]`，按脚本派它们的先后；
+    `status` 同子代理行的 `running` / `completed` / `failed` / `cancelled`，`latestReport` 截到 2000 字（失败时是原因），
+    `title` 是它在做什么，`outcome` 是交回了什么（「6 条论据」），没有是 `null`；
   - `logs`：脚本 `log()` 最近 8 条（每条截到 500 字）；
   - `result?`（完成才有）/ `error?`（失败、暂停才有），截到 8000 字；
+  - `resultView?: { status, path, summary, report }`：结果里认得的几个键，各自可为 `null`；一个都没有就不带；
   - `resultData?`：脚本 `complete(#{ …, data })` 的 `data`，给界面的结构化结果（code-review 的批注见 `docs/tools/workflow.md`），不进 `result`；序列化超过 512KB 不带，改标 `resultDataOmitted: true`。
 - 找不到、或不是这个线程起的 run 回 `not_found`。
 
@@ -911,6 +919,7 @@ agent 一轮里改了哪些文件，不管用的是编辑工具、命令、插�
 
 - 顶层：`usedTokens`、`maxContextTokens`、`usagePercent`、`compactionTriggerPercent` / `compactionTriggerTokens`、
   `turnCount`、`toolCallCount`、`compactionCount`、`model`。
+- `usage`：这个会话到现在的用量（所有轮次加起来，和窗口占用是两回事）：`modelCalls`、`inputTokens`（含命中缓存的）、`cachedReadTokens`、`outputTokens`、`reasoningTokens` 等。
 - `slices`：互不重叠，加起来是整个窗口（已用 + 空闲）。
   - `usedTokens` 有上游真账时，分项（系统提示 / 工具定义 / 消息 / 子项 / 明细行）是本地估算缩到它里面的：
     估算之和超过已用就按同一比例缩，不足的差额在 `overhead`。分项之间的比例仍是估算。
@@ -1186,6 +1195,8 @@ agent 一轮里改了哪些文件，不管用的是编辑工具、命令、插�
   WebSocket 是握手那一行（`scheme` 为 `ws` / `wss`、101），多一个 `ws`：`{ open, sent, received, omitted, close, error, note, bytesUp, bytesDown, durationMs }`；
   之后的消息不单独成行，字节和耗时算进这一行。`open` 只在记它的那次运行还在写、还没记到关闭时为真。
 - `sandbox/flow { threadId, id }`（`id` 是 `<审计目录名>/<文件>:<序号>`，目录只认这个会话自己的）→ 一次出网的请求包 / 响应包：`request` / `response` 各有 `line`（请求行 / 状态行）、`headers`、`contentType`、`body`（`text` 或 `base64`，按 `Content-Encoding` 解开了什么、记了多少、截没截）；没解密的连接两边都是 `null`，看 `note`。正文没遮凭据（头遮了）。
+- `sandbox/set { threadId, enabled }` → 同 `sandbox/status`：开 / 关这个会话的沙箱（关着的会话按需开页）。
+- `sandbox/export { threadId }` → `{ path }`：把正在记的审计导出成一份报告；沙箱没开回 `unavailable`。
   WebSocket 握手还带 `ws`：上面那些字段加上 `messages`（按时间排：`dir` 为 `up` / `down`、`at` 连上后的毫秒、`op`、`size`、`text` 或 `base64`、`truncated`、`compressed`、关闭帧的 `code` / `reason`）和 `lost`（内容块读不回来的条数）。不是 WebSocket 是 `null`。
 - `vcs/worktree/diff { threadId | cwd }`（只认受信连接，能力 `worktreeDiff`）→ `{ available, diff, truncated, root, untrackedOmitted? }`：
   项目所在 git 仓库相对 HEAD 的全部改动（含暂存的；还没提交过就和空树比），加上未跟踪的新文件

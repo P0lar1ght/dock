@@ -45,8 +45,16 @@ impl EnvScope {
         }
     }
 
-    /// 设置一个环境变量。
+    /// 设置一个环境变量。换 `DOCK_HOME` 时共享技能目录也一起换走：不然用例会读到
+    /// 开发者自己 `~/.agents/skills` 里的东西。
     pub fn set(mut self, key: &'static str, value: impl AsRef<OsStr>) -> Self {
+        if key == "DOCK_HOME" {
+            self.record("DOCK_AGENTS_HOME");
+            std::env::set_var(
+                "DOCK_AGENTS_HOME",
+                Path::new(value.as_ref()).join(".agents"),
+            );
+        }
         self.record(key);
         std::env::set_var(key, value);
         self

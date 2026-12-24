@@ -739,7 +739,7 @@ mod tests {
             builtin.path
         );
         assert!(builtin.script.contains("没有提供调研问题"));
-        assert!(builtin.script.contains("label: \"report-synthesizer\""));
+        assert!(builtin.script.contains("label: \"撰稿员\""));
         assert!(is_compiled_in_builtin("deep-research"));
     }
 }

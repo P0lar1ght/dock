@@ -18,7 +18,7 @@
 | `dock doctor` | 中文汇报：PATH / 当前二进制、`$DOCK_HOME/config.toml` 是否存在、模型目录是否可用、macOS quarantine、Linux glibc 提示、`--version` 自检。全部通过 exit 0，有问题非 0 |
 | `dock upgrade` | 从 GitHub Release 拉预编译包：下载 → sha256 → 同目录随机名 `.dock.new.*` → `rename` → `--version`（与 `install.sh` 同原子路径）。若检测到其它 `dock` 进程或 `$DOCK_HOME` 下**正被持有**的锁（如 `schedules.json.lock`、sessions 下 `*.lock`；锁文件用完不删，只看锁不看文件在不在），拒绝升级并要求 `--force` |
 | `dock schedule list` / `run <id> [--input <文本>]` / `pause <id>` / `resume <id>` | 从命令行（脚本、git hook、本机 CI、快捷指令）看 / 跑 / 暂停定时任务。直接读写 `$DOCK_HOME/schedules.json`（同一把 `flock`），不经网关：持有任务的 Dock 一秒内照办；没有 Dock 在运行时 `run` 记下来，下次打开 Dock 接管时马上跑（`list` 里标「没有 Dock 在跑」）。`run` 不占次数、不动排期，`--input` 附在这次的提问上给模型看。id 可以只写不重的开头几位；找不到 / 有歧义时报错并 exit 1 |
-| `dock check plugin <目录> [--call <工具名> [<JSON>]] [--pre-execute <工具名> <JSON>]…` / `workflow <脚本.rhai> [--args <JSON>] [--budget <N>]` / `preset <预设目录>` | 不开会话、用 Dock 自己的规则检查扩展，跑在一棵离线树上（`install_offline`：真实工具表与插件宿主，不连 MCP、不装磁盘插件、不起定时任务）。`plugin` 和 `cordis_plugin reload` 同一条路编译、跑 `apply`、列出登记了什么（不写信任记录、不改 `enabled`），`--call` 再真调一颗工具（30 秒超时），`--pre-execute` 只跑一次 `tools/pre-execute` 看钩子的裁决（放行 / 要确认 / 拒绝 / 改写，工具不执行）；`workflow` 即 `workflow` 工具的 `validate_only`（不给 `--args` 时引擎用占位参数，测缺参数分支传 `null`）；`preset` 按加载规则查 `agent.yml` + `agents/*.yml`，另报拼错的键、不存在的工具名、按需工具不在允许名单里、写坏被当成空角色的子代理文件等。通过 exit 0，有问题 1，用法错 2。内置技能 `dock-harness` 的 `scripts/check.sh` 经 `$DOCK_BIN` 调它 |
+| `dock check plugin <目录> [--call <工具名> [<JSON>]] [--pre-execute <工具名> <JSON>]…` / `workflow <脚本.rhai> [--args <JSON>] [--budget <N>]` / `preset <预设目录>` | 不开会话、用 Dock 自己的规则检查扩展，跑在一棵离线树上（`install_offline`：真实工具表与插件宿主，不连 MCP、不装磁盘插件、不起定时任务）。`plugin` 和 `cordis_plugin reload` 同一条路编译、跑 `apply`、列出登记了什么（不写信任记录、不改 `enabled`），`--call` 再真调一颗工具（30 秒超时），`--pre-execute` 只跑一次 `tools/pre-execute` 看钩子的裁决（放行 / 要确认 / 拒绝 / 改写，工具不执行）；`workflow` 即 `workflow` 工具的 `validate_only`（不给 `--args` 时引擎用占位参数，测缺参数分支传 `null`），另外列出流程图、运行卡缺的展示说明在哪一行（`title`、`// @flow` 等，不影响通过）；`preset` 按加载规则查 `agent.yml` + `agents/*.yml`，另报拼错的键、不存在的工具名、按需工具不在允许名单里、写坏被当成空角色的子代理文件等。通过 exit 0，有问题 1，用法错 2。内置技能 `dock-harness` 的 `scripts/check.sh` 经 `$DOCK_BIN` 调它 |
 | `dock upgrade --check` / `dock update --check` | 只对比当前与远端版本，**不改二进制**。`dock update`（无参或带 `--check`）**只检查、不安装**；真正升级只用 `dock upgrade` |
 
 环境变量（与 `install.sh` 对齐）：
@@ -46,9 +46,20 @@
 
 ## 斜杠
 
-命令表是 spine 的 `"slash"`：宿主无关的命令由各功能插件登记并带 handler（`/goal` 在 goal、`/model` `/effort` 在 settings、`/new` `/resume` 在 session……），TUI 与网关跑的是同一份（TUI 发 `Effect::RunCommand`，把结果落成闪一句 / 文本浮层 / 填输入框 / 选择器）；只有终端画得更丰富的几条保留终端自己的画法：`/resume` 选择器、`/help`、`/usage` 面板、`/workflow` 运行面板、`/goal status|edit` 目标面板、`/protocol` 空参数或打错名字时的选择器。终端专属的（开浮层、`/quit`、`/cd`……）由 TUI 的 `tui.commands` 从 `dock-surfaces/dock-tui/src/slash/mod.rs` `CATALOG` 登记。下拉顺序与参数补全仍按 `CATALOG`。别名也能提交。动态插件可以通过 `"slash"` **追加**命令（工厂 `slash` 或 Rhai `host.register_slash`），不能盖掉表里的命令。追加的命令出现在下拉补全和 `/help`；`prompt` 种会填入或发送模板（`{args}` 换成键入的参数），`overlay` 种打开只读标题+正文 overlay，`slot` 种打开已登记的 `tui.slots` id（`text` = 插槽 id），`tool` 种直接跑 live 工具（`text` = 工具名；参数：空=`{}`、以 `{` 开头=原始 JSON、否则 `{"args":"…"}`），结果进 Notice，不经模型。停掉该动态 Plugin 或退出进程后，**会话**额外命令消失；磁盘永久插件会在下次启动时再挂上。
+命令表是 spine 的 `"slash"`：宿主无关的命令由各功能插件登记并带 handler（`/goal` 在 goal、`/model` `/effort` 在 settings、`/new` `/resume` 在 session……），终端和 `embed-sdk` 跑的是同一份，**桌面端不用它**（见下面「桌面端的命令」）（TUI 发 `Effect::RunCommand`，把结果落成闪一句 / 文本浮层 / 填输入框 / 选择器）；只有终端画得更丰富的几条保留终端自己的画法：`/resume` 选择器、`/help`、`/usage` 面板、`/workflow` 运行面板、`/goal status|edit` 目标面板、`/protocol` 空参数或打错名字时的选择器。终端专属的（开浮层、`/quit`、`/cd`……）由 TUI 的 `tui.commands` 从 `dock-surfaces/dock-tui/src/slash/mod.rs` `CATALOG` 登记。下拉顺序与参数补全仍按 `CATALOG`。别名也能提交。动态插件可以通过 `"slash"` **追加**命令（工厂 `slash` 或 Rhai `host.register_slash`），不能盖掉表里的命令。追加的命令出现在下拉补全和 `/help`；`prompt` 种会填入或发送模板（`{args}` 换成键入的参数），`overlay` 种打开只读标题+正文 overlay，`slot` 种打开已登记的 `tui.slots` id（`text` = 插槽 id），`tool` 种直接跑 live 工具（`text` = 工具名；参数：空=`{}`、以 `{` 开头=原始 JSON、否则 `{"args":"…"}`）：整行当一条消息发出去，`agent/pre-step` 认出它（`PreStep::command`），这一轮只跑这一颗工具、不经模型；用户那句话和结果都在会话里，模型之后看到的是一条说明。在跑就排队。消息从哪来都认（输入框、定时任务、别的会话派来的）。停掉该动态 Plugin 或退出进程后，**会话**额外命令消失；磁盘永久插件会在下次启动时再挂上。
 
 浏览器 `embed-sdk` **不要**为每个斜杠单独适配。Gateway 暴露 `slash/list`（补全目录：`"slash"` 命令表 + 子命令提示 + 追加命令 + 浏览器 `/screenshot*`）和 `slash/execute`（接到 spine / session.port）。JS 只做前缀过滤、截图采集、以及把 `{ kind: filled|notice|menu|capture|submitted|applied }` 画出来。TUI overlay 类命令（`/pair` `/theme` `/preset` `/settings` …）和 **`/cd`** execute 会回 Notice「请在 Dock 终端使用」——list 标 `terminal` 的名字不会改进程状态（`/settings timestamps` 也不会）。这些名字由终端登记，无头的 `dock serve` 没挂 TUI，表里没有它们，按未知命令处理。`/timestamps` `/think` `/model` `/effort` 仍可从浏览器直接改。未知 `/foo` 为 `passthrough`，当作普通 prompt 发给模型。`slash/execute` 的 `threadId` 可以是 `live`（或省略）或任意开着的线程的会话 id，命令作用在那一页。
+
+### 桌面端的命令
+
+终端的命令归终端：桌面端不列、不跑，敲了只说明「这是终端里的」。桌面端敲 `/` 看到的是两样：
+
+- **自己的命令**：在 `dock-gui/src/features/commands` 登记（别的功能在自己的目录里登记，如 `/sandbox`、`/changes`），做的是桌面端的动作。
+  `/new` 新对话页、`/resume` 会话搜索、`/goal`、`/schedule`（`/loop 10m …` 预填间隔）、`/context`（含本会话用量，`/usage` 同）、
+  `/compact`、`/model`、`/effort`、`/browser`、`/computer`、`/skills`、`/changes`、`/sandbox`。
+- **扩展命令**：技能、工作流、插件登记的，各端共用，来自 `slash/list` 里 `kind` 不是 `command` 的条目。和桌面端自己的重名时用自己的。
+
+都不认识的（`/etc 是干嘛的`、路径）当普通消息发。
 
 下拉打开时 Tab 把当前高亮项填进输入框（命令名阶段填 `/命令 `，参数阶段填 `/命令 参数 `）。Enter 在**命令名**阶段填入；空格之后（参数下拉仍开着）Enter 发送并解析 —— 但只要你用 ↑↓ 选过其中一行，Enter 就先把**那一行**填进输入框（再按一下才发），不会把光秃秃的 `/命令` 发出去。无参数命令在名字后空格关闭下拉。有参数目录的命令（`/lsp` `/theme` `/model` `/effort` `/loop` `/settings` `/tab`）空格后继续列出参数：`/lsp s` 可 Tab 到 `status` / `setup`，再 Enter 执行。
 

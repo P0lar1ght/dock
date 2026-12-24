@@ -16,10 +16,11 @@
 ## 放哪（同名后面的覆盖前面的）
 
 1. `$DOCK_HOME/bundled/skills/`：Dock 自带（本技能就在这儿，别改，升级会重写）
-2. `<项目>/skills/`
-3. `~/.dock/skills/`：所有项目都能用
-4. `<项目>/.agents/skills/`
-5. `<项目>/.dock/skills/`：只给这个项目
+2. `~/.agents/skills/`：所有项目都能用，Codex、Cursor 等别的 agent 也读得到
+3. `<项目>/skills/`
+4. `~/.dock/skills/`：所有项目都能用，只给 Dock
+5. `<项目>/.agents/skills/`：只给这个项目，别的 agent 也读得到
+6. `<项目>/.dock/skills/`：只给这个项目、只给 Dock
 
 目录名就是技能名：小写字母、数字、`-`，不以 `-` 开头结尾，不含 `--`，最长 64。
 

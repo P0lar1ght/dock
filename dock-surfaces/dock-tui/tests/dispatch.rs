@@ -88,15 +88,10 @@ fn slash_tasks_mcps_map() {
     )
     .as_slice()
     {
-        [Effect::RunTool {
-            name,
-            arguments,
-            title,
-        }] => {
-            assert_eq!(name, "workflow");
-            assert_eq!(title, "/deep-research");
-            assert!(arguments.contains("deep-research"), "{arguments}");
-            assert!(arguments.contains("why rust"), "{arguments}");
+        // 当一条消息发：会话里有这句话，这一轮直接跑 `workflow`（spine 认）。
+        [Effect::SendPrompt { text, send_now, .. }] => {
+            assert_eq!(text, "/workflow deep-research why rust");
+            assert!(!send_now, "不打断正在跑的一轮");
         }
         other => panic!("{other:?}"),
     }

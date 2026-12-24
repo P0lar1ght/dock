@@ -6,16 +6,17 @@ import { useEffect, useState } from "react";
 import { useEscape } from "../escape";
 import {
   ArrowLeft,
+  BrainCircuit,
   Cpu,
   Globe,
   Info,
   KeyRound,
   Keyboard,
+  LockKeyhole,
   Monitor,
   Palette,
   Plug,
   Scale,
-  Puzzle,
   Search,
   Server,
   Settings as Gear,
@@ -34,7 +35,8 @@ import { ShortcutsPane } from "./Shortcuts";
 import { ModelsPane } from "./Models";
 import { MemoryPane } from "./Memory";
 import { McpPane } from "./Mcp";
-import { PluginsPane } from "./Plugins";
+import { SkillsPane } from "./Skills";
+import { SecretsPane } from "./Secrets";
 import { CuaPane } from "./Cua";
 import { BrowserPane } from "./Browser";
 import { SandboxPane } from "./Sandbox";
@@ -55,7 +57,8 @@ export type SettingsSection =
   | "accounts"
   | "memory"
   | "mcp"
-  | "plugins"
+  | "skills"
+  | "secrets"
   | "cua"
   | "browser"
   | "sandbox"
@@ -91,14 +94,14 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { id: "models", label: "模型与密钥", icon: Cpu, keys: ["供应商", "API Key", "models.dev", "默认模型", "接口地址", "密钥", "协议", "上下文窗口", "推理", "单价", "测试连接", "决策模型", "SystemOne"] },
       { id: "accounts", label: "订阅账号", icon: KeyRound, keys: ["订阅", "OAuth", "ChatGPT", "Grok", "登录", "账号", "额度", "套餐"] },
-      { id: "memory", label: "记忆", icon: Sparkles, keys: ["跨会话记忆", "自动整理", "定期归纳", "向量检索", "嵌入模型"] },
+      { id: "memory", label: "记忆", icon: BrainCircuit, keys: ["跨会话记忆", "自动整理", "定期归纳", "向量检索", "嵌入模型"] },
     ],
   },
   {
     label: "工具与扩展",
     items: [
       { id: "mcp", label: "MCP 服务", icon: Server, keys: ["MCP", "添加服务", "OAuth", "工具开关"] },
-      { id: "plugins", label: "技能与密钥", icon: Puzzle, keys: ["技能", "SKILL.md", "密钥", "secrets", "插件密钥", "插件"] },
+      { id: "skills", label: "技能", icon: Sparkles, keys: ["SKILL.md", "斜杠技能", "项目技能"] },
       { id: "cua", label: "电脑操控 (CUA)", icon: Monitor, keys: ["cua-driver", "辅助功能", "屏幕录制", "agent 光标"] },
       { id: "browser", label: "浏览器与联网", icon: Globe, keys: ["有头", "网页抓取", "超时", "域名", "转发代理", "localhost"] },
       {
@@ -118,6 +121,7 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: "系统",
     items: [
+      { id: "secrets", label: "密钥", icon: LockKeyhole, keys: ["secrets", "API Key", "插件密钥", "环境变量", "DOCK_SECRET"] },
       { id: "gateway", label: "网关与设备", icon: Plug, keys: ["连接", "当前连接", "远程 Dock", "SSH", "配对", "网页连接", "远程设备", "令牌", "重启 Dock"] },
       { id: "about", label: "关于 Dock", icon: Info, keys: ["版本", "Dock 路径", "协议"] },
     ],
@@ -194,8 +198,10 @@ export function Settings({
         return <MemoryPane />;
       case "mcp":
         return <McpPane onCount={setMcpCount} />;
-      case "plugins":
-        return <PluginsPane />;
+      case "skills":
+        return <SkillsPane />;
+      case "secrets":
+        return <SecretsPane />;
       case "cua":
         return <CuaPane onStatus={setCua} onOpenGeneral={() => onSection("general")} />;
       case "browser":

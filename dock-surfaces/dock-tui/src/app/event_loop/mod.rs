@@ -27,9 +27,9 @@ use crossterm::terminal::{
 };
 use dock_spine::{
     apply_restored_preset, lsp_auto_setup, lsp_status_report, AgentPresets, ApplyRestoredPreset,
-    DynamicRunner, Goal, LogEvent, LspHub, LspSetupScope, Sessions, Slash, ToolCall, Tools,
-    AGENT_PRESETS, ASK_EVENT, DYNAMIC_CORDIS_RUNNER, GOAL, LSP, MCP_ELICIT_EVENT, PERMISSION_EVENT,
-    SESSIONS, SESSION_EVENT, SLASH, TOOLS,
+    DynamicRunner, Goal, LogEvent, LspHub, LspSetupScope, Sessions, Slash, AGENT_PRESETS,
+    ASK_EVENT, DYNAMIC_CORDIS_RUNNER, GOAL, LSP, MCP_ELICIT_EVENT, PERMISSION_EVENT, SESSIONS,
+    SESSION_EVENT, SLASH,
 };
 use ratatui::layout::Rect;
 use ratatui::prelude::CrosstermBackend;
@@ -671,39 +671,6 @@ pub async fn run(root: Context) -> Result<()> {
                                 }
                                 Effect::OpenSlot { id } => {
                                     overlay = Overlay::view(crate::views::slot_overlay::KIND, id);
-                                }
-                                Effect::RunTool {
-                                    name,
-                                    arguments,
-                                    title,
-                                } => {
-                                    let tools = ctx.get::<Tools>(TOOLS);
-                                    let slash = ctx.get::<Slash>(SLASH);
-                                    let redraw = redraw_tx.clone();
-                                    if tools.is_none() {
-                                        flash(&ctx, "tools 未挂载");
-                                    } else {
-                                        flash(&ctx, format!("运行 {name}…"));
-                                        tokio::spawn(async move {
-                                            let content = match tools {
-                                                Some(tools) => {
-                                                    tools
-                                                        .execute(ToolCall {
-                                                            id: format!("slash-tool-{name}"),
-                                                            name: name.clone(),
-                                                            arguments,
-                                                        })
-                                                        .await
-                                                        .content
-                                                }
-                                                None => "Error: tools is not mounted".into(),
-                                            };
-                                            if let Some(slash) = slash {
-                                                slash.queue_notice(title, content);
-                                            }
-                                            let _ = redraw.send(());
-                                        });
-                                    }
                                 }
                                 Effect::ToggleMcpServer { name, enabled } => {
                                     spawn_mcp_toggle(

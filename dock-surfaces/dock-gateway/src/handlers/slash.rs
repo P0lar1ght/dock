@@ -55,6 +55,10 @@ const CAPTURE: &[Item] = &[
 
 pub fn list(gateway: &GatewayHandle, _params: Value) -> Result<Value, RpcError> {
     let mut commands = Vec::new();
+    // 刚装上的技能也要列得出来。
+    if let Some(skills) = gateway.ctx().get::<dock_spine::Skills>(dock_spine::SKILLS) {
+        skills.refresh_all();
+    }
     if let Some(slash) = gateway.ctx().get::<Slash>(SLASH) {
         let builtins = slash.commands();
         commands.extend(builtins.iter().map(command_json));

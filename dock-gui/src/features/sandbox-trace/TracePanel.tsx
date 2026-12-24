@@ -18,15 +18,16 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { store } from "../../dock/store";
 import { IconButton } from "../../components/chrome";
 import { PanelHeader } from "../../components/PanelHeader";
 import { useFeatureHost, type PanelProps } from "../registry";
 import {
   canTrace,
+  exportSandbox,
   humanBytes,
   sandboxStatus,
   sandboxTrace,
+  setSandbox,
   type RowKind,
   type SandboxStatus,
   type SandboxTrace,
@@ -89,19 +90,20 @@ export function TracePanel({ sessionId, onClose, lead, controls, detached }: Pan
 
   useEffect(() => setSelected(null), [sessionId]);
 
-  const slash = async (text: string) => {
-    if (!sessionId || busy) return null;
+  const act = async (run: (id: string) => Promise<unknown>) => {
+    if (!sessionId || busy) return;
     setBusy(true);
-    const r = await store.runSlash(sessionId, text);
-    setBusy(false);
-    setNonce((n) => n + 1);
-    return r;
+    try {
+      await run(sessionId);
+    } catch (e) {
+      host.toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+      setNonce((n) => n + 1);
+    }
   };
-  const toggle = () => void slash(status?.enabled ? "/sandbox off" : "/sandbox on");
-  const exportReport = async () => {
-    const r = await slash("/sandbox export");
-    if (r?.kind === "notice") host.toast(r.body || r.title);
-  };
+  const toggle = () => void act((id) => setSandbox(id, !status?.enabled));
+  const exportReport = () => act(async (id) => host.toast(`已导出：${await exportSandbox(id)}`));
 
   // 沙箱关着、但这个会话之前记过（Dock 重启前、或关之前）：照样给看，只是不再接着记。
   const hasHistory = (trace?.records ?? 0) > 0;
