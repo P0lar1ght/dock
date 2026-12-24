@@ -89,52 +89,67 @@ pub(crate) trait ListEntry {
     }
 }
 
-/// `header` then as many entries as `budget_chars` allows.
+/// `header` then every entry, squeezed into `budget_chars`.
 ///
-/// Described entries come first. If not even one fits, a second pass drops the
-/// descriptions so bare names still make it in — a catalog of names the model
-/// can load on demand beats a header with nothing under it. That fallback pass
-/// force-includes the first row, so the listing is never just a header. Any
-/// remainder is reported so the model knows the listing is not exhaustive.
+/// Knowing a skill exists matters more than reading its full description, so an
+/// over-long catalog first shortens every description by the same cap (down to
+/// [`MIN_DESC`]), then drops descriptions, and only then drops entries — from the end,
+/// so callers put what matters most first. The first row always survives (a header with
+/// nothing under it helps nobody); whatever is left out is reported.
 pub(crate) fn render<E: ListEntry>(header: &str, entries: &[&E], budget_chars: usize) -> String {
     if entries.is_empty() {
         return String::new();
     }
-    let (mut body, mut included) = fill(header, entries, budget_chars, true, false);
-    if included == 0 {
-        (body, included) = fill(header, entries, budget_chars, false, true);
+    let all = |cap: usize| {
+        let mut body = String::from(header);
+        for entry in entries {
+            body.push_str(&format_entry(*entry, Some(cap)));
+        }
+        (body.len() <= budget_chars).then_some(body)
+    };
+    if let Some(body) = all(MAX_ENTRY_DESC) {
+        return body;
     }
-    let rest = entries.len().saturating_sub(included);
+    // 最长能留多少字：二分。
+    let (mut fits, mut over) = (None, MAX_ENTRY_DESC);
+    let mut low = MIN_DESC;
+    while low < over {
+        let cap = low + (over - low) / 2;
+        match all(cap) {
+            Some(body) => {
+                fits = Some(body);
+                low = cap + 1;
+            }
+            None => over = cap,
+        }
+    }
+    if let Some(body) = fits {
+        return body;
+    }
+    let mut body = String::from(header);
+    let mut included = 0usize;
+    for entry in entries {
+        let text = format_entry(*entry, None);
+        if included > 0 && body.len() + text.len() > budget_chars {
+            break;
+        }
+        body.push_str(&text);
+        included += 1;
+    }
+    let rest = entries.len() - included;
     if rest > 0 {
         body.push_str(&format!("… 还有 {rest} 个未列入（超出占用预算）。\n"));
     }
     body
 }
 
-fn fill<E: ListEntry>(
-    header: &str,
-    entries: &[&E],
-    budget_chars: usize,
-    with_desc: bool,
-    force_first: bool,
-) -> (String, usize) {
-    let mut body = String::from(header);
-    let mut included = 0usize;
-    for entry in entries {
-        let text = format_entry(*entry, with_desc);
-        if body.len() + text.len() > budget_chars && !(force_first && included == 0) {
-            break;
-        }
-        body.push_str(&text);
-        included += 1;
-    }
-    (body, included)
-}
-
 /// 一个条目在目录里的两种写法：带说明的整行，和预算不够时只剩名字的那行。目录之后才
 /// 可用的条目（自带插件 `listings` 发的增量）用同样的写法。
 pub(crate) fn entry_rows<E: ListEntry>(entry: &E) -> (String, String) {
-    (format_entry(entry, true), format_entry(entry, false))
+    (
+        format_entry(entry, Some(MAX_ENTRY_DESC)),
+        format_entry(entry, None),
+    )
 }
 
 /// 这一页一份目录（或一条增量）能占的字数：按这一页的窗口算。
@@ -146,9 +161,10 @@ pub(crate) fn budget_on(exec: &Context) -> usize {
     )
 }
 
-fn format_entry<E: ListEntry>(entry: &E, with_desc: bool) -> String {
-    let mut out = if with_desc {
-        format!("- `{}` — {}\n", entry.name(), entry_desc(entry))
+/// `cap`：说明最多留多少字；`None` = 只写名字。
+fn format_entry<E: ListEntry>(entry: &E, cap: Option<usize>) -> String {
+    let mut out = if let Some(cap) = cap {
+        format!("- `{}` — {}\n", entry.name(), entry_desc(entry, cap))
     } else {
         match entry.short_tag() {
             Some(tag) => format!("- `{}` ({tag})\n", entry.name()),
@@ -163,14 +179,14 @@ fn format_entry<E: ListEntry>(entry: &E, with_desc: bool) -> String {
     out
 }
 
-fn entry_desc<E: ListEntry>(entry: &E) -> String {
+fn entry_desc<E: ListEntry>(entry: &E, cap: usize) -> String {
     let mut desc = entry.description().to_string();
     if let Some(when) = entry.when_to_use().filter(|w| !w.is_empty()) {
         desc.push_str(" Use when: ");
         desc.push_str(when);
     }
-    if desc.chars().count() > MAX_ENTRY_DESC {
-        desc = desc.chars().take(MAX_ENTRY_DESC).collect();
+    if desc.chars().count() > cap {
+        desc = desc.chars().take(cap).collect();
         desc.push('…');
     }
     if desc.chars().count() < MIN_DESC {
@@ -256,6 +272,32 @@ mod tests {
         assert!(text.contains("`row-00`"), "{text}");
         assert!(!text.contains("`row-39`"), "{text}");
         assert!(text.contains("未列入"), "{text}");
+    }
+
+    /// 技能一多（共享目录里几十个很常见），先一起缩短说明，一个都不丢；预算宽就写全。
+    #[test]
+    fn a_crowded_catalog_shortens_descriptions_before_dropping_anyone() {
+        let rows: Vec<Row> = (0..60)
+            .map(|i| Row::new(&format!("row-{i:02}"), &"说明".repeat(200)))
+            .collect();
+        let refs: Vec<&Row> = rows.iter().collect();
+        let budget = budget_chars(128_000);
+        let text = render("H\n\n", &refs, budget);
+        assert!(text.len() <= budget, "{}", text.len());
+        assert!(
+            text.len() > budget * 9 / 10,
+            "预算没用足：{} / {budget}",
+            text.len()
+        );
+        for row in &rows {
+            assert!(
+                text.contains(&format!("- `{}` — 说明说明", row.name)),
+                "{text}"
+            );
+        }
+        assert!(!text.contains("未列入"), "{text}");
+        let roomy = render("H\n\n", &refs[..2], budget);
+        assert!(roomy.contains(&"说明".repeat(MAX_ENTRY_DESC / 2)));
     }
 
     /// Budget too small even for one described entry: drop descriptions rather

@@ -24,8 +24,7 @@ import {
   LoaderCircle,
   MessageSquareText,
   MessageSquarePlus,
-  Puzzle,
-  RotateCcw,
+    RotateCcw,
   Server,
   Sparkles,
   Trash2,
@@ -33,6 +32,7 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
+import { PluginIcon } from "../icons";
 import type { CatalogTool, PresetDetail, PresetDraft, PresetOption, SubagentDraft } from "../../model";
 import { store } from "../../dock/store";
 import { AgentEditor, AgentsSection, BasicSection, PromptSection, ToolsSection, type Errors } from "./sections";
@@ -51,7 +51,7 @@ const SECTIONS: { id: Section; label: string; icon: LucideIcon; scoped?: boolean
   { id: "tools", label: "工具", icon: Wrench },
   { id: "skills", label: "技能", icon: Sparkles, scoped: true },
   { id: "mcp", label: "MCP 服务", icon: Server, scoped: true },
-  { id: "plugins", label: "行为插件", icon: Puzzle, scoped: true },
+  { id: "plugins", label: "行为插件", icon: PluginIcon, scoped: true },
   { id: "agents", label: "子代理", icon: GitFork },
   { id: "starters", label: "开场示例", icon: MessageSquareText, scoped: true },
   { id: "review", label: "概览", icon: ListChecks },

@@ -3,7 +3,7 @@
 
 import { Waypoints } from "lucide-react";
 import { ToolRow } from "../../components/ToolPanel";
-import { registerPanel, registerPanelEntryGroup, registerPanelMenuItem, type PanelEntryGroupProps } from "../registry";
+import { registerCommand, registerPanel, registerPanelEntryGroup, registerPanelMenuItem, type PanelEntryGroupProps } from "../registry";
 import { canTrace } from "./api";
 import { TracePanel } from "./TracePanel";
 
@@ -23,3 +23,10 @@ function TraceEntry({ onOpen }: PanelEntryGroupProps) {
   );
 }
 registerPanelEntryGroup(TraceEntry);
+registerCommand({
+  name: "sandbox",
+  aliases: ["trace"],
+  description: "沙箱开关和行为轨迹：agent 做过什么",
+  needsSession: true,
+  run: (host) => (canTrace() ? host.openPanel("sandbox:trace") : host.say("这个 Dock 版本还不支持沙箱。")),
+});

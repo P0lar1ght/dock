@@ -226,6 +226,11 @@ async fn boot(team: Team, seen: Arc<Seen>) -> Harness {
     .unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
     let _ = root.require::<dock_spine::LoopHandle>(AGENT_LOOP).unwrap();
+    root.plugin(dock_spine::slash(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
     root.plugin(tool_workflow(), ())
         .unwrap()
         .wait()
@@ -356,6 +361,38 @@ async fn one_reviewer_and_one_verifier_merge_verify_and_rank() {
     assert!(!summary.contains("data:"), "结构化结果不进摘要：{summary}");
     // 审查员 + 核实员，没有单独的范围 / 去重子代理。
     assert_eq!(r.agents(), 2);
+
+    // 界面上每一步的结论、每个子代理在做什么、交回了什么。
+    let steps: Vec<(&str, Option<&str>)> = r
+        .run
+        .phase_runs
+        .iter()
+        .map(|p| (p.title.as_str(), p.note.as_deref()))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("审查", Some("2 个文件，4 条可疑问题")),
+            ("核实", Some("4 条里留下 3 条")),
+            ("报告", Some("发现 3 个问题（严重 1 · 中 1 · 低 1）")),
+        ]
+    );
+    let rows: Vec<(&str, Option<&str>, Option<&str>)> = r
+        .run
+        .agents
+        .iter()
+        .map(|a| (a.label.as_str(), a.title.as_deref(), a.outcome.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("审查员", Some("找出改动，通读一遍"), Some("5 条问题")),
+            ("核实员", Some("逐条对照代码"), Some("4 条结论")),
+        ]
+    );
+    let view = r.run.result_view.as_ref().unwrap();
+    assert_eq!(view.status.as_deref(), Some("issues"));
+    assert!(view.path.as_deref().unwrap().ends_with("review.md"));
     assert_eq!(
         r.seen.missing_rule.load(Ordering::SeqCst),
         0,
@@ -542,6 +579,66 @@ async fn a_skipped_field_saying_none_is_not_a_gap() {
     let r = review(team, json!({})).await;
     assert_eq!(r.field("status"), "issues", "{}", r.report);
     assert!(!r.report.contains("审查员没看的部分"), "{}", r.report);
+}
+
+/// 用户敲 `/code-review`：会话里有这句话和这次调用（运行卡挂在它上面），不经模型就起跑；
+/// 模型之后看到的是一条说明，不是一条没人认领的工具结果。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slash_command_runs_as_its_own_turn() {
+    let h = boot(Team::default(), Arc::new(Seen::default())).await;
+    let agent = h
+        .root
+        .require::<dock_spine::LoopHandle>(AGENT_LOOP)
+        .unwrap();
+    let sessions = h
+        .root
+        .require::<dock_spine::Sessions>(dock_spine::SESSIONS)
+        .unwrap();
+    agent.run("/code-review 快速").await.unwrap();
+
+    let events = sessions.events();
+    assert!(
+        !events.iter().any(|e| matches!(e, LogEvent::LlmStream(_))),
+        "这一轮不该问模型：{events:?}"
+    );
+    let user = events
+        .iter()
+        .position(|e| matches!(e, LogEvent::User(m) if m.text == "/code-review 快速"))
+        .expect("用户那句话要在会话里");
+    let (at, id, arguments) = events
+        .iter()
+        .enumerate()
+        .find_map(|(i, e)| match e {
+            LogEvent::ToolExecute {
+                id,
+                name,
+                arguments,
+                is_error: false,
+                ..
+            } if name == WORKFLOW_TOOL_NAME => Some((i, id.clone(), arguments.clone())),
+            _ => None,
+        })
+        .expect("这次调用要在会话里");
+    assert!(at > user);
+    assert!(arguments.contains("快速"), "{arguments}");
+    let runs = h.root.require::<Workflows>(WORKFLOWS).unwrap().list();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].tool_call_id.as_deref(), Some(id.as_str()));
+
+    let history = sessions.model_history();
+    assert!(
+        !history
+            .iter()
+            .any(|e| matches!(e, LogEvent::ToolExecute { .. })),
+        "{history:?}"
+    );
+    assert!(
+        history.iter().any(|e| matches!(
+            e,
+            LogEvent::SystemReminder(t) if t.contains("直接跑了工具 workflow") && t.contains("run_id")
+        )),
+        "{history:?}"
+    );
 }
 
 /// 冒烟（canned host 的假结果没有 findings）也要能走完，不能在脚本里报错。

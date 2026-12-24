@@ -66,7 +66,9 @@
     0 8px 20px rgba(0, 0, 0, 0.06);
 }
 
-.sw-flow {
+.sw-flow,
+/* 右侧栏里的面板在玻璃材质下是半透的：不铺底会透出盖在下面的经典界面。 */
+[data-material="glass"] [data-sw-side] {
   background: light-dark(#ffffff, #121212);
 }
 

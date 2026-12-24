@@ -4,7 +4,7 @@
 // 那次 `workflow` 调用和收尾卡。run 派的子代理照常在 `subagents.ts` 里（`toolCallId`
 // 为 `null`），按 `agents[].agentId` 对上。
 
-import type { DockEvent, WorkflowRun } from './events.ts';
+import type { DockEvent, WorkflowAgentRow, WorkflowRun } from './events.ts';
 import { parseWorkflowRun } from './events.ts';
 
 export interface WorkflowsState {
@@ -60,20 +60,70 @@ export function workflowElapsedMs(run: WorkflowRun, now: number): number {
   return run.durationMs;
 }
 
+/** `skipped`：没走到（条件不成立、提前结束）；`stopped`：run 停在这一步。 */
+export type WorkflowStepState = 'done' | 'current' | 'pending' | 'skipped' | 'stopped';
+
+export interface WorkflowStep {
+  /** `null`：没归到任何一步的子代理。 */
+  title: string | null;
+  /** 脚本写的说明：这一步做什么。 */
+  detail: string;
+  /** 这一步的结论（它最后一条 `log()`）。 */
+  note: string | null;
+  state: WorkflowStepState;
+  /** 没走到、老网关不报时是 `null`。 */
+  durationMs: number | null;
+  agents: WorkflowAgentRow[];
+}
+
 /**
- * 按阶段分组的子代理行，阶段按脚本声明的顺序；没声明阶段、或行上的阶段不在声明里的
- * 归到最后一组（`phase` 为 `null`）。空的阶段也留着（界面要画出还没走到的阶段）。
+ * 一条 run 分成几步、走到哪了。声明的在前（没走到的也留着），脚本里临时冒出来的接在后面，
+ * 没归到任何一步的子代理放最后一组。
  */
-export function workflowPhases(run: WorkflowRun): { phase: string | null; detail: string; agents: WorkflowRun['agents'] }[] {
-  const declared = new Set(run.phases.map((p) => p.title));
-  const groups = run.phases.map((p) => ({
-    phase: p.title as string | null,
-    detail: p.detail,
-    agents: run.agents.filter((a) => a.phase === p.title),
-  }));
-  const rest = run.agents.filter((a) => !a.phase || !declared.has(a.phase));
-  if (rest.length > 0) groups.push({ phase: null, detail: '', agents: rest });
-  return groups;
+export function workflowSteps(run: WorkflowRun, now: number): WorkflowStep[] {
+  const titles = run.phases.map((p) => p.title);
+  const add = (title: string | null) => {
+    if (title && !titles.includes(title)) titles.push(title);
+  };
+  run.phaseRuns?.forEach((p) => add(p.title));
+  add(run.currentPhase);
+  run.agents.forEach((a) => add(a.phase));
+
+  const current = run.currentPhase ? titles.indexOf(run.currentPhase) : -1;
+  const agentsOf = (title: string | null) => run.agents.filter((a) => a.phase === title);
+  // 老网关不报走过哪几步：当前这一步和它前面的都当走过。
+  const entered = titles.map(
+    (title, i) => agentsOf(title).length > 0 || (run.phaseRuns ? run.phaseRuns.some((p) => p.title === title) : i <= current),
+  );
+  const last = entered.lastIndexOf(true);
+  const running = isWorkflowActive(run);
+  // 推送之后又过了多久：正在走的那一步接着走。
+  const since = running && run.startedAt > 0 ? Math.max(0, now - run.startedAt - run.durationMs) : 0;
+
+  const steps = titles.map((title, i): WorkflowStep => {
+    const agents = agentsOf(title);
+    const track = run.phaseRuns?.find((p) => p.title === title) ?? null;
+    const live = running && (i === current || agents.some((a) => a.status === 'running'));
+    let state: WorkflowStepState;
+    if (live) state = 'current';
+    else if (!running && run.status !== 'completed' && i === current) state = 'stopped';
+    else if (entered[i]) state = 'done';
+    else state = running && i > last ? 'pending' : 'skipped';
+    return {
+      title,
+      detail: run.phases.find((p) => p.title === title)?.detail ?? '',
+      note: track?.note ?? null,
+      state,
+      durationMs: track ? track.durationMs + (i === current ? since : 0) : null,
+      agents,
+    };
+  });
+  const loose = agentsOf(null);
+  if (loose.length > 0) {
+    const state = loose.some((a) => a.status === 'running') ? 'current' : 'done';
+    steps.push({ title: null, detail: '', note: null, state, durationMs: null, agents: loose });
+  }
+  return steps;
 }
 
 // ---- 内部 ----

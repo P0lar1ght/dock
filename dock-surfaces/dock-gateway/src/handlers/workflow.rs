@@ -48,6 +48,11 @@ pub fn outline(params: Value) -> Result<Value, RpcError> {
     dock_scripting::outline_script(script).map_err(RpcError::invalid_params)
 }
 
+/// 脚本里缺的展示说明（同一套语法树分析）。`dock check workflow` 用它告诉写脚本的人补哪里。
+pub fn display_hints(script: &str) -> Vec<String> {
+    dock_scripting::display_hints(script).unwrap_or_default()
+}
+
 /// `workflow/outline { threadId, runId }` → `{ meta, nodes, tools }`：这条 run 启动时那份脚本的
 /// 流程图（同 `rhai/outline`）。只认起它的那一页。
 pub fn run_outline(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {

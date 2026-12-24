@@ -2,7 +2,8 @@
 // 按钮点了跑插件的回调（在这一页上），回调回一句话就弹个提示。插件停了卡片留着、按钮置灰。
 
 import { useState } from "react";
-import { LoaderCircle, Puzzle } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
+import { PluginIcon } from "../../components/icons";
 import { turnCardsOf, type TurnCard } from "dock-core";
 import { useFeatureHost, type TurnFooterProps } from "../registry";
 import { Pill, ViewTree } from "../plugins/ViewTree";
@@ -43,7 +44,7 @@ function PluginCard({ threadId, card }: { threadId: string; card: TurnCard }) {
     <div className="md-surface enter-up flex shrink-0 flex-col rounded-[14px] border border-line-strong bg-white">
       <div className="flex items-center gap-3 px-3 py-2.5">
         <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#f2f2f7] text-ink-3">
-          <Puzzle size={16} strokeWidth={1.75} />
+          <PluginIcon size={16} strokeWidth={1.75} />
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-2">

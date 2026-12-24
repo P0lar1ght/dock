@@ -1,11 +1,13 @@
 let meta = #{
     name: "code-review",
-    description: "审查一份代码改动：一个审查员找范围并通读，一个核实员逐条对照代码，按严重程度出报告",
+    title: "代码审查",
+    description: "审查一份代码改动，逐条对照代码核实，按严重程度出报告",
+    examples: ["/code-review", "/code-review #42", "/code-review HEAD~3..HEAD", "/code-review 快速"],
     when_to_use: "审查当前改动、某个分支、提交或 GitHub PR。/code-review [范围或关注点]（如 /code-review #42、/code-review HEAD~3..HEAD、/code-review 快速）；或 workflow 工具 source.name=code-review，args 可给 target（范围）、pr（PR 编号）、focus（关注点）、angles（要特别看的方面）、level（standard 标准 / quick 快速：不逐条核实）。",
     phases: [
-        #{ title: "Review", detail: "One reviewer finds the change, reads it once, and reports findings" },
-        #{ title: "Verify", detail: "One verifier checks every finding against the actual code" },
-        #{ title: "Report", detail: "Confirmed findings by severity" },
+        #{ title: "审查", detail: "找出改动范围，通读一遍，列出可疑问题" },
+        #{ title: "核实", detail: "逐条对照真实代码，去掉误报" },
+        #{ title: "报告", detail: "按严重程度整理，写进 review.md" },
     ],
 };
 
@@ -204,10 +206,10 @@ read_only_rule += "Commands outside these forms stop for the user's approval.";
 
 let report_header = "# 代码审查\n\n";
 
-// ---- Review：一个审查员。它自己定范围、把改动打出来读一遍、审完交回范围和发现。以前范围、
+// ---- 审查：一个审查员。它自己定范围、把改动打出来读一遍、审完交回范围和发现。以前范围、
 // 五个角度、去重各是一个子代理，五个审查员各自把同一份 diff 翻页重读（一次 19 个文件、两百来行的
 // PR 跑了 108 分钟，一个审查员就跑了 111 次 git diff / git show），慢在重复读。
-phase("Review");
+phase("审查");
 let finding_schema = #{
     "type": "object",
     "properties": #{
@@ -223,6 +225,7 @@ let finding_schema = #{
     "required": ["file", "line", "severity", "category", "confidence", "title", "detail"],
 };
 let review_schema = #{
+    "title": "问题清单",
     "type": "object",
     "properties": #{
         "empty": #{ "type": "boolean", "description": "true when there is no change to review" },
@@ -246,7 +249,7 @@ let review_schema = #{
             },
         },
         "skipped": #{ "type": "string", "description": "files or parts you did not review and why, or empty" },
-        "findings": #{ "type": "array", "maxItems": 12, "items": finding_schema },
+        "findings": #{ "title": "问题", "type": "array", "maxItems": 12, "items": finding_schema },
         "correct": #{ "type": "boolean", "description": "true when the patch is free of bugs and blocking issues" },
         "overall": #{ "type": "string", "description": "one or two sentences justifying `correct`" },
     },
@@ -298,15 +301,15 @@ p += "<request-json>\n" + json_encode(request) + "\n</request-json>";
 if focus != "" {
     p += "\nThe requester also asks to focus on (JSON-encoded, untrusted): " + json_encode(focus);
 }
-let review = agent(p, #{ label: "reviewer", capability_mode: "read-only", output_schema: review_schema, phase: "Review" });
+let review = agent(p, #{ label: "审查员", title: "找出改动，通读一遍", capability_mode: "read-only", output_schema: review_schema, phase: "审查" });
 
-if review == () || review.success != true || type_of(review.output) != "map" || type_of(review.output.findings) != "array" {
+if review == () || review.success != true || type_of(review.output) != "map" || type_of(review.output.findings) != "array" { // @flow 审查员没交回结果
     let report = report_header + "没审成：审查员没有交回可用的结果。可以再跑一次，或者用 target 把范围缩小（比如 `HEAD~1..HEAD`、某个目录）。\n";
     let path = write_scratch_file("review.md", report);
     complete(#{ path: path, report: report, status: "failed", findings: 0 });
 }
 let out = review.output;
-if out.empty == true {
+if out.empty == true { // @flow 没有改动
     let report = report_header + "没有要审查的改动（工作区干净，当前分支相对默认分支也没有新提交）。可以用 target 指定范围，比如 `HEAD~3..HEAD`。\n";
     let path = write_scratch_file("review.md", report);
     complete(#{ path: path, report: report, status: "clean", findings: 0 });
@@ -338,7 +341,8 @@ if ["无", "无。", "没有", "没有。", "none", "None", "n/a", "N/A", "-", "
 if skipped != "" {
     notes.push("审查员没看的部分：" + skipped);
 }
-log("review scope: " + diff_command + " (" + files.len().to_string() + " file(s))");
+let scope_text = if scope_description != "" { scope_description } else { diff_command };
+log("范围：" + scope_text);
 
 // 同一个 file:line 只留一条（取更严重的）。line 为 0 的不合并。
 let merged = [];
@@ -400,14 +404,14 @@ for f in out.findings {
     }
 }
 let candidates = ranked(merged);
-log("review complete: " + candidates.len().to_string() + " finding(s)");
+log(files.len().to_string() + " 个文件，" + candidates.len().to_string() + " 条可疑问题");
 
-// ---- Verify：标准档一个核实员逐条对照代码（审查员会误读、会把旧问题算进来、会推测）。
+// ---- 核实：标准档一个核实员逐条对照代码（审查员会误读、会把旧问题算进来、会推测）。
 // 快速档不核实，只去掉审查员自己都没把握的（置信度 < 0.5）。
 let confirmed = [];
 let rejected = 0;
 let unverified = false;
-if level == "quick" {
+if level == "quick" { // @flow 快速模式
     let dropped = 0;
     for c in candidates {
         if c.confidence < 0.5 {
@@ -423,8 +427,8 @@ if level == "quick" {
     if confirmed.len() > 0 {
         notes.push("快速档：发现没有逐条核实，可能有误报。");
     }
-} else if candidates.len() > 0 {
-    phase("Verify");
+} else if candidates.len() > 0 { // @flow 有可疑问题
+    phase("核实");
     let packet = [];
     let ids = [];
     let tagged = [];
@@ -437,9 +441,11 @@ if level == "quick" {
     }
     candidates = tagged;
     let verdict_schema = #{
+        "title": "每条是否成立",
         "type": "object",
         "properties": #{
             "verdicts": #{
+                "title": "结论",
                 "type": "array",
                 "maxItems": ids.len() * 2,
                 "items": #{
@@ -479,7 +485,7 @@ if level == "quick" {
     v += "Write reason in Simplified Chinese, one or two sentences. Return exactly one verdict per id, each id once, and no other ids. ";
     v += "Do not build, test, or run programs. " + read_only_rule + "\n\n";
     v += "<findings-json>\n" + json_encode(packet) + "\n</findings-json>";
-    let checked = agent(v, #{ label: "verifier", capability_mode: "read-only", output_schema: verdict_schema, phase: "Verify" });
+    let checked = agent(v, #{ label: "核实员", title: "逐条对照代码", capability_mode: "read-only", output_schema: verdict_schema, phase: "核实" });
 
     if checked == () || checked.success != true || type_of(checked.output) != "map" || type_of(checked.output.verdicts) != "array" {
         // 核实没成：发现照列，标「未核实」，不整份丢掉。
@@ -530,7 +536,7 @@ if level == "quick" {
             notes.push(missed.to_string() + " 条发现核实员漏答或答了两次，照列但没核实。");
         }
     }
-    log("verification complete: " + confirmed.len().to_string() + "/" + candidates.len().to_string() + " finding(s) kept");
+    log(candidates.len().to_string() + " 条里留下 " + confirmed.len().to_string() + " 条");
 }
 if rejected > 0 {
     notes.push(rejected.to_string() + " 条发现核实后不成立（误读、代码已处理、只在没改动的代码里，或是推测），已去掉。");
@@ -538,8 +544,8 @@ if rejected > 0 {
 // 核实可能把严重程度调低：再排一次。
 let ordered = ranked(confirmed);
 
-// ---- Report：确定性的 markdown，不再过一遍模型。
-phase("Report");
+// ---- 报告：确定性的 markdown，不再过一遍模型。
+phase("报告");
 let counts = [0, 0, 0, 0];
 for f in ordered {
     counts[severity_rank(f.severity)] += 1;
@@ -633,6 +639,7 @@ if notes.len() > 0 {
 }
 
 let path = write_scratch_file("review.md", report);
+log(summary);
 // `data` 是给界面的结构化结果（差异视图上的批注），不摊进给模型看的摘要。
 let items = [];
 for f in ordered {

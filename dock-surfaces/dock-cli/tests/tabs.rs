@@ -24,6 +24,7 @@ fn isolated_home() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::env::set_var("DOCK_HOME", &dir);
+    std::env::set_var("DOCK_AGENTS_HOME", dir.join(".agents"));
     std::env::set_var("DOCK_CUA_DRIVER", "off");
 }
 

@@ -244,7 +244,19 @@ export interface ContextSlice {
   detail: ContextDetailGroup[];
 }
 
+/** 这个会话到现在一共用了多少（所有轮次、含子代理）。 */
+export interface SessionUsage {
+  calls: number;
+  /** 全部输入，含命中缓存的。 */
+  input: number;
+  cached: number;
+  output: number;
+  reasoning: number;
+}
+
 export interface ContextBreakdown {
+  /** 老 Dock 不报是 `null`。 */
+  usage: SessionUsage | null;
   model: string;
   used: number;
   total: number;
@@ -275,13 +287,23 @@ export interface ImageInput {
 export interface SlashCommand {
   name: string;
   display: string;
+  aliases: string[];
   description: string;
   takesArgs: boolean;
   surface: "gateway" | "terminal" | "embed";
+  /** `command` 是终端的命令；`prompt` / `tool` / `overlay` / `slot` 是扩展登记的。 */
   kind: string;
 }
 
-/** `slash/execute` 的结果，GUI 按 `kind` 处理。 */
+/** Dock 命令表里跟桌面端有关的两样。终端命令桌面端不列也不跑，只用来说明「这是终端里的」。 */
+export interface CommandTable {
+  /** 技能、工作流、插件登记的，各端共用。 */
+  extensions: SlashCommand[];
+  /** 只有终端认的命令名（含别名）。 */
+  terminal: string[];
+}
+
+/** 跑一条扩展命令（`slash/execute`）的结果。 */
 export type SlashResult =
   | { kind: "submitted" }
   | { kind: "filled"; fill: string }

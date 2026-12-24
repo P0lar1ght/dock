@@ -155,6 +155,7 @@ async fn check_workflow(
         }
     };
     let stub_args = args.is_none();
+    let hints = dock_gateway::handlers::workflow::display_hints(&script);
     let checked = tokio::task::spawn_blocking(move || {
         dock_spine::check_workflow_script(&script, args, budget)
     })
@@ -180,6 +181,18 @@ async fn check_workflow(
                     out,
                     "  没给 --args：引擎塞的是占位参数（每个字段都有值），「缺参数」那条分支走不到；要测它用 --args 'null' 或 '{{}}'。"
                 );
+            }
+            if hints.is_empty() {
+                let _ = writeln!(out, "  展示说明齐全：流程图和运行卡都有话可显示。");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  展示说明缺 {} 处（不影响运行；补上流程图和运行卡才读得懂，写法见 dock-harness 技能 references/workflows.md「让人看得懂」）：",
+                    hints.len()
+                );
+                for hint in &hints {
+                    let _ = writeln!(out, "    - {hint}");
+                }
             }
             let _ = writeln!(
                 out,
@@ -503,6 +516,8 @@ complete(#{ ok: r.success });"#,
         .await;
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("缺 target"), "{out}");
+        assert!(out.contains("展示说明缺"), "{out}");
+        assert!(out.contains("子代理 a 没写 title"), "{out}");
         let (_, out) = run(CheckCmd::Workflow {
             file: file.clone(),
             args: None,

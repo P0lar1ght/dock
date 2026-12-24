@@ -1,12 +1,12 @@
 // 插件给工具登记的卡片视图。设计：wonder-ui/plugins/ToolPluginExpanded（gan）、
 // ToolPluginCollapsed（oxy）、ToolPluginFallback（pci）。
-// - 有视图的工具：头部图标换成 Puzzle（契约里插件不能给图标）。
+// - 有视图的工具：头部图标换成 PluginIcon（契约里插件不能给图标）。
 // - 展开时按需拉 `tool/view`（只给受信 ticket，会跑插件脚本）；右上角「视图 | 原始」切换。
 // - 插件这次不给视图（`view: null`）或拉失败：照常画原始输出。
 // 按需工具经 `use_tool` 调用，按里面那颗的名字找（dock-core `viewToolName`）。
 
+import { PluginIcon } from "../../components/icons";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { Puzzle } from "lucide-react";
 import { viewToolName, type ViewNode } from "dock-core";
 import type { DockClient } from "../../dock/client";
 import { useDockClient } from "../../dock/store";
@@ -47,7 +47,7 @@ function useHasView(toolName: string, args: Record<string, unknown>): boolean {
 }
 
 export function useToolIcon(toolName: string, args: Record<string, unknown>) {
-  return useHasView(toolName, args) ? Puzzle : null;
+  return useHasView(toolName, args) ? PluginIcon : null;
 }
 
 export function ToolViewBody({ threadId, itemId, toolName, args, raw }: ToolBodyProps) {

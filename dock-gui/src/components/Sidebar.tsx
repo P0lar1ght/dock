@@ -22,10 +22,10 @@ import {
   Plus,
   Search,
   Settings,
-  SquareDashed,
-  SquarePen,
+    SquarePen,
   type LucideIcon,
 } from "lucide-react";
+import { PluginIcon } from "./icons";
 import type { PresetGroup, PresetOption, SessionSummary } from "../model";
 import { groupsForPreset, mergeProjects, recentSessions, type DirProject } from "../dock/store";
 import { lineageTree } from "../dock/lineage";
@@ -109,7 +109,7 @@ const NAV: NavItem[] = [
   { icon: PenLine, label: "新对话", action: "new-chat" },
   { icon: GitPullRequest, label: "Pull Request", action: "pull-requests" },
   { icon: Clock, label: "定时任务", action: "schedules" },
-  { icon: SquareDashed, label: "插件", action: "plugins" },
+  { icon: PluginIcon, label: "插件", action: "plugins" },
   { icon: Bot, label: "Agent 预设", action: "presets" },
 ];
 

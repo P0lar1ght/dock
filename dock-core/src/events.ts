@@ -369,6 +369,8 @@ export interface WorkflowAgentRow {
   agentId: string;
   /** `agent(label:)`，没给就是角色名。 */
   label: string;
+  /** `agent(title:)`：它在做什么。脚本没写、老网关不报是 `null`。 */
+  title: string | null;
   /** 属于哪个阶段；脚本没声明阶段时为 `null`。 */
   phase: string | null;
   status: WorkflowAgentStatus;
@@ -376,6 +378,29 @@ export interface WorkflowAgentRow {
   tokensUsed: number;
   /** 它最后一次回报（网关截到 2000 字）；失败时是错误原因。 */
   latestReport: string | null;
+  /** 做完交回了什么（「6 条论据」）；数不出来是 `null`。 */
+  outcome: string | null;
+}
+
+/** 走过的一步。 */
+export interface WorkflowPhaseRun {
+  title: string;
+  /** 这一步里脚本最后 `log()` 的那句：这一步的结论。 */
+  note: string | null;
+  /** 正在走的算到那次推送，走完定住。 */
+  durationMs: number;
+}
+
+/** `complete()` 的结果里认得的几样，给界面分开摆。 */
+export interface WorkflowResultView {
+  /** 脚本自己定的结局：`clean` / `partial` / `verified`… */
+  status: string | null;
+  /** 产出的文件（绝对路径）。 */
+  path: string | null;
+  /** 一两句结论。 */
+  summary: string | null;
+  /** 正文（Markdown）。 */
+  report: string | null;
 }
 
 /** 一条工作流 run：`workflow/updated` 的 `run`、`workflow/list` 的一项。 */
@@ -387,12 +412,16 @@ export interface WorkflowRun {
   revision: number;
   /** 显示名（如 `deep-research`，重名会带 `-2`）。 */
   name: string;
+  /** 给人看的名字（脚本 `meta.title`）；没写是 `null`，显示 `name`。 */
+  title: string | null;
   description: string;
   builtin: boolean;
   status: WorkflowStatus;
   /** 脚本声明的阶段，整条 run 不变。 */
   phases: { title: string; detail: string }[];
   currentPhase: string | null;
+  /** 走过的每一步，按第一次进去的先后；老网关不报是 `null`。 */
+  phaseRuns: WorkflowPhaseRun[] | null;
   startedAt: number;
   /** 在跑时是到那次推送为止；结束就定住。 */
   durationMs: number;
@@ -403,6 +432,8 @@ export interface WorkflowRun {
   logs: string[];
   /** 完成时的结果（网关截到 8000 字）。 */
   result: string | null;
+  /** 结果里认得的几样；一样都没有、还没跑完、老网关是 `null`（退回 `result`）。 */
+  resultView: WorkflowResultView | null;
   /** 失败 / 暂停的原因。 */
   error: string | null;
   /** 脚本 `complete(#{ …, data })` 的 `data`：给界面的结构化结果（code-review 的批注见 `diff.ts`）。 */
@@ -459,14 +490,22 @@ export function parseWorkflowRun(raw: Record<string, unknown>): WorkflowRun | nu
       {
         agentId,
         label: str(row.label),
+        title: str(row.title) || null,
         phase: str(row.phase) || null,
         status: oneOf(row.status, ['running', 'completed', 'failed', 'cancelled'] as const, 'running'),
         durationMs: num(row.durationMs),
         tokensUsed: num(row.tokensUsed),
         latestReport: str(row.latestReport) || null,
+        outcome: str(row.outcome) || null,
       },
     ];
   });
+  const phaseRuns = Array.isArray(raw.phaseRuns)
+    ? raw.phaseRuns
+        .map((p) => ({ title: str(obj(p).title), note: str(obj(p).note) || null, durationMs: num(obj(p).durationMs) }))
+        .filter((p) => p.title)
+    : null;
+  const view = raw.resultView ? obj(raw.resultView) : null;
   const phases = (Array.isArray(raw.phases) ? raw.phases : [])
     .map((p) => ({ title: str(obj(p).title), detail: str(obj(p).detail) }))
     .filter((p) => p.title);
@@ -475,11 +514,13 @@ export function parseWorkflowRun(raw: Record<string, unknown>): WorkflowRun | nu
     toolCallId: str(raw.toolCallId) || null,
     revision: num(raw.revision),
     name: str(raw.name) || runId,
+    title: str(raw.title) || null,
     description: str(raw.description),
     builtin: raw.builtin === true,
     status: oneOf(raw.status, ['running', 'completed', 'failed', 'cancelled', 'paused'] as const, 'running'),
     phases,
     currentPhase: str(raw.currentPhase) || null,
+    phaseRuns,
     startedAt: num(raw.startedAt),
     durationMs: num(raw.durationMs),
     agentBudget: num(raw.agentBudget),
@@ -487,6 +528,12 @@ export function parseWorkflowRun(raw: Record<string, unknown>): WorkflowRun | nu
     agents,
     logs: (Array.isArray(raw.logs) ? raw.logs : []).map(str),
     result: str(raw.result) || null,
+    resultView: view && {
+      status: str(view.status) || null,
+      path: str(view.path) || null,
+      summary: str(view.summary) || null,
+      report: str(view.report) || null,
+    },
     error: str(raw.error) || null,
     resultData: raw.resultData && typeof raw.resultData === 'object' && !Array.isArray(raw.resultData) ? (raw.resultData as Record<string, unknown>) : null,
   };

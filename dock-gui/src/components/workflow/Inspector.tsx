@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Bot, Code2, X } from "lucide-react";
 import type { AgentSpec, FlowNode } from "../plugins/outline";
 import { exitOf, type Selection } from "./model";
-import { Overs, Tpl } from "./FlowGraph";
+import { Tpl } from "./FlowGraph";
 
 const MODE: Record<string, string> = {
   "read-only": "只读：不能写文件、不能跑会改东西的命令",
@@ -62,7 +62,18 @@ function SpecDetail({ spec, node }: { spec: AgentSpec; node: FlowNode }) {
       <Rows>
         {node.type === "parallel" && (
           <Row k="怎么跑">
-            和同一批的一起并行{spec.over.length > 0 && <>；<Overs hints={spec.over} /></>}
+            和同一批的一起并行
+            {spec.over.map((hint, i) => (
+              <span key={i} className="block">
+                {spec.overNotes[i] && `${spec.overNotes[i]}一个 · `}
+                <Mono>{hint}</Mono>
+              </span>
+            ))}
+          </Row>
+        )}
+        {spec.title && (
+          <Row k="在做什么">
+            <Tpl text={spec.title} />
           </Row>
         )}
         <Row k="权限">{spec.mode ? (MODE[spec.mode] ?? spec.mode) : "没限定（按预设）"}</Row>
@@ -80,7 +91,7 @@ function SpecDetail({ spec, node }: { spec: AgentSpec; node: FlowNode }) {
           <p className="text-[12px] text-ink-4">提示词是运行时才拼出来的。</p>
         )}
       </Block>
-      <Block title="交回什么" hint={spec.schema.length ? "output_schema" : undefined}>
+      <Block title="交回什么" hint={spec.output ?? (spec.schema.length ? "output_schema" : undefined)}>
         {spec.schema.length === 0 ? (
           <p className="text-[12px] text-ink-4">一段文本（没有 output_schema）。</p>
         ) : (
@@ -89,6 +100,7 @@ function SpecDetail({ spec, node }: { spec: AgentSpec; node: FlowNode }) {
               <div key={field.name} className="flex flex-col gap-0.5 px-3 py-2">
                 <span className="flex flex-wrap items-center gap-1.5">
                   <span className="font-mono text-[12px] font-semibold text-ink">{field.name}</span>
+                  {field.title && <span className="text-[12px] text-ink-2">{field.title}</span>}
                   <span className="rounded bg-[#f2f2f7] px-1 font-mono text-[10.5px] text-ink-3">{field.type}</span>
                   {field.required && <span className="text-[10.5px] text-[#b25e00]">必填</span>}
                 </span>
@@ -110,12 +122,13 @@ function NodeDetail({ node }: { node: FlowNode }) {
       const exit = exitOf(node);
       return (
         <Rows>
+          {node.note && <Row k="说明">{node.note}</Row>}
           <Row k="条件">
             <Mono>{node.cond}</Mono>
           </Row>
           {exit && (
             <>
-              <Row k="何时出去">{exit.negated ? "条件不成立时" : "条件成立时"}</Row>
+              <Row k="何时出去">{exit.cond.negated ? "条件不成立时" : "条件成立时"}</Row>
               {exit.file && <Row k="先写">{exit.file}</Row>}
               <Row k="然后">
                 <NodeSummary node={exit.end} />
@@ -168,6 +181,8 @@ function NodeSummary({ node }: { node: FlowNode }) {
           {node.how === "throw" ? "抛出错误" : node.how === "exit" ? "exit()（Dock 里不可用，run 会失败）" : "return"} {node.text && <Mono>{node.text}</Mono>}
         </>
       );
+    case "try":
+      return <>前面那一步出错时：{node.note ?? "记一条日志，接着往下"}</>;
     case "loop":
       return <Mono>{node.hint}</Mono>;
     case "switch":
@@ -189,6 +204,8 @@ function titleOf(node: FlowNode): string {
       return "完成";
     case "stop":
       return "结束";
+    case "try":
+      return "出错时";
     default:
       return "步骤";
   }

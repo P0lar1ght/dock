@@ -1,6 +1,6 @@
 // 行为轨迹（dock.1 `sandbox/status` / `sandbox/trace`，见网关 handlers/sandbox.rs）。
 // 开了沙箱的页，Dock 把工具调用、命令、命令和浏览器的出网记进审计日志；这里取汇总的链路图和时间线。
-// 开关、导出走 `/sandbox` 斜杠（store.runSlash）。
+// 开关是 `sandbox/set`，导出是 `sandbox/export`。
 
 import { dock } from "../../dock/client";
 
@@ -115,6 +115,12 @@ export const sandboxStatus = (threadId?: string) =>
 
 export const sandboxTrace = (threadId: string, limit = 300) =>
   dock.call<SandboxTrace>("sandbox/trace", { threadId, limit });
+
+/** 开 / 关这个会话的沙箱，回新的现状。 */
+export const setSandbox = (threadId: string, enabled: boolean) => dock.call<SandboxStatus>("sandbox/set", { threadId, enabled });
+
+/** 把正在记的审计导出成一份报告，回它的路径。 */
+export const exportSandbox = async (threadId: string) => (await dock.call<{ path: string }>("sandbox/export", { threadId })).path;
 
 export function humanBytes(n: number): string {
   if (n < 1024) return `${n} B`;

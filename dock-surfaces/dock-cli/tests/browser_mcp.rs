@@ -12,6 +12,7 @@ use dock_spine::{
 fn isolated_home() {
     let home = tempfile::tempdir().unwrap().keep();
     std::env::set_var("DOCK_HOME", &home);
+    std::env::set_var("DOCK_AGENTS_HOME", home.join(".agents"));
     std::env::set_var("DOCK_CUA_DRIVER", "off");
     std::env::remove_var("DOCK_BROWSER_MCP");
 }

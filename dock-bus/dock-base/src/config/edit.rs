@@ -1303,6 +1303,35 @@ pub fn write_setting(key: &str, value: &Value) -> Result<(), String> {
     write_setting_in(&user_config_path(), key, value)
 }
 
+/// 换掉 `[skills] disabled` 整张名单（技能目录的绝对路径）；空名单删掉这个键。
+pub fn write_disabled_skills_in(path: &Path, dirs: &[PathBuf]) -> Result<(), String> {
+    let items: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+    edit(path, |doc| {
+        if doc.get("skills").is_none() {
+            if items.is_empty() {
+                return Ok(());
+            }
+            doc["skills"] = toml_edit::table();
+        }
+        let table = doc["skills"]
+            .as_table_like_mut()
+            .ok_or("config.toml 里的 skills 不是表")?;
+        if items.is_empty() {
+            table.remove("disabled");
+            if table.is_empty() {
+                doc.remove("skills");
+            }
+        } else {
+            table.insert("disabled", toml_edit::Item::Value(str_array(&items)));
+        }
+        Ok(())
+    })
+}
+
+pub fn write_disabled_skills(dirs: &[PathBuf]) -> Result<(), String> {
+    write_disabled_skills_in(&user_config_path(), dirs)
+}
+
 // ---------------------------------------------------------------------------
 // MCP 行
 // ---------------------------------------------------------------------------
@@ -1583,6 +1612,30 @@ mod tests {
             env_key: Some("EXAMPLE_KEY".into()),
             ..ModelEntry::default()
         }
+    }
+
+    /// 关掉的技能：写进去读得回来，别的配置原样留着；清空后整段不留；`~/` 开头的手写也认。
+    #[test]
+    fn disabled_skills_round_trip() {
+        let (_d, path) = tmp("# 我的配置\n[models]\ndefault = \"x\"\n");
+        let dirs = vec![PathBuf::from("/p/.dock/skills/a"), PathBuf::from("/h/b")];
+        write_disabled_skills_in(&path, &dirs).unwrap();
+        assert_eq!(super::super::load_disabled_skills_from(&path), dirs);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("# 我的配置") && text.contains("default = \"x\""),
+            "{text}"
+        );
+        write_disabled_skills_in(&path, &[]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("skills"), "{text}");
+
+        std::fs::write(&path, "[skills]\ndisabled = [\"~/.dock/skills/a\"]\n").unwrap();
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(
+            super::super::load_disabled_skills_from(&path),
+            vec![home.join(".dock/skills/a")]
+        );
     }
 
     /// 决策模型（SystemOne）经设置页存进模型目录：读回来还是 `systemone`，目录里标成决策模型；

@@ -392,15 +392,26 @@ export interface SkillRow {
   scope: string;
   path: string;
   userInvocable: boolean;
+  /** 用户没关掉它。 */
+  enabled: boolean;
+  /** Dock 自带的：能关，不能卸载。 */
+  builtin: boolean;
+  /** 在 `~/.agents/skills` 里：Codex 等别的工具也在用。 */
+  shared: boolean;
   /** 项目层的那个项目目录；内置 / 用户级是 null。 */
   project: string | null;
-  /** 项目层：被同一项目里更高层的同名技能遮住。 */
+  /** 被另一份同名技能盖住（项目的：同一项目里的；跟项目无关的：另一份跟项目无关的）。 */
   shadowed: boolean;
   /** 内置 / 用户级：在这些项目里被项目自己的同名技能盖住。 */
   shadowedIn: string[];
 }
 
 export const skillList = async () => (await dock.call<{ skills: SkillRow[] }>("skill/list")).skills;
+/** 开关一份技能（`path` 是它的 SKILL.md）。 */
+export const skillEnable = async (path: string, enabled: boolean) =>
+  (await dock.call<{ skills: SkillRow[] }>("skill/enable", { path, enabled })).skills;
+/** 卸载：整个技能目录移到那台机器的废纸篓。 */
+export const skillDelete = async (path: string) => (await dock.call<{ skills: SkillRow[] }>("skill/delete", { path })).skills;
 
 type Secrets = { names: string[]; path: string };
 export const secretList = () => dock.call<Secrets>("secret/list");

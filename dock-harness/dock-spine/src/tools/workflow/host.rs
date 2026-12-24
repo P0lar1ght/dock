@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::drain::WorkflowState;
 use super::schema_contract::{
-    compile_contract_schema, contract_prompt, retry_prompt, validate_contract_output,
+    compile_contract_schema, contract_prompt, outcome_of, retry_prompt, validate_contract_output,
     SCHEMA_CONTRACT_RETRIES,
 };
 use crate::agent::capability::CapabilityMode;
@@ -50,6 +50,7 @@ const WORKFLOW_MAX_SCRATCH_NAME_BYTES: usize = 255;
 /// 脚本能往快照里塞多少东西。没有上限的话，一句 `phase()` 就能把任意长的字符串
 /// 顶进 TUI。
 const WORKFLOW_MAX_PHASE_BYTES: usize = 256;
+const WORKFLOW_MAX_TITLE_BYTES: usize = 512;
 const WORKFLOW_MAX_LOG_BYTES: usize = 4 * 1024;
 const WORKFLOW_MAX_LOG_LINES: usize = 50;
 
@@ -149,6 +150,8 @@ pub(super) struct WorkflowHost {
     /// **真实**子代理调用次数（含 schema 重试）。预算算的是逻辑调用，这个计数
     /// 防的是重试把真实调用放大到预算之外。
     agent_runs: Mutex<u64>,
+    /// 收到过几次 `SpawnAgent`：按请求到的先后给子代理编号。
+    dispatched: std::sync::atomic::AtomicU64,
     slots: tokio::sync::Semaphore,
 }
 
@@ -175,6 +178,7 @@ pub(super) async fn run(
         params,
         used: Mutex::new(0),
         agent_runs: Mutex::new(0),
+        dispatched: Default::default(),
         slots,
     });
     let cancelled = loop {
@@ -237,14 +241,18 @@ impl WorkflowHost {
                 if opts.phase.as_deref().is_none_or(|s| s.trim().is_empty()) {
                     opts.phase = self.current_phase();
                 }
+                // 编号也在入队这一刻定：下面各自一个任务，谁先跑到说不准。
+                let order = self
+                    .dispatched
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let host = self.clone();
                 tokio::spawn(async move {
-                    let _ = reply.send(host.spawn_agent(opts).await);
+                    let _ = reply.send(host.spawn_agent(order, opts).await);
                 });
             }
             WorkflowHostRequest::Phase { title, .. } => {
                 let title = truncate_bytes(title, WORKFLOW_MAX_PHASE_BYTES);
-                self.patch(|snap| snap.current_phase = Some(title));
+                self.patch(|snap| snap.enter_phase(title));
             }
             // 回放出来的那些之前已经记过，再记一遍就是重复。
             WorkflowHostRequest::Log {
@@ -254,6 +262,7 @@ impl WorkflowHost {
                 let message = truncate_bytes(message, WORKFLOW_MAX_LOG_BYTES);
                 tracing::info!(run_id = %self.params.run_id, "workflow log: {message}");
                 self.patch(|snap| {
+                    snap.note_phase(&message);
                     let logs = Arc::make_mut(&mut snap.logs);
                     if logs.len() >= WORKFLOW_MAX_LOG_LINES {
                         logs.remove(0);
@@ -448,7 +457,7 @@ impl WorkflowHost {
         }
     }
 
-    async fn spawn_agent(&self, opts: AgentOpts) -> Result<AgentResult, HostError> {
+    async fn spawn_agent(&self, order: u64, opts: AgentOpts) -> Result<AgentResult, HostError> {
         if self.params.cancel.is_cancelled() {
             return Err(HostError::Cancelled);
         }
@@ -467,11 +476,19 @@ impl WorkflowHost {
             None => opts.prompt.clone(),
             Some(schema) => contract_prompt(&opts.prompt, schema),
         };
-        let description = opts
+        let label = opts
             .label
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "workflow-agent".into());
+        let title = opts
+            .title
+            .as_deref()
+            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|t| !t.is_empty())
+            .map(|t| truncate_bytes(t, WORKFLOW_MAX_TITLE_BYTES));
+        // 子代理面板、侧栏里那一行写它在做什么；没写就还是名字。
+        let description = title.clone().unwrap_or_else(|| label.clone());
         // 找不到角色也先记一行再失败：界面上那一行要写着原因，不能一声不响少一个孩子。
         let subagent_type = self.subagent_type_for(opts.agent_type.as_deref());
         // 脚本要只读就得真的只读：`deep_research.rhai` 四处 `capability_mode:
@@ -499,7 +516,7 @@ impl WorkflowHost {
         // 一个位子，重试不额外占并发。
         let _slot = self.acquire_agent_slot().await?;
         let first_id = uuid::Uuid::now_v7().to_string();
-        let row = self.agent_started(&first_id, &description, opts.phase.clone());
+        let row = self.agent_started(order, &first_id, &label, title, opts.phase.clone());
         self.patch(|snap| snap.agents_running = snap.agents_running.saturating_add(1));
         let outcome = match subagent_type {
             Err(err) => Err(err),
@@ -531,7 +548,7 @@ impl WorkflowHost {
         };
         self.patch(|s| s.agents_running = s.agents_running.saturating_sub(1));
         self.drain_reports(&sub);
-        self.agent_finished(row, &outcome);
+        self.agent_finished(row, &outcome, opts.output_schema.as_ref());
         outcome
     }
 
@@ -597,7 +614,14 @@ impl WorkflowHost {
     /// `agent(phase:)` 没写就回退到脚本当前 `phase()` 的那一段：脚本已经声明过
     /// 「现在在哪一阶段」，没必要每次 `agent()` 再抄一遍。`deep_research.rhai`
     /// 的 planner 就是只 `phase("Plan")` 没在 `agent()` 里带 `phase`。
-    fn agent_started(&self, agent_id: &str, label: &str, phase: Option<String>) -> usize {
+    fn agent_started(
+        &self,
+        order: u64,
+        agent_id: &str,
+        label: &str,
+        title: Option<String>,
+        phase: Option<String>,
+    ) -> usize {
         let mut index = 0;
         self.patch(|snap| {
             let phase = phase
@@ -606,13 +630,16 @@ impl WorkflowHost {
             let agents = Arc::make_mut(&mut snap.agents);
             index = agents.len();
             agents.push(super::drain::WorkflowAgentRow {
+                order,
                 agent_id: agent_id.to_owned(),
                 label: label.to_owned(),
+                title,
                 phase,
                 state: "running".into(),
                 tokens_used: 0,
                 duration_ms: 0,
                 latest_report: None,
+                outcome: None,
             });
         });
         index
@@ -628,7 +655,12 @@ impl WorkflowHost {
         });
     }
 
-    fn agent_finished(&self, index: usize, outcome: &Result<AgentResult, HostError>) {
+    fn agent_finished(
+        &self,
+        index: usize,
+        outcome: &Result<AgentResult, HostError>,
+        schema: Option<&serde_json::Value>,
+    ) {
         self.patch(|snap| {
             let agents = Arc::make_mut(&mut snap.agents);
             let Some(row) = agents.get_mut(index) else {
@@ -645,6 +677,9 @@ impl WorkflowHost {
                     };
                     row.tokens_used = result.tokens_used;
                     row.duration_ms = result.duration_ms;
+                    if result.success {
+                        row.outcome = schema.and_then(|s| outcome_of(s, &result.output));
+                    }
                     if !result.success && row.latest_report.is_none() {
                         // 失败时脚本拿到的是 output 里的错误文本；详情页原先只画
                         // `failed · 0s`，原因被丢掉了。
@@ -1086,6 +1121,7 @@ mod tests {
                 scratch,
             },
             used: Mutex::new(0),
+            dispatched: Default::default(),
             agent_runs: Mutex::new(0),
             slots: tokio::sync::Semaphore::new(1),
         }

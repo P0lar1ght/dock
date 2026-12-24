@@ -60,7 +60,8 @@ Dock 有终端（`dock`）和桌面端两个界面，背后是同一个 agent。
 - `/skills` 列出已发现技能；`/<技能名> [参数]` 直接调用（如
   `/dock 怎么接 MCP`）；模型也会按任务自动调用匹配的技能。
 - 想装新技能：把「目录 + SKILL.md」放进 `{cwd}/.dock/skills/`（项目）、
-  `~/.dock/skills/`（全局）或 `{cwd}/skills/`。
+  `~/.dock/skills/`（全局）或 `~/.agents/skills/`（全局，Codex 等工具共用），下一轮就能用。
+  桌面端 设置 › 技能 能看全文、关掉、卸载。
 - `/<工作流名> [参数]` 运行 workflow 脚本（放 `.dock/workflows/` 或
   `~/.dock/workflows/`）；`/deep-research <查询>` 是内置的深度调研，`/code-review [范围或关注点]` 是内置的代码审查。
 

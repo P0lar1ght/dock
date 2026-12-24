@@ -18,8 +18,9 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::agent::runtime::BoxFuture;
-use crate::names::{SLASH, TOOLS};
-use crate::{ToolCall, Tools};
+use crate::names::{PRE_STEP, SLASH};
+use crate::ToolCall;
+use dock_base::types::{PreStep, COMMAND_CALL_PREFIX};
 
 /// 命令在哪一端执行。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -178,7 +179,7 @@ pub enum ExtraSlashKind {
     Prompt,
     Overlay,
     Slot,
-    /// Run a live model tool (`text` = tool name); typed args become JSON.
+    /// 直接跑一颗工具（`text` = 工具名，参数转成 JSON）：在会话里开一轮，只跑这一次，不经模型。
     Tool,
 }
 
@@ -230,6 +231,13 @@ impl SlashEntry {
         } else {
             format!("{} {args}", self.text)
         }
+    }
+
+    /// 当用户消息发的那一行：`/name args`。
+    pub fn line(&self, args: &str) -> String {
+        format!("{} {}", self.display(), args.trim())
+            .trim_end()
+            .to_string()
     }
 
     pub fn overlay_title(&self) -> String {
@@ -363,7 +371,7 @@ impl Slash {
                 Some(handler) => handler(page.clone(), args.to_string()).await,
                 None => SlashOutcome::TerminalOnly(command.name),
             }),
-            SlashResolved::Extra(entry) => Some(run_extra(page, &entry, args).await),
+            SlashResolved::Extra(entry) => Some(run_extra(&entry, args)),
         }
     }
 
@@ -457,8 +465,8 @@ impl Default for Slash {
     }
 }
 
-/// 附加命令的执行：prompt 填 / 发，overlay 给正文，slot 交给终端，tool 现跑一次工具。
-async fn run_extra(page: &Context, entry: &SlashEntry, args: &str) -> SlashOutcome {
+/// 附加命令的执行：prompt 填 / 发，overlay 给正文，slot 交给终端，tool 当一条消息发。
+fn run_extra(entry: &SlashEntry, args: &str) -> SlashOutcome {
     match entry.kind {
         ExtraSlashKind::Prompt => {
             let text = entry.expand(args);
@@ -470,24 +478,42 @@ async fn run_extra(page: &Context, entry: &SlashEntry, args: &str) -> SlashOutco
         }
         ExtraSlashKind::Overlay => SlashOutcome::notice(entry.overlay_title(), entry.expand(args)),
         ExtraSlashKind::Slot => SlashOutcome::OpenSlot(entry.text.trim().to_string()),
-        ExtraSlashKind::Tool => {
-            let Some(tools) = page.get::<Tools>(TOOLS) else {
-                return SlashOutcome::notice(entry.tool_title(), "tools 未挂载");
-            };
-            let arguments = match crate::extra_tool_slash_arguments(entry, args) {
-                Ok(arguments) => arguments,
-                Err(body) => return SlashOutcome::notice(entry.tool_title(), body),
-            };
-            let result = tools
-                .execute(ToolCall {
-                    id: format!("slash-tool-{}", entry.command),
-                    name: entry.text.trim().to_string(),
-                    arguments,
-                })
-                .await;
-            SlashOutcome::notice(entry.tool_title(), result.content)
-        }
+        // 当一条用户消息发：这一轮开头认出它，直接跑那颗工具（[`tool_command`]）。以前在这里
+        // 现跑一次、只回一段提示，会话里什么都没有，工作流的运行卡也没地方挂。
+        ExtraSlashKind::Tool => match crate::extra_tool_slash_arguments(entry, args) {
+            Ok(_) => SlashOutcome::submit(entry.line(args), None),
+            Err(body) => SlashOutcome::notice(entry.tool_title(), body),
+        },
     }
+}
+
+/// `/name args` → `(name, args)`。不是命令的样子回 `None`。
+pub fn parse_command_line(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim().strip_prefix('/')?;
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    (!name.is_empty()).then(|| (name, args.trim()))
+}
+
+/// 用户用命令直接跑的一次工具调用（见 [`COMMAND_CALL_PREFIX`]）。
+pub fn command_call(tool: &str, arguments: String) -> ToolCall {
+    ToolCall {
+        id: format!("{COMMAND_CALL_PREFIX}{}", uuid::Uuid::now_v7()),
+        name: tool.to_string(),
+        arguments,
+    }
+}
+
+/// 用户这句话是不是一条 `kind: tool` 的命令，是就给出要跑的那次调用。
+fn tool_command(slash: &Slash, text: &str) -> Option<ToolCall> {
+    let (name, args) = parse_command_line(text)?;
+    let SlashResolved::Extra(entry) = slash.resolve(name)? else {
+        return None;
+    };
+    if entry.kind != ExtraSlashKind::Tool {
+        return None;
+    }
+    let arguments = crate::extra_tool_slash_arguments(&entry, args).ok()?;
+    Some(command_call(entry.text.trim(), arguments))
 }
 
 pub fn normalize_command(raw: &str) -> Result<String, String> {
@@ -585,6 +611,17 @@ pub fn slash() -> Plugin {
             }),
         ))?;
         ctx.provide(SLASH, slash)?;
+        // 消息从哪来都认（输入框、终端、定时任务、别的会话派来的）：和技能的 `/name` 一样。
+        let page = ctx.clone();
+        let _ = ctx.on_waterfall(PRE_STEP, move |step: PreStep, args| {
+            let mut next = args.next::<PreStep>().unwrap_or(step);
+            if next.enter && next.is_main_session() && next.command.is_none() {
+                next.command = page
+                    .get::<Slash>(SLASH)
+                    .and_then(|slash| tool_command(&slash, &next.user));
+            }
+            next
+        });
         crate::tools::registry::own_registered(ctx, vec![help])?;
         Ok(None)
     })
@@ -698,6 +735,29 @@ mod tests {
             slash.run(&ctx, "find", "").await,
             Some(SlashOutcome::TerminalOnly("find".into()))
         );
+        // 直接跑工具的：当一条消息发，会话里才有这句话和结果。
+        let _k = slash
+            .register(SlashEntry {
+                command: "ping".into(),
+                description: "p".into(),
+                kind: ExtraSlashKind::Tool,
+                text: "ping_tool".into(),
+                title: String::new(),
+                send: false,
+            })
+            .unwrap();
+        assert_eq!(
+            slash.run(&ctx, "ping", r#" {"x":1} "#).await,
+            Some(SlashOutcome::submit(r#"/ping {"x":1}"#, None))
+        );
+        let call = tool_command(&slash, "/ping hi\nthere").unwrap();
+        assert_eq!(call.name, "ping_tool");
+        assert!(call.id.starts_with(COMMAND_CALL_PREFIX), "{}", call.id);
+        assert_eq!(call.arguments, r#"{"args":"hi\nthere"}"#);
+        // 别的都照常问模型：普通的话、别种命令、长得像命令的路径。
+        for text in ["ping", "/standup today", "/e hi", "/ping/x", "/nope", "/"] {
+            assert!(tool_command(&slash, text).is_none(), "{text}");
+        }
         assert_eq!(
             slash.run(&ctx, "standup", "today").await,
             Some(SlashOutcome::submit("run standup today", None))

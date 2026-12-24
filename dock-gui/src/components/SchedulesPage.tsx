@@ -48,10 +48,21 @@ const UNITS = [
 /** 剩不到 1 天就标橙。 */
 const EXPIRY_WARN_MS = 86_400_000;
 
+/** 新建对话框先填好的内容。 */
+export interface ScheduleSeed {
+  prompt: string;
+  /** 每隔多少秒；没说是 `null`。 */
+  everySecs: number | null;
+  threadId: string | null;
+  key: number;
+}
+
 export function SchedulesPage({
   sessions,
   onOpenSession,
   initialSessionId,
+  seed,
+  onSeeded,
   insetLeft,
 }: {
   insetLeft?: boolean;
@@ -59,11 +70,26 @@ export function SchedulesPage({
   onOpenSession: (id: string) => void;
   /** 新建时默认选这个会话（正在看的那个）。 */
   initialSessionId: string | null;
+  /** 一打开就新建一条，先填好这些（输入框 `/schedule …`）。 */
+  seed?: ScheduleSeed | null;
+  /** 对话框开了：用掉了，别再开一次。 */
+  onSeeded?: () => void;
 }) {
   const [tasks, setTasks] = useState<ScheduleTask[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<ScheduleTask | "new" | null>(null);
   const [deleting, setDeleting] = useState<ScheduleTask | null>(null);
+  const [filled, setFilled] = useState<ScheduleSeed | null>(null);
+  useEffect(() => {
+    if (!seed) return;
+    setFilled(seed);
+    setEditing("new");
+    onSeeded?.();
+  }, [seed]); // eslint-disable-line react-hooks/exhaustive-deps
+  const closeDialog = () => {
+    setEditing(null);
+    setFilled(null);
+  };
   const [now, setNow] = useState(Date.now());
 
   const reload = () =>
@@ -167,13 +193,15 @@ export function SchedulesPage({
       )}
       {editing && (
         <TaskDialog
+          key={filled?.key}
           task={editing === "new" ? null : editing}
+          seed={editing === "new" ? filled : null}
           sessions={sessions}
-          defaultSessionId={initialSessionId}
-          onClose={() => setEditing(null)}
+          defaultSessionId={filled?.threadId ?? initialSessionId}
+          onClose={closeDialog}
           onDelete={editing === "new" ? undefined : () => setDeleting(editing)}
           onSaved={() => {
-            setEditing(null);
+            closeDialog();
             reload();
           }}
         />
@@ -521,6 +549,7 @@ const inputClass =
 
 function TaskDialog({
   task,
+  seed,
   sessions,
   defaultSessionId,
   onClose,
@@ -528,6 +557,8 @@ function TaskDialog({
   onDelete,
 }: {
   task: ScheduleTask | null;
+  /** 新建时先填好的。 */
+  seed: ScheduleSeed | null;
   sessions: SessionSummary[];
   defaultSessionId: string | null;
   onClose: () => void;
@@ -535,7 +566,7 @@ function TaskDialog({
   onDelete?: () => void;
 }) {
   const spec = task?.schedule;
-  const initial = splitInterval(spec?.kind === "every" ? spec.everySecs : 1800);
+  const initial = splitInterval(spec?.kind === "every" ? spec.everySecs : (seed?.everySecs ?? 1800));
   const initialCheck = splitInterval(spec?.kind === "watch" ? spec.everySecs : 300);
   const [sessionId, setSessionId] = useState(task?.threadId ?? defaultSessionId ?? sessions[0]?.id ?? "");
   const [kind, setKind] = useState<Kind>(spec?.kind ?? "every");
@@ -556,7 +587,7 @@ function TaskDialog({
   const [expiry, setExpiry] = useState<ExpiryChoice>(task ? "keep" : "default");
   /** null = 跟着种类的默认（按时间 / 只一次补，按间隔不补）。 */
   const [catchUp, setCatchUp] = useState<boolean | null>(task ? task.catchUp : null);
-  const [prompt, setPrompt] = useState(task?.prompt ?? "");
+  const [prompt, setPrompt] = useState(task?.prompt ?? seed?.prompt ?? "");
   const [runNow, setRunNow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

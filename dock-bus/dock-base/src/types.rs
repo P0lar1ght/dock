@@ -934,6 +934,10 @@ pub struct PromptRequest {
     pub tools: Vec<ToolSpec>,
 }
 
+/// 用户用斜杠命令直接跑的工具调用，id 以它开头。它不是模型调的：会话里照样是一张工具卡，
+/// 发给模型的历史里改写成一条说明（`Sessions::model_history`）。
+pub const COMMAND_CALL_PREFIX: &str = "command-";
+
 /// `agent/pre-step` payload. Runs once per user prompt, before the first
 /// sample. Handlers veto with [`PreStep::deny`]; the loop appends the reason
 /// on the session that is actually starting, not the one the plugin registered on.
@@ -948,6 +952,9 @@ pub struct PreStep {
     /// `Sessions::identity()` of the turn starting — see [`TurnEnd::identity`]
     /// for why it rides the payload.
     pub identity: String,
+    /// 这句话是一条直接跑工具的命令（`/code-review …`）：这一轮只跑这一次调用，不采样。
+    /// 由认得这条命令的监听器填，先填的算；拒了这一轮（[`Self::deny`]）就不跑。
+    pub command: Option<ToolCall>,
     /// First refusal. The loop writes it; handlers must not append it themselves.
     denial: Option<String>,
 }
@@ -958,6 +965,7 @@ impl PreStep {
             user: user.into(),
             enter,
             identity: identity.into(),
+            command: None,
             denial: None,
         }
     }

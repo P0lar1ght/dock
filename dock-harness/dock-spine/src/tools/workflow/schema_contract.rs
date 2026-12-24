@@ -62,6 +62,22 @@ pub(super) fn contract_prompt(prompt: &str, schema: &serde_json::Value) -> Strin
     )
 }
 
+/// 交回了什么，一句话：顶层每个写了 `title` 的数组数一数（「6 条论据」）。
+/// 数组字段的 `title` 是 JSON Schema 自带的键，脚本写了才数；没写就不猜。
+pub(super) fn outcome_of(schema: &serde_json::Value, output: &serde_json::Value) -> Option<String> {
+    let counts: Vec<String> = schema
+        .get("properties")?
+        .as_object()?
+        .iter()
+        .filter_map(|(key, field)| {
+            let title = field.get("title")?.as_str()?.trim();
+            let items = output.get(key)?.as_array()?;
+            (!title.is_empty()).then(|| format!("{} 条{title}", items.len()))
+        })
+        .collect();
+    (!counts.is_empty()).then(|| counts.join("，"))
+}
+
 /// 从子代理的收尾正文里取出符合契约的那个 JSON 值。
 ///
 /// 依次试：最后一个 ```json 围栏、整段正文、正文里第一个 `{`…`}` / `[`…`]`。
@@ -154,6 +170,19 @@ mod tests {
     fn json_embedded_in_prose_validates() {
         let text = "结果是：{\"ok\": true} —— 完成。";
         assert!(validate_contract_output(&v(), text).is_ok());
+    }
+
+    /// 只数写了 `title` 的数组：没写就不拿字段名去糊弄人。
+    #[test]
+    fn outcome_counts_titled_arrays() {
+        let schema = serde_json::json!({ "type": "object", "properties": {
+            "claims": { "type": "array", "title": "论据" },
+            "uncertainties": { "type": "array" },
+            "note": { "type": "string", "title": "备注" },
+        }});
+        let output = serde_json::json!({ "claims": [1, 2], "uncertainties": [1], "note": "x" });
+        assert_eq!(outcome_of(&schema, &output).as_deref(), Some("2 条论据"));
+        assert_eq!(outcome_of(&schema, &serde_json::json!("一段文字")), None);
     }
 
     #[test]

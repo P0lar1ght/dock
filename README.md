@@ -276,6 +276,7 @@ context_window = 200000
 | 变量 | 作用 |
 |---|---|
 | `DOCK_HOME` | 用户配置目录，默认 `~/.dock`（含 `sessions/<cwd>/` 对话 jsonl） |
+| `DOCK_AGENTS_HOME` | 各家 agent 共用的目录，默认 `~/.agents`（读它的 `skills/`） |
 | `DOCK_MODEL` | 覆盖 `[models].default` |
 | `DOCK_API_KEY` / `DOCK_API_BASE` | 覆盖当前模型的 key / base URL |
 | `DOCK_GATEWAY_BIND` | 回环网关首选地址，默认 `127.0.0.1:18991`；`/pair` 开启时占用则换下一个端口 |

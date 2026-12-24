@@ -5,7 +5,8 @@
 // 要改就 plugin/customize 复制一份到用户级（同名盖住它，删掉那份自带的又回来）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FolderOpen, LoaderCircle, RotateCw, Search, SquareDashed, Trash2 } from "lucide-react";
+import { FolderOpen, LoaderCircle, RotateCw, Search, Trash2 } from "lucide-react";
+import { PluginIcon } from "../icons";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { fileEditorEntry, pluginSettingsPanelEntry } from "../../features/registry";
 import { dock } from "../../dock/client";
@@ -186,7 +187,7 @@ export function PluginsPage({ insetLeft, cwd }: { insetLeft: boolean; cwd: strin
         {flowName && flows.find((w) => w.name === flowName) ? (
           <WorkflowPane key={flowName} item={flows.find((w) => w.name === flowName)!} />
         ) : !current ? (
-          <EmptyCard icon={SquareDashed} title={plugins.length ? "选一个插件" : "还没有插件"} body="插件是一个目录：source.rhai，加上可选的 plugin.toml。用户级放在 ~/.dock/plugins，项目级放在项目的 .dock/plugins。" />
+          <EmptyCard icon={PluginIcon} title={plugins.length ? "选一个插件" : "还没有插件"} body="插件是一个目录：source.rhai，加上可选的 plugin.toml。用户级放在 ~/.dock/plugins，项目级放在项目的 .dock/plugins。" />
         ) : (
           <PluginDetail
             key={current.path}

@@ -563,6 +563,33 @@ fn describe(page: &Context) -> String {
     out.join("\n")
 }
 
+/// 开 / 关这一页的沙箱。关掉就停止审计；状态记进 `meta.json`，Dock 重启后打开这个会话还是它。
+/// 设置服务没挂回 `false`。
+pub fn set_sandbox(page: &Context, on: bool) -> bool {
+    let Some(settings) = page.get::<AppSettings>(SETTINGS) else {
+        return false;
+    };
+    settings.set_sandbox(on);
+    if !on {
+        if let Some(audit) = page.get::<Audit>(AUDIT) {
+            audit.close(page);
+        }
+    }
+    if let Some(sessions) = page.get::<crate::session::log::Sessions>(crate::names::SESSIONS) {
+        sessions.persist_sandbox();
+    }
+    true
+}
+
+/// 把这一页正在记的审计导出成一份报告，回它的路径。
+pub fn export_sandbox(page: &Context) -> Result<std::path::PathBuf, String> {
+    let active = page
+        .get::<Audit>(AUDIT)
+        .and_then(|audit| audit.active(page))
+        .ok_or("这个会话的沙箱没开，没有正在记的审计")?;
+    crate::host::audit::export(&active).map_err(|e| format!("导出失败：{e}"))
+}
+
 fn sandbox_command(page: &Context, args: &str) -> SlashOutcome {
     let Some(settings) = page.get::<AppSettings>(SETTINGS) else {
         return SlashOutcome::notice("沙箱", "设置服务未挂载。");
@@ -573,16 +600,7 @@ fn sandbox_command(page: &Context, args: &str) -> SlashOutcome {
         None => (args.trim(), ""),
     };
     let turn = |on: bool| {
-        settings.set_sandbox(on);
-        if !on {
-            if let Some(audit) = &audit {
-                audit.close(page);
-            }
-        }
-        // 记进 meta.json：Dock 重启后打开这个会话，沙箱还是这个状态。
-        if let Some(sessions) = page.get::<crate::session::log::Sessions>(crate::names::SESSIONS) {
-            sessions.persist_sandbox();
-        }
+        set_sandbox(page, on);
     };
     match sub {
         "" => turn(!settings.sandbox()),

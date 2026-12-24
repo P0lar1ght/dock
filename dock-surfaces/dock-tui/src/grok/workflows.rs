@@ -18,6 +18,8 @@ use crate::theme::Theme;
 pub struct WorkflowAgentRowView {
     pub agent_id: String,
     pub label: String,
+    /// `agent(title:)`：它在做什么。
+    pub title: Option<String>,
     pub phase: Option<String>,
     pub model: Option<String>,
     pub state: String,
@@ -565,6 +567,12 @@ fn agent_line(row: &WorkflowAgentRowView, theme: &Theme) -> Line<'static> {
         Span::styled(":: ".to_string(), Style::default().fg(color)),
         Span::styled(row.label.clone(), Style::default().fg(theme.text_primary)),
     ];
+    if let Some(title) = &row.title {
+        spans.push(Span::styled(
+            format!("  {}", truncate_str(title, 48)),
+            Style::default().fg(theme.gray_bright),
+        ));
+    }
     let state = match row.state.as_str() {
         "running" => "运行中".to_string(),
         "done" => "完成".to_string(),
@@ -671,10 +679,25 @@ pub fn filter_runs<'a>(
 mod tests {
     use super::*;
 
+    /// 名字后面写它在做什么；没写 `title` 的行和以前一样。
+    #[test]
+    fn a_titled_agent_says_what_it_is_doing() {
+        let theme = Theme::groknight();
+        let text = |row: &WorkflowAgentRowView| -> String {
+            let line = agent_line(row, &theme);
+            line.spans.iter().map(|s| s.content.to_string()).collect()
+        };
+        let mut row = agent("调研员-1", None, "running");
+        assert_eq!(text(&row), ":: 调研员-1 · 运行中");
+        row.title = Some("tokio 的调度模型".into());
+        assert_eq!(text(&row), ":: 调研员-1  tokio 的调度模型 · 运行中");
+    }
+
     fn agent(label: &str, phase: Option<&str>, state: &str) -> WorkflowAgentRowView {
         WorkflowAgentRowView {
             agent_id: label.into(),
             label: label.into(),
+            title: None,
             phase: phase.map(str::to_owned),
             model: None,
             state: state.into(),

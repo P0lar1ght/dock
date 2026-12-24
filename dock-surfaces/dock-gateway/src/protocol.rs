@@ -192,6 +192,8 @@ pub const SANDBOX_STATUS: &str = "sandbox/status";
 pub const SANDBOX_TRACE: &str = "sandbox/trace";
 pub const SANDBOX_HTTP: &str = "sandbox/http";
 pub const SANDBOX_FLOW: &str = "sandbox/flow";
+pub const SANDBOX_SET: &str = "sandbox/set";
+pub const SANDBOX_EXPORT: &str = "sandbox/export";
 /// 线程每轮改了哪些文件（`search_replace` / `write_file`）；推送 `turn/changes/updated`。
 pub const TURN_CHANGES_LIST: &str = "turn/changes/list";
 /// 一轮改动的统一 diff。
@@ -271,6 +273,8 @@ pub const THREAD_MEMORY_SET: &str = "thread/memory/set";
 pub const THREAD_GOAL_SET: &str = "thread/goal/set";
 pub const THREAD_GOAL_EDIT: &str = "thread/goal/edit";
 pub const THREAD_GOAL_PAUSE: &str = "thread/goal/pause";
+/// 接着做暂停的目标。只改状态，不开新的一轮。
+pub const THREAD_GOAL_RESUME: &str = "thread/goal/resume";
 pub const THREAD_GOAL_COMPLETE: &str = "thread/goal/complete";
 pub const THREAD_GOAL_CLEAR: &str = "thread/goal/clear";
 pub const THREAD_CONTEXT_COMPACT: &str = "thread/context/compact";
@@ -337,6 +341,8 @@ pub const PLUGIN_ENABLE: &str = "plugin/enable";
 pub const PLUGIN_DELETE: &str = "plugin/delete";
 pub const PLUGIN_CUSTOMIZE: &str = "plugin/customize";
 pub const SKILL_LIST: &str = "skill/list";
+pub const SKILL_ENABLE: &str = "skill/enable";
+pub const SKILL_DELETE: &str = "skill/delete";
 pub const SECRET_LIST: &str = "secret/list";
 pub const SECRET_SET: &str = "secret/set";
 pub const SECRET_DELETE: &str = "secret/delete";

@@ -146,6 +146,7 @@ enabled = false
 | 变量 | 作用 |
 |---|---|
 | `DOCK_HOME` | 数据根目录（缺省 `~/.dock`）；多实例 / 测试隔离用它 |
+| `DOCK_AGENTS_HOME` | 各家 agent 共用的目录（缺省 `~/.agents`，技能在它的 `skills/`）；不跟着 `DOCK_HOME` 走，隔离环境要另外指 |
 | 模型 `env_key` 指向的变量 | 该模型的 API key |
 | `GROK_MAX_CONCURRENT_SUBAGENTS` | 子代理并发上限 |
 | `GROK_SUBAGENT_LIMIT_BEHAVIOR` | 并发满时 `queue`（排队，缺省）或 `fail`（拒绝 spawn） |
@@ -172,15 +173,28 @@ $DOCK_HOME/
 ## 技能目录（同名后者覆盖）
 
 1. `$DOCK_HOME/bundled/skills/`（内置，最低）
-2. `{cwd}/skills/`
-3. `~/.dock/skills/`
-4. `{cwd}/.agents/skills/`
-5. `{cwd}/.dock/skills/`
+2. `~/.agents/skills/`（各家 agent 共用：Codex、Cursor 等也读，`npx skills add -g` 装在这）
+3. `{cwd}/skills/`
+4. `~/.dock/skills/`
+5. `{cwd}/.agents/skills/`
+6. `{cwd}/.dock/skills/`
+
+新装、删掉、改过的技能下一轮就生效，不用重启。
 
 技能是「目录 + `SKILL.md`」，frontmatter 支持 `name`、`description`、`aliases`、
 `when-to-use`、`paths`、`user-invocable`、`disable-model-invocation`（写法见 `skills.md`）。
 带 `paths:` 的技能渐进披露：匹配文件被触碰前不进技能列表、`skill` 工具
 也拒载；用户 `/name` 不受限。`/skills` 查看当前全部技能。
+
+用户不想要的技能可以关掉：桌面端 设置 › 技能 的开关，或用户级 `config.toml`（项目里写了不算）：
+
+```toml
+[skills]
+disabled = ["~/.dock/skills/release-notes"]   # 技能目录，绝对路径或 ~/ 开头
+```
+
+关掉的当作不存在（目录、`/name`、`skill` 工具都没有）；同名技能别的层还有一份的，用那一份。
+共享目录里的技能只想让 Dock 不用时，也是关掉它；删了 Codex 那边也没有了。
 
 ## Workflow
 

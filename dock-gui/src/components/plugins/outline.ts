@@ -28,6 +28,8 @@ export interface PluginTool {
 /** output_schema 的一个字段。 */
 export interface SchemaField {
   name: string;
+  /** 给人看的名字（JSON Schema 的 `title`）。 */
+  title: string | null;
   /** `string` / `integer` / `string[]` / `object[]`… */
   type: string;
   required: boolean;
@@ -44,6 +46,10 @@ export interface SchemaField {
  */
 export interface AgentSpec {
   label: string;
+  /** 在做什么（`title`）；可能带 `{表达式}`。 */
+  title: string | null;
+  /** 交回的是什么（`output_schema` 顶层的 `title`）。 */
+  output: string | null;
   mode: string | null;
   model: string | null;
   effort: string | null;
@@ -54,6 +60,8 @@ export interface AgentSpec {
   schema: SchemaField[];
   /** 并行任务是在哪几层循环里 push 进表的（外层在前，如 `for q in questions`）。 */
   over: string[];
+  /** 和 `over` 一一对应：那层循环的 `// @flow` 说明。 */
+  overNotes: (string | null)[];
   line: number | null;
 }
 
@@ -71,10 +79,18 @@ export type FlowNode = (
   | { type: "loop"; hint: string; body: FlowNode[] }
   | { type: "try"; body: FlowNode[]; catch: FlowNode[] }
   | { type: "group"; title: string; body: FlowNode[] }
-) & { line: number | null };
+) & {
+  line: number | null;
+  /** 脚本里 `// @flow` 写的说明。 */
+  note: string | null;
+};
 
 export interface OutlineMeta {
   name: string | null;
+  /** 给人看的名字。 */
+  title: string | null;
+  /** 能直接照抄的用法。 */
+  examples: string[];
   description: string | null;
   whenToUse: string | null;
   phases: { title: string; detail: string }[];
@@ -183,7 +199,14 @@ function asMeta(value: unknown): OutlineMeta | null {
         return typeof row.title === "string" ? [{ title: row.title, detail: str(row.detail) }] : [];
       })
     : [];
-  return { name: strOrNull(raw.name), description: strOrNull(raw.description), whenToUse: strOrNull(raw.whenToUse), phases };
+  return {
+    name: strOrNull(raw.name),
+    title: strOrNull(raw.title),
+    examples: strings(raw.examples),
+    description: strOrNull(raw.description),
+    whenToUse: strOrNull(raw.whenToUse),
+    phases,
+  };
 }
 
 export function asNodes(value: unknown): FlowNode[] {
@@ -199,33 +222,35 @@ function asNode(item: unknown): FlowNode | null {
   const raw = item as Record<string, unknown>;
   const type = typeof raw.type === "string" ? raw.type : "";
   const line = typeof raw.line === "number" ? raw.line : null;
+  const note = strOrNull(raw.note);
   const text = (key: string) => str(raw[key]);
   const list = (key: string) => asNodes(raw[key]);
   switch (type) {
     case "phase":
-      return { type, line, title: text("title") || "阶段" };
+      return { type, line, note, title: text("title") || "阶段" };
     case "agent":
-      return { type, line, agent: asSpec(raw.agent, line) };
+      return { type, line, note, agent: asSpec(raw.agent, line) };
     case "parallel":
-      return { type, line, source: text("source"), agents: Array.isArray(raw.agents) ? raw.agents.map((a) => asSpec(a, line)) : [] };
+      return { type, line, note, source: text("source"), agents: Array.isArray(raw.agents) ? raw.agents.map((a) => asSpec(a, line)) : [] };
     case "gate":
-      return { type, line, gate: text("gate") === "await" ? "await" : "pause", kind: text("kind"), message: text("message") };
+      return { type, line, note, gate: text("gate") === "await" ? "await" : "pause", kind: text("kind"), message: text("message") };
     case "finish":
-      return { type, line, status: strings(raw.status), keys: strings(raw.keys), text: text("text") };
+      return { type, line, note, status: strings(raw.status), keys: strings(raw.keys), text: text("text") };
     case "stop": {
       const how = text("how");
-      return { type, line, how: how === "throw" || how === "exit" ? how : "return", text: text("text") };
+      return { type, line, note, how: how === "throw" || how === "exit" ? how : "return", text: text("text") };
     }
     case "file":
-      return { type, line, op: text("op") === "read" ? "read" : "write", name: text("name") };
+      return { type, line, note, op: text("op") === "read" ? "read" : "write", name: text("name") };
     case "log":
-      return { type, line, text: text("text") };
+      return { type, line, note, text: text("text") };
     case "branch":
-      return { type, line, cond: text("cond"), yes: list("yes"), no: list("no") };
+      return { type, line, note, cond: text("cond"), yes: list("yes"), no: list("no") };
     case "switch":
       return {
         type,
         line,
+        note,
         subject: text("subject"),
         arms: Array.isArray(raw.arms)
           ? raw.arms.flatMap((arm) => {
@@ -236,14 +261,14 @@ function asNode(item: unknown): FlowNode | null {
           : [],
       };
     case "loop":
-      return { type, line, hint: text("hint") || "循环", body: list("body") };
+      return { type, line, note, hint: text("hint") || "循环", body: list("body") };
     case "try":
-      return { type, line, body: list("body"), catch: list("catch") };
+      return { type, line, note, body: list("body"), catch: list("catch") };
     case "group":
-      return { type, line, title: text("title") || "一组", body: list("body") };
+      return { type, line, note, title: text("title") || "一组", body: list("body") };
     default:
       // 比这版界面新的 Dock 多出来的步骤：留一句旁注，不整个丢掉。
-      return { type: "log", line, text: `未识别的步骤 ${type || "?"}` };
+      return { type: "log", line, note: null, text: `未识别的步骤 ${type || "?"}` };
   }
 }
 
@@ -251,6 +276,8 @@ function asSpec(value: unknown, line: number | null): AgentSpec {
   const raw = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
   return {
     label: str(raw.label),
+    title: strOrNull(raw.title),
+    output: strOrNull(raw.output),
     mode: strOrNull(raw.mode),
     model: strOrNull(raw.model),
     effort: strOrNull(raw.effort),
@@ -264,6 +291,7 @@ function asSpec(value: unknown, line: number | null): AgentSpec {
           return [
             {
               name: str(row.name),
+              title: strOrNull(row.title),
               type: str(row.type) || "any",
               required: row.required === true,
               description: str(row.description),
@@ -275,6 +303,7 @@ function asSpec(value: unknown, line: number | null): AgentSpec {
       : [],
     // 早先的 Dock 给的是一个字符串。
     over: typeof raw.over === "string" ? [raw.over] : strings(raw.over),
+    overNotes: Array.isArray(raw.overNotes) ? raw.overNotes.map(strOrNull) : [],
     line: typeof raw.line === "number" ? raw.line : line,
   };
 }

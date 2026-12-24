@@ -1,6 +1,6 @@
 // 插件面板：右侧面板槽里的一种（kind `plugin:<面板 id>`）。设计：wonder-ui/plugins/
 // PanelPluginDeploy（dvd）、Busy（gul）、Closed（chi）、Error（now）、Picker（acm）。
-// - 头栏同别的面板：拖手 · Puzzle + 标题 … 分屏 · 新窗口 | 关闭（插件面板还不能拖出去）。
+// - 头栏同别的面板：拖手 · 插件图标 + 标题 … 分屏 · 新窗口 | 关闭（插件面板还不能拖出去）。
 // - 有视图树就画视图；根 stack 最后一行全是按钮 → 固定在面板底部（dock-core splitPanelFooter）。
 //   没有视图：画正文文本，声明的动作当底部按钮。
 // - 点按钮 / 列表行 → `surface/action`；执行中被点的转圈，同一面板别的都禁用。
@@ -9,7 +9,8 @@
 // - 面板自带 web 界面（`web: true`）：正文换成沙箱 iframe（WebPanel），头栏照旧。
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Puzzle, X } from "lucide-react";
+import { AlertTriangle, X } from "lucide-react";
+import { PluginIcon } from "../../components/icons";
 import { splitPanelFooter, type Surface } from "dock-core";
 import { IconButton } from "../../components/chrome";
 import { PanelHeader } from "../../components/PanelHeader";
@@ -109,7 +110,7 @@ export function PluginPanel({ kind, sessionId, onClose, lead, controls, detached
     <aside className="glass-pane enter-fade relative flex min-h-0 min-w-0 flex-1 flex-col bg-[#fafafa]">
       <PanelHeader className="flex h-11 shrink-0 items-center gap-2 border-b border-[#ececf0] px-3">
         {lead}
-        <Puzzle data-fold="title" size={16} className="shrink-0 text-ink-3" />
+        <PluginIcon data-fold="title" size={16} className="shrink-0 text-ink-3" />
         <span data-fold="title" className="shrink-0 text-[13px] font-semibold text-ink">{name}</span>
         <div className="min-w-2 flex-1" data-tauri-drag-region />
         {controls}
@@ -156,7 +157,7 @@ export function PluginSplitGroup({ open, onSplit, close }: SplitGroupProps) {
             }}
             className="motion-colors flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left hover:bg-hover disabled:hover:bg-transparent"
           >
-            <Puzzle size={14} className={opened ? "text-ink-5" : "text-ink-3"} />
+            <PluginIcon size={14} className={opened ? "text-ink-5" : "text-ink-3"} />
             <span className={`min-w-0 truncate text-[13px] ${opened ? "text-ink-5" : "text-ink"}`}>{s.title}</span>
             <span className={`min-w-0 flex-1 truncate text-[11px] ${opened ? "text-ink-5" : "text-ink-4"}`}>{s.id}</span>
             {opened && <span className="shrink-0 text-[11px] text-ink-5">已打开</span>}
@@ -178,7 +179,7 @@ export function PluginEntryGroup({ onOpen }: PanelEntryGroupProps) {
       {surfaces.map((s) => (
         <ToolRow
           key={s.id}
-          icon={Puzzle}
+          icon={PluginIcon}
           label={s.title}
           hint={s.id}
           title={`${s.title} · ${s.id}`}

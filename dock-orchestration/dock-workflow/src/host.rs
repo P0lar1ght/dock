@@ -7,6 +7,9 @@ pub struct AgentOpts {
     pub prompt: String,
     #[serde(default)]
     pub label: Option<String>,
+    /// 这一个在做什么，给人看的一句话（`label` 是谁，`title` 是在干什么）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +64,8 @@ pub enum HostError {
     Failed(String),
 }
 
+// 一次 run 只来往几十上百条，装箱省不下什么，反倒每个匹配的地方都要拆。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum WorkflowHostRequest {
     ReserveAgentCalls {

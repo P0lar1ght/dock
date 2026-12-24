@@ -56,6 +56,7 @@ const TRUSTED_PREFIXES: &[&str] = &[
     "pairing/",
     "device/",
     "plugin/",
+    "skill/",
     "mcp/",
     "model/",
     "provider/",
@@ -68,7 +69,6 @@ const TRUSTED_PREFIXES: &[&str] = &[
 ];
 const TRUSTED_NAMES: &[&str] = &[
     "browser/status",
-    "skill/list",
     "fs/dirs",
     // 改工作区文件：配对来的网页不能写盘。
     "fs/write",

@@ -370,6 +370,23 @@ async fn a_failed_researcher_makes_the_report_partial_but_keeps_the_rest() {
         "另一个问题的结论要留下：{report}"
     );
     assert!(report.contains("Question 2 failed"), "{report}");
+    assert_eq!(
+        run.phase_runs[1].note.as_deref(),
+        Some("2 条论据，1 个小问题没查成"),
+        "{:?}",
+        run.phase_runs
+    );
+    let research: Vec<_> = run
+        .agents
+        .iter()
+        .filter(|a| a.phase.as_deref() == Some("调研"))
+        .collect();
+    assert_eq!(research[0].label, "调研员-1");
+    assert!(
+        research[0].title.is_some(),
+        "标题是它要查的小问题：{research:?}"
+    );
+    assert_eq!(research[0].outcome.as_deref(), Some("2 条论据"));
 }
 
 /// verifier 整个失败：它那片一条都没法核验，报告如实说，不当成核验通过。

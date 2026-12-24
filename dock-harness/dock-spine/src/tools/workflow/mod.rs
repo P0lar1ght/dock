@@ -25,7 +25,7 @@ use dock_base::types::{LogEvent, ToolCall, ToolResult, ToolSpec};
 
 pub use args::{workflow_command_arguments, workflow_slash_arguments};
 pub use command::workflow_command;
-pub use drain::{WorkflowAgentRow, WorkflowRunSnap};
+pub use drain::{WorkflowAgentRow, WorkflowPhaseRun, WorkflowResultView, WorkflowRunSnap};
 
 /// [`crate::WORKFLOW_CHANGED`] 的载荷。
 #[derive(Clone, Debug)]
@@ -584,7 +584,7 @@ mod tests {
         let research = rows.iter().find(|row| row.info.name == "deep-research");
         assert!(research.is_some(), "内置 deep-research 应该在目录里");
         assert!(
-            research.unwrap().script.contains("phase(\"Plan\")"),
+            research.unwrap().script.contains("phase(\"拆问题\")"),
             "目录要带上整段脚本"
         );
     }

@@ -56,6 +56,7 @@ pub async fn dispatch(
         protocol::THREAD_GOAL_SET => environment::set_goal(&gateway, params),
         protocol::THREAD_GOAL_EDIT => environment::edit_goal(&gateway, params),
         protocol::THREAD_GOAL_PAUSE => environment::pause_goal(&gateway, params),
+        protocol::THREAD_GOAL_RESUME => environment::resume_goal(&gateway, params),
         protocol::THREAD_GOAL_COMPLETE | protocol::THREAD_GOAL_CLEAR => {
             environment::clear_goal(&gateway, params)
         }
@@ -110,6 +111,7 @@ fn opens_on_demand(method: &str) -> bool {
             | protocol::THREAD_GOAL_SET
             | protocol::THREAD_GOAL_EDIT
             | protocol::THREAD_GOAL_PAUSE
+            | protocol::THREAD_GOAL_RESUME
             | protocol::THREAD_GOAL_COMPLETE
             | protocol::THREAD_GOAL_CLEAR
             | protocol::THREAD_CONTEXT_COMPACT
@@ -180,6 +182,7 @@ pub const CORE_METHODS: &[&str] = &[
     protocol::THREAD_GOAL_SET,
     protocol::THREAD_GOAL_EDIT,
     protocol::THREAD_GOAL_PAUSE,
+    protocol::THREAD_GOAL_RESUME,
     protocol::THREAD_GOAL_COMPLETE,
     protocol::THREAD_GOAL_CLEAR,
     protocol::THREAD_CONTEXT_COMPACT,

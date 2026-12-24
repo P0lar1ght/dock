@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Shrink } from "lucide-react";
 import { useEscape } from "./escape";
-import type { ContextBreakdown, ContextDetailGroup, ContextSlice, ContextUsage } from "../model";
+import type { ContextBreakdown, ContextDetailGroup, ContextSlice, ContextUsage, SessionUsage } from "../model";
 import { ld } from "../dock/colors";
 
 const SLICE_COLOR: Record<ContextSlice["id"], string> = {
@@ -302,6 +302,8 @@ function Breakdown({ data, onCompact }: { data: ContextBreakdown; onCompact: () 
         </div>
       )}
 
+      {data.usage && <Usage usage={data.usage} />}
+
       <div className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-[#f2f2f7] bg-white px-4 py-2.5">
         <span className="min-w-0 truncate text-[11px] text-ink-4">
           {[data.model, data.compactions > 0 ? `已压缩 ${data.compactions} 次` : "", "估算值"].filter(Boolean).join(" · ")}
@@ -317,6 +319,29 @@ function Breakdown({ data, onCompact }: { data: ContextBreakdown; onCompact: () 
         </button>
       </div>
     </>
+  );
+}
+
+/** 这个会话到现在用了多少：和窗口占用是两回事（每一轮都重发前面的内容，用量是一次次加起来的）。 */
+function Usage({ usage }: { usage: SessionUsage }) {
+  const hit = usage.input > 0 ? Math.round((usage.cached / usage.input) * 100) : 0;
+  const rows: [string, string, string][] = [
+    ["模型调用", `${usage.calls} 次`, ""],
+    ["输入", fmtTokens(usage.input), usage.cached > 0 ? `${hit}% 命中缓存` : ""],
+    ["输出", fmtTokens(usage.output), usage.reasoning > 0 ? `其中思考 ${fmtTokens(usage.reasoning)}` : ""],
+  ];
+  return (
+    <div className="flex flex-col border-t border-[#f2f2f7] px-2 py-2">
+      <div className="px-2 py-1 text-[11px] font-semibold text-ink-4">本会话用量 · 所有轮次加起来</div>
+      {usage.calls === 0 && <p className="px-2 py-1 text-[12px] text-ink-4">还没有记到用量：没调过模型，或者上游没报</p>}
+      {(usage.calls ? rows : []).map(([label, value, note]) => (
+        <div key={label} className="flex items-baseline gap-2 px-2 py-1 text-[13px]">
+          <span className="text-ink-2">{label}</span>
+          {note && <span className="min-w-0 truncate text-[11px] text-ink-4">{note}</span>}
+          <span className="ml-auto tabular-nums text-ink">{value}</span>
+        </div>
+      ))}
+    </div>
   );
 }
 
