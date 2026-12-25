@@ -39,6 +39,21 @@ interface IconButtonProps {
   children?: ReactNode;
 }
 
+/** 停着等用户的统一标记（侧栏、会话头、工具行）：橙底深橙字。 */
+export function WaitingBadge({ dot = false, children }: { dot?: boolean; children: ReactNode }) {
+  return (
+    <span className="pop-in flex shrink-0 items-center gap-1.5 rounded-full bg-[#ff950026] px-2 py-0.5 text-[11px] font-medium text-[#b25e00]">
+      {dot && (
+        <span className="relative size-1.5">
+          <span className="pulse-halo absolute inset-0 rounded-full bg-[#ff9500]" />
+          <span className="absolute inset-0 rounded-full bg-[#ff9500]" />
+        </span>
+      )}
+      {children}
+    </span>
+  );
+}
+
 export function IconButton({
   icon: Icon,
   label,

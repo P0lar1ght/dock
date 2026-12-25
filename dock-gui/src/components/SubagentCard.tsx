@@ -127,6 +127,9 @@ export function RolePill({ text, small = false }: { text: string; small?: boolea
 
 const Dot = () => <span className="text-[#c7c7cc]">·</span>;
 
+/** 卡片够宽才显示（`contents`：不多一层盒子，照旧跟着外面的 flex 排）。 */
+const roomy = "hidden @[26rem]:contents";
+
 /** 一张子代理卡。 */
 export function SubagentCard({ item, threadId }: { item: ToolItem; threadId: string }) {
   const store = useDockStore();
@@ -148,14 +151,15 @@ export function SubagentCard({ item, threadId }: { item: ToolItem; threadId: str
   const openPanel = () => sub && store.openSubagent(threadId, sub.info.agentId);
 
   return (
-    <div className="md-surface enter-up flex shrink-0 flex-col gap-1.5 rounded-[10px] border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2.5">
+    // @container：分屏窄了先收「在做什么」「几次工具」「上下文占用」，留下状态、角色和用时。
+    <div className="md-surface @container enter-up flex shrink-0 flex-col gap-1.5 rounded-[10px] border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2.5">
       <div className="flex items-center justify-between gap-3">
         <button
           type="button"
           disabled={!sub}
           onClick={openPanel}
           title={sub ? "在右侧查看过程" : undefined}
-          className="flex flex-1 items-center gap-2.5 text-left"
+          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
           <span
             className={`flex size-6 shrink-0 items-center justify-center rounded-md ${
@@ -164,7 +168,7 @@ export function SubagentCard({ item, threadId }: { item: ToolItem; threadId: str
           >
             <Bot size={14} />
           </span>
-          <span className="flex flex-1 items-center gap-2">
+          <span className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
             <span
               className={`shrink-0 text-xs font-semibold ${
                 failed ? "text-[#c0392b]" : status === "cancelled" ? "text-[#8e8e93]" : "text-[#1c1c1e]"
@@ -192,10 +196,10 @@ export function SubagentCard({ item, threadId }: { item: ToolItem; threadId: str
         {/* 窄的时候先截「在做什么」，左边的状态和角色胶囊不让（以前左边被挤到比胶囊还窄，胶囊叠到右边字上）。 */}
         <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[11px]">
           {running && sub && (
-            <>
+            <span className={roomy}>
               <span className="min-w-0 max-w-[260px] truncate text-[#636366]">{activityText(currentActivity(sub))}</span>
               <Dot />
-            </>
+            </span>
           )}
           {status === "idle" && (
             <>
@@ -204,13 +208,13 @@ export function SubagentCard({ item, threadId }: { item: ToolItem; threadId: str
             </>
           )}
           {tools !== null && status !== "cancelled" && (
-            <>
+            <span className={roomy}>
               <span className="text-[#8e8e93]">{tools} 次工具</span>
               <Dot />
-            </>
+            </span>
           )}
           {usage && (
-            <>
+            <span className={roomy}>
               <span
                 className={`tabular-nums ${over ? "text-[#ff9f0a]" : "text-[#8e8e93]"}`}
                 title={`已用 ${usage.used} / ${usage.total} tokens（${usage.percent}%）`}
@@ -218,7 +222,7 @@ export function SubagentCard({ item, threadId }: { item: ToolItem; threadId: str
                 {usage.percent}%
               </span>
               <Dot />
-            </>
+            </span>
           )}
           <span className={`font-mono ${running ? "font-medium text-accent" : "text-[#8e8e93]"}`}>{clock(elapsed)}</span>
           {running && steps.length > 0 && (

@@ -60,7 +60,7 @@ export function SessionWithSubagents({
           <ChevronRight size={11} className="rotate-open" data-open={open} />
         </button>
         <SessionRow {...row} />
-        {!open && !row.waiting && !row.finished && (
+        {!open && !row.waiting && !row.running && !row.finished && (
           <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] tabular-nums text-ink-5">
             {count}
           </span>

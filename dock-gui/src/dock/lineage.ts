@@ -47,6 +47,10 @@ export function lineageTree(list: SessionSummary[]): TreeRow[] {
   return out;
 }
 
+/** 「最近」里要列的：上面展开着的项目里真列出来的（`listed`）不再重复；收在「显示更多」里的照样列。 */
+export const recentOutside = (recent: SessionSummary[], listed: ReadonlySet<string>): SessionSummary[] =>
+  listed.size === 0 ? recent : recent.filter((s) => !listed.has(s.id));
+
 /** 从 `parent` 分出去的会话，按它们分出的那一轮（用户消息序号）分好。没记轮次的放在 `null` 下。 */
 export function forksByTurn(sessions: SessionSummary[], parent: string): Map<number | null, SessionSummary[]> {
   const out = new Map<number | null, SessionSummary[]>();
