@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TurnItem } from "dock-core";
+import { recentOutside } from "../src/dock/lineage.ts";
 import { waitingTool } from "../src/dock/waiting.ts";
+import type { SessionSummary } from "../src/model.ts";
 
 const tool = (id: string, name: string, status = "running") => ({ kind: "tool", id, name, status }) as unknown as TurnItem;
 const ask = (toolName: string, decision: string | null = null, agentId: string | null = null) =>
@@ -21,4 +23,12 @@ test("提问也算在等你", () => {
 test("同名的跑着几条、或者是子代理要的：认不准就不标", () => {
   assert.equal(waitingTool([tool("a", "bash"), tool("b", "bash"), ask("bash")]), null);
   assert.equal(waitingTool([tool("a", "bash"), ask("bash", null, "agent-1")]), null);
+});
+
+test("「最近」：展开的项目里列着的不重复，收在「显示更多」里的照样列", () => {
+  const all = ["a", "b", "c"].map((id) => ({ id }) as SessionSummary);
+  const ids = (listed: string[]) => recentOutside(all, new Set(listed)).map((s) => s.id);
+  assert.deepEqual(ids(["a", "b"]), ["c"]);
+  assert.deepEqual(ids(["a", "b", "c"]), []);
+  assert.equal(recentOutside(all, new Set()), all);
 });

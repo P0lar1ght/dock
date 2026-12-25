@@ -27,8 +27,8 @@ import {
 } from "lucide-react";
 import { PluginIcon } from "./icons";
 import type { PresetGroup, PresetOption, SessionSummary } from "../model";
-import { groupsForPreset, mergeProjects, recentOutside, recentSessions, type DirProject } from "../dock/store";
-import { lineageTree } from "../dock/lineage";
+import { groupsForPreset, mergeProjects, recentSessions, type DirProject } from "../dock/store";
+import { lineageTree, recentOutside } from "../dock/lineage";
 import { COMING_SOON, IconButton, TrafficLights, WaitingBadge } from "./chrome";
 import { HelpButton, ProfileButton } from "./ProfileMenu";
 import { SessionWithSubagents, type SubagentTarget } from "./SubagentRows";
@@ -248,7 +248,6 @@ export function Sidebar(props: SidebarProps) {
   // 「项目」：这个预设下同一目录合成一行（日常聊天不在里面）；「最近」：它的会话按时间。
   const projects = useMemo(() => mergeProjects(scoped), [scoped]);
   const all = useMemo(() => recentSessions(scoped), [scoped]);
-  const recent = useMemo(() => recentOutside(all, projects, expanded), [all, projects, expanded]);
   const [recentShown, setRecentShown] = useState(RECENT_PAGE);
   // 每个项目展开后先列几条（大项目几百个会话会把「最近」挤到底）；正在看的那个总在里面。
   const [projectShown, setProjectShown] = useState<Record<string, number>>({});
@@ -257,6 +256,10 @@ export function Sidebar(props: SidebarProps) {
     const at = project.sessions.findIndex((x) => x.id === activeSessionId || x.id === props.splitSessionId);
     return Math.max(base, at + 1);
   };
+  const recent = recentOutside(
+    all,
+    new Set(projects.filter((p) => expanded.has(p.key)).flatMap((p) => p.sessions.slice(0, shownIn(p)).map((s) => s.id))),
+  );
   const [recentOpen, setRecentOpen] = useState(() => localStorage.getItem(RECENT_FOLD_KEY) !== "0");
   const toggleRecent = () => {
     localStorage.setItem(RECENT_FOLD_KEY, recentOpen ? "0" : "1");
