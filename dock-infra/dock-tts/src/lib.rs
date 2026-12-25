@@ -8,6 +8,7 @@ mod config;
 pub mod wav;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
@@ -108,6 +109,17 @@ fn is_loopback(url: &reqwest::Url) -> bool {
     }
 }
 
+/// 和 `dock_base::tls` 同一套（rustls + 系统的证书判断）；本 crate 不依赖 `dock-base`，自带一份。
+fn tls_config() -> Result<rustls::ClientConfig, rustls::Error> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = rustls_platform_verifier::Verifier::new(provider.clone())?;
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth())
+}
+
 async fn request(config: &TtsConfig, text: &str) -> Result<Vec<u8>, String> {
     let url = format!("{}/audio/speech", config.api_base_url);
     let url = reqwest::Url::parse(&url).map_err(|e| format!("[tts] api_base_url 不对：{e}"))?;
@@ -116,6 +128,11 @@ async fn request(config: &TtsConfig, text: &str) -> Result<Vec<u8>, String> {
         .timeout(Duration::from_secs(config.timeout_secs));
     if is_loopback(&url) {
         builder = builder.no_proxy();
+    }
+    // 明文的本机服务用不着证书：没装 ca-certificates 的 Linux 上也要能配音。
+    if url.scheme() == "https" {
+        let tls = tls_config().map_err(|e| format!("读系统根证书失败：{e}"))?;
+        builder = builder.use_preconfigured_tls(tls);
     }
     let client = builder
         .build()

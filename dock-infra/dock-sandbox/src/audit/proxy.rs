@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 use std::io;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,7 @@ use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex as AsyncMutex;
@@ -144,6 +145,8 @@ pub struct Proxy {
     passthrough: Mutex<HashSet<String>>,
     learn: Option<Learn>,
     gate: Option<Gate>,
+    /// 连上游用的 TLS 配置，第一次解密时建（Linux 上要读系统证书目录）。
+    upstream_tls: OnceLock<Result<Arc<rustls::ClientConfig>, String>>,
 }
 
 /// 一个监听口；drop 就不再接新连接（已经连上的照常跑完）。
@@ -186,6 +189,7 @@ impl Proxy {
             passthrough: Mutex::new(passthrough.into_iter().collect()),
             learn,
             gate,
+            upstream_tls: OnceLock::new(),
         })
     }
 
@@ -309,7 +313,7 @@ impl Proxy {
             .unwrap_or_else(|| host.clone());
         let mut reason = self.passthrough_reason(&name, &ua, hello.as_ref());
         if reason.is_none() {
-            match self.upstream_tls(&name, &host, port).await {
+            match self.connect_tls(&name, &host, port).await {
                 Ok(upstream) => {
                     self.mitm(tag, name, port, prefix, client, upstream).await;
                     return;
@@ -345,28 +349,26 @@ impl Proxy {
         None
     }
 
-    async fn upstream_tls(
-        &self,
-        name: &str,
-        host: &str,
-        port: u16,
-    ) -> Result<tokio_native_tls::TlsStream<TcpStream>, String> {
+    async fn connect_tls(&self, name: &str, host: &str, port: u16) -> Result<SiteTls, String> {
+        let config = self
+            .upstream_tls
+            .get_or_init(|| {
+                let extra = self.opts.extra_roots.iter().cloned().map(Into::into);
+                dock_base::tls::client_config_with_roots(extra)
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            })
+            .clone()?;
+        let server = ServerName::try_from(name.to_string()).map_err(|e| e.to_string())?;
         let tcp = self.connect(host, port).await.map_err(|e| e.to_string())?;
-        let mut builder = native_tls::TlsConnector::builder();
-        builder.request_alpns(&["http/1.1"]);
-        for der in &self.opts.extra_roots {
-            if let Ok(cert) = native_tls::Certificate::from_der(der) {
-                builder.add_root_certificate(cert);
-            }
-        }
-        let connector = builder.build().map_err(|e| e.to_string())?;
-        tokio::time::timeout(
+        let tls = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            tokio_native_tls::TlsConnector::from(connector).connect(name, tcp),
+            tokio_rustls::TlsConnector::from(config).connect(server, tcp),
         )
         .await
         .map_err(|_| "TLS 握手超时".to_string())?
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        Ok(SiteTls(tls))
     }
 
     /// 往外连 `host:port`：配了上游代理就经它走。
@@ -415,7 +417,7 @@ impl Proxy {
         port: u16,
         prefix: Vec<u8>,
         client: S,
-        upstream: tokio_native_tls::TlsStream<TcpStream>,
+        upstream: SiteTls,
     ) where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
@@ -972,6 +974,39 @@ async fn peek_hello<S: AsyncRead + Unpin>(io: &mut S) -> (Vec<u8>, Option<Hello>
             Ok(None) if buf.len() < HELLO_MAX => continue,
             _ => return (buf, None),
         }
+    }
+}
+
+/// 解密时连上游的 TLS 流。上游没发 close_notify 就断开，当作正常结束：不少服务器靠断开来表示
+/// 正文完了，rustls 会报 `UnexpectedEof`，命令拿到的就成了失败——审计不该改变命令的结果。
+struct SiteTls(tokio_rustls::client::TlsStream<TcpStream>);
+
+impl AsyncRead for SiteTls {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        out: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match Pin::new(&mut self.0).poll_read(cx, out) {
+            Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::UnexpectedEof => Poll::Ready(Ok(())),
+            other => other,
+        }
+    }
+}
+
+impl AsyncWrite for SiteTls {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
     }
 }
 

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::pin::Pin;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
-use tokio_native_tls::{native_tls, TlsConnector, TlsStream};
+use tokio_rustls::client::TlsStream;
+use tokio_rustls::rustls::pki_types::ServerName;
+use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
@@ -34,7 +36,7 @@ const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) enum WsStream {
     Plain(TcpStream),
-    Tls(TlsStream<TcpStream>),
+    Tls(Box<TlsStream<TcpStream>>),
 }
 
 impl AsyncRead for WsStream {
@@ -500,13 +502,12 @@ async fn connect_ws(
         .map_err(|e| format!("WS TCP 连接失败: {e}"))?;
     let _ = tcp.set_nodelay(true);
     let stream = if is_tls {
-        let connector =
-            native_tls::TlsConnector::new().map_err(|e| format!("创建 TLS connector 失败: {e}"))?;
-        let tls = TlsConnector::from(connector)
-            .connect(&host, tcp)
+        let name = ServerName::try_from(host).map_err(|e| format!("WS 主机名不对: {e}"))?;
+        let tls = TlsConnector::from(Arc::new(dock_base::tls::client_config()))
+            .connect(name, tcp)
             .await
             .map_err(|e| format!("WS TLS 握手失败: {e}"))?;
-        WsStream::Tls(tls)
+        WsStream::Tls(Box::new(tls))
     } else {
         WsStream::Plain(tcp)
     };
@@ -612,6 +613,46 @@ async fn next_ws_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 回归：wss 以前在 macOS 上最高 TLS 1.2。对着只开 1.3 的服务器要谈到证书那一步
+    /// （自签的、系统不信，照样拒绝），而不是卡在协议版本上。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn wss_speaks_tls13_and_checks_the_certificate() {
+        use tokio_rustls::rustls::{
+            crypto::ring,
+            pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+            version::TLS13,
+            ServerConfig,
+        };
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            .with_protocol_versions(&[&TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], PrivateKeyDer::Pkcs8(key))
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let _ = tokio_rustls::TlsAcceptor::from(Arc::new(config))
+                .accept(tcp)
+                .await;
+        });
+        let err = connect_ws(
+            &format!("wss://localhost:{port}/v1/responses"),
+            AuthScheme::Bearer,
+            "sk-1",
+            &[],
+            &BTreeMap::new(),
+        )
+        .await
+        .err()
+        .expect("自签证书不能放行");
+        assert!(err.contains("certificate"), "{err}");
+        assert!(!err.contains("protocol version"), "{err}");
+    }
 
     #[test]
     fn builds_incremental_frame_when_prefix_and_model_match() {

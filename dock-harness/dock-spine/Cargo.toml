@@ -25,7 +25,7 @@ dock-memory = { path = "../../dock-infra/dock-memory" }
 dock-sandbox = { path = "../../dock-infra/dock-sandbox" }
 futures-util = "0.3"
 regex = "1"
-reqwest = { version = "0.12", default-features = true, features = ["json", "stream", "gzip", "brotli", "deflate", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["charset", "system-proxy", "rustls-tls-manual-roots", "json", "stream", "gzip", "brotli", "deflate", "multipart"] }
 # ID token 的 RS256 验签（JWKS）。ring 早就在树里（rustls 带的），这里只是提一条依赖边。
 ring = "0.17"
 htmd = "0.5.4"
