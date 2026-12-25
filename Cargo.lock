@@ -1598,6 +1598,7 @@ dependencies = [
 name = "dock-tts"
 version = "0.3.1"
 dependencies = [
+ "rcgen",
  "reqwest 0.12.28",
  "rustls",
  "rustls-platform-verifier",
@@ -1606,6 +1607,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "toml",
 ]
 
