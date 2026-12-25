@@ -36,6 +36,7 @@ import {
 import type { ThreadState } from "dock-core";
 import { currentClient, RpcError, type Notification } from "../dock/client";
 import { useApp, useThreadSelector, useDockStore, useDockClient } from "../dock/store";
+import { useOffer, useViewLease } from "../dock/viewLease";
 import { BrowserTabs, type BrowserTab } from "./BrowserTabs";
 import { BrowserMenu } from "./BrowserMenu";
 import { Popover } from "./Popover";
@@ -117,48 +118,12 @@ interface TabView {
 const defaultViewport = (): Viewport => ({ ...DEFAULT_VIEWPORT, deviceScaleFactor: 1 });
 
 /**
- * 同一条连接上，一个会话同时只能有一个画面：网关只留最后开的那个，先开的收到 `closed: replaced`。
- * 同一个窗口里经典面板和 Spatial 卡可能同时挂着同一个会话（Spatial 盖在经典界面上，经典照旧挂着）：
- * 以前两边被顶掉就隔一会儿重开、再把对方顶掉，画面来回闪。这里排队：后挂上的用，先挂上的让出来
- * （不开视图），用的那个走了再接回去。按连接分：别的主机、拖出去的独立窗口各是一条连接，互不相干。
- */
-type Lease = { hold: (held: boolean) => void };
-const leases = new WeakMap<object, Map<string, Lease[]>>();
-
-/** `null`：还没排上（刚挂上，先别动画面）；`true`：这个会话的画面归我；`false`：让给了别处。 */
-function useViewLease(client: object, sessionId: string | null): boolean | null {
-  const [held, setHeld] = useState<boolean | null>(null);
-  useEffect(() => {
-    if (!sessionId) {
-      setHeld(null);
-      return;
-    }
-    let sessions = leases.get(client);
-    if (!sessions) leases.set(client, (sessions = new Map()));
-    let queue = sessions.get(sessionId);
-    if (!queue) sessions.set(sessionId, (queue = []));
-    const me: Lease = { hold: setHeld };
-    queue[queue.length - 1]?.hold(false);
-    queue.push(me);
-    me.hold(true);
-    const [byClient, line] = [sessions, queue];
-    return () => {
-      const at = line.indexOf(me);
-      if (at >= 0) line.splice(at, 1);
-      // 我在队尾（正用着）：交给排在后面的最后一个。
-      if (at === line.length) line[line.length - 1]?.hold(true);
-      if (!line.length) byClient.delete(sessionId);
-    };
-  }, [client, sessionId]);
-  return held;
-}
-
-/**
  * 浏览器画面的全部机制（开 / 关视图、收帧、输入排队、标签页、视口跟着画面区域走）：经典的
  * 浏览器面板和 Spatial 画布上的浏览器卡共用，各自只画自己的外壳。连的是 `GatewayScope` 那台。
  * `area` 要挂在画面区域上（量它定页面视口），`img` 交给 `Screen`。
+ * `background`：只在没有别处用这个会话的画面时才开（工位上那块小画面）。
  */
-export function useBrowserView(sessionId: string | null) {
+export function useBrowserView(sessionId: string | null, background = false) {
   const dock = useDockClient();
   const store = useDockStore();
   const app = useApp();
@@ -184,7 +149,7 @@ export function useBrowserView(sessionId: string | null) {
   const [control, setControl] = useState(false);
   const [attempt, setAttempt] = useState(0);
   /** 同一个窗口里同一会话只开一个画面（见 `useViewLease`）。 */
-  const held = useViewLease(dock, sessionId);
+  const held = useViewLease(dock, sessionId, background);
   const heldRef = useRef(held);
   heldRef.current = held;
   /** 点开的下拉框（网关回的选项）；选了或关了是 null。 */
@@ -198,6 +163,7 @@ export function useBrowserView(sessionId: string | null) {
   /** 当前视图；`browser/view/open` 还没回时是 null。 */
   const view = useRef<string | null>(null);
   const viewId = phase.kind === "live" ? phase.viewId : null;
+  useOffer(dock, sessionId, img, viewId !== null && hasFrame, background);
   /** 网关能让页面视口跟着面板走、能替会话开页。 */
   const follow = connected && !!dock.capabilities.browserViewport;
   /** 画面区域（地址栏以下）；自适应时量它定页面视口，平时量它算缩放比。 */

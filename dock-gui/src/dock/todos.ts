@@ -10,3 +10,12 @@ export function todoItems(output: string): { status: TodoStatus; text: string }[
     .filter((m): m is RegExpMatchArray => !!m)
     .map((m) => ({ status: m[1] as TodoStatus, text: m[2] }));
 }
+
+/** 整份都关了（做完 / 取消）：收成一句「4/4 做完」；还有没关的回 null。 */
+export function finishedLabel(items: readonly { status: TodoStatus }[]): string | null {
+  const done = items.filter((t) => t.status === "completed").length;
+  const dropped = items.filter((t) => t.status === "cancelled").length;
+  if (!items.length || done + dropped < items.length) return null;
+  if (!done) return `${dropped} 项都取消了`;
+  return `${done}/${items.length} 做完${dropped ? ` · ${dropped} 项取消` : ""}`;
+}

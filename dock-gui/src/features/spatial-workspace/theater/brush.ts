@@ -103,6 +103,12 @@ export class Brush {
     const scale = Math.hypot(m.a, m.b) / this.px || 1;
     paint(this.ctx as never, marks, { fonts: FONTS, halo: { ...HALO, w: (HALO.w * 1.2) / Math.max(1, scale) } });
   }
+  /** 人正被一笔笔画出来：描到 `u` 成，回笔尖在哪。 */
+  reveal(marks: readonly Mark[], u: number): Pt | null {
+    const part = reveal(marks, u);
+    this.body(part.marks);
+    return part.tip;
+  }
   /** 纸、框、线：跟着主题。`u` = 描到几成，回笔尖在哪。 */
   pen(seed: number, draw: (p: Pen) => void, u = 1, w = 3, rough = 1): Pt | null {
     const p = new Pen(seed, w, rough);
