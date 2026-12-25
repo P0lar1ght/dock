@@ -25,7 +25,7 @@ const KINDS: readonly [RegExp, ActivityKind][] = [
   [/memory|remember/, "recall"],
   [/canvas|whiteboard|draw|image|picture|sketch/, "draw"],
   [/^(ask_user|handoff)/, "wait"],
-  [/browser|web_|__(navigate|click|screenshot|open)|computer|cua/, "browse"],
+  [/browser|web_|x_search|__(navigate|click|screenshot|open)|computer|cua/, "browse"],
   [/write|edit|replace|patch|apply|create/, "write"],
   [/grep|glob|search|find|list/, "search"],
   [/read|lsp|open|view|get|fetch/, "read"],

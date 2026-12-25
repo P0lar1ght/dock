@@ -2,6 +2,7 @@
 // 测试在 dock-gui/test/one-d.test.ts。
 
 import type { CallChanges, PendingItem, TurnItem } from "dock-core";
+import { searchLimits, searchResult } from "../../../components/tools/webSearch.ts";
 import { drawingOf } from "../../../dock/drawing.ts";
 
 export type ToolItem = Extract<TurnItem, { kind: "tool" }>;
@@ -46,6 +47,7 @@ export function kindOf(name: string): ActKind {
       return "agent";
     case "web_fetch":
     case "web_search":
+    case "x_search":
       return "web";
     default:
       return /browser|__(navigate|click|screenshot)/.test(name) ? "web" : "other";
@@ -244,7 +246,8 @@ export function targetOf(item: ToolItem): { text: string; mono: boolean; title: 
     case "web": {
       const url = str(args.url);
       const query = str(args.query);
-      return { text: query || url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, ""), mono: !query, title: query || url };
+      if (query) return { text: [query, ...searchLimits(args)].join(" · "), mono: false, title: query };
+      return { text: url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, ""), mono: true, title: url };
     }
     default: {
       const drawing = drawingOf(name, args);
@@ -279,6 +282,7 @@ export function verbOf(item: ToolItem): string | null {
   if (drawing) return drawing.verb;
   const kind = kindOf(name);
   if (kind === "other") return null;
+  if (name === "x_search") return "搜 X";
   if (kind === "web" && name !== "web_fetch" && name !== "web_search") return null;
   if (kind === "web" && name === "web_search") return "搜网页";
   if (kind === "shell" && name === "monitor") return "盯着";
@@ -348,6 +352,9 @@ export function resultLine(item: ToolItem, changed: CallChanges | null = null): 
     }
     case "todo":
       return "";
+    case "web":
+      if (name === "web_search" || name === "x_search") return searchResult(item.output);
+      return out.split("\n").find((l) => l.trim())?.trim() ?? "";
     default:
       // 问你的、请你接手的：原文是写给模型的整句，这里只露你怎么答的。
       if (name === "ask_user_question") return [...out.matchAll(/"[^"]+"="([^"]*)"/g)].map((m) => m[1]).join(" / ") || "没回答";

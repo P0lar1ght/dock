@@ -6,7 +6,7 @@
 //!
 //! 安全边界：
 //!
-//! - **SSRF** 复用 [`crate::tools::web_fetch::ssrf`] 的同一份策略。不另写一份——
+//! - **SSRF** 复用 [`dock_web::ssrf`] 的同一份策略。不另写一份——
 //!   策略分叉成两份，改一处漏一处。
 //! - **不跟随重定向**（`reqwest::redirect::Policy::none()`），与 `web_fetch` 的
 //!   client 侧一致。SSRF / 权限只校验初始 URL；若自动跟 302，攻击者可用公开域
@@ -28,7 +28,7 @@ use url::Url;
 
 use crate::host::permissions::Permissions;
 use crate::names::PERMISSIONS;
-use crate::tools::web_fetch::{ssrf, WebFetchParams};
+use dock_web::{ssrf, WebFetchParams};
 
 /// 与 `web_fetch` 的 `MAX_URL_LENGTH` 同值，安全边界，不可配。
 const MAX_URL_LEN: usize = 2000;

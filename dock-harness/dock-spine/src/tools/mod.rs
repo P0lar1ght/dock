@@ -7,7 +7,7 @@
 //!
 //! [`registry`] 是那张唯一的 `"tools"` 表。其余每个模块是一颗（或一套）能力
 //! 插件：`inject: ["tools"]` 之后 `ctx.tools.register()`。**粒度是套件**——
-//! `web_fetch` 一颗插件同时挂 `web_fetch` 与 `web_search`。
+//! [`web`] 一颗插件同时挂 `web_fetch` 与 `web_search`。
 //!
 //! Layout standard: one capability per top-level dir under `tools/`
 //! (`ask_user/`, `browser/`, `jobs/`, `read_file/`, …). Shared helpers may sit beside
@@ -40,7 +40,7 @@ pub mod task;
 pub mod todo_write;
 pub mod tool_cordis;
 pub use dock_base::tool_images;
-pub mod web_fetch;
+pub mod web;
 pub mod workflow;
 pub mod workspace;
 pub mod write_file;

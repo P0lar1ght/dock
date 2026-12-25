@@ -154,7 +154,7 @@ export function stampForTool(name: string): StampId {
   const n = name.toLowerCase();
   if (/^mcp_canvas__/.test(n)) return "arch/docs";
   if (/bash|shell|exec|terminal|job|monitor/.test(n)) return "logo/terminal";
-  if (/browser|navigate|click|screenshot|page/.test(n)) return "arch/web-globe";
+  if (/web_search|x_search|browser|navigate|click|screenshot|page/.test(n)) return "arch/web-globe";
   if (/web_fetch|fetch|search_web|http|url/.test(n)) return "sys/cloud";
   if (/git|pr_|pull|commit/.test(n)) return "logo/github";
   if (/docker|container/.test(n)) return "logo/docker";

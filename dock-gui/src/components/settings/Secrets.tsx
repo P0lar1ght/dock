@@ -102,7 +102,7 @@ function SecretRow({ name, users, onDelete }: { name: string; users: string[]; o
     <div className="group flex items-center justify-between gap-3 border-b border-[#f0f0f3] px-4 py-3 last:border-b-0">
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="truncate font-mono text-[12.5px] text-ink">{name}</span>
-        <span className={`truncate text-xs ${confirm && who ? "text-[#c0392b]" : "text-ink-4"}`}>{who ? (confirm ? `删掉后 ${who} 就连不上了` : `${who} 在用`) : "没有模型在用；插件可以按这个名字来取"}</span>
+        <span className={`truncate text-xs ${confirm && who ? "text-[#c0392b]" : "text-ink-4"}`}>{who ? (confirm ? `删掉后 ${who} 就连不上了` : `${who} 在用`) : name === "EXA_API_KEY" ? "网页搜索用的 Exa 密钥；删掉后改用免 key 的额度" : "没有模型在用；插件可以按这个名字来取"}</span>
       </div>
       {confirm ? (
         <span className="enter-fade flex shrink-0 items-center gap-1.5">

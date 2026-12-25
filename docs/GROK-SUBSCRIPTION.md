@@ -94,6 +94,19 @@ auth = "grok"   # 地址由 provider 给，api_base_url 可以不写
 - 可能是 `api.x.ai` 的 OAuth 用量不进这个池，也可能是池子大、这点花费不到显示精度。
 - 所以界面上标的是「xAI 订阅额度池（与 Grok Build 共用、按它计量）」。
 
+## 搜索
+
+登录之后这份订阅还用在两处，见 `docs/tools/web_fetch.md`：
+
+- `web_search` 多一个来源 `grok`，默认排最后。
+- 多一个工具 `x_search`，搜 X 上的帖子。
+
+打的都是 `api.x.ai/v1/responses`，带服务端工具 `web_search` / `x_search`。实测（2026-12-25，SuperGrok）：
+
+- OAuth token 直接能用，回 200；结构化输出（`text.format`）可以和服务端工具一起用。
+- 一次 7–14 秒。上游折算的费用（`cost_in_usd_ticks`，1 美元 = 10^10）：网页约 0.02–0.06 美元，X 约 0.1–0.18 美元（按取回的帖子数算）。
+- 算不算进订阅额度池，和推理一样没核实。
+
 ## 落盘
 
 ```text

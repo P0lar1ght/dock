@@ -42,7 +42,7 @@
 | `tool-skills` | → `"tools"`（live `"skills"`） | `skill` | 按需读 `SKILL.md` 正文 | [skills](docs/tools/skills.md) |
 | 自带策略插件（Rhai） | → `system-prompt/assemble` `agent/step-start` `agent/step-end` | — | 系统提示、`AGENTS.md` / 记忆 / 目录 / 名册 / 日常聊天背景、循环守卫都是 `dynamic_runner/builtin/` 下的 Rhai 脚本，读视图（`host.view`）拼；同名插件盖得住，预设名单管不住 | [project-instructions](docs/tools/project-instructions.md)、[HARNESS-POLICY](docs/HARNESS-POLICY.md) |
 | `agent-presets` | `"agentPresets"` | — | YAML 人设 + 工具允许名单 + 技能 / MCP / 插件范围 + 分组 / 共享状态（经视图 `preset` 由自带插件 `system-prompt` 写进人设段与协作段）；`task` 的 `subagent_type` enum 来源 | [agent-presets](docs/tools/agent-presets.md) |
-| `tool-web` | → `"tools"` | `web_fetch` `web_search` | Grok SSRF / 同 host 重定向 / htmd。`web_search` 无 xAI 账号，走同一套 fetch 打公开 HTML 索引 | [web_fetch](docs/tools/web_fetch.md) |
+| `tool-web` | → `"tools"` | `web_fetch` `web_search` `x_search`（登录了 Grok 才有） | 引擎在 `dock-web`。取网页：SSRF 检查、只跟同 host 重定向、转 markdown。搜索：Kimi / MiniMax 套餐 → Exa → Grok 订阅，限流或出错自动换下一个。`x_search` 搜 X 上的帖子 | [web_fetch](docs/tools/web_fetch.md) |
 | `tool-browser` | `"browser"` | —（工具在内置 MCP `browser`，见下） | `/browser` 薄驾驶舱 | [browser](docs/tools/browser.md) |
 | `tool-computer` | `"computer"` | — | CUA C0 薄驾驶舱；桌面键鼠经 `cua-driver` MCP | [computer](docs/tools/computer.md) |
 | `tool-todo` | `"todos"` + `"tools"` | `todo_write` | Grok merge/replace（同时最多一个 `in_progress`，新状态 `awaiting_user`）+ 回合末只记账 / 回合中与下一轮开头提醒 waterfall | [todo](docs/tools/todo.md) |
@@ -85,7 +85,6 @@
 
 - `read_file`：文本 + 图片压缩多模态 + PDF（`pages` / `format=image|text`）+ PPTX DrawingML；无 ipynb / docx；**无单行长度帽**；binary gate 拦 docx 等（NUL / 扩展名）；技能 / 指令文件在 25k **token** 上限内整读（显式 offset/limit 仍窗口）
 - `tool-images/` 与 `screenshots/` 没有清理，无限增长（`tool-output/` 已有，见 [workspace](docs/tools/workspace.md)）
-- `web_search`：不是 xAI Responses API；结果是从 DuckDuckGo HTML 里扫出的**百分号编码**跳转链接，没有标题与摘要
 - `task`：无 worktree / ACP / MCP pool；子代理共用父模型、父工具集与父工作目录
 - `update_goal`：尚未自动 spawn Grok 的 goal plan writer / classifier / strategist
 - MCP：`x-mcp-header` 自定义头未镜像

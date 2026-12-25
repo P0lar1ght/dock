@@ -349,7 +349,7 @@ fn apply_rhai(ctx: &Context, plugin_id: &str, source: &str, scope: RunScope) -> 
     let http_params = ctx
         .get::<super::DynamicRunner>(crate::names::DYNAMIC_CORDIS_RUNNER)
         .map(|r| r.http_params())
-        .unwrap_or_else(crate::tools::web_fetch::web_fetch_params);
+        .unwrap_or_else(crate::tools::web::web_fetch_params);
     super::rhai_http::register(
         &mut engine,
         ctx.clone(),

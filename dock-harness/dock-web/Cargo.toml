@@ -1,0 +1,23 @@
+[package]
+name = "dock-web"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "Dock web engine: page fetch, SSRF policy and web search with source failover (no plugins)"
+license = "Apache-2.0"
+
+[dependencies]
+dock-base = { path = "../../dock-bus/dock-base" }
+arc-swap = "1"
+htmd = "0.5.4"
+reqwest = { version = "0.12", default-features = true, features = ["json", "gzip", "brotli", "deflate"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
+tracing = "0.1"
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }

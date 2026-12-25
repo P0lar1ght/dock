@@ -18,6 +18,7 @@ tools:
   - todo_write
   - web_fetch
   - web_search
+  - x_search
   - lsp
   - skill
   - memory_search
