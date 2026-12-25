@@ -53,6 +53,9 @@ pub struct Todos {
     /// value it saw last step to tell "the model is keeping the list current"
     /// from "the model forgot the list exists".
     revision: AtomicU64,
+    /// Nothing was left on the list when the user's latest message arrived.
+    /// Set by [`Todos::on_user_message`], cleared once the list is live again.
+    finished: AtomicBool,
 }
 
 impl Todos {
@@ -60,6 +63,7 @@ impl Todos {
         Self {
             state: Mutex::new(TodoState::default()),
             revision: AtomicU64::new(0),
+            finished: AtomicBool::new(false),
         }
     }
 
@@ -114,13 +118,25 @@ impl Todos {
             .map(|t| t.content.clone())
     }
 
+    /// A new message from the user reached this page: a list with nothing left
+    /// belongs to the previous job, so the next new items start their own.
+    pub(crate) fn on_user_message(&self) {
+        let state = self.state.lock().unwrap();
+        self.finished
+            .store(logic::all_closed(&state), Ordering::Relaxed);
+    }
+
     /// Apply one `todo_write`. Validated on a copy first: a write that would
     /// leave two items `in_progress` changes nothing.
     pub fn apply(&self, input: TodoWriteInput) -> Result<String, logic::TodoError> {
         let mut state = self.state.lock().unwrap();
         logic::validate_no_duplicate_ids(&input.todos)?;
         let mut next = state.clone();
-        if logic::effective_merge(&next, &input) {
+        let fresh =
+            self.finished.load(Ordering::Relaxed) && logic::brings_new_work(&state, &input.todos);
+        if fresh {
+            next = logic::fresh_list(&state, &input.todos);
+        } else if logic::effective_merge(&next, &input) {
             logic::apply_merge(&mut next, &input.todos)?;
         } else {
             logic::apply_replace(&mut next, &input.todos)?;
@@ -128,7 +144,15 @@ impl Todos {
         logic::validate_single_in_progress(&next)?;
         *state = next;
         self.revision.fetch_add(1, Ordering::Relaxed);
-        Ok(logic::summarize_todo_state(&state))
+        // A new list, or an old item re-opened: from here on it is this job's.
+        if fresh || !logic::all_closed(&state) {
+            self.finished.store(false, Ordering::Relaxed);
+        }
+        let mut out = logic::summarize_todo_state(&state);
+        if fresh {
+            out.push_str(logic::TODO_FRESH_LIST);
+        }
+        Ok(out)
     }
 }
 
@@ -149,7 +173,7 @@ const TODO_WRITE_DESC: &str = "Create and manage a task list the user sees live 
 - When the plan changes, update the list in that turn: add steps, `cancelled` the unneeded, reword the wrong. A stale list is worse than none.\n\
 - At turn end keep it honest: finished `completed`, waiting on the user `awaiting_user`, dropped or blocked `cancelled`. Open items are not a reason to keep working — if the user asked to discuss, review or wait, stop and say so. Once the user answers an `awaiting_user` item, move it on.";
 
-const PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"boolean","description":"Default true: merge items by id, send only what changed. false replaces the whole list."},"todos":{"type":"array","description":"In merge mode, id + status is enough to flip an item.","items":{"type":"object","properties":{"id":{"type":"string","description":"Stable id reused across calls."},"content":{"type":"string","description":"Imperative one-liner. Optional when updating."},"status":{"type":"string","enum":["pending","in_progress","completed","cancelled","awaiting_user"],"description":"completed = finished and verified; awaiting_user = waiting on the user's answer or approval."}},"required":["id"]}}},"required":["todos"]}"#;
+const PARAMS: &str = r#"{"type":"object","properties":{"merge":{"type":"boolean","description":"Default true: merge items by id, send only what changed. New work the user asks for after a fully closed list starts a new list by itself. false replaces the whole list."},"todos":{"type":"array","description":"In merge mode, id + status is enough to flip an item.","items":{"type":"object","properties":{"id":{"type":"string","description":"Stable id reused across calls."},"content":{"type":"string","description":"Imperative one-liner. Optional when updating."},"status":{"type":"string","enum":["pending","in_progress","completed","cancelled","awaiting_user"],"description":"completed = finished and verified; awaiting_user = waiting on the user's answer or approval."}},"required":["id"]}}},"required":["todos"]}"#;
 
 /// Named `"todos"` service + the waterfall wiring. Mounted once per isolate
 /// subtree that wants its own list: the root session and every tab page. The
@@ -254,6 +278,9 @@ fn wire_todo_waterfalls(ctx: &Context) {
                 fires.store(0, Ordering::Relaxed);
                 asked.store(false, Ordering::Relaxed);
                 let todos = ctx_pre.get::<Todos>(TODOS);
+                if let Some(todos) = &todos {
+                    todos.on_user_message();
+                }
                 if bookkept.swap(false, Ordering::Relaxed) {
                     *bookkept_at.lock().unwrap() = todos.as_ref().map(|t| t.revision());
                 }
@@ -547,6 +574,156 @@ mod tests {
         )
         .unwrap();
         assert!(ok.contains("1/2 done (1 in_progress, 0 pending)."), "{ok}");
+    }
+
+    fn contents(todos: &Todos) -> Vec<String> {
+        todos
+            .snapshot()
+            .into_iter()
+            .map(|(_, t)| t.content)
+            .collect()
+    }
+
+    /// A finished three-item list, then the user's next message.
+    fn finished_then_prompted() -> Todos {
+        let todos = Todos::new();
+        write(
+            &todos,
+            r#"{"todos":[
+                {"id":"1","content":"读代码","status":"completed"},
+                {"id":"2","content":"改实现","status":"completed"},
+                {"id":"3","content":"跑测试","status":"cancelled"}]}"#,
+        )
+        .unwrap();
+        todos.on_user_message();
+        todos
+    }
+
+    /// Regression: `merge` defaults to true, so the next job's items were
+    /// appended to the finished list (`3/5 done` before any work started).
+    #[test]
+    fn new_work_after_a_finished_list_starts_a_new_one() {
+        let todos = finished_then_prompted();
+        let out = write(
+            &todos,
+            r#"{"todos":[
+                {"id":"a","content":"查日志","status":"in_progress"},
+                {"id":"b","content":"写结论"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(contents(&todos), ["查日志", "写结论"]);
+        assert!(
+            out.contains("0/2 done (1 in_progress, 1 pending)."),
+            "{out}"
+        );
+        assert!(out.contains("另起了一份"), "{out}");
+
+        // It is an ordinary list from here on: merging works as before.
+        let out = write(
+            &todos,
+            r#"{"todos":[{"id":"a","status":"completed"},{"id":"c","content":"补一步","status":"in_progress"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(contents(&todos), ["查日志", "写结论", "补一步"]);
+        assert!(!out.contains("另起了一份"), "{out}");
+    }
+
+    /// Regression: models number items `1, 2, 3` every time. Reused ids used to
+    /// overwrite the finished items in place and leave the rest of the old list
+    /// behind them.
+    #[test]
+    fn reused_ids_do_not_mix_the_new_list_into_the_old_one() {
+        let todos = finished_then_prompted();
+        write(
+            &todos,
+            r#"{"todos":[
+                {"id":"2","content":"写结论"},
+                {"id":"1","content":"查日志","status":"in_progress"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            contents(&todos),
+            ["写结论", "查日志"],
+            "in the order written"
+        );
+    }
+
+    #[test]
+    fn a_finished_list_is_kept_when_the_write_belongs_to_it() {
+        // Same turn: a late extra step of the job that just closed.
+        let todos = Todos::new();
+        write(
+            &todos,
+            r#"{"todos":[{"id":"1","content":"读代码","status":"completed"}]}"#,
+        )
+        .unwrap();
+        write(
+            &todos,
+            r#"{"todos":[{"id":"2","content":"补一步","status":"in_progress"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(contents(&todos), ["读代码", "补一步"]);
+
+        // Next turn, but only re-opening an old item by id.
+        let todos = finished_then_prompted();
+        write(&todos, r#"{"todos":[{"id":"2","status":"in_progress"}]}"#).unwrap();
+        assert_eq!(contents(&todos), ["读代码", "改实现", "跑测试"]);
+        // The list is live again: what follows is part of it.
+        write(&todos, r#"{"todos":[{"id":"4","content":"再跑一遍"}]}"#).unwrap();
+        assert_eq!(contents(&todos).len(), 4);
+    }
+
+    #[test]
+    fn a_list_with_work_left_is_not_replaced_by_a_new_message() {
+        for status in ["pending", "in_progress", "awaiting_user"] {
+            let todos = Todos::new();
+            write(
+                &todos,
+                &format!(
+                    r#"{{"todos":[
+                        {{"id":"1","content":"读代码","status":"completed"}},
+                        {{"id":"2","content":"改实现","status":"{status}"}}]}}"#
+                ),
+            )
+            .unwrap();
+            todos.on_user_message();
+            write(&todos, r#"{"todos":[{"id":"3","content":"跑测试"}]}"#).unwrap();
+            assert_eq!(contents(&todos), ["读代码", "改实现", "跑测试"], "{status}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_write_does_not_throw_the_finished_list_away() {
+        let todos = finished_then_prompted();
+        write(
+            &todos,
+            r#"{"todos":[
+                {"id":"a","content":"查日志","status":"in_progress"},
+                {"id":"b","content":"写结论","status":"in_progress"}]}"#,
+        )
+        .unwrap_err();
+        assert_eq!(contents(&todos), ["读代码", "改实现", "跑测试"]);
+        // The corrected retry still starts the new list.
+        write(
+            &todos,
+            r#"{"todos":[{"id":"a","content":"查日志","status":"in_progress"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(contents(&todos), ["查日志"]);
+    }
+
+    /// An old item named by id in the same write comes along with its text.
+    #[test]
+    fn an_old_item_mentioned_in_the_new_list_keeps_its_text() {
+        let todos = finished_then_prompted();
+        write(
+            &todos,
+            r#"{"todos":[
+                {"id":"3","status":"in_progress"},
+                {"id":"9","content":"写结论"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(contents(&todos), ["跑测试", "写结论"]);
     }
 
     #[test]

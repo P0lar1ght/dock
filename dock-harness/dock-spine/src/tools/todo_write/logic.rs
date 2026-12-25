@@ -131,6 +131,56 @@ pub(crate) fn effective_merge(state: &TodoState, input: &TodoWriteInput) -> bool
                 .all(|u| u.has_no_content() && state.has_id(&u.id)))
 }
 
+/// Nothing left on a non-empty list: every item `completed` or `cancelled`.
+pub(crate) fn all_closed(state: &TodoState) -> bool {
+    let s = stats(state);
+    s.total() > 0 && s.settled() == s.total()
+}
+
+/// Whether a write against a list that was finished before the user's latest
+/// message brings new work, rather than touching up the finished one.
+///
+/// New work = an id the list does not have, or a known id opened with a
+/// different text (models number items `1, 2, 3` every time). Re-opening an
+/// old item by id + status is not.
+pub(crate) fn brings_new_work(state: &TodoState, updates: &[TodoUpdate]) -> bool {
+    updates.iter().any(|u| match state.todos.get(&u.id) {
+        None => true,
+        Some(old) => {
+            let reworded = !u.has_no_content() && u.content.as_deref() != Some(&old.content);
+            reworded && u.status.is_none_or(|s| !s.is_closed())
+        }
+    })
+}
+
+/// The list a write starts from scratch: only the items it names, in its
+/// order. An old item named by id alone keeps its text.
+pub(crate) fn fresh_list(old: &TodoState, updates: &[TodoUpdate]) -> TodoState {
+    let mut next = TodoState::default();
+    for u in updates {
+        let was = old.todos.get(&u.id);
+        let content = match (&u.content, was) {
+            (Some(text), _) if !text.is_empty() => text.clone(),
+            (_, Some(item)) => item.content.clone(),
+            _ => u.id.clone(),
+        };
+        let status = u
+            .status
+            .or(was.filter(|_| u.has_no_content()).map(|item| item.status))
+            .unwrap_or(TodoStatus::Pending);
+        next.push(
+            u.id.clone(),
+            TodoItem {
+                content,
+                priority: TodoPriority::default(),
+                status,
+                meta: None,
+            },
+        );
+    }
+    next
+}
+
 /// Per-status counts. Drives the tool-result nudge, the turn-end bookkeeping
 /// and the TUI header.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -178,6 +228,10 @@ pub fn stats(state: &TodoState) -> TodoStats {
 /// Tool-result line for a list with nothing left and at least one item
 /// `completed` (the rest `cancelled`).
 pub const TODO_ALL_DONE: &str = "清单已全部完成。";
+
+/// Tool-result line when the write started a new list instead of merging into
+/// the finished one.
+pub(crate) const TODO_FRESH_LIST: &str = "上一份清单已经全部关闭，这次另起了一份。\n";
 
 /// Tool-result line for a list where every item was `cancelled`: nothing was
 /// done, so「完成」would be a lie.
@@ -229,9 +283,9 @@ pub(crate) fn summarize_todo_state(state: &TodoState) -> String {
 fn state_hint(s: &TodoStats) -> Option<&'static str> {
     if s.total() > 0 && s.settled() == s.total() {
         if s.completed == 0 {
-            return Some("清单已全部关闭。Every item was cancelled. Start a new list (merge:false) if new work comes up.");
+            return Some("清单已全部关闭。Every item was cancelled. New work the user asks for next gets a list of its own: just write its items.");
         }
-        return Some("清单已全部完成。Do not re-open the list for work you already finished.");
+        return Some("清单已全部完成。Do not re-open the list for work you already finished. New work the user asks for next gets a list of its own: just write its items.");
     }
     if s.open() == 0 {
         return Some(
@@ -490,6 +544,10 @@ pub enum TodoStatus {
 }
 
 impl TodoStatus {
+    pub(crate) const fn is_closed(self) -> bool {
+        matches!(self, Self::Completed | Self::Cancelled)
+    }
+
     pub const fn tag(&self) -> &str {
         match self {
             Self::Pending => "[pending]",
