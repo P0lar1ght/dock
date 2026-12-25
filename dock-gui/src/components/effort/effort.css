@@ -1,0 +1,155 @@
+/* 推理强度的「舷窗」（EffortSlider）。变量由 porthole.ts 每帧写在输入框上。 */
+
+/* 占位的格子不变大：小窗从它的右边往左展开，盖在别的按钮上面，工具栏不重排。 */
+.effort-orb {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  z-index: 10;
+  width: 100%;
+  height: 28px;
+  border-radius: 999px;
+  transform: translateY(-50%);
+  cursor: grab;
+  touch-action: none;
+  outline: none;
+}
+.effort-orb:active {
+  cursor: grabbing;
+}
+.effort-orb:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.effort-tag {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  padding: 0 10px;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-shadow: 0 1px 5px rgb(0 0 0 / 60%);
+  pointer-events: none;
+}
+
+/* 左下角：档位名和一句说明。 */
+.effort-read {
+  position: absolute;
+  left: 2px;
+  bottom: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  height: 32px;
+  line-height: 32px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+/* 新旧两个名字叠在同一格里换。 */
+.effort-name {
+  display: inline-grid;
+  font-size: 21px;
+  font-weight: 700;
+  transition: width 0.24s var(--ease-out);
+}
+.effort-name b {
+  grid-area: 1 / 1;
+  justify-self: start;
+  font-weight: inherit;
+  animation: effort-in 0.28s var(--ease-out) both;
+}
+.effort-name b.effort-out {
+  animation: effort-out 0.24s ease both;
+}
+.effort-say {
+  color: var(--color-ink-4);
+  font-size: 13px;
+}
+.effort-read[data-brief] .effort-say {
+  display: none;
+}
+@keyframes effort-in {
+  from {
+    opacity: 0;
+    filter: blur(7px);
+    transform: translateY(9px) scale(0.92);
+  }
+}
+@keyframes effort-out {
+  to {
+    opacity: 0;
+    filter: blur(7px);
+    transform: translateY(-9px) scale(1.06);
+  }
+}
+
+/* 输入框边上的光：垫在字和按钮底下、输入框底色上面。 */
+[data-composer] {
+  isolation: isolate;
+}
+.effort-aura {
+  position: absolute;
+  z-index: -1;
+  top: -61px;
+  left: -61px;
+  pointer-events: none;
+}
+.effort-aura canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+}
+.effort-soft {
+  filter: blur(9px);
+}
+/* 收起后留下的余光是停住的一帧，只有明暗在呼吸（不用重画）。 */
+[data-composer]:not([data-effort-open]) .effort-aura {
+  animation: effort-breathe 5s ease-in-out infinite;
+}
+@keyframes effort-breathe {
+  50% {
+    opacity: 0.6;
+  }
+}
+
+/* 展开时其他按钮虚化让开。 */
+[data-effort-open] [data-effort-aside],
+[data-effort-open] [data-effort-row] > :not([data-effort-slot], :last-child) {
+  opacity: calc(1 - var(--effort-open));
+  filter: blur(calc(var(--effort-open) * 5px));
+  transform: translateX(calc(var(--effort-open) * -14px));
+  pointer-events: none;
+}
+
+/* 发送键跟着档位染色：能发的时候一直染着，展开时不能发也亮。 */
+[data-composer-send] {
+  position: relative;
+  isolation: isolate;
+}
+[data-composer-send]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: radial-gradient(circle at 35% 30%, var(--effort-hi, transparent), var(--effort-lo, transparent));
+  opacity: var(--effort-open, 0);
+}
+[data-composer-send]:not(:disabled)::before {
+  opacity: max(var(--effort-open, 0), var(--effort-rest, 0));
+}
+[data-composer]:not([data-effort-open]) [data-composer-send]::before {
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+[data-effort-open] [data-composer-send] {
+  box-shadow: var(--effort-ring) !important;
+  transform: scale(var(--effort-beat));
+  transition: none;
+}

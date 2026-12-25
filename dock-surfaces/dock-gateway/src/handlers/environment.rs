@@ -46,6 +46,8 @@ pub fn set_reasoning(gateway: &GatewayHandle, params: Value) -> Result<Value, Rp
     let settings = settings(&page.ctx)?;
     let choices = settings.effort_choices();
     match effort {
+        // 空 = 回到这个模型自己的默认。
+        "" => settings.reset_effort(),
         "none" => {
             settings.set_thinking(false);
             settings.set_effort("none");
@@ -323,6 +325,7 @@ fn environment_fields(ctx: &Context) -> Result<serde_json::Map<String, Value>, R
             } else {
                 "none".into()
             },
+            "default": settings.default_effort(),
             "canChange": !effort_options.is_empty(),
             "options": effort_options
         }),

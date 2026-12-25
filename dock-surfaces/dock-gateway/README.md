@@ -913,6 +913,16 @@ agent 一轮里改了哪些文件，不管用的是编辑工具、命令、插�
 - 子代理改的算进派它那一页当时这一轮。撤回（`thread/rewind`）切掉的轮次作废。
 - 关着的会话先开页再做；没有这一轮回 `not_found`。
 
+### 推理强度
+
+`thread/environment/get` 的 `reasoning`：`effort`（现在这一档；空 = 不发，由上游定）、`options`（能选的档位，跟着模型走）、
+`default`（模型自己的默认档，空 = 没配）、`supported`、`canChange`。
+
+`thread/reasoning/set { threadId?, effort }` → 新的环境，切完写回 `meta.json`：
+
+- `none` 关掉推理；空字符串回到模型自己的默认（同时把推理打开）；模型没有的档位回 `invalid_params`。
+- 老 Dock 没有 `default`，也不收空字符串：没有这个字段就别给「默认」。
+
 ### 预热连接（能力 `modelPrewarm`）
 
 `thread/model/prewarm { threadId? }` → `{}`：用户开始打字时调，Dock 在后台把到模型服务的连接建好，发送时不用再等握手。

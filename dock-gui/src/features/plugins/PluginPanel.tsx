@@ -18,6 +18,8 @@ import { ToolRow } from "../../components/ToolPanel";
 import { useFeatureHost, type PanelProps, type PanelEntryGroupProps, type SplitGroupProps } from "../registry";
 import { onPluginPush, surfaceAction, surfaceGet } from "./api";
 import { surfaceIdOf, surfaceKind } from "./panelKind";
+import { looseStatus, statusOfPanel, type PanelStatus } from "./place";
+import { useStatusItems } from "./status";
 import { useSurfaces } from "./surfaces";
 import { ViewButton, ViewTree } from "./ViewTree";
 import { WebPanel } from "./WebPanel";
@@ -168,23 +170,52 @@ export function PluginSplitGroup({ open, onSplit, close }: SplitGroupProps) {
   );
 }
 
+const NOTE_DOT: Partial<Record<PanelStatus["tone"], string>> = {
+  success: "bg-[#34c759]",
+  accent: "bg-accent",
+  warning: "bg-[#ff9f0a]",
+  danger: "bg-[#ff3b30]",
+};
+
+/** 插件现在的状态：有色调的前面一个点，文字用插件的原文。 */
+function StatusNote({ text, tone }: PanelStatus) {
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-ink-4">
+      {NOTE_DOT[tone] && <span className={`size-1.5 shrink-0 rounded-full ${NOTE_DOT[tone]}`} />}
+      <span className="truncate">{text}</span>
+    </span>
+  );
+}
+
 /** 右侧工具面板里的「插件面板」一组：挂着的插件各一行；没有就整组不出现。 */
 export function PluginEntryGroup({ onOpen }: PanelEntryGroupProps) {
   const surfaces = useSurfaces();
-  if (surfaces.length === 0) return null;
+  const items = useStatusItems();
+  const loose = looseStatus(surfaces, items);
+  if (surfaces.length === 0 && loose.length === 0) return null;
   return (
     <>
       <div className="mx-1 my-1.5 h-px bg-line-soft" />
-      <div className="px-1 pb-1 pt-1.5 text-[11px] font-medium text-ink-4">插件面板</div>
-      {surfaces.map((s) => (
-        <ToolRow
-          key={s.id}
-          icon={PluginIcon}
-          label={s.title}
-          hint={s.id}
-          title={`${s.title} · ${s.id}`}
-          onClick={() => onOpen(surfaceKind(s.id))}
-        />
+      <div className="px-1 pb-1 pt-1.5 text-[11px] font-medium text-ink-4">插件</div>
+      {surfaces.map((s) => {
+        const status = statusOfPanel(s, items);
+        return (
+          <ToolRow
+            key={s.id}
+            icon={PluginIcon}
+            label={s.title}
+            hint={status ? undefined : s.id}
+            note={status && <StatusNote {...status} />}
+            title={`${s.title} · ${s.id}`}
+            onClick={() => onOpen(surfaceKind(s.id))}
+          />
+        );
+      })}
+      {/* 只有状态、没有面板的插件：看得到就行，点不开。 */}
+      {loose.map((i) => (
+        <div key={i.id} title={i.tooltip ?? i.text} className="flex min-h-7 items-center px-2.5">
+          <StatusNote text={i.text} tone={i.tone} />
+        </div>
       ))}
     </>
   );

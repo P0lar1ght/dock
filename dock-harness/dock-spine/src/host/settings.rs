@@ -171,6 +171,20 @@ impl AppSettings {
         *self.effort.lock().unwrap() = effort.into();
     }
 
+    /// 模型自己的默认档：配了 `reasoning_effort` 就是那一档；空 = 不发，由上游定。
+    pub fn default_effort(&self) -> String {
+        config::lookup_model(&self.model())
+            .as_ref()
+            .map(config::ModelChoice::default_effort)
+            .unwrap_or_default()
+    }
+
+    /// 回到模型自己的默认：强度和思考开关都和刚切到这个模型时一样，协议不动。
+    pub fn reset_effort(&self) {
+        *self.effort.lock().unwrap() = self.default_effort();
+        *self.thinking.lock().unwrap() = self.reasoning_available();
+    }
+
     pub fn thinking(&self) -> bool {
         *self.thinking.lock().unwrap()
     }
@@ -335,6 +349,34 @@ mod tests {
         settings.set_model("still-not-in-any-catalog");
         assert_eq!(settings.effort(), "", "强度要清零");
         assert!(settings.thinking(), "未知模型不假设它不能思考");
+    }
+
+    /// 回到默认 = 这个模型配的那一档，不是上一次选的，也不是一律清空；协议选过就留着。
+    #[test]
+    fn reset_effort_goes_back_to_the_models_own_default() {
+        let env = dock_base::test_env::scoped().home();
+        let home = std::env::var("DOCK_HOME").unwrap();
+        std::fs::write(
+            std::path::Path::new(&home).join("config.toml"),
+            "[model.deep]\napi_base_url = \"https://api.example/v1\"\nreasoning_effort = \"medium\"\n",
+        )
+        .unwrap();
+        let settings = AppSettings::new("deep");
+        settings.set_backend(ApiBackend::Messages);
+        settings.set_effort("none");
+        settings.set_thinking(false);
+        settings.reset_effort();
+        let got = (
+            settings.default_effort(),
+            settings.effort(),
+            settings.thinking(),
+            *settings.backend.lock().unwrap(),
+        );
+        drop(env);
+        assert_eq!(
+            got,
+            ("medium".into(), "medium".into(), true, ApiBackend::Messages)
+        );
     }
 
     /// 目录里没有的模型给通用四档，够用又不假装知道它真支持什么。

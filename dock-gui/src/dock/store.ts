@@ -107,7 +107,7 @@ interface Environment {
     options?: { id: string; label: string; available?: boolean; authProvider?: string | null }[];
   };
   approval?: { mode?: string };
-  reasoning?: { effort?: string; options?: string[] };
+  reasoning?: { effort?: string; options?: string[]; default?: string };
   goal?: {
     status?: string;
     summary?: string;
@@ -876,6 +876,7 @@ export class DockStore {
         .map(({ id, label, authProvider }) => ({ id, label, authProvider })),
       reasoning: env.reasoning?.effort ?? "none",
       reasoningOptions: env.reasoning?.options ?? ["none", "low", "medium", "high"],
+      reasoningDefault: env.reasoning?.default,
       goal: goalOf(env.goal),
       context: env.context?.maxContextTokens
         ? {

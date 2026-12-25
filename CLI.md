@@ -106,7 +106,7 @@
 | `/remember` / `/remember <note>` | 无参留下用法；有参写一条 global observation |
 | `/theme` `/t` | 切换配色 |
 | `/timestamps` | 开关滚动区时间戳 |
-| `/effort` | 设置推理强度（桌面端菜单同源，见下）。**菜单来自当前模型的 `[model.<id>].reasoning_efforts`**，不写才列通用四档（low / medium / high / xhigh），写 `[]` 表示会推理但不接受档位参数（菜单空着、永不发 effort）——各家认识的档位不一样，列死一份会让人选到上游不认的值。不选就用 `reasoning_effort`，那个也没写就不发这个参数（上游默认）。`reasoning = false` 的模型这一项与 `/think` 都置灰，菜单只给一条说明、回车不会填进输入框 |
+| `/effort` | 设置推理强度（桌面端滑杆同源，见下）。**菜单来自当前模型的 `[model.<id>].reasoning_efforts`**，不写才列通用四档（low / medium / high / xhigh），写 `[]` 表示会推理但不接受档位参数（菜单空着、永不发 effort）——各家认识的档位不一样，列死一份会让人选到上游不认的值。不选就用 `reasoning_effort`，那个也没写就不发这个参数（上游默认）。`reasoning = false` 的模型这一项与 `/think` 都置灰，菜单只给一条说明、回车不会填进输入框 |
 | `/export [path]` | 把对话导出到文件 |
 | `/cd` | 切换**当前这一页**的工作目录：相对路径按这页的 cwd 展开，之后这页的工具、状态栏、`@` 补全、`/lsp` 都按新目录走；别的页与进程 cwd 不动，从这页开出的新分页继承它。cwd 只是这一页**沙箱工作区**里的当前目录（[docs/SANDBOX.md](docs/SANDBOX.md)「隔离：工作区」）：目标在工作区里时，会话归档、会话面板的「这里」、项目的 `AGENTS.md`、限制模式的可写根都还是整个工作区；目标在工作区外才算换项目（flash 写 `工作区 <路径>`），还没聊过的页连归档一起换过去，聊过的那一份还记在原来的项目下。项目级 `.dock/config.toml`、skills、动态插件只认**启动目录**——目标目录里有这些时 flash 会注明「只在启动目录生效」。只在 Dock 终端生效；浏览器 companion 会拒绝 |
 | `/help` | 显示斜杠命令 |
@@ -130,12 +130,14 @@
 - 完成那行：自动的写「上下文已自动压缩」，这次进程里看着压完的带 `· 182K → 21K`。
   - 重开历史只剩「✓ 上下文已压缩」，前后占用不落盘。
 
-推理档位从哪来（终端 `/effort` 与桌面端输入框旁的「推理」菜单同一份）：
+推理档位从哪来（终端 `/effort` 与桌面端输入框里的推理滑杆同一份）：
 
 - 自己配的模型：`[model.<id>].reasoning_efforts`；不写是通用档位 low / medium / high / xhigh。
 - 桌面端从 models.dev 目录开模型时照目录写好（DeepSeek：low / high / max）；已配的用「按目录补全推理档位」或编辑页「按目录填」。
 - ChatGPT 订阅：上游 `/v1/models` 给的（如 low…max、ultra）；Grok 订阅：按 models.dev 的 xai 条目（grok-4.6 是 low…xhigh）。
-- 桌面端菜单前面的「关」：自己配的模型总有；订阅模型只有档位表里有 none 才有。
+- 桌面端滑杆上的「关」：自己配的模型总有；订阅模型只有档位表里有 none 才有。
+- 桌面端的「默认」：模型没配 `reasoning_effort` 时单独占最左一格（不发这个参数）；配了就是那一档，画个小圈。双击滑杆回到它。
+- 桌面端怎么用：鼠标停一下或按住小窗展开，拖或点；`←` `→` `Home` `End` 也行，拖到一半 `Esc` 放弃。
 
 `/auth` 的 Grok 订阅（SuperGrok / X Premium）：
 
