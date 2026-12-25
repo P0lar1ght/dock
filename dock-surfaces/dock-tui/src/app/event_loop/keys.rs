@@ -1457,6 +1457,9 @@ pub(super) fn run_action(
             let Ok(prompt) = ctx.require::<PromptWidget>(TUI_PROMPT) else {
                 return Vec::new();
             };
+            if matches!(other, Action::InsertChar(_) | Action::InsertText(_)) {
+                dock_spine::prewarm_page(ctx);
+            }
             // 选区归输入框自己管：删除 / 打字要**消费**它（删整段、替换），
             // 挪光标才是作废。在这里一刀切清掉的话，按删除只会退一个字符。
             dispatch(other, &prompt)

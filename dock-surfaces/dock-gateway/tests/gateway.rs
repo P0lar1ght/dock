@@ -1156,6 +1156,22 @@ async fn goal_completion_projects_completed_with_elapsed_time() {
     assert_eq!(cleared["result"]["goal"]["status"], "none");
 }
 
+/// 打字时的预热：开着的页回 `{}`，没开的不为它打开。
+#[tokio::test]
+async fn model_prewarm_answers_for_open_threads_only() {
+    let h = Harness::boot().await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let init = rpc.call("initialize", json!({})).await;
+    assert_eq!(init["result"]["capabilities"]["modelPrewarm"], true);
+    let params = json!({ "threadId": "live" });
+    let ok = rpc.call("thread/model/prewarm", params).await;
+    assert_eq!(ok["result"], json!({}), "{ok}");
+    let params = json!({ "threadId": "no-such-thread" });
+    let closed = rpc.call("thread/model/prewarm", params).await;
+    assert!(closed.get("error").is_some(), "{closed}");
+}
+
 /// `thread/context/get` 的各片互不重叠、加起来正好是整个窗口；每片带明细。
 #[tokio::test]
 async fn context_breakdown_slices_cover_the_window() {

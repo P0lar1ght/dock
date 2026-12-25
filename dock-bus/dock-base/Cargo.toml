@@ -14,7 +14,11 @@ grep-searcher = "0.1"
 ignore = "0.4"
 indexmap = { version = "2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
-reqwest = { version = "0.12", default-features = true, features = ["json", "stream", "gzip", "brotli", "deflate"] }
+# 不开默认 feature：里面的 default-tls 是 native-tls，见 src/tls.rs。manual-roots 不带内置根证书，
+# 绕开 http::client_builder 建的客户端连不上任何 https，当场就能发现。
+reqwest = { version = "0.12", default-features = false, features = ["charset", "system-proxy", "rustls-tls-manual-roots", "json", "stream", "gzip", "brotli", "deflate"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7"
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "sync", "time", "fs", "io-util", "macros", "process"] }
 toml = "0.8"
@@ -26,5 +30,7 @@ trash = { version = "5.2", default-features = false, features = ["chrono"] }
 uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }

@@ -225,9 +225,10 @@ Windows 未做适配验证，不发。Intel Mac（`x86_64-apple-darwin`）自 `0
 
 两个 Linux 目标必须钉在同一档 Ubuntu：产物动态链 glibc，构建机的 glibc 就是运行下限
 （24.04 是 2.39），一高一低会出现「同一台发行版 x86_64 能跑、arm64 报 `GLIBC_2.38 not
-found`」。同理，`dock-spine` 的 reqwest 走 `default-tls`（Linux 上即 OpenSSL），产物动态链
-`libssl.so.3` / `libcrypto.so.3`，OpenSSL 1.1 的发行版跑不起来。要放宽这两条下限得换静态方案
-（musl 目标，或 spine 改 `rustls-tls`），0.1.0 先按已知限制记在 `CHANGELOG.md`。
+found`」。要放宽这条下限得换 musl 目标。
+
+TLS 全走 rustls（`dock-base` 的 `tls.rs`，证书交给系统判断），产物不链 OpenSSL。新加依赖别把
+`native-tls` 带回来：reqwest 要写 `default-features = false`。
 
 ### 版本号
 

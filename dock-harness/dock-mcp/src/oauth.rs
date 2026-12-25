@@ -376,6 +376,10 @@ pub async fn discover_metadata(mcp_url: &str) -> Result<AuthMetadata, String> {
     };
     let mut issuers = Vec::new();
     for prm in prm_urls {
+        // 服务器自己那个源上的照取（明文的内网服务器是用户自己配的）；它指到别处的必须是 https。
+        if !same_origin(&prm, mcp_url) && require_secure("resource_metadata", &prm).is_err() {
+            continue;
+        }
         if let Ok(body) = fetch_json(&prm).await {
             if let Ok(prm) = serde_json::from_value::<ProtectedResource>(body) {
                 issuers.extend(prm.authorization_servers);
@@ -395,13 +399,24 @@ pub async fn discover_metadata(mcp_url: &str) -> Result<AuthMetadata, String> {
             }
         }
     }
+    let mut insecure = None;
     for issuer in issuers {
+        if let Err(e) = require_secure("授权服务器", &issuer) {
+            insecure.get_or_insert(e);
+            continue;
+        }
         let well_known = as_well_known(&issuer);
         if let Ok(body) = fetch_json(&well_known).await {
             if let Ok(meta) = serde_json::from_value::<AsMetadata>(body) {
                 if let (Some(auth), Some(token)) =
                     (meta.authorization_endpoint, meta.token_endpoint)
                 {
+                    // 授权页地址要交给系统打开，限死 https 也挡住了 `file:` 和自定义协议。
+                    require_secure("authorization_endpoint", &auth)?;
+                    require_secure("token_endpoint", &token)?;
+                    if let Some(reg) = &meta.registration_endpoint {
+                        require_secure("registration_endpoint", reg)?;
+                    }
                     return Ok(AuthMetadata {
                         authorization_endpoint: auth,
                         token_endpoint: token,
@@ -412,7 +427,30 @@ pub async fn discover_metadata(mcp_url: &str) -> Result<AuthMetadata, String> {
             }
         }
     }
-    Err("未发现 OAuth 授权服务器（RFC 8414 / 9728）".into())
+    Err(insecure.unwrap_or_else(|| "未发现 OAuth 授权服务器（RFC 8414 / 9728）".into()))
+}
+
+/// OAuth 的地址只许 https，本机回环例外（本地起的授权服务器）：授权码、令牌、client_secret
+/// 都从这些地址走，明文等于公开。
+fn require_secure(what: &str, url: &str) -> Result<(), String> {
+    let parsed = Url::parse(url).map_err(|e| format!("OAuth 的 {what} 地址不对：{e}"))?;
+    let loopback = match parsed.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if loopback => Ok(()),
+        _ => Err(format!(
+            "OAuth 的 {what} 不是 https（{url}），已中止：登录凭据会明文传输。要服务器那边改用 https"
+        )),
+    }
+}
+
+fn same_origin(a: &str, b: &str) -> bool {
+    matches!((Url::parse(a), Url::parse(b)), (Ok(a), Ok(b)) if a.origin() == b.origin())
 }
 
 fn well_known_protected_resource(mcp_url: &str) -> Vec<String> {
@@ -469,7 +507,7 @@ fn probe_client() -> Result<reqwest::Client, String> {
 async fn fetch_json(url: &str) -> Result<Value, String> {
     let client = crate::client_builder()
         .timeout(DISCOVERY_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(dock_base::http::redirects(5))
         .no_proxy()
         .build()
         .map_err(|e| e.to_string())?;
@@ -602,6 +640,8 @@ async fn refresh_token(
 }
 
 async fn post_token(endpoint: &str, form: &[(&str, &str)]) -> Result<TokenResponse, String> {
+    // 刷新用的是存着的地址，可能是加这条检查之前登录时记下的，发之前再认一次。
+    require_secure("token_endpoint", endpoint)?;
     let client = probe_client()?;
     let resp = client
         .post(endpoint)
@@ -796,6 +836,59 @@ mod tests {
     }
 
     #[test]
+    fn oauth_addresses_must_be_https_unless_loopback() {
+        for ok in [
+            "https://auth.example.com/token",
+            "http://127.0.0.1:8080/token",
+            "http://localhost/token",
+            "http://[::1]:9/token",
+        ] {
+            assert_eq!(require_secure("token_endpoint", ok), Ok(()), "{ok}");
+        }
+        for bad in [
+            "http://auth.example.com/token",
+            "http://192.168.1.5/token",
+            "http://localhost.evil.com/token",
+            "http://127.0.0.1.evil.com/token",
+            "file:///Applications/Calculator.app",
+            "vscode://open?x=1",
+        ] {
+            let err = require_secure("token_endpoint", bad).unwrap_err();
+            assert!(err.contains("token_endpoint") && err.contains(bad), "{err}");
+        }
+    }
+
+    /// 回归：授权服务器的元数据给了明文 `http://` 地址，以前照发——授权码、令牌都是明文；
+    /// 授权页地址是别的协议时还会直接交给系统打开。
+    #[tokio::test]
+    async fn metadata_pointing_at_plaintext_endpoints_is_refused() {
+        for (field, value) in [
+            ("token_endpoint", "http://auth.example.com/token"),
+            ("authorization_endpoint", "file:///tmp/x"),
+            ("registration_endpoint", "http://auth.example.com/register"),
+        ] {
+            let origin = fake_auth_server::spawn_with(403, &[(field, value)]).await;
+            let err = discover_metadata(&format!("{origin}/mcp"))
+                .await
+                .unwrap_err();
+            assert!(err.contains(field) && err.contains(value), "{err}");
+        }
+    }
+
+    /// 存着的地址是明文的（加检查之前登录过）：刷新前也要认，refresh token 不能发出去。
+    #[tokio::test]
+    async fn a_plaintext_token_endpoint_never_gets_the_form() {
+        let err = post_token(
+            "http://auth.example.com/token",
+            &[("refresh_token", "rt-secret")],
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("token_endpoint"), "{err}");
+        assert!(!err.contains("rt-secret"), "{err}");
+    }
+
+    #[test]
     fn query_decodes_percent() {
         let p = parse_query("code=a%2Fb&state=s+t");
         assert_eq!(p.get("code").map(String::as_str), Some("a/b"));
@@ -811,18 +904,28 @@ pub mod fake_auth_server {
 
     /// 起在回环随机端口上，返回 origin（`http://127.0.0.1:port`）。
     pub async fn spawn(register_status: u16) -> String {
+        spawn_with(register_status, &[]).await
+    }
+
+    /// 同 [`spawn`]，授权服务器元数据里的几个字段换成 `overrides` 给的值。
+    pub async fn spawn_with(register_status: u16, overrides: &[(&str, &str)]) -> String {
+        let overrides: Vec<(String, String)> = overrides
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let base = origin.clone();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let base = base.clone();
+                let overrides = overrides.clone();
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 8192];
                     let n = socket.read(&mut buf).await.unwrap_or(0);
                     let head = String::from_utf8_lossy(&buf[..n]).to_string();
                     let line = head.lines().next().unwrap_or_default().to_string();
-                    let (status, extra, body) = respond(&base, &line, register_status);
+                    let (status, extra, body) = respond(&base, &line, register_status, &overrides);
                     let resp = format!(
                         "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
@@ -834,7 +937,12 @@ pub mod fake_auth_server {
         origin
     }
 
-    fn respond(base: &str, line: &str, register_status: u16) -> (String, String, String) {
+    fn respond(
+        base: &str,
+        line: &str,
+        register_status: u16,
+        overrides: &[(String, String)],
+    ) -> (String, String, String) {
         let json = "Content-Type: application/json\r\n".to_string();
         if line.starts_with("POST /mcp") {
             return (
@@ -853,13 +961,16 @@ pub mod fake_auth_server {
             );
         }
         if line.starts_with("GET /.well-known/oauth-authorization-server") {
-            return (
-                "200 OK".into(),
-                json,
-                format!(
-                    r#"{{"issuer":"{base}","authorization_endpoint":"{base}/authorize","token_endpoint":"{base}/token","registration_endpoint":"{base}/register"}}"#
-                ),
-            );
+            let mut meta = serde_json::json!({
+                "issuer": base,
+                "authorization_endpoint": format!("{base}/authorize"),
+                "token_endpoint": format!("{base}/token"),
+                "registration_endpoint": format!("{base}/register"),
+            });
+            for (k, v) in overrides {
+                meta[k] = v.as_str().into();
+            }
+            return ("200 OK".into(), json, meta.to_string());
         }
         if line.starts_with("POST /register") {
             let reason = match register_status {

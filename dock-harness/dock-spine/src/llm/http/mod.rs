@@ -5,7 +5,8 @@
 #[cfg(test)]
 mod wire_test;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use cordis::Context;
 use dock_base::config;
@@ -163,8 +164,50 @@ fn is_loopback_url(base_url: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// 在后台异步预热指定模型所对应上游 origin 的传输连接（不阻塞调用方，受 90s 节流保护；
-/// 自动跳过回环地址，避免无谓探测本地服务或干扰按序应答的 mock 上游）。
+/// 用户在 `exec` 那一页开始打字了：把下一次请求要用的连接先建好，按发送时不用再等握手。
+/// 不阻塞，打字每一下都可以调。
+pub fn prewarm_page(exec: &Context) {
+    /// 查模型目录要读配置文件，打字时隔这么久才查一次。
+    const TYPING_GAP: Duration = Duration::from_secs(5);
+    static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+    let Some(model) = request_model(exec) else {
+        return;
+    };
+    {
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        if last
+            .as_ref()
+            .is_some_and(|(m, at)| *m == model && at.elapsed() < TYPING_GAP)
+        {
+            return;
+        }
+        *last = Some((model.clone(), Instant::now()));
+    }
+    if let Some(base) = page_base(exec, &model) {
+        spawn_prewarm(base);
+    }
+}
+
+/// `exec` 那一页用 `model` 时真正要连的地址，和采样时同一个取法：订阅通道的地址在
+/// provider 手里，不在模型条目上。
+fn page_base(exec: &Context, model: &str) -> Option<String> {
+    let choice = config::lookup_model(model)?;
+    if let Some(provider) = choice
+        .auth_provider()
+        .and_then(|id| exec.get::<AuthManager>(AUTH)?.provider(id))
+    {
+        if let Some(base) = provider.api_base() {
+            return Some(base.to_string());
+        }
+    }
+    let backend = exec
+        .get::<AppSettings>(SETTINGS)
+        .map(|s| s.backend())
+        .unwrap_or_else(|| choice.default_backend());
+    choice.base_url_for(backend).map(str::to_string)
+}
+
+/// 在后台异步预热指定模型所对应上游 origin 的传输连接（不阻塞调用方，受节流保护）。
 pub fn prewarm_model_bg(model: &str) {
     let Some(choice) = config::lookup_model(model) else {
         return;
@@ -173,6 +216,11 @@ pub fn prewarm_model_bg(model: &str) {
     let Some(base) = choice.base_url_for(backend).map(str::to_string) else {
         return;
     };
+    spawn_prewarm(base);
+}
+
+/// 跳过回环地址，避免无谓探测本地服务或干扰按序应答的 mock 上游。
+fn spawn_prewarm(base: String) {
     if is_loopback_url(&base) {
         return;
     }

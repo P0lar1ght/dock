@@ -41,7 +41,7 @@ impl ApiEmbeddingProvider {
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .expect("两个超时都是固定值，建客户端不会失败");
         Self {
             api_base: api_base.trim_end_matches('/').to_string(),
             api_key,

@@ -97,6 +97,8 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     // `thread/context/get`：上下文窗口按类别拆开（系统提示 / 工具定义 / 消息 / 其余 / 空闲，
     // 各带明细）+ 按需加载、不占窗口的 MCP / 本地工具。
     ("contextBreakdown", true),
+    // `thread/model/prewarm`：用户开始打字时先建好到模型服务的连接。
+    ("modelPrewarm", true),
     // `schedule/list` / `create` / `update` / `delete` + 连接级推送 `schedule/changed`：
     // 定时任务（落盘、属于某个会话、跨重启继续跑）。
     ("schedules", true),
@@ -267,6 +269,8 @@ pub const THREAD_UNSUBSCRIBE: &str = "thread/unsubscribe";
 pub const THREAD_ENVIRONMENT_GET: &str = "thread/environment/get";
 pub const THREAD_MODEL_SET: &str = "thread/model/set";
 pub const THREAD_MODEL_REFRESH: &str = "thread/model/refresh";
+/// 用户开始打字了：先把这一页下一次请求要用的连接建好。
+pub const THREAD_MODEL_PREWARM: &str = "thread/model/prewarm";
 pub const THREAD_REASONING_SET: &str = "thread/reasoning/set";
 pub const THREAD_APPROVAL_SET: &str = "thread/approval/set";
 pub const THREAD_MEMORY_SET: &str = "thread/memory/set";

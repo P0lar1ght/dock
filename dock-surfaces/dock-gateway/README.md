@@ -913,6 +913,13 @@ agent 一轮里改了哪些文件，不管用的是编辑工具、命令、插�
 - 子代理改的算进派它那一页当时这一轮。撤回（`thread/rewind`）切掉的轮次作废。
 - 关着的会话先开页再做；没有这一轮回 `not_found`。
 
+### 预热连接（能力 `modelPrewarm`）
+
+`thread/model/prewarm { threadId? }` → `{}`：用户开始打字时调，Dock 在后台把到模型服务的连接建好，发送时不用再等握手。
+
+- 只建连接（一次不带凭证的 `HEAD`），不发输入的内容；一分钟内重复调不会再连，本机模型跳过。
+- 关着的会话不会为它打开，回 `thread_not_open`；客户端忽略错误即可。
+
 ### 上下文明细（能力 `contextBreakdown`，`handlers/context.rs`）
 
 `thread/context/get { threadId? }`：下一次请求的上下文窗口按类别拆开，和 TUI `/context` 同一份数。

@@ -1,6 +1,6 @@
 //! 无凭证传输预热（借鉴 Grok-build `prewarm.rs`）：
 //!
-//! 在连接池闲置窗口（90s）内对目标 `origin` 执行一次轻量连接预热，提前完成
+//! 用户开始打字、启动、切换模型时，对目标 `origin` 执行一次轻量连接预热，提前完成
 //! DNS + TCP + TLS 握手并将连接留在共享 `reqwest::Client` 池中，降低首字延迟（TTFT）。
 
 use std::collections::HashMap;
@@ -10,13 +10,29 @@ use std::time::{Duration, Instant};
 use super::llm_client;
 
 const PREWARM_TIMEOUT: Duration = Duration::from_secs(10);
-const POOL_IDLE_WINDOW: Duration = Duration::from_secs(90);
+/// 多久之内算还热着。比连接池的闲置上限（90 秒）短：打字打到一半、发出去之前连接刚好过期，
+/// 等于没预热。
+const WARM_WINDOW: Duration = Duration::from_secs(60);
+/// 预热失败后歇多久再试：断网时打字不该每一下都去连一次。
+const FAIL_COOLDOWN: Duration = Duration::from_secs(15);
 const DRAIN_CAP_BYTES: usize = 64 * 1024;
 const MAX_TRACKED_ORIGINS: usize = 32;
 
 enum WarmState {
     InFlight,
     Warmed(Instant),
+    Failed(Instant),
+}
+
+impl WarmState {
+    /// 现在不用再去连：正在连、还热着、刚失败过。
+    fn settled(&self, now: Instant) -> bool {
+        match self {
+            Self::InFlight => true,
+            Self::Warmed(at) => now.duration_since(*at) < WARM_WINDOW,
+            Self::Failed(at) => now.duration_since(*at) < FAIL_COOLDOWN,
+        }
+    }
 }
 
 static WARM_STATE: LazyLock<Mutex<HashMap<String, WarmState>>> =
@@ -54,7 +70,10 @@ impl Drop for OriginClaim {
             WARM_STATE
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .remove(&self.origin);
+                .insert(
+                    std::mem::take(&mut self.origin),
+                    WarmState::Failed(Instant::now()),
+                );
         }
     }
 }
@@ -69,18 +88,11 @@ pub(crate) fn endpoint_origin(base_url: &str) -> Option<String> {
 
 fn claim_origin(origin: &str, now: Instant) -> Result<OriginClaim, PrewarmOutcome> {
     let mut state = WARM_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-    match state.get(origin) {
-        Some(WarmState::InFlight) => return Err(PrewarmOutcome::AlreadyClaimed),
-        Some(WarmState::Warmed(at)) if now.duration_since(*at) < POOL_IDLE_WINDOW => {
-            return Err(PrewarmOutcome::AlreadyClaimed);
-        }
-        _ => {}
+    if state.get(origin).is_some_and(|s| s.settled(now)) {
+        return Err(PrewarmOutcome::AlreadyClaimed);
     }
     if state.len() >= MAX_TRACKED_ORIGINS {
-        state.retain(|_, s| match s {
-            WarmState::InFlight => true,
-            WarmState::Warmed(at) => now.duration_since(*at) < POOL_IDLE_WINDOW,
-        });
+        state.retain(|_, s| s.settled(now));
         if state.len() >= MAX_TRACKED_ORIGINS {
             return Err(PrewarmOutcome::TrackerFull);
         }
@@ -158,5 +170,28 @@ mod tests {
             PrewarmOutcome::AlreadyClaimed
         );
         server.abort();
+    }
+
+    /// 连不上的时候歇一会儿再试：打字每一下都会来问。
+    #[tokio::test]
+    async fn a_failed_prewarm_is_not_retried_right_away() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        drop(listener);
+        assert_eq!(prewarm_transport(&url).await, PrewarmOutcome::Failed);
+        assert_eq!(
+            prewarm_transport(&url).await,
+            PrewarmOutcome::AlreadyClaimed
+        );
+    }
+
+    #[test]
+    fn a_warm_connection_is_refreshed_before_the_pool_drops_it() {
+        let at = Instant::now();
+        let warmed = WarmState::Warmed(at);
+        assert!(warmed.settled(at + Duration::from_secs(59)));
+        assert!(!warmed.settled(at + Duration::from_secs(61)));
+        let failed = WarmState::Failed(at);
+        assert!(!failed.settled(at + Duration::from_secs(16)));
     }
 }

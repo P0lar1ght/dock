@@ -180,7 +180,11 @@ pub fn install_plan_lines() -> Vec<String> {
 /// 下载并执行官方安装脚本。全程输出走 `sink`。
 pub async fn install(sink: LineSink) -> Result<(), String> {
     sink(format!("下载 {INSTALL_SCRIPT_URL} …"));
-    let script = reqwest::get(INSTALL_SCRIPT_URL)
+    let script = crate::http::client_builder()
+        .build()
+        .map_err(|e| format!("建下载客户端失败：{e}"))?
+        .get(INSTALL_SCRIPT_URL)
+        .send()
         .await
         .map_err(|e| format!("下载安装脚本失败：{e}"))?
         .error_for_status()
