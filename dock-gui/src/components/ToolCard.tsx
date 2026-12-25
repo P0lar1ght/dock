@@ -167,6 +167,7 @@ export function ToolBody({ tool, args, output = "", status, threadId, itemId, im
       </div>
     );
   }
+  if (failed && spec.failedBody) return spec.failedBody(output);
   if ((failed || interrupted) && tool !== "bash") {
     // 失败 / 中断：原样给出 Dock 回的说明（错误原文最要紧），bash 照常按终端画。
     return (

@@ -190,10 +190,9 @@ pub(crate) struct Inner {
 pub struct DynamicRunner {
     ctx: Context,
     pub(crate) inner: Arc<Mutex<Inner>>,
-    /// 脚本 `http_request` 的出网策略（SSRF / 代理）。**在这里存一份**而不是让
-    /// `apply_rhai` 每次现读磁盘配置：`tool-web` 也是组合根把 `WebFetchParams`
-    /// 递进去、插件体自己不 live-read 环境，这里跟它保持一致，顺带让测试能换掉它。
-    http_params: Arc<Mutex<crate::tools::web_fetch::WebFetchParams>>,
+    /// 脚本 `http_request` 的出网策略（SSRF / 代理）。`None` = 加载插件时现读
+    /// `[toolset.web_fetch]`；测试用 [`Self::set_http_params`] 换掉。
+    http_params: Arc<Mutex<Option<dock_web::WebFetchParams>>>,
     /// 这个进程里已经问过「要不要加载」的项目插件（目录 + 内容指纹）：问着的时候别的页
     /// 再开同一个项目不重复弹，拒绝过的不再问（见 `persist::boot_disk_on`）。
     pub(crate) trust_asked: Arc<Mutex<std::collections::HashSet<(std::path::PathBuf, String)>>>,
@@ -211,7 +210,7 @@ impl DynamicRunner {
                 group: None,
                 start_hold: None,
             })),
-            http_params: Arc::new(Mutex::new(crate::tools::web_fetch::web_fetch_params())),
+            http_params: Arc::default(),
             trust_asked: Arc::default(),
             trust_store: Arc::default(),
         }
@@ -232,12 +231,16 @@ impl DynamicRunner {
 
     /// 脚本 HTTP 的出网策略。组合根想换（或测试要开 `allow_local` 打本地服务端）
     /// 就调 [`Self::set_http_params`]。
-    pub fn http_params(&self) -> crate::tools::web_fetch::WebFetchParams {
-        self.http_params.lock().unwrap().clone()
+    pub fn http_params(&self) -> dock_web::WebFetchParams {
+        self.http_params
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(crate::tools::web::web_fetch_params)
     }
 
-    pub fn set_http_params(&self, params: crate::tools::web_fetch::WebFetchParams) {
-        *self.http_params.lock().unwrap() = params;
+    pub fn set_http_params(&self, params: dock_web::WebFetchParams) {
+        *self.http_params.lock().unwrap() = Some(params);
     }
 
     pub fn factories(&self) -> &'static [FactoryInfo] {

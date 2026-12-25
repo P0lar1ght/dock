@@ -1,11 +1,12 @@
-// 浏览器与联网（cag）：内置浏览器的有头 / 无头 + [toolset.web_fetch]。
-// 都是用到时现读：网页抓取下一次调用就按新设置；已开的浏览器不重启，下次拉起才生效。
+// 浏览器与联网（cag）：内置浏览器的有头 / 无头 + [toolset.web_search] + [toolset.web_fetch]。
+// 都是用到时现读：搜索和网页抓取下一次调用就按新设置；已开的浏览器不重启，下次拉起才生效。
 
 import { useState } from "react";
-import { X } from "lucide-react";
-import { browserStatus } from "../../dock/settingsApi";
+import { ArrowDown, ArrowUp, X } from "lucide-react";
+import { browserStatus, secretDelete, secretList, secretSet } from "../../dock/settingsApi";
 import { useConfigKeys } from "./configKeys";
-import { Banner, Card, EnvPill, ErrorLine, Loading, Page, Pill, Row, Section, TextInput, Toggle, useLoad } from "./ui";
+import { sourceRows, sourcesValue, type SearchSource } from "./searchSources";
+import { autosave, Banner, Card, EnvPill, ErrorLine, Loading, Page, Pill, Row, Section, TextInput, Toggle, dangerText, useLoad } from "./ui";
 import { imeComposing } from "../../dock/ime";
 
 const int = (v: string) => {
@@ -46,7 +47,7 @@ export function BrowserPane() {
   return (
     <Page
       title="浏览器与联网"
-      subtitle="内置浏览器与 web_fetch"
+      subtitle="内置浏览器、网页搜索和网页抓取"
       banner={
         headedNote && (
           <Banner kind="info" action={<button type="button" onClick={() => setHeadedNote(false)} className="text-[12px] text-[#0040dd]">知道了</button>}>
@@ -77,6 +78,8 @@ export function BrowserPane() {
         </Card>
       </Section>
 
+      <SearchSection configured={c.get<string[]>("toolset.web_search.sources")} write={(v) => void c.write("toolset.web_search.sources", v)} />
+
       <Section title="网页抓取 web_fetch">
         <Card>
           <Row label="超时" desc="整个请求的上限；连接恒 10 秒">
@@ -105,7 +108,7 @@ export function BrowserPane() {
               value={c.get<number>("toolset.web_fetch.max_markdown_length")?.toString() ?? ""}
               onCommit={(v) => void c.write("toolset.web_fetch.max_markdown_length", int(v))}
               placeholder="100000"
-              suffix="字"
+              suffix="字节"
               width={130}
             />
           </Row>
@@ -151,7 +154,7 @@ export function BrowserPane() {
           </Row>
           <Row
             label="转发代理"
-            desc={<span className="text-[#c93400]">设了之后代理成为信任边界：它会替你去连内网</span>}
+            desc={<span className="text-[#c93400]">搜索也走它。设了之后代理成为信任边界：它会替你去连内网</span>}
           >
             <TextInput
               value={c.get<string>("toolset.web_fetch.proxy_endpoint") ?? ""}
@@ -170,5 +173,93 @@ export function BrowserPane() {
         </Card>
       </Section>
     </Page>
+  );
+}
+
+const SOURCE_TEXT: Record<SearchSource, { label: string; desc: string }> = {
+  kimi: { label: "Kimi", desc: "模型里配了 Kimi 套餐（kimi.com / kimi.ai 的 coding 地址）就能用，用它的密钥" },
+  minimax: { label: "MiniMax", desc: "模型里配了 MiniMax 套餐就能用，用它的密钥" },
+  exa: { label: "Exa", desc: "不填密钥也能用，额度是大家共用的，搜得密时会慢一点" },
+  grok: { label: "Grok", desc: "在「订阅账号」登录了 Grok 就能用；一次十来秒，花订阅额度" },
+};
+/** Exa 密钥在 secrets.json 里的名字，和 dock-web 的 `EXA_KEY_NAME` 一致。 */
+const EXA_KEY = "EXA_API_KEY";
+
+function SearchSection({ configured, write }: { configured: string[] | null; write: (v: SearchSource[] | null) => void }) {
+  const rows = sourceRows(configured);
+  const on = rows.filter((r) => r.on).map((r) => r.id);
+  const secrets = useLoad(secretList);
+  const hasKey = secrets.data?.names.includes(EXA_KEY) ?? false;
+  // 存好一次就换一个空的输入框：密钥不留在界面上。
+  const [saved, setSaved] = useState(0);
+  const save = async (change: () => ReturnType<typeof secretSet>) => {
+    const r = await autosave(change);
+    if (!r) return;
+    secrets.set(r);
+    setSaved((n) => n + 1);
+  };
+  const move = (i: number, by: -1 | 1) => {
+    const next = [...on];
+    [next[i], next[i + by]] = [next[i + by], next[i]];
+    write(sourcesValue(next));
+  };
+  return (
+    <Section title="网页搜索 web_search">
+      <Card>
+        {rows.map(({ id, on: enabled }, i) => (
+          <Row key={id} label={SOURCE_TEXT[id].label} desc={SOURCE_TEXT[id].desc}>
+            {enabled && on.length > 1 && (
+              <span className="flex items-center">
+                <MoveButton label={`${SOURCE_TEXT[id].label} 往前`} disabled={i === 0} onClick={() => move(i, -1)} up />
+                <MoveButton label={`${SOURCE_TEXT[id].label} 往后`} disabled={i === on.length - 1} onClick={() => move(i, 1)} />
+              </span>
+            )}
+            <Toggle
+              label={`用 ${SOURCE_TEXT[id].label} 搜索`}
+              on={enabled}
+              onChange={(v) => write(sourcesValue(v ? [...on, id] : on.filter((x) => x !== id)))}
+            />
+          </Row>
+        ))}
+        <Row label="Exa 密钥" desc="可选。填了用你自己的额度；和其他密钥存在一起">
+          {hasKey && (
+            <>
+              <Pill kind="green">已保存</Pill>
+              <button type="button" onClick={() => void save(() => secretDelete(EXA_KEY))} className={dangerText}>
+                删除
+              </button>
+            </>
+          )}
+          <TextInput
+            key={saved}
+            value=""
+            type="password"
+            mono
+            width={200}
+            placeholder={hasKey ? "填新的会换掉它" : "没填"}
+            onCommit={(v) => {
+              const key = v.trim();
+              if (key) void save(() => secretSet(EXA_KEY, key));
+            }}
+          />
+        </Row>
+      </Card>
+      <span className="text-xs text-ink-4">从上往下试，一个限流或出错就换下一个。搜索词会发给实际用到的那一家。登录了 Grok，agent 还能用 x_search 搜 X 上的帖子。</span>
+    </Section>
+  );
+}
+
+function MoveButton({ label, up, disabled, onClick }: { label: string; up?: boolean; disabled: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="motion-colors rounded-md p-1 text-ink-4 hover:bg-hover hover:text-ink disabled:opacity-30"
+    >
+      {up ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
+    </button>
   );
 }

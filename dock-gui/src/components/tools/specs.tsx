@@ -40,13 +40,14 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { PluginIcon } from "../icons";
+import { PluginIcon, XIcon } from "../icons";
 import { Markdown } from "../Markdown";
 import { fileType } from "../fileType";
 import { drawingOf, type Drawing } from "../../dock/drawing";
 import { programLabel } from "../../dock/programLabel";
 import { Badge, CodeView, FileRow, KeyValues, MoreBar, Panel, stripAnsi, usePeek, type BadgeTone } from "./parts";
 import { memoryLabelTone, parseMemoryHits } from "./memorySearch";
+import { foundNothing, parseWebSearch, plainSnippet, postAuthor, searchFailure, searchLimits, type WebHit } from "./webSearch";
 import { memoryWriteFeedback, splitMemoryGet, unnumbered, type MemorySource, type MemoryWriteFeedback } from "./memoryNotes";
 import { splitFrontmatter } from "../../features/memory-graph/frontmatter";
 import { useDockStore } from "../../dock/store";
@@ -72,6 +73,8 @@ export interface Spec {
   note?: ReactNode;
   prompt?: string;
   body: (output: string, args: Record<string, unknown>) => ReactNode;
+  /** 失败了怎么画；不给就原样放错误原文。 */
+  failedBody?: (output: string) => ReactNode;
   /** 输出空着也有正文（编辑看 diff、写文件看内容）。 */
   bodyWithoutOutput?: boolean;
   /** 行头已经说完了（「已停止」「已关闭」），不给展开。 */
@@ -211,14 +214,20 @@ export function specFor(tool: string, args: Record<string, unknown>, output: str
         body: (_, a) => <Terminal command={str(a.command)} output="" note={`盯着这条命令的输出${a.timeout_ms ? `，最长 ${Math.round(Number(a.timeout_ms) / 1000)} 秒` : ""}；结果用 job 取。`} />,
       };
     }
+    case "x_search":
     case "web_search": {
-      const hits = searchHits(lines);
+      const onX = tool === "x_search";
+      const { hits, source } = parseWebSearch(lines);
+      const limits = searchLimits(args);
+      const count = hits.length ? `${hits.length} 条${onX ? "帖子" : "结果"}` : foundNothing(out) ? "没搜到" : "";
       return {
-        icon: Globe,
-        verb: "Web Search",
-        detail: `"${str(args.query)}"`,
-        note: hits.length ? `${hits.length} 条结果` : undefined,
-        body: () => (hits.length ? <WebHits hits={hits} /> : <Plain lines={lines} />),
+        icon: onX ? XIcon : Globe,
+        verb: onX ? "X Search" : "Web Search",
+        detail: [`"${str(args.query)}"`, ...limits].join(" · "),
+        note: count ? [count, source].filter(Boolean).join(" · ") : undefined,
+        body: () =>
+          hits.length ? onX ? <PostHits hits={hits} /> : <WebHits hits={hits} /> : count ? <NoHits onX={onX} limits={limits} /> : <Plain lines={lines} />,
+        failedBody: (o) => <SearchFailed output={o} />,
       };
     }
     case "web_fetch": {
@@ -1459,49 +1468,89 @@ function DiffStat({ oldText, newText }: { oldText: string; newText: string }) {
   );
 }
 
-/** web_search 的结果行 `N. <百分号编码的跳转地址>`：解码、去掉跟踪参数。 */
-function searchHits(lines: string[]): URL[] {
-  const hits: URL[] = [];
-  for (const line of lines) {
-    const m = line.match(/^\d+\.\s+(\S+)/);
-    if (!m) continue;
-    let raw = m[1].replace(/\)$/, "");
-    try {
-      raw = decodeURIComponent(raw);
-    } catch {
-      // 不是编码过的就原样。
-    }
-    raw = raw.replace(/&rut=[0-9a-f]+$/i, "");
-    try {
-      hits.push(new URL(raw));
-    } catch {
-      // 不是地址的行跳过。
-    }
-  }
-  return hits;
-}
+/** 搜到的一条：整行可点。 */
+const hitRow = "motion-colors block min-w-0 px-3 py-2 hover:bg-[#eef5ff]";
 
-function WebHits({ hits }: { hits: URL[] }) {
-  const { shown, bar } = usePeek(hits, 8);
+function WebHits({ hits }: { hits: WebHit[] }) {
+  // 带摘要的一条占好几行，少露几条。
+  const { shown, bar } = usePeek(hits, hits.some((h) => h.snippet) ? 4 : 8, "条");
   return (
-    <Panel>
-      <div className="flex flex-col py-1">
-        {shown.map((u, i) => (
-          <a
-            key={i}
-            href={u.href}
-            target="_blank"
-            rel="noreferrer"
-            className="motion-colors flex min-w-0 items-center gap-2 px-2.5 py-1 hover:bg-[#eef5ff]"
-          >
-            <span className="w-4 shrink-0 text-right font-mono text-[10.5px] text-ink-5">{i + 1}</span>
-            <Globe size={13} className="shrink-0 text-ink-4" />
-            <span className="shrink-0 text-[12px] font-medium text-ink">{u.hostname.replace(/^www\./, "")}</span>
-            <span className="min-w-0 truncate font-mono text-[11px] text-ink-4">{decodeURI(u.pathname + u.search)}</span>
-          </a>
-        ))}
+    <Panel className="@container">
+      <div className="flex flex-col divide-y divide-line-soft">
+        {shown.map(({ url, title, date, snippet }, i) => {
+          const site = url.hostname.replace(/^www\./, "");
+          return (
+            <a key={i} href={url.href} target="_blank" rel="noreferrer" title={url.href} className={hitRow}>
+              {/* 窄的时候标题独占一行，站点和日期挪到下面。 */}
+              <span className="flex min-w-0 flex-col @[440px]:flex-row @[440px]:items-baseline @[440px]:gap-2">
+                <span className="min-w-0 truncate text-[12.5px] font-medium leading-[18px] text-ink">{title || site + url.pathname}</span>
+                <span className="flex min-w-0 shrink-0 items-baseline gap-2 text-[11px] leading-[18px] text-ink-4 @[440px]:flex-1">
+                  {title && <span className="min-w-0 truncate">{site}</span>}
+                  {date && <span className="shrink-0 text-ink-5 @[440px]:ml-auto">{date}</span>}
+                </span>
+              </span>
+              {snippet && <span className="line-clamp-2 text-[11.5px] leading-[17px] text-ink-3">{plainSnippet(snippet)}</span>}
+            </a>
+          );
+        })}
       </div>
       {bar}
+    </Panel>
+  );
+}
+
+/** X 上的帖子：作者、日期、正文。帖子本来就短，多露几行。 */
+function PostHits({ hits }: { hits: WebHit[] }) {
+  const { shown, bar } = usePeek(hits, 4, "条");
+  return (
+    <Panel>
+      <div className="flex flex-col divide-y divide-line-soft">
+        {shown.map((hit, i) => {
+          const { name, handle } = postAuthor(hit);
+          return (
+            <a key={i} href={hit.url.href} target="_blank" rel="noreferrer" title={hit.url.href} className={hitRow}>
+              <span className="flex min-w-0 items-baseline gap-1.5 leading-[18px]">
+                <span className="min-w-0 truncate text-[12.5px] font-medium text-ink">{name}</span>
+                {handle && <span className="min-w-0 shrink-[2] truncate text-[11.5px] text-ink-4">@{handle}</span>}
+                {hit.date && <span className="ml-auto shrink-0 pl-1 text-[11px] text-ink-5">{hit.date}</span>}
+              </span>
+              <span className="line-clamp-5 break-words text-[12px] leading-[18px] text-ink-2">{hit.snippet}</span>
+            </a>
+          );
+        })}
+      </div>
+      {bar}
+    </Panel>
+  );
+}
+
+function NoHits({ onX, limits }: { onX: boolean; limits: string[] }) {
+  return (
+    <Panel>
+      <div className="px-3 py-2 text-[12px] leading-[18px] text-ink-3">
+        {limits.length === 0
+          ? `没搜到相关的${onX ? "帖子" : "网页"}。`
+          : onX
+            ? `没搜到。这次只看了 ${limits.join("、")} 的帖子；账号改过名、那段时间没发过，都会是零条。`
+            : `没搜到。这次只看了 ${limits.join("、")} 上的网页。`}
+      </div>
+    </Panel>
+  );
+}
+
+function SearchFailed({ output }: { output: string }) {
+  const { message, sources } = searchFailure(output);
+  return (
+    <Panel tone="danger" copy={output.trim()}>
+      <div className="flex flex-col gap-1 px-3 py-2 text-[12px] leading-[18px]">
+        <span className="whitespace-pre-wrap break-words pr-6 text-[#b91c1c]">{message}</span>
+        {sources.map(({ name, why }) => (
+          <span key={name} className="flex gap-2">
+            <span className="w-16 shrink-0 font-medium text-ink-2">{name}</span>
+            <span className="min-w-0 break-words text-ink-3">{why}</span>
+          </span>
+        ))}
+      </div>
     </Panel>
   );
 }

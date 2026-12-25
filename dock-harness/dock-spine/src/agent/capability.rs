@@ -185,7 +185,7 @@ fn class_of(tool: &str) -> Class {
             Class::Read
         }
 
-        "grep" | "web_search" | "web_fetch" => Class::Search,
+        "grep" | "web_search" | "x_search" | "web_fetch" => Class::Search,
 
         "lsp" | "list_agents" | "cordis_inspect" => Class::Inspect,
 
@@ -288,6 +288,7 @@ mod tests {
             "read_file",
             "grep",
             "web_search",
+            "x_search",
             "web_fetch",
             "lsp",
             "memory_search",
@@ -351,6 +352,7 @@ mod tests {
             "read_file",
             "grep",
             "web_search",
+            "x_search",
             "web_fetch",
             "lsp",
             "memory_search",

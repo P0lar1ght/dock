@@ -70,6 +70,7 @@ pub use dock_base::usage::{
     CacheSegment, CacheSegmentKind, CallCost, PromptUsage, PromptUsageModel, UsageLedger,
     RECENT_CALLS_KEPT,
 };
+pub use dock_web::WebFetchParams;
 pub use error::{Error, Result};
 pub use host::approval::{
     approval_judge, classify as classify_approval, smart_verdict, ApprovalJudge, ConfiguredJudge,
@@ -259,7 +260,7 @@ pub use tools::tool_images::{
     cap_images, user_image_from_bytes, user_image_from_path, IMAGE_INLINE_PLACEHOLDER,
     MAX_TOOL_IMAGES,
 };
-pub use tools::web_fetch::{tool_web, web_fetch_params, WebFetchParams};
+pub use tools::web::{tool_web, web_fetch_params};
 pub use tools::workflow::{
     check_workflow_script, extra_tool_slash_arguments, tool_workflow, workflow_catalog,
     workflow_command, workflow_command_arguments, workflow_slash_arguments, WorkflowAgentRow,

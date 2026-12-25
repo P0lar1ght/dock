@@ -126,6 +126,9 @@ model = "deepseek/deepseek-chat"
 timeout_secs = 60
 proxy_endpoint = "http://127.0.0.1:7890"
 
+[toolset.web_search]  # 搜索来源和顺序；不写 = 全部，按这个顺序，没列的就是关掉
+sources = ["kimi", "minimax", "exa", "grok"]   # kimi / minimax 用模型里配的套餐密钥；exa 不填密钥也能用（EXA_API_KEY 可选）；grok 要登录 Grok 订阅
+
 [memory]              # 跨会话记忆，默认关（DOCK_MEMORY=1/0 覆盖）
 enabled = true
 

@@ -20,6 +20,7 @@ dock-llm = { path = "../../dock-infra/dock-llm" }
 dock-guardrail = { path = "../../dock-bus/dock-guardrail" }
 dock-lsp = { path = "../dock-lsp" }
 dock-mcp = { path = "../dock-mcp" }
+dock-web = { path = "../dock-web" }
 dock-triggers = { path = "../../dock-orchestration/dock-triggers" }
 dock-memory = { path = "../../dock-infra/dock-memory" }
 dock-sandbox = { path = "../../dock-infra/dock-sandbox" }
@@ -28,8 +29,6 @@ regex = "1"
 reqwest = { version = "0.12", default-features = true, features = ["json", "stream", "gzip", "brotli", "deflate", "multipart"] }
 # ID token 的 RS256 验签（JWKS）。ring 早就在树里（rustls 带的），这里只是提一条依赖边。
 ring = "0.17"
-htmd = "0.5.4"
-arc-swap = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"

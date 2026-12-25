@@ -39,6 +39,7 @@ dock-harness/                Harness：agent 循环 + 提示词 / 上下文工�
     tests/                   round.rs（install_app_registers）、dynamic.rs、subagents.rs
   dock-scripting/            Rhai 脚本分析（语法树 → 工作流流程图、插件工具登记），不执行脚本；网关的 rhai/outline、workflow/outline 用
   dock-lsp/                  LSP 客户端引擎（按项目根的 language server、文档、诊断）；spine 的 tools/lsp.rs 接成 `lsp` 工具
+  dock-web/                  联网引擎（取网页、多来源搜索、SSRF 策略）；spine 的 tools/web.rs 接成 `web_fetch` / `web_search`，插件的 http_request 用同一份 SSRF
   dock-mcp/                  MCP 客户端引擎（协议、三种传输、OAuth、elicitation、tools/call）；spine 的 tools/mcp 接成 `mcp-client`
 dock-orchestration/          Orchestrator + Triggers：多会话控制面（机制），策略用 Rhai 写
   dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
@@ -81,7 +82,7 @@ crate 按 agent 平台的常见分层放，目录名就是层名：
 |---|---|---|
 | `dock-bus/` | Guardrail & Protocol Bus：插件钩子、权限门、上下文路由、审计的总线 | `cordis`（插件树内核：waterfall、named service）、`dock-base`（线上类型与配置）、`dock-guardrail`（权限门、智能授权、hooks） |
 | `dock-infra/` | Infrastructure：隔离、存储、观测、模型网关 | `dock-sandbox`（隔离 + 审计）、`dock-memory`（记忆）、`dock-auth`（订阅鉴权）、`dock-llm`（模型网关）、`dock-tts`（语音合成） |
-| `dock-harness/` | Harness：Model + Prompt Engineering + Tools & MCP | `dock-spine`（agent 循环、会话、提示词、上下文）、`dock-scripting`、被 spine 链接的工具引擎 `dock-mcp`（MCP 客户端）/ `dock-lsp` |
+| `dock-harness/` | Harness：Model + Prompt Engineering + Tools & MCP | `dock-spine`（agent 循环、会话、提示词、上下文）、`dock-scripting`、被 spine 链接的工具引擎 `dock-mcp`（MCP 客户端）/ `dock-lsp` / `dock-web`（取网页、搜索） |
 | `dock-orchestration/` | Orchestrator（多会话控制面：外部派单、跨会话调度 / 预算、监管会话树）+ Triggers（Scheduler / Queue / Listener）；提供机制，策略用 Rhai（工作流脚本、插件）写 | `dock-workflow`、`dock-triggers` |
 | `dock-integrations/` | Integrations：独立进程、对外提供能力的 MCP 服务，任何 MCP 宿主都能接；Dock 经 MCP 客户端接进来，spine 不链接它们 | `dock-browser`、`dock-mcp-apps` |
 | `dock-surfaces/` | Surfaces：GUI / 网页 / 远程设备 / 终端从这里进来 | `dock-gateway`、`dock-tui`、`dock-render`、`dock-cli` |

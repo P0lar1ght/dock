@@ -34,7 +34,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
     tag: "plan",
     match: names("ask_user_question", "todo_write", "update_goal"),
   },
-  { id: "web", label: "网页与检索 (Web & Search)", tag: "web", match: names("web_fetch", "web_search") },
+  { id: "web", label: "网页与检索 (Web & Search)", tag: "web", match: names("web_fetch", "web_search", "x_search") },
   { id: "browser", label: "浏览器 (Browser)", tag: "browser", match: prefix("browser_") },
   {
     id: "agents",
@@ -82,6 +82,7 @@ const ZH: Record<string, string> = {
   update_goal: "更新会话目标的进度",
   web_fetch: "抓取网页并转成 Markdown",
   web_search: "联网搜索，拿摘要和链接",
+  x_search: "搜 X（推特）上的帖子，登录了 Grok 订阅才有",
   task: "把一块活派给子代理",
   send_message: "给子代理或父会话发消息",
   list_agents: "查看子代理的状态",

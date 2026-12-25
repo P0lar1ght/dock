@@ -10,6 +10,7 @@ tools:
   - grep
   - bash
   - web_search
+  - x_search
   - web_fetch
   - lsp
   - memory_search

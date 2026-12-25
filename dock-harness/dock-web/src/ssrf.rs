@@ -151,7 +151,7 @@ pub(crate) fn skips_local_dns(host: &str, via_proxy: bool) -> bool {
 /// not read from the environment here so the agent cannot flip the policy.
 /// `via_proxy` likewise comes from the resolved tool params
 /// (`WebFetchParams::via_proxy`), never from the request.
-pub(crate) async fn check_ssrf(
+pub async fn check_ssrf(
     url: &Url,
     allow_local: bool,
     via_proxy: bool,

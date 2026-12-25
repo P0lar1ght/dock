@@ -1041,6 +1041,7 @@ pub const SETTING_KEYS: &[(&str, KeyKind)] = &[
     ("toolset.web_fetch.allowed_domains", KeyKind::StrList),
     ("toolset.web_fetch.proxy_endpoint", KeyKind::Str),
     ("toolset.web_fetch.allow_local", KeyKind::Bool),
+    ("toolset.web_search.sources", KeyKind::StrList),
     ("memory.enabled", KeyKind::Bool),
     ("memory.auto_deposit", KeyKind::Bool),
     ("memory.flush.enabled", KeyKind::Bool),

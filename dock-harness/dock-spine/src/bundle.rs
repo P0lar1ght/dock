@@ -46,7 +46,7 @@ use crate::tools::skills::{skills, tool_skills};
 use crate::tools::task::{tool_task, TaskConfig};
 use crate::tools::todo_write::{todo_service, todo_tool_registration};
 use crate::tools::tool_cordis::tool_cordis;
-use crate::tools::web_fetch::{tool_web, web_fetch_params};
+use crate::tools::web::tool_web;
 use crate::tools::workflow::{tool_workflow, workflow_command};
 
 /// Sessions / context / systemPrompt / agents. No `llm` or `tools` — the harness mounts those.
@@ -135,7 +135,7 @@ pub async fn install_offline(ctx: &Context) -> Result<()> {
     ctx.plugin(plugin_settings(), ())?.wait().await?;
     ctx.plugin(agent_presets(), ())?.wait().await?;
     ctx.plugin(workspace_tools(), ())?.wait().await?;
-    ctx.plugin(tool_web(), web_fetch_params())?.wait().await?;
+    ctx.plugin(tool_web(), ())?.wait().await?;
     ctx.plugin(todo_service(), ())?.wait().await?;
     ctx.plugin(todo_tool_registration(), ())?.wait().await?;
     ctx.plugin(tool_ask_user(), ())?.wait().await?;
@@ -223,7 +223,7 @@ pub async fn install_app(ctx: &Context) -> Result<()> {
     ctx.plugin(plugin_settings(), ())?.wait().await?;
     ctx.plugin(agent_presets(), ())?.wait().await?;
     ctx.plugin(workspace_tools(), ())?.wait().await?;
-    ctx.plugin(tool_web(), web_fetch_params())?.wait().await?;
+    ctx.plugin(tool_web(), ())?.wait().await?;
     // 根会话的 todos 服务（`TODOS` 按页隔离：分页各自挂 todo_service）。
     ctx.plugin(todo_service(), ())?.wait().await?;
     // todo_write 工具只在全局工具表注册一份，靠执行期 ctx 派发到调用页。

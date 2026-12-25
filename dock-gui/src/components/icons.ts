@@ -15,3 +15,9 @@ export const PluginIcon = createLucideIcon("dock-plugin", [
     },
   ],
 ]);
+
+/** X（推特）的标志。lucide 不收商标；这是 Tabler 的 brand-x（MIT），同样是 24 网格、2px 线宽。 */
+export const XIcon = createLucideIcon("dock-x", [
+  ["path", { d: "M4 4l11.733 16h4.267l-11.733 -16z", key: "body" }],
+  ["path", { d: "M4 20l6.768 -6.768m2.46 -2.46l6.772 -6.772", key: "stroke" }],
+]);
