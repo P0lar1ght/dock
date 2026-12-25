@@ -31,6 +31,12 @@ pub fn refresh_models(gateway: &GatewayHandle, params: Value) -> Result<Value, R
     get(gateway, params)
 }
 
+/// 只在后台建连接、不发内容；关着的会话不为它打开。
+pub fn prewarm_model(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
+    dock_spine::prewarm_page(&page_ctx(gateway, &params)?);
+    Ok(json!({}))
+}
+
 pub fn set_reasoning(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let effort = params
         .get("effort")

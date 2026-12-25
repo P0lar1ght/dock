@@ -247,6 +247,10 @@ export function Composer({
     [threadId],
   );
 
+  // 开始打字（或语音出字）就让 Dock 先建好到模型服务的连接。放 ref：editor 只建一次，会话会换。
+  const prewarm = useRef(() => {});
+  prewarm.current = () => store.prewarmModel(threadId);
+
   // 给输入源功能（features/registry 的 registerComposerInput）读写这里的字。
   const editor = useMemo<ComposerEditor>(
     () => ({
@@ -256,6 +260,7 @@ export function Composer({
         return { text: cur, start: el?.selectionStart ?? cur.length, end: el?.selectionEnd ?? cur.length };
       },
       write: (next, caret) => {
+        prewarm.current();
         textRef.current = next;
         setText(next);
         window.requestAnimationFrame(() => {
@@ -736,7 +741,10 @@ export function Composer({
               ? "追加指令：Enter 本轮结束后发送，⌘Enter 打断并立即发送"
               : "随心输入，/ 看命令，可粘贴图片"
         }
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value);
+          prewarm.current();
+        }}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         onScroll={(e) => {

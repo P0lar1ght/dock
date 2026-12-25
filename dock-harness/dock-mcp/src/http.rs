@@ -44,6 +44,11 @@ const HEADER_PROTOCOL: &str = "MCP-Protocol-Version";
 const HEADER_METHOD: &str = "Mcp-Method";
 const HEADER_NAME: &str = "Mcp-Name";
 
+/// 空闲连接留多久、最多留几条。连着调工具不用每次重做 TCP + TLS 握手（实测国外服务器一次 1–2.7 秒）；
+/// 留短一点：服务器自己也会关空闲连接，放得越久越容易正好撞上。
+const IDLE_KEEP: Duration = Duration::from_secs(30);
+const IDLE_MAX: usize = 4;
+
 const RESERVED_HEADERS: &[&str] = &["accept", "mcp-session-id", "last-event-id"];
 
 pub async fn connect(
@@ -55,12 +60,14 @@ pub async fn connect(
         return Err("not an HTTP MCP server".into());
     };
     let skip_oauth = has_authorization_header(headers);
-    let client = build_client(&server.name, url, headers)?;
+    let client = build_client(&server.name, url, headers, IDLE_MAX)?;
+    let fresh = build_client(&server.name, url, headers, 0)?;
     let (protocol_watch, proto_rx) = watch::channel(PROTOCOL_LATEST.to_string());
     let (session_watch, sid_rx) = watch::channel(None);
     let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<Value>();
     let shared = Arc::new(HttpShared {
-        client: client.clone(),
+        client,
+        fresh: fresh.clone(),
         url: url.clone(),
         protocol_watch,
         session_watch,
@@ -92,7 +99,7 @@ pub async fn connect(
 
     let (get_tx, mut get_rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(sse::listen_get(
-        client,
+        fresh,
         url.clone(),
         proto_rx,
         sid_rx,
@@ -135,7 +142,10 @@ pub async fn connect(
 }
 
 struct HttpShared {
+    /// 发消息用，连接留着复用。
     client: reqwest::Client,
+    /// 每次都新建连接：长时间挂着的监听流，和断线后的重发（不能再从池里拿到另一条死连接）。
+    fresh: reqwest::Client,
     url: String,
     protocol_watch: watch::Sender<String>,
     session_watch: watch::Sender<Option<String>>,
@@ -424,6 +434,7 @@ fn build_client(
     server_name: &str,
     url: &str,
     pairs: &BTreeMap<String, String>,
+    idle_max: usize,
 ) -> Result<reqwest::Client, String> {
     let mut headers = parse_config_headers(server_name, pairs);
     if !headers.contains_key(USER_AGENT) {
@@ -434,12 +445,18 @@ fn build_client(
     }
     let _ = url;
     crate::client_builder()
-        .pool_max_idle_per_host(0)
+        .pool_max_idle_per_host(idle_max)
+        .pool_idle_timeout(IDLE_KEEP)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .default_headers(headers)
         .build()
         .map_err(|e| format!("HTTP client: {e}"))
+}
+
+/// 请求可能已经送到、但没等到回答连接就断了。连都没连上的不算（那样服务器一定没收到）。
+fn cut_off(e: &reqwest::Error) -> bool {
+    e.is_request() && !e.is_connect() && !e.is_timeout()
 }
 
 fn has_authorization_header(pairs: &BTreeMap<String, String>) -> bool {
@@ -597,9 +614,10 @@ async fn post(
     mut recovered: bool,
 ) -> Result<Option<Value>, String> {
     let mut retried_auth = false;
+    let mut client = &s.client;
+    let mut resent = false;
     loop {
-        let mut req = s
-            .client
+        let mut req = client
             .post(&s.url)
             .header(ACCEPT, format!("{EVENT_STREAM_MIME}, {JSON_MIME}"))
             .header(HEADER_PROTOCOL, s.protocol());
@@ -624,11 +642,23 @@ async fn post(
             }
         }
         let had_session = s.session_id().is_some();
-        let response = req
-            .json(message)
-            .send()
-            .await
-            .map_err(|e| format!("MCP HTTP {e}"))?;
+        let response = match req.json(message).send().await {
+            Ok(response) => response,
+            // 工具可能有副作用，重发会执行两次：把「不确定」原样告诉模型，由它去查。
+            Err(e) if cut_off(&e) && method == Some("tools/call") => {
+                return Err(format!(
+                    "MCP 连接在等结果时断了，不确定这次调用有没有执行：先查实际结果，别直接重试（{e}）"
+                ));
+            }
+            // 其余的（列表、读资源、通知、对提问的回复）多收一次没有副作用，换一条新连接再发一次。
+            Err(e) if cut_off(&e) && !resent => {
+                tracing::debug!(server = %s.server.name, ?method, %e, "MCP 连接断了，换新连接重发");
+                resent = true;
+                client = &s.fresh;
+                continue;
+            }
+            Err(e) => return Err(format!("MCP HTTP {e}")),
+        };
         let status = response.status();
         if status.as_u16() == 401 && !s.skip_oauth && !retried_auth {
             retried_auth = true;
@@ -811,7 +841,7 @@ async fn listen_once(s: &HttpShared, stop: &mut watch::Receiver<bool>) -> Listen
     let mut retried_auth = false;
     loop {
         let mut req = s
-            .client
+            .fresh
             .post(&s.url)
             .header(ACCEPT, format!("{EVENT_STREAM_MIME}, {JSON_MIME}"))
             .header(HEADER_PROTOCOL, s.protocol())
@@ -1049,6 +1079,109 @@ mod tests {
                 return Ok((header, body));
             }
         }
+    }
+
+    /// 起一个会断线的服务器：`tools/call` 和 `resources/read` 各自第 `cut` 次（从 1 数）收下请求后
+    /// 不回话直接断开，0 = 从不。返回地址和收到的（第几条连接，方法）。
+    async fn spawn_flaky(
+        cut_call: usize,
+        cut_read: usize,
+    ) -> (String, Arc<Mutex<Vec<(usize, String)>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let seen: Arc<Mutex<Vec<(usize, String)>>> = Arc::default();
+        let log = seen.clone();
+        tokio::spawn(async move {
+            let mut conn = 0;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                conn += 1;
+                let log = log.clone();
+                tokio::spawn(async move {
+                    while let Ok((headers, body)) = read_http(&mut stream).await {
+                        let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                        let method = v["method"].as_str().unwrap_or("").to_string();
+                        let nth = {
+                            let mut log = log.lock().unwrap();
+                            log.push((conn, method.clone()));
+                            log.iter().filter(|(_, m)| *m == method).count()
+                        };
+                        if (method == "tools/call" && nth == cut_call)
+                            || (method == "resources/read" && nth == cut_read)
+                        {
+                            return;
+                        }
+                        let resp = if method == "resources/read" {
+                            let result = json!({ "contents": [] });
+                            let id = v["id"].clone();
+                            let body = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                            json_response(200, "", &body.to_string())
+                        } else {
+                            handle_req(Mode::Modern, &headers, &body, &AtomicU32::new(0))
+                        };
+                        if stream.write_all(&resp).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    /// 连上 `url`，返回直接发 RPC 的口子。
+    async fn rpc_to(url: &str) -> RpcFn {
+        let (stop_tx, stop_rx) = watch::channel(false);
+        std::mem::forget(stop_tx);
+        let server = http_server(url.to_string());
+        connect(&server, incoming::dummy_hooks(&server.name), stop_rx)
+            .await
+            .unwrap()
+            .rpc
+    }
+
+    fn conns_of(seen: &Mutex<Vec<(usize, String)>>, method: &str) -> Vec<usize> {
+        let seen = seen.lock().unwrap();
+        let hits = seen.iter().filter(|(_, m)| m == method);
+        hits.map(|(conn, _)| *conn).collect()
+    }
+
+    /// 回归：以前每次调用都重新建连接，对国外服务器一次多等 1–2 秒。
+    #[tokio::test]
+    async fn consecutive_calls_share_one_connection() {
+        let (url, seen) = spawn_flaky(0, 0).await;
+        let rpc = rpc_to(&url).await;
+        for _ in 0..3 {
+            let params = json!({ "name": "echo", "arguments": { "text": "hi" } });
+            rpc("tools/call".into(), params).await.unwrap();
+        }
+        let conns = conns_of(&seen, "tools/call");
+        assert_eq!(conns.len(), 3);
+        assert!(conns.iter().all(|c| *c == conns[0]), "{conns:?}");
+    }
+
+    /// 工具调用发出去之后断线：不能重发（工具可能已经执行过），要说清楚不确定；之后的调用照常。
+    #[tokio::test]
+    async fn a_tool_call_cut_off_midway_is_never_sent_twice() {
+        let (url, seen) = spawn_flaky(2, 0).await;
+        let rpc = rpc_to(&url).await;
+        let params = json!({ "name": "echo", "arguments": { "text": "hi" } });
+        rpc("tools/call".into(), params.clone()).await.unwrap();
+        let err = rpc("tools/call".into(), params.clone()).await.unwrap_err();
+        assert!(err.contains("不确定"), "{err}");
+        assert_eq!(conns_of(&seen, "tools/call").len(), 2, "断了的那次只发一遍");
+        rpc("tools/call".into(), params).await.unwrap();
+    }
+
+    /// 只读请求断线：换一条新连接重发一次，用的人感觉不到。
+    #[tokio::test]
+    async fn a_read_cut_off_midway_is_resent_on_a_new_connection() {
+        let (url, seen) = spawn_flaky(0, 1).await;
+        let rpc = rpc_to(&url).await;
+        let params = json!({ "uri": "file:///a" });
+        rpc("resources/read".into(), params).await.unwrap();
+        let conns = conns_of(&seen, "resources/read");
+        assert_eq!(conns.len(), 2);
+        assert_ne!(conns[0], conns[1]);
     }
 
     fn find_header_end(buf: &[u8]) -> Option<usize> {

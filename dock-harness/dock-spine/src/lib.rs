@@ -121,6 +121,7 @@ pub use llm::compact::{
     DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
 };
 pub use llm::http::catalog::{fetch_models_dev, MODELS_DEV_URL};
+pub use llm::http::prewarm_page;
 pub use llm::http::probe::{list_upstream_models, probe_model, UpstreamModel};
 pub use llm::sampler::{llm, sampling_cancel_token, Llm, LlmConfig, LlmMode, Sampler};
 pub use names::{

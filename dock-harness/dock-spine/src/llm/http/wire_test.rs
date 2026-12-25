@@ -1434,6 +1434,8 @@ async fn e2e_quota_exhausted_rotates_subscription_account_before_fallback() {
     let manager = AuthManager::default();
     let _provider_hold = manager.register(E2ePoolProvider::new(upstream.base()));
     let _auth_hold = ctx.provide(AUTH, manager.clone()).unwrap();
+    // 预热要连的是订阅通道自己的地址：以前只看模型条目，订阅模型一次都没预热过。
+    assert_eq!(super::page_base(&ctx, "sub-m"), Some(upstream.base()));
 
     let loop_handle = ctx
         .require::<crate::agent::runtime::LoopHandle>(crate::names::AGENT_LOOP)

@@ -1834,6 +1834,18 @@ export class DockStore {
   /** 设置都是按会话的（每页一份）；改完重读一次环境。 */
   setModel = (id: string, modelId: string) => this.setEnv(id, "thread/model/set", { modelId });
   setApproval = (id: string, mode: string) => this.setEnv(id, "thread/approval/set", { mode });
+
+  private prewarmedAt = new Map<string, number>();
+
+  /** 用户在打字：让 Dock 先把到模型服务的连接建好。每一下都可以调，同一会话 10 秒最多发一次。 */
+  prewarmModel = (id: string) => {
+    const now = Date.now();
+    if (!this.client.capabilities.modelPrewarm || now - (this.prewarmedAt.get(id) ?? 0) < 10_000) return;
+    this.prewarmedAt.set(id, now);
+    // 只是提速，失败了发送时照常建连接。
+    this.client.call("thread/model/prewarm", { threadId: id }).catch(() => {});
+  };
+
   setReasoning = (id: string, effort: string) => this.setEnv(id, "thread/reasoning/set", { effort });
 
   clearError = () => this.setApp({ error: null });

@@ -19,6 +19,11 @@ stdio + Streamable HTTP。先走 MCP `2026-07-28`（无 initialize / 无 session
 
 `use_tool` 的 `tool_input` 要是 JSON 对象（或装着 JSON 对象的字符串）：别的形状（坏 JSON 字符串、数组、数字）报错、不执行。以前坏 JSON 被悄悄换成 `{}` 发出去，目标工具拿着空参数照跑。
 
+HTTP 服务器的连接会复用：空闲的留 30 秒、最多 4 条，连着调工具不用每次重新握手。等回答时连接断了：
+- `tools/call` **不重发**（可能已经执行过），报错说明「不确定有没有执行」，由模型先查实际结果。
+- 其余的（列表、读资源、通知、对提问的回复）换一条新连接重发一次。
+- 长时间挂着的监听流（GET SSE、`subscriptions/listen`）每次都用新连接。
+
 启动不等握手：
 - `mcp-client` 挂载时只登记服务器，握手在后台**并发**跑，`dock serve` / TUI 马上就绪。
 - 连上的工具随到随登记；没连完时 `/mcps` 显示「连接中…」，`search_tool` 报 `status: "partial"`。
