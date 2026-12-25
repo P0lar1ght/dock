@@ -22,18 +22,23 @@ export interface XY {
 export type Layout = Record<string, Partial<XY> & { w?: number; h?: number; forks?: Record<string, XY> }>;
 
 /** 这张会话的大小：拉过的，或默认。 */
-export const cardSize = (layout: Layout, key: string): Footprint => ({ w: layout[key]?.w ?? CARD_W, h: layout[key]?.h ?? CARD_H });
-/** 会话最小能拉到多小（小人 + 两行气泡 + 名字放得下）。 */
-export const CARD_MIN_W = 280;
-export const CARD_MIN_H = 172;
+export const cardSize = (layout: Layout, key: string): Footprint => ({ w: Math.max(CARD_MIN_W, layout[key]?.w ?? CARD_W), h: Math.max(CARD_MIN_H, layout[key]?.h ?? CARD_H) });
+/** 会话最小能拉到多小（小人 + 工位上几行字 + 名字放得下）。 */
+export const CARD_MIN_W = 330;
+export const CARD_MIN_H = 196;
 
 /** 画布能缩到多小 / 放到多大（缩放滑杆的两头）。 */
 export const ZOOM_MIN = 0.05;
 export const ZOOM_MAX = 2;
 
-/** 会话卡固定宽高：内容变了也不跳。 */
-export const CARD_W = 320;
-export const CARD_H = 192;
+/**
+ * 会话卡固定宽高：内容变了也不跳。人 + 工位（station/）。
+ * 连同右边那列 TODO 比两张会话的间距窄、连同上沿短名比两排的间距矮：老的摆放里会话不用挪。
+ */
+export const CARD_W = 420;
+export const CARD_H = 232;
+/** 工位之前（只有气泡）的默认大小：老的摆放按它记的分叉位置。 */
+const OLD_CARD = { w: 320, h: 192 };
 /** 会话下面挂子代理的那一排：每个（小孩 + 气泡 + 手写名字）的大小、离会话的距离、一排最多几个。 */
 export const AGENT_W = 250;
 export const AGENT_H = 142;
@@ -42,7 +47,7 @@ export const AGENT_GAP = 90;
 export const AGENT_MAX = 3;
 /** 卡片右边分叉出去的 TODO：每项一个小手绘框，从卡片顶上往下排，最多几项（多的收成「+N」）。 */
 /** TODO / 应用那一列离会话（或子代理那一排）右边缘多远。 */
-export const LANE_X_GAP = 64;
+export const LANE_X_GAP = 48;
 export const TODO_W = 232;
 export const TODO_H = 30;
 export const TODO_GAP = 10;
@@ -69,8 +74,8 @@ export const FOLD_H = 34;
 /** 两张会话之间、一行之间留的空。 */
 export const GAP_X = 96;
 export const GAP_Y = 80;
-/** 一行最宽多少（画布坐标）：超了换行。 */
-const ROW_W = 2200;
+/** 一行最宽多少（画布坐标）：超了换行。三张会话连同各自的 TODO 放得下。 */
+const ROW_W = 2320;
 
 /** 分区框与便签的默认尺寸与最小尺寸。 */
 export const ZONE_DEFAULT_W = 640;
@@ -104,7 +109,42 @@ const write = (key: string, value: unknown) => localStorage.setItem(PREFIX + key
 
 // ---- 摆放 ----
 
-export const loadLayout = (): Layout => read<Layout>("layout", {});
+export function loadLayout(): Layout {
+  const layout = read<Layout>("layout", {});
+  if (read<number>("cardSize", 0) === CARD_W) return freeForks(layout);
+  // 会话卡变大了（只有气泡 → 工位）：会话的位置不动，分叉按新的边重新找地方；自己拖过的跟着边平移。
+  const grown = growCards(layout, read<Branches>("branches", {}));
+  write("layout", grown.layout);
+  write("branches", grown.branches);
+  write("cardSize", CARD_W);
+  return grown.layout;
+}
+/** 压在自己会话卡上的分叉去掉（老版本又存过一次）：由 `settle` 重新找地方。没有就原样返回。 */
+export function freeForks(layout: Layout): Layout {
+  let next = layout;
+  for (const [key, at] of Object.entries(layout)) {
+    const size = cardSize(layout, key);
+    const forks = Object.entries(at.forks ?? {});
+    const free = forks.filter(([, f]) => f.x >= size.w || f.y >= size.h);
+    if (free.length === forks.length) continue;
+    if (next === layout) next = { ...layout };
+    next[key] = { ...at, forks: Object.fromEntries(free) };
+  }
+  return next;
+}
+/** 老的摆放换到新的会话大小。拉过大小的会话按原来的大小，不用换。 */
+export function growCards(layout: Layout, branches: Branches): { layout: Layout; branches: Branches } {
+  const stock = (key: string) => layout[key]?.w === undefined && layout[key]?.h === undefined;
+  const nextLayout: Layout = Object.fromEntries(Object.keys(layout).map((k) => [k, stock(k) ? dropForks(layout, k)[k] : layout[k]]));
+  const nextBranches: Branches = Object.fromEntries(
+    Object.entries(branches).map(([k, v]) => {
+      const card = k.split("\n").slice(0, 2).join("\n");
+      if (!stock(card) || v.x === undefined || v.y === undefined) return [k, v];
+      return [k, { ...v, x: v.x + (v.x >= OLD_CARD.w ? CARD_W - OLD_CARD.w : 0), y: v.y + (v.y >= OLD_CARD.h ? CARD_H - OLD_CARD.h : 0) }];
+    }),
+  );
+  return { layout: nextLayout, branches: nextBranches };
+}
 export const saveLayout = (layout: Layout) => write("layout", layout);
 
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -438,7 +478,8 @@ export function resolveCollisions(keys: string[], layout: Layout, size: (key: st
     const p = placed.get(k);
     if (!p) continue;
     const f = size(k);
-    rects.set(k, { x: p.x, y: p.y, w: f.w, h: f.h });
+    // 上沿的短名也算它的地方：不然下面那张会被压住一截。
+    rects.set(k, { x: p.x, y: p.y - LABEL_H, w: f.w, h: f.h + LABEL_H });
   }
   const ordered = [...rects.entries()].filter(([k]) => k !== anchorKey).sort((a, b) => a[1].x - b[1].x || a[1].y - b[1].y);
   let changed = false;
@@ -458,7 +499,7 @@ export function resolveCollisions(keys: string[], layout: Layout, size: (key: st
       }
       if (pushed) {
         rects.set(k, cur);
-        next[k] = { ...next[k], x: cur.x, y: cur.y };
+        next[k] = { ...next[k], x: cur.x, y: cur.y + LABEL_H };
         changed = true;
         movedInPass = true;
       }

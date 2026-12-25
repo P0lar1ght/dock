@@ -23,7 +23,11 @@ import { roughLine, RoughShape, seedOf } from "./rough";
 import { StampIcon, stampForTool } from "./stamps";
 import { AGENT_TONES, APP_TONES, CARD_BG, hostColor as hostColorOf, LINE_SOFT, PRIMARY, ROUGHNESS, STROKE, THOUGHT, TODO_TONES, TONES, TYPE, type NoteColor, type ZoneColor } from "./theme";
 import { agentPerson, type Person } from "./figure";
-import { Actor } from "./folk/Actor";
+import { Actor, TALL } from "./folk/Actor";
+import { resultOf, type Result } from "./station/now";
+import { placeOf } from "./station/paint";
+import { useDesktopFrames, useOffer, type Side } from "./station/screens";
+import { Station } from "./station/Station";
 import { HandWrite, PenText } from "./handwrite";
 import { forgetDraw, useDraw } from "./pen";
 import { withAlpha } from "../../dock/colors";
@@ -31,6 +35,8 @@ import { imeComposing } from "../../dock/ime";
 
 export { INK, PRIMARY, TONES } from "./theme";
 
+/** 缩到这以下，纸上的字读不了：工位只画人和一样大东西，名字反着放大。 */
+export const MID_ZOOM = 0.45;
 /** 缩到这以下只剩字（15%）。 */
 export const FAR_ZOOM = 0.15;
 
@@ -309,6 +315,10 @@ function useGoal(store: DockStore | null, id: string): string | null {
   return useSyncExternalStore(store ? store.subscribe : subscribeNothing, () => (store ? store.getEnv(id).goal?.summary || null : null));
 }
 
+function useResult(store: DockStore | null, id: string): Result | null {
+  return useSyncExternalStore(store ? store.subscribe : subscribeNothing, () => (store ? resultOf(store.getThread(id)) : null));
+}
+
 function Ticker({ since }: { since: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -439,15 +449,10 @@ export const SessionCard = memo(function SessionCard({ data, width, height, sele
 
 // ---- 会话节点：小人 + 名字 + 一个气泡（不套卡片） ----
 
-/** 小人脚底（节点坐标）；名字、说明在它下面。 */
 /** 名字 + 说明那一块的高（小人脚底到节点底）。 */
 const NAME_H = 42;
-const FIGURE_H = 98;
-/** 他站在节点左边多远（脚底中点）。 */
-const FIGURE_X = 34;
-/** 气泡：在小人右上方，尾巴指着小人的头；底边离脚底这么高（尾巴够得着头）。 */
-const BUBBLE_X = 70;
-const BUBBLE_ABOVE_FEET = 70;
+/** 没在跑时说话的气泡（出错、问你、还没有动作）：在人右边，底边离脚底这么高，尾巴够得着他。 */
+const BUBBLE_ABOVE_FEET = 92;
 const BUBBLE_H = 80;
 /** 气泡里一行字多高、一个字大概多宽（手写 14px）：按气泡大小算露几行、放多少字。 */
 const LINE_PX = 19;
@@ -458,12 +463,13 @@ type BubbleBox = { x: number; w: number; h: number; lines: number };
 const BUBBLE_H_PENDING = 116;
 
 /** 会话节点里各块的位置：拉大了，气泡跟着变宽变高（多露几行），小人和名字贴着底。 */
-function figureLayout(w: number, h: number): { feet: number; box: BubbleBox } {
+function figureLayout(w: number, h: number): { feet: number; tall: number; x: number; box: BubbleBox } {
   const feet = h - NAME_H;
+  const place = placeOf(w, feet);
   const bh = Math.max(BUBBLE_H, feet - BUBBLE_ABOVE_FEET);
   // 动词一行 + 上下内边距之外，剩下的按行高能放几行。
   const lines = Math.max(1, Math.floor((bh - 16 - 22) / LINE_PX));
-  return { feet, box: { x: BUBBLE_X, w: w - BUBBLE_X, h: bh, lines } };
+  return { feet, tall: Math.round(place.k * TALL), x: place.px, box: { x: place.bx + 4, w: place.bw, h: bh, lines } };
 }
 const SESSION_BOX = figureLayout(CARD_W, CARD_H).box;
 /** 气泡大概放得下多少字（截断前挑多少句用）。 */
@@ -581,7 +587,14 @@ function SessionFigure({ data, w, h, selected, dragging }: { data: SessionNodeDa
   const tone = TONES[status];
   const seed = `${data.host}/${data.sessionId}`;
   const doing = useStanding(live, status, data.updatedAt);
-  const { feet, box } = figureLayout(w, h);
+  const { feet, tall, x: standX, box } = figureLayout(w, h);
+  const result = useResult(store, data.sessionId);
+  // 在跑、又不是停着等你：换成工位。
+  const working = live.startedAt !== null && !live.pending;
+  const [side, setSide] = useState<Side | null>(null);
+  // 拉远了：纸上的字看不清，工位只画人和一样大东西，名字按缩放反着放大。
+  const mid = useViewportStore((v) => (v.transform[2] < MID_ZOOM ? Math.round(v.transform[2] * 25) / 25 : 0));
+  const big = (screen: number) => (mid ? { fontSize: Math.round(screen / Math.max(mid, 0.12)), lineHeight: 1.15 } : undefined);
   const pending = !!live.pending;
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState(data.title || "");
@@ -616,7 +629,6 @@ function SessionFigure({ data, w, h, selected, dragging }: { data: SessionNodeDa
     live.startedAt !== null ? (
       <span className="tabular-nums" style={{ color: tone.text }}>
         <Ticker since={live.startedAt} />
-        {live.steps > 0 && ` · 第 ${live.steps} 步`}
       </span>
     ) : data.updatedAt <= Date.now() ? (
       // 开着、还没落盘的页 updatedAt 是占位的最大值：不报时间。
@@ -634,9 +646,11 @@ function SessionFigure({ data, w, h, selected, dragging }: { data: SessionNodeDa
         lineClassName="sw-resize-line"
         onResizeEnd={(_e, p) => act.resizeCard(data.host, data.sessionId, p)}
       />
-      <span className={`pointer-events-none absolute -top-[26px] left-1 ${TYPE.handMention}`} style={{ color: hostColor(data.host) }}>
-        <PenText text={data.mention} drawKey={`mention:${seed}`} />
-      </span>
+      {!mid && (
+        <span className={`pointer-events-none absolute -top-[26px] left-1 ${TYPE.handMention}`} style={{ color: hostColor(data.host) }}>
+          <PenText text={data.mention} drawKey={`mention:${seed}`} />
+        </span>
+      )}
 
       {/* 2D 原地微操条（选中或悬停显示）：打开 1D / 停止 / 分叉 / 改名 / 归位分叉 / 移出 */}
       <div
@@ -682,12 +696,41 @@ function SessionFigure({ data, w, h, selected, dragging }: { data: SessionNodeDa
       {/* 气泡：只放最新的一段；等你处理时换成处理气泡 */}
       {live.pending ? (
         <PendingBubble host={data.host} sessionId={data.sessionId} item={live.pending} seed={seed} box={box} />
+      ) : working ? (
+        <Station
+          host={data.host}
+          sessionId={data.sessionId}
+          person={data.person}
+          cwd={data.home}
+          owner={data.host === "local" ? "你的电脑" : `${data.mention.replace(/^@|:[^:]*$/g, "")} 的桌面`}
+          w={w}
+          feet={feet}
+          drawKey={`fig:${seed}`}
+          far={mid > 0}
+          onSide={setSide}
+        />
+      ) : mid ? null : status !== "failed" && result?.text ? (
+        <ResultNote result={result} fresh={status === "done"} seed={seed} w={w} feet={feet} />
       ) : (
         <SpeechBubble live={live} status={status} seed={seed} box={box} showHistory onOpen={() => act.open(data.host, data.sessionId)} />
       )}
+      {working && side && (
+        <button
+          type="button"
+          title={side === "web" ? "展开浏览器，自己来操作" : "展开桌面画面"}
+          onClick={(e) => {
+            e.stopPropagation();
+            act.foldBranch(data.host, data.sessionId, side === "web" ? "app:browser:browser" : "app:cua:cua-driver", false);
+          }}
+          className="nodrag nopan motion-colors absolute right-2 z-10 flex size-6 items-center justify-center rounded-md border border-[#1e1e1e33] bg-white text-ink-3 opacity-0 shadow-sm transition-opacity hover:text-[#6965db] group-hover:opacity-100"
+          style={{ top: feet - 44 }}
+        >
+          <Maximize2 size={12} />
+        </button>
+      )}
 
       {/* 小人站在气泡前面（打字的桌子、放大镜会伸到气泡底下）：在干什么就演什么 */}
-      <Actor person={data.person} doing={doing} height={FIGURE_H} left={FIGURE_X} top={feet} drawKey={`fig:${seed}`} held={dragging} hover />
+      {!working && <Actor person={data.person} doing={doing} height={tall} left={standX} top={feet} drawKey={`fig:${seed}`} held={dragging} hover />}
 
       {/* 右侧中间「拉线传话」把手：按住拖往另一张会话卡即可交接结论或插入 @提及 */}
       <button
@@ -739,21 +782,66 @@ function SessionFigure({ data, w, h, selected, dragging }: { data: SessionNodeDa
               setTitleDraft(data.title || "");
               setRenaming(true);
             }}
-            className={`truncate ${TYPE.handName}`}
+            className={mid ? `line-clamp-2 ${TYPE.handName}` : `truncate ${TYPE.handName}`}
+            style={big(15)}
             title={`${data.title || "新对话"}（双击改名）`}
           >
             <PenText text={data.title || "新对话"} drawKey={`title:${seed}`} />
           </span>
         )}
-        <span className={`flex min-w-0 items-center gap-1 ${TYPE.handMeta}`}>
+        {/* 拉远了：下面那行小字换成一句状态，和名字一起反着放大。 */}
+        {mid > 0 && (
+          <span className={`flex items-center gap-2 whitespace-nowrap ${TYPE.handStrong}`} style={{ color: tone.text, ...big(12.5) }}>
+            {tone.label}
+            <span className="font-normal opacity-70" style={{ color: hostColor(data.host) }}>
+              {data.mention}
+            </span>
+          </span>
+        )}
+        {/* 在跑时右半边让给脚印（画在工位那张画布上）。 */}
+        {!mid && <span className={`flex min-w-0 items-center gap-1 ${TYPE.handMeta}`} style={working ? { maxWidth: Math.max(150, w - 236) } : undefined}>
           <span className="min-w-0 truncate" title={sub}>
             <PenText text={sub} drawKey={`sub:${seed}`} />
           </span>
           {when && <span className="shrink-0">· {when}</span>}
-          {data.subagents > 0 && <span className="shrink-0">· {data.subagents} 个子代理在跑</span>}
-        </span>
+          {data.subagents > 0 && !working && <span className="shrink-0">· {data.subagents} 个子代理在跑</span>}
+        </span>}
       </div>
       {(data.targeted || selected) && <SelectionBox soft={!selected} />}
+    </div>
+  );
+}
+
+/** 停下来的会话留在桌上的那张成果单：回复头一两句 + 改了哪些文件、几步、多久。刚做完是绿的，放久了淡下去。 */
+function ResultNote({ result, fresh, seed, w, feet }: { result: Result; fresh: boolean; seed: string; w: number; feet: number }) {
+  const place = placeOf(w, feet);
+  const tone = fresh ? TONES.done : TONES.idle;
+  const files = result.files.length;
+  const facts = [
+    files === 1 ? `改了 ${result.files[0]}` : files > 1 ? `改了 ${files} 个文件` : "",
+    result.steps > 0 ? `${result.steps} 步` : "",
+    result.took !== null && result.took >= 1000 ? formatElapsed(result.took) : "",
+  ].filter(Boolean);
+  // 有几行字就多高：一句「好」不占一大块。手写 14px 一个字约 14 宽，字母数字算半个。
+  const wide = [...result.text].reduce((n, c) => n + (c.charCodeAt(0) > 0x2e7f ? 14.5 : 7.5), 0);
+  const lines = Math.min(fresh ? 3 : 2, Math.max(1, Math.ceil(wide / (place.bw - 30))));
+  const h = 24 + lines * 20 + (facts.length ? 22 : 0);
+  return (
+    <div
+      className={`absolute flex flex-col gap-1 rounded-[9px] px-3.5 py-2.5 ${fresh ? "" : "opacity-80"}`}
+      style={{ left: place.bx, top: feet - h - 5, width: place.bw, height: h, background: fresh ? tone.bg : CARD_BG }}
+      title={result.text}
+    >
+      <RoughShape width={place.bw} height={h} seed={seedOf(`${seed}/result`)} stroke={tone.stroke} strokeWidth={STROKE.branch} roughness={ROUGHNESS.branch} radius={9} drawKey={`result:${seed}`} />
+      <span className={`relative overflow-hidden break-words ${TYPE.handBody}`} style={{ display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: lines }}>
+        <PenText text={result.text} drawKey={`rtext:${seed}`} />
+      </span>
+      {facts.length > 0 && (
+        <span className={`relative mt-auto truncate ${TYPE.handMeta}`} style={fresh ? { color: tone.text } : undefined} title={result.files.join("\n")}>
+          {fresh ? "✓ " : ""}
+          {facts.join(" · ")}
+        </span>
+      )}
     </div>
   );
 }
@@ -1086,36 +1174,8 @@ function AppHead({ use, drag = false, extra }: { use: AppUse; drag?: boolean; ex
  */
 function DesktopScreen({ host, sessionId, fallback }: { host: string; sessionId: string; fallback: ReactNode }) {
   const img = useRef<HTMLImageElement>(null);
-  const [live, setLive] = useState(false);
-  useEffect(() => {
-    const client = gatewayStore(host)?.client;
-    if (!client || !client.capabilities.desktopView) return;
-    let alive = true;
-    let viewId: string | null = null;
-    let got = false;
-    const off = client.onNotification((n) => {
-      if (n.method !== "desktop/view/frame") return;
-      const p = n.params as Record<string, unknown>;
-      if (p.threadId !== sessionId || (viewId && p.viewId !== viewId)) return;
-      if (img.current) img.current.src = `data:${typeof p.mime === "string" ? p.mime : "image/png"};base64,${p.data}`;
-      if (!got) {
-        got = true;
-        setLive(true);
-      }
-    });
-    client.call<{ viewId: string }>("desktop/view/open", { threadId: sessionId, maxDimension: 720 }).then(
-      (r) => {
-        if (!alive) client.call("desktop/view/close", { viewId: r.viewId }).catch(() => {});
-        else viewId = r.viewId;
-      },
-      () => {},
-    );
-    return () => {
-      alive = false;
-      off();
-      if (viewId) client.call("desktop/view/close", { viewId }).catch(() => {});
-    };
-  }, [host, sessionId]);
+  const live = useDesktopFrames(host, sessionId, img);
+  useOffer(host, sessionId, "desk", img, live, true);
   return (
     <div className="relative size-full bg-[#1e1e1e]">
       <img ref={img} alt="" className={`size-full object-contain ${live ? "" : "hidden"}`} />
@@ -1355,7 +1415,7 @@ function BrowserBranch({ data, use, w, h }: { data: AppNodeData; use: AppUse; w:
       {/* 画布自己的浏览器外壳（browser.tsx）：没有窗口拖手，拖卡片只走上面这条头。 */}
       <div className="nodrag nopan nowheel relative flex min-h-0 flex-1 flex-col">
         <GatewayScope host={data.host}>
-          <CanvasBrowser sessionId={data.sessionId} />
+          <CanvasBrowser host={data.host} sessionId={data.sessionId} />
         </GatewayScope>
       </div>
     </div>

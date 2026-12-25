@@ -14,6 +14,8 @@ import {
   CARD_W,
   cardNeed,
   fillLayout,
+  freeForks,
+  growCards,
   LANE_X_GAP,
   LABEL_H,
   needOf,
@@ -101,8 +103,8 @@ test("nearestFree：想要的位置空着就原样用，被占了取最近的一
 
 test("撤销回到更早的摆放时，中间自动定好的位置留着", () => {
   const old: Layout = { s1: { x: 0, y: 0 } };
-  const cur: Layout = { s1: { x: 900, y: 0, forks: { todos: { x: 384, y: 0 } } }, s2: { x: 712, y: 0 } };
-  assert.deepEqual(fillLayout(old, cur), { s1: { x: 0, y: 0, forks: { todos: { x: 384, y: 0 } } }, s2: { x: 712, y: 0 } });
+  const cur: Layout = { s1: { x: 900, y: 0, forks: { todos: { x: CARD_W + LANE_X_GAP, y: 0 } } }, s2: { x: 712, y: 0 } };
+  assert.deepEqual(fillLayout(old, cur), { s1: { x: 0, y: 0, forks: { todos: { x: CARD_W + LANE_X_GAP, y: 0 } } }, s2: { x: 712, y: 0 } });
   assert.equal(fillLayout(cur, old), cur);
 });
 
@@ -153,9 +155,43 @@ test("整理后分叉都在默认位置：地方按整组的大小留", () => {
   assert.equal(overlaps(takenRects(cards, next)), 0);
 });
 
+test("往下拉大：下面那张连同上沿的短名一起让开", () => {
+  const cards = [card("s1"), card("s3")];
+  const layout: Layout = { s1: { x: 0, y: 0 }, s3: { x: 0, y: CARD_H + LABEL_H + 20 } };
+  const next = resizeTo(cards, layout, "s1", { x: 0, y: 0, w: CARD_W, h: CARD_H + 40 });
+  assert.equal(overlaps(takenRects(cards, next)), 0);
+});
+test("会话卡变大（只有气泡 → 工位）：老的摆放里会话不动，分叉重新找地方，也不互相压", () => {
+  // 老的间距：一排里两张隔 616 + 96，上下两排隔 192 + 80；挨着放的上下隔 264。
+  const old: Layout = {
+    a: { x: 0, y: 0, forks: { todos: { x: 384, y: 0 } } },
+    b: { x: 712, y: 0, forks: { todos: { x: 384, y: 0 } } },
+    c: { x: 0, y: 272 },
+    d: { x: 712, y: 264 },
+    big: { x: 1500, y: 0, w: 520, h: 300, forks: { todos: { x: 584, y: 0 } } },
+  };
+  const id = (k: string) => `local\n${k}`;
+  const layout: Layout = Object.fromEntries(Object.entries(old).map(([k, v]) => [id(k), v]));
+  const web = (k: string) => `${id(k)}\napp:browser:browser`;
+  const grown = growCards(layout, { [web("a")]: { x: 660, y: 10, w: 560, h: 400 }, [web("big")]: { x: 660, y: 10 } });
+  for (const k of Object.keys(layout)) assert.deepEqual([grown.layout[k].x, grown.layout[k].y], [layout[k].x, layout[k].y]);
+  // 自己拖过的分叉跟着卡片的边平移；拉过大小的会话什么都不用换。
+  assert.equal(grown.branches[web("a")].x, 660 + CARD_W - 320);
+  assert.deepEqual(grown.branches[web("big")], { x: 660, y: 10 });
+  assert.deepEqual(grown.layout[id("big")], layout[id("big")]);
+  const cards = Object.keys(layout).map((k) => card(k, [TODOS]));
+  assert.equal(overlaps(takenRects(cards, settle(cards, grown.layout))), 0);
+});
+test("新老版本来回切：老版本又把分叉存在工位里面，打开时让它重新找地方", () => {
+  const layout: Layout = { a: { x: 0, y: 0, forks: { todos: { x: 384, y: 0 }, "agent#0": { x: 0, y: CARD_H + AGENT_GAP } } }, b: { x: 900, y: 0, forks: { todos: { x: CARD_W + LANE_X_GAP, y: 0 } } } };
+  const next = freeForks(layout);
+  assert.deepEqual(Object.keys(next.a.forks!), ["agent#0"]);
+  assert.equal(next.b, layout.b);
+  assert.equal(freeForks(next), next);
+});
 test("只整理选中的：没选中的不动，也不压上去", () => {
   const cards = [card("a", [TODOS]), card("b"), card("c", [TODOS])];
-  const layout: Layout = { a: { x: 0, y: 0 }, b: { x: 60, y: 90 }, c: { x: 700, y: 20, forks: { todos: { x: 384, y: 0 } } } };
+  const layout: Layout = { a: { x: 0, y: 0 }, b: { x: 60, y: 90 }, c: { x: 700, y: 20, forks: { todos: { x: CARD_W + LANE_X_GAP, y: 0 } } } };
   const others = takenRects(cards.filter((c) => c.key === "c"), layout);
   const next = settle(cards, tidySelection(["a", "b"], layout, () => cardNeed(SIZE), others));
   assert.equal(next.c, layout.c);

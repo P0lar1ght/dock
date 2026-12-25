@@ -663,19 +663,34 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
     return () => window.clearTimeout(t);
   }, [viewportReady, initialized, cardCount, flow, fitAll]);
   /** 看不见才平移，挪到刚好露出来，不改缩放。 */
+  const revealRect = useCallback(
+    (at: Rect) => {
+      const { x, y, zoom } = flow.getViewport();
+      const a = clearArea();
+      const shift = (lo: number, hi: number, min: number, max: number) => (lo < min || hi - lo > max - min ? min - lo : hi > max ? max - hi : 0);
+      const dx = shift(at.x * zoom + x, (at.x + at.w) * zoom + x, a.left, a.right);
+      const dy = shift(at.y * zoom + y, (at.y + at.h) * zoom + y, a.top, a.bottom);
+      if (dx || dy) void flow.setViewport({ x: x + dx, y: y + dy, zoom }, { duration: 280 });
+    },
+    [flow, clearArea],
+  );
   const reveal = useCallback(
     (key: string) => {
       const at = settledRef.current[key];
       if (at?.x === undefined || at.y === undefined) return;
       const size = cardSize(settledRef.current, key);
-      const { x, y, zoom } = flow.getViewport();
-      const a = clearArea();
-      const shift = (lo: number, hi: number, min: number, max: number) => (lo < min || hi - lo > max - min ? min - lo : hi > max ? max - hi : 0);
-      const dx = shift(at.x * zoom + x, (at.x + size.w) * zoom + x, a.left, a.right);
-      const dy = shift((at.y - LABEL_H) * zoom + y, (at.y + size.h) * zoom + y, a.top, a.bottom);
-      if (dx || dy) void flow.setViewport({ x: x + dx, y: y + dy, zoom }, { duration: 280 });
+      revealRect({ x: at.x, y: at.y - LABEL_H, w: size.w, h: size.h + LABEL_H });
     },
-    [flow, clearArea],
+    [revealRect],
+  );
+  /** 展开的应用卡：等它定好位、量出大小，再保证看得见（就是要去操作它）。 */
+  const revealBranch = useCallback(
+    (host: string, id: string, branch: string) =>
+      window.setTimeout(() => {
+        const n = flow.getInternalNode(`app:${host}:${id}:${branch}`);
+        if (n) revealRect({ ...n.internals.positionAbsolute, w: n.measured.width ?? n.width ?? 0, h: n.measured.height ?? n.height ?? 0 });
+      }, 160),
+    [flow, revealRect],
   );
   /** 刚放上来的那张：定好位置后保证看得见（没动过视口时本来就会铺全景）。 */
   const [toReveal, setToReveal] = useState<string | null>(null);
@@ -1245,8 +1260,8 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
             }
             changed = true;
             // 保留折叠态和拉过的尺寸，清掉手动位置偏移和关闭签名，让分叉整齐回归。
-            if (v.folded || v.w !== undefined || v.h !== undefined) {
-              branches[k] = { ...(v.folded ? { folded: true } : {}), ...(v.w !== undefined ? { w: v.w } : {}), ...(v.h !== undefined ? { h: v.h } : {}) };
+            if (v.folded !== undefined || v.w !== undefined || v.h !== undefined) {
+              branches[k] = { ...(v.folded !== undefined ? { folded: v.folded } : {}), ...(v.w !== undefined ? { w: v.w } : {}), ...(v.h !== undefined ? { h: v.h } : {}) };
             }
           }
           return changed ? { ...cur, branches, layout: dropForks(cur.layout, cardKey(host, id)) } : cur;
@@ -1266,12 +1281,14 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
           const next = { ...cur.branches[k], x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) };
           return { ...cur, branches: { ...cur.branches, [k]: next } };
         }),
-      foldBranch: (host, id, branch, fold) =>
+      foldBranch: (host, id, branch, fold) => {
+        if (!fold) revealBranch(host, id, branch);
         commit((cur) => {
           const k = branchKey(cardKey(host, id), branch);
           const { folded: _was, ...rest } = cur.branches[k] ?? {};
-          return { ...cur, branches: { ...cur.branches, [k]: fold ? { ...rest, folded: true } : rest } };
-        }),
+          return { ...cur, branches: { ...cur.branches, [k]: { ...rest, folded: fold } } };
+        });
+      },
       closeBranch: (host, id, branch, sig, alsoKeys = []) => {
         if (branch.startsWith("app:mcp:")) {
           const server = branch.slice("app:mcp:".length);
@@ -1349,7 +1366,7 @@ function Workspace({ renderNewChat, renderSessionInput, renderSession, openClass
       toggleExpandFork,
       startWire,
     }),
-    [doTarget, doOpen, commit, focusSession, snap.zones, insertMention, insertNoteText, toggleExpandFork, startWire],
+    [doTarget, doOpen, commit, focusSession, revealBranch, snap.zones, insertMention, insertNoteText, toggleExpandFork, startWire],
   );
 
   // 点击层级：单击设输入目标、光标进输入框（接着打字就是发给它），双击打开 1D；⇧+点击交给 React Flow 多选。
@@ -2615,7 +2632,11 @@ function appForks(
   const keep = over && !expanded ? pick(all, APP_MAX - 1, (a) => (a.use.calls === 0 ? -Infinity : -a.use.at)) : new Set(all);
   const more = !over ? 0 : expanded ? -1 : all.length - keep.size;
   const branchOf = (u: AppUse) => `app:${u.kind}:${u.server}`;
-  const isFolded = (a: AppEntry) => !!savedOf(branchOf(a.use))?.folded;
+  // 浏览器、桌面的画面工位上就有：卡默认收成小标签，要操作再展开。自己摆过、拉过大小的照旧开着。
+  const isFolded = (a: AppEntry) => {
+    const saved = savedOf(branchOf(a.use));
+    return saved?.folded ?? (a.use.kind !== "mcp" && saved?.x === undefined && saved?.w === undefined);
+  };
   const isBig = (a: AppEntry) => !isFolded(a) && (a.use.kind === "browser" || !!a.panel);
   const node = (a: AppEntry | null): AppNode => {
     const use = a?.use ?? null;
