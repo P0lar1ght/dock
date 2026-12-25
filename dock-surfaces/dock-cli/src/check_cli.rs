@@ -21,6 +21,21 @@ pub const CHECK_USAGE: &str = "用法：
 /// `--call` 等一颗工具最多这么久（插件工具可能发 HTTP、等确认）。
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 拿来试拦截钩子的几种调用：命令、读、写、改、一颗参数形状完全不同的 MCP 工具。只过钩子，不执行。
+const GUARD_SAMPLES: &[(&str, &str)] = &[
+    ("bash", r#"{"command":"git push origin main"}"#),
+    ("read_file", r#"{"target_file":"README.md"}"#),
+    (
+        "write_file",
+        r#"{"target_file":"notes.txt","content":"hello"}"#,
+    ),
+    (
+        "search_replace",
+        r#"{"file_path":"notes.txt","old_string":"hello","new_string":"hi"}"#,
+    ),
+    ("mcp_demo__search", r#"{"query":"dock"}"#),
+];
+
 #[derive(Debug, PartialEq)]
 pub enum CheckCmd {
     Plugin {
@@ -291,6 +306,26 @@ async fn check_plugin(
         let _ = writeln!(out, "下一步：按报错的行号改 source.rhai，再跑这条检查。");
         return 1;
     }
+    // 拦截钩子出错时会改东西的调用都会变成问用户，插件等于没在拦。没给样例也先拿几种
+    // 常见调用试一遍，拼错函数名、把 `c.args.command` 当成每颗工具都有的，在这里就露出来。
+    let mut broken = false;
+    if checked.hooks.iter().any(|h| h == "tools/pre-execute") {
+        for (tool, input) in GUARD_SAMPLES {
+            if let dock_spine::PreExecuteVerdict::Broken(e) =
+                dock_spine::simulate_pre_execute(&root, tool, input)
+            {
+                broken = true;
+                let _ = writeln!(out, "✗ 自动试跑 {tool} {input} → 钩子出错：{e}");
+            }
+        }
+        if !broken {
+            let _ = writeln!(
+                out,
+                "✓ 拦截钩子自动试跑 {} 种调用，都没出错（拦得对不对用 --pre-execute 给样例看）",
+                GUARD_SAMPLES.len()
+            );
+        }
+    }
     for (tool, input) in &pre_execute {
         let line = match dock_spine::simulate_pre_execute(&root, tool, input) {
             dock_spine::PreExecuteVerdict::Allowed => "放行（之后照常过权限门）".to_string(),
@@ -299,8 +334,19 @@ async fn check_plugin(
             dock_spine::PreExecuteVerdict::Rewritten { name, arguments } => {
                 format!("改写成 {name} {arguments}")
             }
+            dock_spine::PreExecuteVerdict::Broken(e) => {
+                broken = true;
+                format!("钩子出错，没给出裁决：{e}")
+            }
         };
         let _ = writeln!(out, "• --pre-execute {tool} {input} → {line}");
+    }
+    if broken {
+        let _ = writeln!(
+            out,
+            "下一步：按行号改 source.rhai 再检查。钩子对每颗工具都跑：先看 c.name，再取这颗工具才有的参数（没有的取到 ()）。"
+        );
+        return 1;
     }
     let Some((tool, input)) = call else {
         return 0;
@@ -455,6 +501,50 @@ mod tests {
 
     /// 钩子：`--pre-execute` 只跑一次 `tools/pre-execute`，不执行工具——拦 `rm -rf` 的插件
     /// 不用真跑 `rm -rf` 来试。放行 / 要确认 / 拒绝 / 改写各自报出来。
+    /// 拦截钩子出错（拼错函数名；把 `c.args.command` 当成每颗工具都有）：不给样例也查得出来，
+    /// 退出码非 0。以前这里打勾，装上以后那几次调用直接放行。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn plugin_check_catches_a_broken_guard_without_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = dock_base::test_env::scoped().home();
+        let guard = dir.path().join("guard");
+        std::fs::create_dir_all(&guard).unwrap();
+        let check = |body: &str| {
+            std::fs::write(
+                guard.join("source.rhai"),
+                format!(
+                    "#{{ inject: [], apply: |host| {{ host.on(\"tools/pre-execute\", |c| {{ {body} }}); }} }}"
+                ),
+            )
+            .unwrap();
+            run(CheckCmd::Plugin {
+                dir: guard.clone(),
+                call: None,
+                pre_execute: Vec::new(),
+            })
+        };
+        let (code, out) =
+            check(r#"if c.args.command.to_lower_typo() == "x" { 1 } else { () }"#).await;
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("to_lower_typo") && out.contains("✗ 自动试跑 bash"),
+            "{out}"
+        );
+
+        let (code, out) =
+            check(r#"if c.args.command.contains("push") { #{ ask: "要推" } } else { () }"#).await;
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("✗ 自动试跑 read_file") && !out.contains("✗ 自动试跑 bash"),
+            "{out}"
+        );
+
+        let (code, out) =
+            check(r#"if c.name == "bash" && c.args.command.contains("push") { #{ ask: "要推" } } else { () }"#).await;
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("都没出错"), "{out}");
+    }
+
     #[tokio::test]
     async fn plugin_check_shows_what_a_hook_decides() {
         let dir = tempfile::tempdir().unwrap();

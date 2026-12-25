@@ -80,6 +80,8 @@ pub enum PreExecuteVerdict {
     Denied(String),
     /// 被改写：改道成别的工具或换了参数。
     Rewritten { name: String, arguments: String },
+    /// 拦截钩子自己出错了，没给出裁决：真调用时会改东西的要问用户，只读的照常。
+    Broken(String),
 }
 
 /// 只跑一次 `tools/pre-execute` waterfall，**不执行工具**：看挂在 `ctx` 上的钩子会怎么
@@ -95,6 +97,9 @@ pub fn simulate_pre_execute(ctx: &Context, name: &str, arguments: &str) -> PreEx
     });
     if let Some(reason) = pre.denial() {
         return PreExecuteVerdict::Denied(reason.to_string());
+    }
+    if let Some(reason) = pre.broken_guard() {
+        return PreExecuteVerdict::Broken(reason.to_string());
     }
     if let Some(reason) = pre.ask_reason() {
         return PreExecuteVerdict::Ask(reason.to_string());
@@ -269,6 +274,16 @@ impl Tools {
             Some(describe) => describe(exec, arguments),
             None => Some(permission_request(exec, name, arguments)),
         }
+    }
+
+    /// 这次调用平常要不要过权限门（不看权限模式）：只读的不用。
+    fn asks_first(&self, exec: &Context, name: &str, arguments: &str) -> bool {
+        // 只读 bash（`ls`、`rg`、`git status`…）不问：同 Claude Code。
+        let quiet_bash = name == "bash" && crate::tools::read_only::quiet_bash(arguments);
+        acp::needs_permission(name)
+            && !quiet_bash
+            // 工具自己定的权限请求：回 `None` 的是只读的那几种调用，不问。
+            && self.permission_for(exec, name, arguments).is_some()
     }
 
     /// Infrequent local tools: registered for `search_tool` / `use_tool`,
@@ -665,10 +680,19 @@ impl Tools {
                 },
             );
         }
+        // 拦截插件自己出错了，没说行不行：会改东西的调用当作「要问」，只读的照常放行
+        // （不然一个只判断 `args.command` 的插件会让每次读文件都弹框）。
+        let broken = pre
+            .broken_guard()
+            .filter(|_| self.asks_first(exec, pre.name(), pre.arguments()))
+            .map(|reason| format!("拦截插件出错，没法判断这次调用：{reason}"));
         // 插件要人点头（`tools/pre-execute` 返回 ask）：自动批准、「始终允许」都不算数，
         // 和只读场景里的 bash 一样走严格确认。问过了就不再走下面的普通权限门——同一次
         // 调用不问两遍；没有权限服务（没人能点头）就当拒绝。
-        let plugin_cleared = match pre.ask_reason() {
+        let asked = pre
+            .ask_reason()
+            .map(|reason| format!("插件要求确认：{reason}"));
+        let plugin_cleared = match asked.or(broken) {
             None => false,
             Some(reason) => {
                 let decision = match exec.get::<Permissions>(PERMISSIONS) {
@@ -679,7 +703,7 @@ impl Tools {
                             .unwrap_or_else(|| {
                                 permission_request(exec, pre.name(), pre.arguments())
                             });
-                        let summary = format!("插件要求确认：{reason}\n{summary}");
+                        let summary = format!("{reason}\n{summary}");
                         perms.decide_strict(&key, &summary, subagent_of(exec)).await
                     }
                     None => Decision::Denied,
@@ -687,7 +711,7 @@ impl Tools {
                 let refused = match decision {
                     Decision::Allowed => None,
                     Decision::Denied => Some(format!(
-                        "{}（插件要求确认：{reason}）",
+                        "{}（{reason}）",
                         dock_base::types::PERMISSION_DENIED_TOOL_RESULT
                     )),
                     Decision::TimedOut(waited) => Some(approval_timed_out(exec, &call.id, waited)),
@@ -773,14 +797,9 @@ impl Tools {
             } else {
                 false
             };
-            // 只读 bash（`ls`、`rg`、`git status`…）不问：同 Claude Code。
-            let quiet_bash =
-                call.name == "bash" && crate::tools::read_only::quiet_bash(&call.arguments);
-            // 工具自己定的权限请求：回 `None` 的是只读的那几种调用，不问。
             let own = self.permission_for(exec, &call.name, &call.arguments);
-            let needs_permission =
-                (acp::needs_permission(&call.name) && !quiet_bash && own.is_some())
-                    || sandbox_gate == SandboxGate::Ask;
+            let needs_permission = self.asks_first(exec, &call.name, &call.arguments)
+                || sandbox_gate == SandboxGate::Ask;
             if needs_permission
                 && !bash_cleared
                 && !plugin_cleared

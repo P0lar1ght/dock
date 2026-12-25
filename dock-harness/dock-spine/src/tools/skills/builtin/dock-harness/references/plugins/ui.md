@@ -94,6 +94,10 @@ host.clear_status("memo-count");
 ```
 
 - 第一次调用登记，之后同 id 就是更新。
+- **按会话显示**：在某个会话的回合里设的（工具的 `execute`、流程钩子、`session/entry`）只给那个会话看；
+  `apply`、定时器、`session/event`、面板按钮里设的给所有会话看。跨会话的计数、部署进度这类在回合里也想给
+  所有会话看，写 `scope: "all"`——它会盖掉之前各会话自己的。
+- `clear_status` 同理：在回合里只去掉那个会话看到的那份。
 - `tone`：`default` `muted` `accent` `success` `warning` `danger`。
 - `surface`：点击时打开的面板 id。`tooltip` 可选。
 - `text` 要短，客户端只截断不改写。

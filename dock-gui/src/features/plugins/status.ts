@@ -5,15 +5,20 @@ import type { StatusItem } from "dock-core";
 import type { DockClient } from "../../dock/client";
 import { onPluginPush, statusList } from "./api";
 
-/** 状态项是全局的（不分会话）：拉一次，`status/changed` 时重拉。`client` 不给 = 前台那台。 */
-export function useStatusItems(client?: DockClient): StatusItem[] {
-  const [items, setItems] = useState<StatusItem[]>([]);
+const NONE: StatusItem[] = [];
+
+/**
+ * 一个会话看到的状态项：拉一次，`status/changed` 时重拉。`null` = 没有会话（只看共用的）。
+ * `client` 不给 = 前台那台。换会话后、新的到之前先空着，不拿上一个会话的顶。
+ */
+export function useStatusItems(threadId: string | null, client?: DockClient): StatusItem[] {
+  const [got, setGot] = useState<{ threadId: string | null; items: StatusItem[] }>({ threadId, items: NONE });
   useEffect(() => {
     let alive = true;
     const load = () =>
-      statusList(client).then(
-        (list) => alive && setItems(list),
-        () => alive && setItems([]),
+      statusList(threadId, client).then(
+        (items) => alive && setGot({ threadId, items }),
+        () => alive && setGot({ threadId, items: NONE }),
       );
     void load();
     const off = onPluginPush((p) => p.kind === "status" && void load(), client);
@@ -21,6 +26,6 @@ export function useStatusItems(client?: DockClient): StatusItem[] {
       alive = false;
       off();
     };
-  }, [client]);
-  return items;
+  }, [threadId, client]);
+  return got.threadId === threadId ? got.items : NONE;
 }

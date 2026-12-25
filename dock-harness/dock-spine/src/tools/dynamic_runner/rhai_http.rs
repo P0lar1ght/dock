@@ -319,8 +319,7 @@ fn dynamic_text(value: &Dynamic) -> String {
         .unwrap_or_else(|| value.to_string())
 }
 
-/// Rhai 是同步的，这里和 `host.call_tool` 用同一套桥：`block_in_place` +
-/// `block_on`，别把 runtime 的 worker 掐死。
+/// Rhai 是同步的，这里和 `host.call_tool` 用同一套桥（[`super::wait::block`]）。
 ///
 /// 确认框弹在**发起这次调用的那一页**（脚本跑在工具体里时，那一页已经挂在
 /// 当前线程上）。插件 fiber 挂在根上，拿根的权限队列会把框弹到第 1 页——GUI
@@ -332,16 +331,14 @@ fn run_blocking(
     params: &WebFetchParams,
     spec: RequestSpec,
 ) -> Result<Map, String> {
-    let handle = tokio::runtime::Handle::try_current().map_err(|e| e.to_string())?;
     let page = crate::tools::registry::exec_ctx().unwrap_or_else(|| ctx.clone());
-    let plugin_id = plugin_id.to_string();
-    let http_allow = http_allow.to_vec();
-    let params = params.clone();
-    tokio::task::block_in_place(|| {
-        handle.block_on(async move {
-            send_allowing(&page, &plugin_id, &http_allow, &params, spec).await
-        })
-    })
+    // 请求自己的 `timeout_secs` 由 HTTP 客户端管；这里管「在钩子里一共等多久」和停止。
+    super::wait::block(
+        &page,
+        "http_request",
+        None,
+        send_allowing(&page, plugin_id, http_allow, params, spec),
+    )?
 }
 
 #[cfg(test)]

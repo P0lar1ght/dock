@@ -54,6 +54,7 @@ function diskState(p: DiskPlugin): { label: string; kind: "green" | "gray" | "or
   if (p.shadowedBy) return { label: "被同名插件占用", kind: "orange", title: `已经装着 ${tilde(p.shadowedBy)}` };
   if (!p.enabled) return { label: "已停用", kind: "gray" };
   if (p.untrusted) return { label: "待确认", kind: "orange", title: "项目自带的插件，第一次加载（或文件改过之后）要点头。点「加载」就是同意" };
+  if (p.running && p.fault) return { label: "运行中 · 出错", kind: "orange", title: `${p.fault.hook} 出错 ${p.fault.count} 次` };
   if (p.running) return { label: "运行中", kind: "green" };
   if (p.loaded) return { label: "已停止", kind: "gray" };
   return { label: "未加载", kind: "gray", title: "打开这个项目的会话时自动加载；也可以现在就加载" };
@@ -61,7 +62,16 @@ function diskState(p: DiskPlugin): { label: string; kind: "green" | "gray" | "or
 
 let lastPath: string | null = null;
 
-export function PluginsPage({ insetLeft, cwd }: { insetLeft: boolean; cwd: string | null }) {
+export function PluginsPage({
+  insetLeft,
+  cwd,
+  intent,
+}: {
+  insetLeft: boolean;
+  cwd: string | null;
+  /** 打开时选中谁（按插件 id，选正在跑的那份）；`key` 变了算新的一次。 */
+  intent?: { id: string; key: number } | null;
+}) {
   const remote = !!useApp().remote;
   const list = useLoad(pluginList);
   const [query, setQuery] = useState("");
@@ -115,6 +125,15 @@ export function PluginsPage({ insetLeft, cwd }: { insetLeft: boolean; cwd: strin
       setSelected(path);
     });
   };
+
+  // 列表到了再选；同一次意图只选一回，之后用户点别的不跟他抢。
+  const intentDone = useRef<number | null>(null);
+  useEffect(() => {
+    if (!intent || intentDone.current === intent.key || !data) return;
+    intentDone.current = intent.key;
+    const row = plugins.find((p) => p.id === intent.id && p.running) ?? plugins.find((p) => p.id === intent.id);
+    if (row) pick(row.path);
+  }, [intent, data]);
 
   const pickFlow = (name: string) => {
     if (name === flowName) return;
@@ -482,6 +501,15 @@ function PluginDetail({
           </div>
         </div>
         {plugin.error && <div className="rounded-lg border border-[#fee2e2] bg-[#fef2f2] px-3 py-2 text-xs break-words text-[#d70015]">{plugin.error}</div>}
+        {plugin.fault && (
+          <div className="flex flex-col gap-1 rounded-lg border border-[#fee2e2] bg-[#fef2f2] px-3 py-2 text-xs text-[#d70015]">
+            <span className="font-medium">
+              {plugin.fault.hook} 出错 {plugin.fault.count} 次
+              {plugin.fault.guard && "：没法判断一次调用行不行，会改东西的都会先问你。修好重新加载，或者停用它"}
+            </span>
+            <span className="font-mono whitespace-pre-wrap break-words">{plugin.fault.message}</span>
+          </div>
+        )}
         {actionError && <div className="text-xs text-[#d70015]">{actionError}</div>}
         {reloadNote && <div className="text-xs text-[#248a3d]">{reloadNote}</div>}
         {owner && (

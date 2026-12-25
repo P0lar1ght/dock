@@ -1027,6 +1027,7 @@ impl LoopHandle {
 
     pub async fn run(&self, prompt: impl Into<String>) -> Result<TurnOutcome> {
         let prompt = prompt.into();
+        self.begin_turn();
         let out = with_exec_ctx_async(
             self.ctx.clone(),
             self.driver.handle_prompt(&self.ctx, prompt),
@@ -1038,6 +1039,7 @@ impl LoopHandle {
 
     /// Drain child messages / turn-end notices into the parent session and sample.
     pub async fn continue_mailbox(&self) -> Result<TurnOutcome> {
+        self.begin_turn();
         let out = with_exec_ctx_async(self.ctx.clone(), grok_continue_mailbox(&self.ctx)).await;
         self.end_turn(&out);
         out
@@ -1045,14 +1047,24 @@ impl LoopHandle {
 
     /// Hidden GoalSummary turn: reminder then sample, no user bubble.
     pub async fn continue_goal(&self) -> Result<TurnOutcome> {
+        self.begin_turn();
         let out = with_exec_ctx_async(self.ctx.clone(), grok_continue_goal(&self.ctx)).await;
         self.end_turn(&out);
         out
     }
 
+    fn begin_turn(&self) {
+        if let Some(turn) = self.ctx.get::<TurnControl>(TURN) {
+            turn.begin();
+        }
+    }
+
     /// 成功、出错、取消都发：流式事件分不出哪段是最后一段，一轮何时结束只有这里知道。
     /// 错误只有这里拿得到（TUI 以外没人等这一轮的返回值），所以顺带报出去。
     fn end_turn(&self, out: &Result<TurnOutcome>) {
+        if let Some(turn) = self.ctx.get::<TurnControl>(TURN) {
+            turn.finish();
+        }
         let status = match out {
             Ok(_) => TurnEndStatus::Completed,
             Err(Error::Cancelled) => TurnEndStatus::Cancelled,

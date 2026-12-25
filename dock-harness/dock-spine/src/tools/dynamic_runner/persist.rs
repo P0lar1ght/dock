@@ -1380,6 +1380,8 @@ pub struct DiskPluginView {
     pub shadowed_by: Option<PathBuf>,
     /// 读不起来、启动失败、或最近一次 reload 失败的原因。
     pub error: Option<String>,
+    /// 在跑，但回调出过错（钩子拼错函数名这类）。
+    pub fault: Option<super::registry::Fault>,
     /// 项目自带的插件，现在这份内容用户还没点过头，所以没装（见
     /// [`DynamicRunner::disk_plugin_trusted`]）。
     /// 用户自己触发的加载（设置页「立即加载」、`cordis_plugin reload`）就是点头。
@@ -1448,6 +1450,10 @@ impl DynamicRunner {
                     running: here && rec.is_some_and(|r| r.run.is_some()),
                     shadowed_by,
                     error: if here { rec.and_then(failure) } else { None },
+                    fault: rec
+                        .filter(|_| here)
+                        .and_then(|r| r.run.as_ref())
+                        .and_then(|run| run.fault.lock().unwrap().clone()),
                     untrusted,
                 });
             }
@@ -1463,6 +1469,7 @@ impl DynamicRunner {
                 running: false,
                 shadowed_by: None,
                 error: Some(b.error),
+                fault: None,
                 untrusted: false,
             }));
         }

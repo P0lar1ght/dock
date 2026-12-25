@@ -996,6 +996,12 @@ pub fn plugin_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
                 "running": p.running,
                 "shadowedBy": p.shadowed_by.map(|d| d.display().to_string()),
                 "error": p.error,
+                "fault": p.fault.map(|f| json!({
+                    "hook": f.hook,
+                    "message": f.message,
+                    "count": f.count,
+                    "guard": f.guard
+                })),
                 "untrusted": p.untrusted
             })
         })

@@ -255,6 +255,8 @@ export const usePanelMenuItems = () => panelMenuItems;
 export interface PanelEntryGroupProps {
   /** 在右侧打开一个面板（宿主给）。 */
   onOpen: (kind: string) => void;
+  /** 正在看的会话；新对话页是 `null`。 */
+  threadId: string | null;
 }
 
 /** 一组入口行：插件面板、MCP 应用这些「挂载了才有」的入口。 */

@@ -11,11 +11,11 @@ import { flushSync } from "react-dom";
 import { CircleX, TriangleAlert, type LucideIcon } from "lucide-react";
 import type { StatusItem, Tone } from "dock-core";
 import { Popover } from "../../components/Popover";
-import { useFeatureHost } from "../registry";
+import { askApp, useFeatureHost, type FeatureHost } from "../registry";
 import { useDockClient } from "../../dock/store";
 import { TONE_PILL } from "./ViewTree";
 import { surfaceKind } from "./panelKind";
-import { alertsOf } from "./place";
+import { alertsOf, faultyPlugin } from "./place";
 import { useStatusItems } from "./status";
 
 const TONE_ICON: Partial<Record<Tone, LucideIcon>> = {
@@ -103,8 +103,8 @@ function useFit(
   return fit;
 }
 
-export function StatusItems() {
-  return <StatusItemsView items={alertsOf(useStatusItems(useDockClient()))} />;
+export function StatusItems({ threadId }: { threadId: string }) {
+  return <StatusItemsView items={alertsOf(useStatusItems(threadId, useDockClient()))} />;
 }
 
 /** 不连 Dock 的画法（预览页直接喂假数据）。 */
@@ -115,7 +115,6 @@ export function StatusItemsView({ items }: { items: StatusItem[] }) {
   const limit = useFit(ref, measureRef, items.map((i) => `${i.tone}:${i.text}`).join("\n"));
   const shown = items.slice(0, Math.max(0, limit));
   const rest = items.slice(Math.max(0, limit));
-  const open = (item: StatusItem) => item.surface && host.openPanel(surfaceKind(item.surface));
   // 同一个外层元素一直挂着（`useFit` 从它找工具栏那一行），没有状态项时藏起来。
   return (
     <div
@@ -138,7 +137,7 @@ export function StatusItemsView({ items }: { items: StatusItem[] }) {
       </div>
       </div>
       {shown.map((item) => (
-        <StatusPill key={item.id} item={item} onOpen={() => open(item)} />
+        <StatusPill key={item.id} item={item} onOpen={opener(host, item)} />
       ))}
       {rest.length > 0 && (
         <Popover
@@ -152,14 +151,15 @@ export function StatusItemsView({ items }: { items: StatusItem[] }) {
               <div className="px-2.5 pb-1 pt-2 text-[11px] font-semibold tracking-[0.275px] text-ink-4">其它提醒 · {rest.length}</div>
               {rest.map((item) => {
                 const Icon = TONE_ICON[item.tone];
+                const open = opener(host, item);
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    disabled={!item.surface}
+                    disabled={!open}
                     onClick={() => {
                       close();
-                      open(item);
+                      open?.();
                     }}
                     className="motion-colors flex items-start gap-2.5 px-2.5 py-2 text-left hover:bg-[#0a84ff14] disabled:hover:bg-transparent"
                   >
@@ -181,6 +181,14 @@ export function StatusItemsView({ items }: { items: StatusItem[] }) {
   );
 }
 
+/** 点一项去哪：插件的面板；插件出错的那种去插件页看报错。没有去处回 `undefined`。 */
+function opener(host: FeatureHost, item: StatusItem): (() => void) | undefined {
+  const plugin = faultyPlugin(item);
+  if (plugin) return () => void askApp("dock:open-plugins", { id: plugin });
+  const { surface } = item;
+  return surface ? () => host.openPanel(surfaceKind(surface)) : undefined;
+}
+
 const pillClass = (tone: Tone) =>
   `motion-colors flex h-6 max-w-[120px] shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium leading-none ${TONE_PILL[tone]}`;
 
@@ -197,14 +205,14 @@ function PillFace({ item, textRef }: { item: StatusItem; textRef?: React.Ref<HTM
   );
 }
 
-function StatusPill({ item, onOpen }: { item: StatusItem; onOpen: () => void }) {
+function StatusPill({ item, onOpen }: { item: StatusItem; onOpen?: () => void }) {
   const textRef = useRef<HTMLSpanElement>(null);
   const [cut, setCut] = useState(false);
   return (
     <span className="group relative flex">
       <button
         type="button"
-        disabled={!item.surface}
+        disabled={!onOpen}
         onClick={onOpen}
         onMouseEnter={() => {
           const el = textRef.current;
@@ -219,7 +227,7 @@ function StatusPill({ item, onOpen }: { item: StatusItem; onOpen: () => void }) 
         <span className="pointer-events-none absolute bottom-[calc(100%+8px)] right-0 z-30 flex w-max max-w-[296px] flex-col gap-1 rounded-lg bg-ink px-2.5 py-1.5 opacity-0 shadow-lg transition-opacity delay-300 duration-[var(--dur-fast)] group-hover:opacity-100">
           {cut && <span className="text-[11px] font-medium leading-none text-white">{item.text}</span>}
           {item.tooltip && (
-            <span className={`text-[11px] leading-none ${cut ? "text-[#aeaeb2]" : "font-medium text-white"}`}>{item.tooltip}</span>
+            <span className={`text-[11px] leading-snug ${cut ? "text-[#aeaeb2]" : "font-medium text-white"}`}>{item.tooltip}</span>
           )}
         </span>
       )}

@@ -30,7 +30,8 @@ export const surfaceAction = (id: string, action: string) => dock.call("surface/
 export const surfaceWeb = (id: string) => dock.call("surface/web", { id }).then(parseSurfaceWeb);
 
 // 下面几个在会话里用（输入框状态项、工具卡视图）：`c` 是会话那台（`useDockClient()`），默认前台。
-export const statusList = (c: DockClient = dock) => c.call("status/list").then(parseStatusItems);
+/** 某个会话看到的状态项（它自己的优先，没有用所有会话共用的）；`null` = 只要共用的。老 Dock 不分会话。 */
+export const statusList = (threadId: string | null, c: DockClient = dock) => c.call("status/list", { threadId }).then(parseStatusItems);
 
 export const toolViewNames = (c: DockClient = dock) => c.call("tool/views").then(parseToolViews);
 

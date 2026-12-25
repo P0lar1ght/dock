@@ -21,6 +21,7 @@ mod rhai_packages;
 mod rhai_regex;
 mod rhai_secret;
 mod rhai_time;
+mod wait;
 
 use std::sync::{Arc, Mutex};
 
@@ -78,11 +79,13 @@ pub(crate) use persist::{load_dir, valid_disk_id};
 pub(crate) fn rhai_host_inline_too_large() -> &'static str {
     rhai_host::INLINE_TOO_LARGE
 }
-pub use registry::{Attempt, AttemptStatus, Package, PersistScope, PluginOrigin, RunMode, Surface};
+pub use registry::{
+    Attempt, AttemptStatus, Fault, Package, PersistScope, PluginOrigin, RunMode, Surface,
+};
 pub use rhai_host::{builtins_lines, RhaiBag, RhaiBags};
 pub use rhai_secret::{delete_secret, secret_names, set_secret};
 
-use registry::SurfaceCell;
+use registry::{FaultCell, SurfaceCell};
 use rhai_host::{MAX_FILE_SOURCE, MAX_INLINE_SOURCE};
 
 /// Rhai 源码从哪来。
@@ -175,6 +178,8 @@ pub struct RunView {
     pub waiting_for: Vec<String>,
     /// 这次运行实际登记的工具 / 斜杠 / 面板 / 钩子。
     pub surface: Surface,
+    /// 跑起来以后回调出的错。
+    pub fault: Option<Fault>,
 }
 
 pub(crate) struct Inner {
@@ -489,6 +494,7 @@ impl DynamicRunner {
             .ok_or_else(|| format!("factory {} is no longer registered", plan.factory))?;
         // 每次启动一本新账：失败的那次登记了一半的东西已经随 fiber 回滚，不该留在账上。
         let surface: SurfaceCell = Default::default();
+        let fault: FaultCell = Default::default();
         let built = if plan.factory == RHAI_FACTORY {
             let source = plan
                 .source
@@ -509,7 +515,9 @@ impl DynamicRunner {
                     plugin_dir,
                     disk_backed: plan.disk_backed,
                     http_allow: plan.http_allow.clone(),
+                    title: plan.name.clone(),
                     surface: surface.clone(),
+                    fault: fault.clone(),
                 },
             )?
         } else {
@@ -533,6 +541,7 @@ impl DynamicRunner {
             plan.inject,
             plan.provides,
             surface,
+            fault,
         )
         .await
     }
@@ -744,6 +753,7 @@ impl DynamicRunner {
         inject: Vec<String>,
         provides: Vec<String>,
         surface: SurfaceCell,
+        fault: FaultCell,
     ) -> Result<RunReceipt, String> {
         let previous = {
             let mut inner = self.inner.lock().unwrap();
@@ -787,6 +797,7 @@ impl DynamicRunner {
                             inject: inject.clone(),
                             provides: provides_live.clone(),
                             surface,
+                            fault,
                         });
                         rec.current_package_id = Some(package_id.to_string());
                         rec.next_package_id = None;
@@ -872,6 +883,8 @@ pub(crate) enum DefineTarget {
 
 #[derive(Clone)]
 struct Plan {
+    /// 给人看的名字（`plugin.toml` 的 `name`）。
+    name: String,
     factory: String,
     contrib: Option<SlashEntry>,
     source: Option<String>,
@@ -935,6 +948,7 @@ fn resolve_plan(
         _ => {}
     }
     Ok(Plan {
+        name: pkg.name.clone(),
         factory: pkg.factory.clone(),
         contrib: pkg.contrib.clone(),
         source: pkg.source.clone(),
@@ -965,6 +979,7 @@ fn snapshot_row(ctx: &Context, rec: &PluginRec) -> SnapshotRow {
                 .collect(),
             waiting_for: waiting,
             surface: run.surface.lock().unwrap().clone(),
+            fault: run.fault.lock().unwrap().clone(),
         }
     });
     SnapshotRow {

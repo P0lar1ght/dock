@@ -152,9 +152,11 @@ named service `"tool.views"`：按工具名登记渲染函数，拿这一次调�
 - `surface`：点它打开哪个插件面板；
 - Rhai：`host.set_status(#{ ... })` 第一次登记、之后同 id 改内容，`host.clear_status(id)` 去掉；
   包停了自动消失；
+- 按会话：回合里（工具、流程钩子、`session/entry`）设的只给那个会话看，别处设的、或写了 `scope: "all"` 的
+  给所有会话看，并盖掉之前各会话自己的；看一个会话时它自己的优先；
 - 旧的 slot `hud: true` 也在列表里（文字是正文第一行，`surface` 指向它）；
 - 终端：快捷键条那一行右侧「● 文字」，放不下的折成「+N」；
-- GUI：`status/list` + 推送 `status/changed`（只认受信连接）。
+- GUI：`status/list { threadId }` + 推送 `status/changed`（只认受信连接）。
   - 平时写在右侧工具面板「插件」一组里，跟着 `surface` 指的那个面板；没有面板的单独一行；
     开头和面板标题重复的那段不再写一遍（「出口 IP：未检测」跟在「出口 IP」下面只写「未检测」）；
   - 只有 `warning` / `danger` 才进输入框工具栏：要人看一眼的才用这两种色调；

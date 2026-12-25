@@ -36,18 +36,19 @@
             if s.len() > n { s.sub_string(0, n) + "…" } else { s }
         };
 
+        // 计数跨会话，状态也给所有会话看同一份（不写 scope 的话，回合里设的只算那个会话）。
         let refresh = |host, state| {
             let show = host.setting("show_status");
             if show == false {
                 host.clear_status("activity");
             } else if state.running {
                 host.set_status(#{ id: "activity", text: `运行中 · 第 ${state.step} 步`, tone: "accent",
-                    tooltip: "Agent 正在工作，点开看活动", surface: "activity" });
+                    tooltip: "Agent 正在工作，点开看活动", surface: "activity", scope: "all" });
             } else if !state.recording {
-                host.set_status(#{ id: "activity", text: "记录已暂停", tone: "muted", surface: "activity" });
+                host.set_status(#{ id: "activity", text: "记录已暂停", tone: "muted", surface: "activity", scope: "all" });
             } else {
                 host.set_status(#{ id: "activity", text: `空闲 · 工具 ${state.total} 次`,
-                    tooltip: `已完成 ${state.turns} 轮`, surface: "activity" });
+                    tooltip: `已完成 ${state.turns} 轮`, surface: "activity", scope: "all" });
             }
             host.slot_changed("activity");
         };

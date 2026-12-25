@@ -1,7 +1,8 @@
 //! `status/*`：插件的状态项（`"status.items"`，含 `hud` 插槽）投给 GUI。
 //!
-//! - `status/list {}` → `{ items: [{ id, text, tone, tooltip, surface }] }`：
-//!   文字是插件给的内容，只给受信连接（同 `surface/get`）。
+//! - `status/list { threadId? }` → `{ items: [{ id, text, tone, tooltip, surface }] }`：
+//!   文字是插件给的内容，只给受信连接（同 `surface/get`）。带 `threadId` 给那个会话看到的
+//!   （它自己的优先，没有用共用的），`null` 只给共用的，不带给最近写的（老客户端）。
 //! - 推送 `status/changed { id }`（连接级）：状态项增删改了，或 `hud` 插槽变了。
 
 use serde_json::{json, Value};
@@ -14,6 +15,7 @@ use dock_spine::{
 use crate::handle::GatewayHandle;
 use crate::methods::{method, register_methods, GatewayMethods, MethodPolicy, GATEWAY_METHODS};
 use crate::protocol::{self, RpcError};
+use crate::threads;
 
 /// 状态项这一块：`status/list` 与推送 `status/changed`。
 pub fn gateway_status() -> Plugin {
@@ -29,7 +31,7 @@ pub fn gateway_status() -> Plugin {
                         trusted_only: true,
                         ..MethodPolicy::default()
                     },
-                    method(|gw, _| async move { list(&gw) }),
+                    method(|gw, params| async move { list(&gw, &params) }),
                 )],
             )?;
             // 状态项本身变了推一条；插槽变了只在它是 `hud`（也在列表里）或刚被注销
@@ -63,11 +65,20 @@ pub fn gateway_status() -> Plugin {
 }
 
 /// 没挂状态项服务就是空表，不报错。
-fn list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
+fn list(gateway: &GatewayHandle, params: &Value) -> Result<Value, RpcError> {
     let items: Vec<Value> = gateway
         .ctx()
         .get::<StatusItems>(STATUS_ITEMS)
-        .map(|s| s.list())
+        .map(|s| match params.get("threadId") {
+            None => s.list(),
+            Some(Value::Null) => s.list_for(None),
+            Some(_) => {
+                // 没开着的会话：线程 id 就是会话 id。
+                let id = threads::thread_param(params);
+                let id = threads::resolve(gateway, &id).map_or(id, |page| page.session_id());
+                s.list_for(Some(&id))
+            }
+        })
         .unwrap_or_default()
         .into_iter()
         .map(|i| {

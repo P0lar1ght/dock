@@ -81,6 +81,7 @@ export function ToolPanel({
   sideChatActive = false,
   onToggleReview,
   onOpenFeature,
+  threadId,
   open = true,
   sideToggle,
 }: {
@@ -100,6 +101,8 @@ export function ToolPanel({
   onToggleReview?: () => void;
   /** 在右侧打开一个功能登记的面板（插件面板、MCP 应用）。 */
   onOpenFeature?: (kind: string) => void;
+  /** 正在看的会话（插件状态按会话取）；新对话页是 `null`。 */
+  threadId: string | null;
   /** 右侧区域是否展开：收起时内容淡出（外层同时把宽度收到 0）。 */
   open?: boolean;
   /** 头栏最右边（折叠右侧这一栏）。 */
@@ -159,7 +162,7 @@ export function ToolPanel({
         ))}
         {/* 功能登记的入口（插件面板、MCP 应用）：挂在的面板各一行。 */}
         {entryGroups.map((Group, i) => (
-          <Group key={i} onOpen={(kind) => onOpenFeature?.(kind)} />
+          <Group key={i} threadId={threadId} onOpen={(kind) => onOpenFeature?.(kind)} />
         ))}
       </div>
     </aside>
