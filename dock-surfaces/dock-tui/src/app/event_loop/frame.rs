@@ -623,7 +623,12 @@ pub(super) fn draw(
             if !overlay.is_open() {
                 match ctx.get::<StatusItems>(STATUS_ITEMS) {
                     Some(status) => {
-                        let items = status.list();
+                        // 只看这一页会话的：别的页的插件状态不串过来。
+                        let session = ctx
+                            .get::<Sessions>(SESSIONS)
+                            .map(|s| s.live_session_id())
+                            .filter(|id| !id.is_empty());
+                        let items = status.list_for(session.as_deref());
                         let theme = Theme::current();
                         let used = crate::views::status_items::render(
                             frame.buffer_mut(),

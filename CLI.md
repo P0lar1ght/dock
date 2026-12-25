@@ -202,7 +202,7 @@ order: 10
 | 插件卡片 | 插件挂在一轮回答下面的卡片（Rhai `host.card`）：终端在发卡时记一条通知（标题「插件 id · 卡片标题」），按钮只在 GUI 上点 |
 | `/cordis` | Notice：插件目录与各自状态一览；有设置卡的插件另列一段「插件设置」（普通字段给当前值，密钥只说已设置 / 未设置）。`/cordis set <插件 id> <key> <值>` 改一项：值能按 JSON 解析就按 JSON（数字、`true` / `false`、`null` 清回默认），否则当文字；按插件的 schema 校验，不合法底栏闪原因；写密钥字段时这条输入不留在上箭头历史里 |
 | 插件工具卡视图 | 插件给某个工具登记了卡片视图（`"tool.views"`，Rhai `host.register_tool_view` 或 `register_tool` 的 `view`）：展开那张工具卡时头照旧，正文换成插件给的视图（`docs/PLUGIN-VIEWS.md`）；插件这次回 `()` 或已卸下就照旧画原始输出 |
-| 插件状态项 | `"status.items"`（Rhai `host.set_status`）与 `hud: true` 的插槽（正文第一行）画在快捷键条那一行**右侧**：「● 文字」按色调上色，单项超宽截断，放不下的折成「+N」；快捷键条让出那几列。没挂状态项服务的装配退回老样子（`hud` 进快捷键条） |
+| 插件状态项 | `"status.items"`（Rhai `host.set_status`）与 `hud: true` 的插槽（正文第一行）画在快捷键条那一行**右侧**，只列这一页会话看到的：「● 文字」按色调上色，单项超宽截断，放不下的折成「+N」；快捷键条让出那几列。没挂状态项服务的装配退回老样子（`hud` 进快捷键条） |
 | `/preset` 画布 | 左侧完整目录（当前 `"tools"`，右侧工具简介）、右侧本预设工具集。身份区列出本模式 `agents/` id。Enter 左加右删。名册 `n`/`d` 新建或复制默认写项目 `.dock/presets/<id>/`；改内置会写到 `~/.dock/presets/<id>/agent.yml` 覆盖。Esc 从画布回名册 |
 | 覆盖层边框 | 右上角 `[✗]` 关窗（点它 / Esc）。**鼠标停上去提亮**（`text_primary` + 粗体，Grok close 按钮同款），移开复位灰色。浮动框（`/tasks` `/mcps` `/workflow` `/usage` `/help` `/resume` `/history` `/find` `/goal` `/settings` `/pair` 与 Notice 类）与全屏框（`/preset`、欢迎页会话 picker）共用同一支 chrome，全屏边框视图（子代理 / 后台任务）的 `[✗]` 同样跟随 |
 | 欢迎页 | 空会话是 **Grok hero box**：圆角方框、左边 braille logo、右边 `Dock` + 版本 + 一句说明 + 菜单（新会话 / 恢复 / 退出）。窄窗改成框内上下叠。点击菜单行仍走原来的快捷键。 |

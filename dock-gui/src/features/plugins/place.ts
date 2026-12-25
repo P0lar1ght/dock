@@ -9,6 +9,11 @@ export function alertsOf(items: StatusItem[]): StatusItem[] {
   return (["danger", "warning"] satisfies Tone[]).flatMap((tone) => items.filter((i) => i.tone === tone));
 }
 
+/** Dock 自己挂的「某插件出错」：回插件 id，点它去插件页看是哪一行；别的回 `null`。 */
+export function faultyPlugin(item: StatusItem): string | null {
+  return item.id.startsWith("plugin-fault:") ? item.id.slice("plugin-fault:".length) : null;
+}
+
 export interface PanelStatus {
   text: string;
   tone: Tone;

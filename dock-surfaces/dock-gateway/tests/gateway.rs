@@ -8659,6 +8659,22 @@ async fn status_items_reach_the_gui() {
         .wait_notification("status/changed", Duration::from_secs(5))
         .await;
     assert_eq!(pushed["params"]["id"], "deploy", "{pushed}");
+
+    // 按会话看：那个会话自己的优先，别的会话用共用的；`null` 只给共用的；不带 = 最近写的。
+    let sessions = root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.assign_ephemeral_id();
+    let live = sessions.live_session_id();
+    assert!(status.update_in(Some(&live), token, StatusItem::new("deploy", "这个会话的")));
+    for (params, text) in [
+        (json!({ "threadId": "live" }), "这个会话的"),
+        (json!({ "threadId": live }), "这个会话的"),
+        (json!({ "threadId": "not-open" }), "已部署"),
+        (json!({ "threadId": null }), "已部署"),
+        (json!({}), "这个会话的"),
+    ] {
+        let got = gui.call("status/list", params.clone()).await;
+        assert_eq!(got["result"]["items"][0]["text"], text, "{params}");
+    }
 }
 
 /// 配对网页拿不到状态项（文字是插件内容）。

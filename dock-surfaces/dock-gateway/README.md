@@ -162,7 +162,7 @@ ticket 由 `PairingStore::issue_trusted` 签出：不要求绑定、不经 TUI �
 | `mcp/login { name }` | HTTP 服务器的浏览器 OAuth，等授权完才回 |
 | `cua/status` / `cua/action` | cua-driver 状态机；`install` / `grant` 在后台跑，进度靠轮询 `cua/status` |
 | `browser/status` | 内置浏览器状态 + 有头偏好 |
-| `plugin/list` | 插件目录（Dock 自带 + 用户级 + 每个已知项目，按根分组、按目录认；`scope` 是 `bundled` / `user` / `project`，`policy: true` = 这个 id 是 Dock 自带的策略，预设名单管不住它；顶层带 `bundledRoot`），带运行状态与最近的错误；项目自带、还没点过头的插件 `untrusted: true`（`plugin/enable` 就是同意） |
+| `plugin/list` | 插件目录（Dock 自带 + 用户级 + 每个已知项目，按根分组、按目录认；`scope` 是 `bundled` / `user` / `project`，`policy: true` = 这个 id 是 Dock 自带的策略，预设名单管不住它；顶层带 `bundledRoot`），带运行状态与最近的错误；在跑但回调出过错的带 `fault { hook, message, count, guard }`（`guard` = 是 `tools/pre-execute` 拦截钩子，没有就是 `null`，停掉或换版清零）；项目自带、还没点过头的插件 `untrusted: true`（`plugin/enable` 就是同意） |
 | `plugin/enable` / `plugin/delete { path }` | 按插件目录启停 / 删除；启用 = 读最新文件重载，失败回到上一版；目录必须在某个插件根下。自带插件不能删；删的是盖住自带策略的那份时，自带的装回来 |
 | `plugin/customize { path }` | 把 Dock 自带的插件复制到 `~/.dock/plugins/<id>/` 并换上它（自带的源码随 Dock 更新、启动时重写，要改就改这份）；回列表，外加 `path` = 复制出来的目录。用户级已有同名的报错；复制的那份跑不起来就换回自带的并报错 |
 | `skill/list` | 每层发现的技能：关掉的也列（`enabled: false`），被同名盖住的标 `shadowed`，Dock 自带的标 `builtin`，`~/.agents/skills` 里的标 `shared` |
@@ -1154,8 +1154,11 @@ agent 一轮里改了哪些文件，不管用的是编辑工具、命令、插�
 
 ### 插件状态项（能力 `statusItems`，`handlers/status.rs`）
 
-- `status/list {}` → `{ items: [{ id, text, tone, tooltip, surface }] }`：
+- `status/list { threadId? }` → `{ items: [{ id, text, tone, tooltip, surface }] }`：
+  - 带 `threadId`：那个会话看到的（它自己的优先，没有用所有会话共用的）；`null`：只要共用的；
+    不带：每项给最近写的那份（老客户端）；
   - 含 `hud: true` 的插槽（文字是正文第一行，`surface` 指向它）；
+  - 插件回调出错时 Dock 自己挂一项：id `plugin-fault:<插件 id>`，拦截钩子是 `danger`，别的是 `warning`；
   - 文字是插件内容，只给受信连接；没挂状态项服务时回空表。
 - 推送 `status/changed { id }`：连接级。状态项增删改、或插槽变了时到。
 

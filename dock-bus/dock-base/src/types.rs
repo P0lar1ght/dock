@@ -578,6 +578,7 @@ pub struct PreExecute {
     arguments: String,
     denied: Option<String>,
     asked: Option<String>,
+    broken: Option<String>,
 }
 
 impl PreExecute {
@@ -594,6 +595,7 @@ impl PreExecute {
             arguments: arguments.into(),
             denied: None,
             asked: None,
+            broken: None,
         }
     }
 
@@ -654,6 +656,23 @@ impl PreExecute {
         if self.asked.is_none() {
             self.asked = Some(reason.into());
         }
+    }
+
+    /// A guard crashed and could not say whether this call is fine. Not the same as
+    /// "no opinion": the registry asks the user when the call would need
+    /// permission, and lets read-only calls through. First reason stands.
+    pub fn guard_broke(&mut self, reason: impl Into<String>) {
+        if self.broken.is_none() {
+            self.broken = Some(reason.into());
+        }
+    }
+
+    /// Why no guard verdict is available, unless some handler denied the call.
+    pub fn broken_guard(&self) -> Option<&str> {
+        if self.denied.is_some() {
+            return None;
+        }
+        self.broken.as_deref()
     }
 
     /// Why a handler wants the user asked, unless the call is denied outright.

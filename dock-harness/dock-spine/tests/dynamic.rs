@@ -3660,6 +3660,217 @@ async fn a_pre_execute_ask_prompts_even_under_auto_approve() {
     assert!(perms.front().is_none());
 }
 
+fn fault_alerts(root: &Context) -> Vec<dock_spine::StatusItem> {
+    root.require::<dock_spine::StatusItems>(dock_spine::STATUS_ITEMS)
+        .unwrap()
+        .list()
+        .into_iter()
+        .filter(|i| i.id.starts_with("plugin-fault:"))
+        .collect()
+}
+
+/// 回归：拦截插件自己出错（拼错函数名、回了认不得的形状）以前等于放行，只有一行 stderr。
+/// 现在会改东西的调用要人点头（自动批准也不算），只读的照常跑；界面上报警，修好重载就撤。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_guard_asks_before_calls_that_change_things() {
+    for (id, body) in [
+        (
+            "typo",
+            r#"if c.args.command.to_lower_typo().contains("rm") { #{ deny: "no" } } else { () }"#,
+        ),
+        ("shape", r##"#{ block: "不许" }"##),
+    ] {
+        let root = boot_gated().await;
+        let source = |body: &str| {
+            format!("#{{ inject: [], apply: |host| {{ host.on(\"tools/pre-execute\", |c| {{ {body} }}); }} }}")
+        };
+        load_plugin(&root, id, &source(body)).await;
+        let perms = root.require::<Permissions>(PERMISSIONS).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("made");
+        let touch = format!(r#"{{"command":"touch {}"}}"#, file.display());
+
+        // 只读命令照常，不弹框。
+        let ok = exec(&root, "bash", r#"{"command":"echo fine"}"#).await;
+        assert!(ok.contains("fine"), "{id}: {ok}");
+        assert!(perms.front().is_none(), "{id}：只读的不该问");
+
+        let tools = tools_of(&root);
+        let arguments = touch.clone();
+        let call = tokio::spawn(async move {
+            tools
+                .execute(ToolCall {
+                    id: "t".into(),
+                    name: "bash".into(),
+                    arguments,
+                })
+                .await
+                .content
+        });
+        let prompt = wait_for_prompt(&perms).await;
+        assert!(
+            prompt.summary.contains("拦截插件出错")
+                && prompt.summary.contains(&format!("插件 {id}")),
+            "{}",
+            prompt.summary
+        );
+        perms.resolve(PermissionOptionKind::RejectOnce);
+        assert!(call.await.unwrap().contains("权限被拒绝"), "{id}");
+        assert!(!file.exists(), "{id}：拒了就不能跑");
+
+        let alerts = fault_alerts(&root);
+        assert_eq!(alerts.len(), 1, "{id}：错几次都只挂一个：{alerts:?}");
+        assert_eq!(alerts[0].tone, dock_base::view::Tone::Danger);
+        let seen = exec(&root, "cordis_inspect", &format!(r#"{{"id":"{id}"}}"#)).await;
+        assert!(seen.contains("callback error: tools/pre-execute"), "{seen}");
+
+        // 换掉这个插件也算会改东西：坏着的时候照样要人点头，模型不能自己把它摘掉。
+        let (page, fixed) = (root.clone(), source("()"));
+        let reload = tokio::spawn(async move { load_plugin(&page, id, &fixed).await });
+        wait_for_prompt(&perms).await;
+        perms.resolve(PermissionOptionKind::AllowOnce);
+        reload.await.unwrap();
+        // 修好以后不再问，报警也撤了。
+        exec(&root, "bash", &touch).await;
+        assert!(file.exists(), "{id}");
+        assert!(fault_alerts(&root).is_empty(), "{id}");
+    }
+}
+
+/// 别的钩子抛错：这一轮照常，但要让人看见，只是警告。
+#[tokio::test]
+async fn a_throwing_hook_shows_up_as_a_warning() {
+    let root = boot_with_loop().await;
+    load_plugin(&root, "bang2", RHAI_THROWS).await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    let alerts = fault_alerts(&root);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert_eq!(alerts[0].tone, dock_base::view::Tone::Warning);
+    assert!(
+        alerts[0]
+            .tooltip
+            .as_deref()
+            .unwrap_or_default()
+            .contains("boom"),
+        "{alerts:?}"
+    );
+}
+
+/// 状态项按会话：在哪个会话的工具里设的就只在那个会话显示；`apply` 里设的、写了
+/// `scope: "all"` 的给所有会话。以前全局一份，别的会话一动，正在看的这个也跟着变。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_set_in_a_session_stays_in_that_session() {
+    let root = boot().await;
+    load_plugin(
+        &root,
+        "meter",
+        r#"#{ inject: ["tools", "status.items"], apply: |host| {
+            host.set_status(#{ id: "meter", text: "还没跑" });
+            host.register_tool(#{ name: "meter_set",
+                parameters: #{ type: "object", properties: #{ n: #{ type: "integer" }, all: #{ type: "boolean" } } },
+                execute: |a| {
+                    let item = #{ id: "meter", text: `命中 ${a.n}%` };
+                    if a.all == true { item.scope = "all"; }
+                    host.set_status(item);
+                    "ok"
+                } });
+        } }"#,
+    )
+    .await;
+    let page = |index: usize| {
+        let page = root.isolate(SESSIONS);
+        let sessions = Sessions::tab(page.clone(), index);
+        sessions.assign_ephemeral_id();
+        let id = sessions.live_session_id();
+        page.provide(SESSIONS, sessions).unwrap();
+        (page, id)
+    };
+    let ((a, a_id), (b, b_id)) = (page(2), page(3));
+    let status = root
+        .require::<dock_spine::StatusItems>(dock_spine::STATUS_ITEMS)
+        .unwrap();
+    let see = |id: &str| status.list_for(Some(id))[0].text.clone();
+    let set = |page: &Context, args: &str| {
+        let (page, arguments) = (page.clone(), args.to_string());
+        async move {
+            let out = tools_of(&page)
+                .execute_on(
+                    &page,
+                    ToolCall {
+                        id: "t".into(),
+                        name: "meter_set".into(),
+                        arguments,
+                    },
+                )
+                .await;
+            assert_eq!(out.content, "ok");
+        }
+    };
+    set(&a, r#"{"n":82}"#).await;
+    assert_eq!(
+        (see(&a_id), see(&b_id)),
+        ("命中 82%".into(), "还没跑".into())
+    );
+    set(&b, r#"{"n":12}"#).await;
+    assert_eq!(
+        (see(&a_id), see(&b_id)),
+        ("命中 82%".into(), "命中 12%".into())
+    );
+    set(&b, r#"{"n":50,"all":true}"#).await;
+    assert_eq!(
+        (see(&a_id), see(&b_id)),
+        ("命中 50%".into(), "命中 50%".into())
+    );
+}
+
+/// 回归：钩子在等工具（或模型）时按停止，以前要等它自己回来——钩子就跑在回合里，停止轮不到处理。
+/// 停是用户停的，不算插件出错。
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_turn_interrupts_a_hook_that_is_waiting() {
+    let root = boot_with_loop().await;
+    root.plugin(dock_spine::turn(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let _hang = tools_of(&root)
+        .register(
+            dock_spine::ToolSpec {
+                name: "hang".into(),
+                description: "never returns".into(),
+                parameters_json: "{}".into(),
+            },
+            std::sync::Arc::new(|_| Box::pin(std::future::pending())),
+        )
+        .unwrap();
+    load_plugin(
+        &root,
+        "waiter",
+        r#"#{ inject: ["tools"], apply: |host| {
+            host.on("agent/step-start", |s| { host.call_tool("hang", #{}); () });
+        } }"#,
+    )
+    .await;
+    let turn = root
+        .require::<dock_spine::TurnControl>(dock_spine::TURN)
+        .unwrap();
+    let handle = root.require::<LoopHandle>(AGENT_LOOP).unwrap();
+    let run = tokio::spawn(async move { handle.run("干活").await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!run.is_finished(), "钩子应该还在等");
+    turn.cancel();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(5), run)
+        .await
+        .expect("按了停止还停不下来")
+        .unwrap();
+    assert!(out.is_err(), "{out:?}");
+    assert!(fault_alerts(&root).is_empty(), "用户停的，不算插件出错");
+}
+
 /// `session/entry`：结构化的会话事件。工具那条带参数和结果，助手那条来自采样收尾。
 #[tokio::test]
 async fn session_entry_reports_user_tool_and_finished_samples() {

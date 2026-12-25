@@ -188,9 +188,9 @@ function StatusNote({ text, tone }: PanelStatus) {
 }
 
 /** 右侧工具面板里的「插件面板」一组：挂着的插件各一行；没有就整组不出现。 */
-export function PluginEntryGroup({ onOpen }: PanelEntryGroupProps) {
+export function PluginEntryGroup({ onOpen, threadId }: PanelEntryGroupProps) {
   const surfaces = useSurfaces();
-  const items = useStatusItems();
+  const items = useStatusItems(threadId);
   const loose = looseStatus(surfaces, items);
   if (surfaces.length === 0 && loose.length === 0) return null;
   return (

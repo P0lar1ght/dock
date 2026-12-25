@@ -17,6 +17,9 @@ pub struct TurnControl {
     /// 任何东西；能提前交还控制权的长工具（前台 bash 转后台）看它，循环取走插话
     /// 后清掉。
     yield_requested: AtomicBool,
+    /// 这一页正有一轮在跑。令牌停了之后要到下一轮开始才换新，不在一轮里的代码（面板按钮、
+    /// 斜杠）看令牌会把上一轮的停止当成自己的。
+    running: AtomicBool,
     /// 这一轮上游给的粘性路由令牌（见 `WirePolicy::turn_state_header`）：
     /// `(谁给的, 值)`。「谁给的」是调用方拼的键（provider、账号、模型），换了就不回传。
     /// 只活一轮：[`Self::reset`] 清掉。
@@ -28,6 +31,7 @@ impl TurnControl {
         Self {
             token: Mutex::new(CancellationToken::new()),
             yield_requested: AtomicBool::new(false),
+            running: AtomicBool::new(false),
             routing: Mutex::new(None),
         }
     }
@@ -69,6 +73,20 @@ impl TurnControl {
 
     pub fn clear_yield(&self) {
         self.yield_requested.store(false, Ordering::Relaxed);
+    }
+
+    /// 一轮开始 / 结束（[`crate::LoopHandle`] 标）。
+    pub(crate) fn begin(&self) {
+        self.running.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn finish(&self) {
+        self.running.store(false, Ordering::Relaxed);
+    }
+
+    /// 正在跑的这一轮的停止令牌；没有一轮在跑是 `None`。
+    pub(crate) fn stop_token(&self) -> Option<CancellationToken> {
+        self.running.load(Ordering::Relaxed).then(|| self.token())
     }
 
     pub fn cancel(&self) {

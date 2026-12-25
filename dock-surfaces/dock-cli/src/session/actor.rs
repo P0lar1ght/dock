@@ -68,8 +68,7 @@ pub(super) async fn run_session(
                             sessions.queue_user_images(pending.images.clone());
                         }
                     }
-                    let turn = run_turn(&ctx, text);
-                    tokio::pin!(turn);
+                    let turn = run_turn(ctx.clone(), text);
                     match drive_job(
                         &ctx,
                         &current_prompt_id,
@@ -102,8 +101,7 @@ pub(super) async fn run_session(
                     }
                 }
                 Job::GoalSummary => {
-                    let turn = run_goal_summary(&ctx);
-                    tokio::pin!(turn);
+                    let turn = run_goal_summary(ctx.clone());
                     match drive_job(
                         &ctx,
                         &current_prompt_id,
@@ -136,8 +134,7 @@ pub(super) async fn run_session(
                     }
                 }
                 Job::Compact(context) => {
-                    let job = run_compact(&ctx, context);
-                    tokio::pin!(job);
+                    let job = run_compact(ctx.clone(), context);
                     match drive_job(
                         &ctx,
                         &current_prompt_id,
@@ -174,8 +171,7 @@ pub(super) async fn run_session(
             .get::<Subagents>(SUBAGENTS)
             .is_some_and(|s| s.has_parent_notices(&page))
         {
-            let mailbox = run_mailbox(&ctx);
-            tokio::pin!(mailbox);
+            let mailbox = run_mailbox(ctx.clone());
             match drive_job(
                 &ctx,
                 &current_prompt_id,
@@ -496,28 +492,38 @@ fn apply_cmd(
     }
 }
 
+/// 正在跑的那一轮。单独一个任务：插件钩子是同步的，会占着自己的任务等（问模型、调工具），
+/// 和收指令的循环挤在一起时，停止、排队、插话都要等它回来才有人收。丢掉就停（收摊时）。
+struct JobTask(tokio::task::JoinHandle<PromptTurnResult>);
+
+impl Drop for JobTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // 绘制 / 布局 / 注册参数天然多，抽结构体只是把参数搬个家，留给需要时再拆
-async fn drive_job<F>(
+async fn drive_job(
     ctx: &Context,
     current_prompt_id: &Mutex<Option<String>>,
     job_id: String,
-    mut job: std::pin::Pin<&mut F>,
+    job: impl Future<Output = PromptTurnResult> + Send + 'static,
     cmd_rx: &mut mpsc::UnboundedReceiver<SessionCommand>,
     queue: &mut VecDeque<Pending>,
     queued: &AtomicUsize,
     snaps: &Mutex<Vec<QueuedItem>>,
     steerable: bool,
-) -> Drive
-where
-    F: Future<Output = PromptTurnResult>,
-{
+) -> Drive {
     *current_prompt_id.lock().unwrap() = Some(job_id);
     if let Some(turn) = ctx.get::<TurnControl>(TURN) {
         turn.reset();
     }
+    let mut job = JobTask(tokio::spawn(job));
     let result = loop {
         tokio::select! {
-            outcome = &mut job => break Drive::Done(outcome),
+            outcome = &mut job.0 => break Drive::Done(
+                outcome.unwrap_or_else(|e| Err(format!("这一轮异常中断：{e}"))),
+            ),
             cmd = cmd_rx.recv() => match cmd {
                 Some(SessionCommand::Shutdown) | None => {
                     request_cancel(ctx);
@@ -537,19 +543,19 @@ where
     result
 }
 
-async fn run_compact(ctx: &Context, extra: String) -> PromptTurnResult {
+async fn run_compact(ctx: Context, extra: String) -> PromptTurnResult {
     let compact = ctx
         .get::<Compact>(COMPACT)
         .ok_or_else(|| "压缩服务未挂载".to_string())?;
     let extra = extra.trim();
     compact
-        .run_on(ctx, (!extra.is_empty()).then_some(extra))
+        .run_on(&ctx, (!extra.is_empty()).then_some(extra))
         .await
         .map(|_| "已压缩上下文。".into())
         .map_err(|e| e.to_string())
 }
 
-async fn run_turn(ctx: &Context, text: String) -> PromptTurnResult {
+async fn run_turn(ctx: Context, text: String) -> PromptTurnResult {
     let handle = ctx
         .require::<LoopHandle>(AGENT_LOOP)
         .map_err(|e| e.to_string())?;
@@ -559,7 +565,7 @@ async fn run_turn(ctx: &Context, text: String) -> PromptTurnResult {
     }
 }
 
-async fn run_mailbox(ctx: &Context) -> PromptTurnResult {
+async fn run_mailbox(ctx: Context) -> PromptTurnResult {
     let handle = ctx
         .require::<LoopHandle>(AGENT_LOOP)
         .map_err(|e| e.to_string())?;
@@ -569,7 +575,7 @@ async fn run_mailbox(ctx: &Context) -> PromptTurnResult {
     }
 }
 
-async fn run_goal_summary(ctx: &Context) -> PromptTurnResult {
+async fn run_goal_summary(ctx: Context) -> PromptTurnResult {
     let handle = ctx
         .require::<LoopHandle>(AGENT_LOOP)
         .map_err(|e| e.to_string())?;
@@ -722,6 +728,49 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// 回归：流程钩子是同步的，占着这一轮的任务等。以前收指令的循环和它在同一个任务里，
+    /// 停止、排队都要等钩子自己回来才有人收——界面上按了停止没反应。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_and_queue_are_heard_while_a_hook_blocks_the_turn() {
+        let (root, handle, _started, _release) = held_session().await;
+        let turn = root.require::<TurnControl>(TURN).unwrap();
+        let (blocked, seen) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (blocked2, seen2) = (blocked.clone(), seen.clone());
+        let _hook = root
+            .on_waterfall(
+                dock_spine::STEP_START,
+                move |start: dock_spine::StepStart, args| {
+                    blocked2.store(true, Ordering::SeqCst);
+                    let from = std::time::Instant::now();
+                    while from.elapsed() < Duration::from_secs(5) {
+                        if turn.is_cancelled() {
+                            seen2.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    args.next::<dock_spine::StepStart>().unwrap_or(start)
+                },
+            )
+            .unwrap();
+        handle.submit("first", false);
+        wait_until("钩子占住这一轮", || blocked.load(Ordering::SeqCst)).await;
+        handle.submit("second", false);
+        wait_until("钩子等着的时候照样能排队", || {
+            handle.has_queued()
+        })
+        .await;
+        handle.cancel();
+        wait_until("钩子等着的时候停止有人收", || {
+            seen.load(Ordering::SeqCst)
+        })
+        .await;
+        let _ = handle.cmd_tx.send(SessionCommand::Shutdown);
     }
 
     /// 插话不取消正在跑的这一轮：采样照常收完，插话在下一个步骤边界并进这一轮，

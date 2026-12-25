@@ -368,6 +368,8 @@ export interface DiskPlugin {
   /** 同名插件已经从别处装上了。 */
   shadowedBy: string | null;
   error: string | null;
+  /** 在跑，但钩子 / 定时器出过错；`guard` = 是拦截钩子。老 Dock 没有。 */
+  fault?: { hook: string; message: string; count: number; guard: boolean } | null;
   /** 项目自带的插件，现在这份内容还没点过头，所以没装；点「立即加载」就是同意。 */
   untrusted?: boolean;
 }

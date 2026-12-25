@@ -121,6 +121,20 @@ impl Surface {
 
 pub type SurfaceCell = Arc<Mutex<Surface>>;
 
+/// 跑起来以后回调（钩子、定时器、会话事件）出的错。停掉或换版就清零。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fault {
+    /// 哪个钩子 / 回调。
+    pub hook: String,
+    pub message: String,
+    /// 这次运行一共错了几次。
+    pub count: u64,
+    /// 出错的是拦截钩子（`tools/pre-execute`）：它坏着的时候，会改东西的调用都要问用户。
+    pub guard: bool,
+}
+
+pub type FaultCell = Arc<Mutex<Option<Fault>>>;
+
 #[derive(Clone, Debug)]
 pub struct Run {
     pub plugin_run_id: String,
@@ -129,6 +143,7 @@ pub struct Run {
     pub inject: Vec<String>,
     pub provides: Vec<String>,
     pub surface: SurfaceCell,
+    pub fault: FaultCell,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

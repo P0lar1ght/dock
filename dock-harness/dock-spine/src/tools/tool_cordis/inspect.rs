@@ -30,7 +30,7 @@ use crate::tools::browser::Browser;
 use crate::tools::computer::Computer;
 use crate::tools::cron::Cron;
 use crate::tools::dynamic_runner::{
-    builtins_lines, find_disk, DiskPluginView, DynamicRunner, PersistScope, RhaiBags,
+    builtins_lines, find_disk, DiskPluginView, DynamicRunner, Fault, PersistScope, RhaiBags,
     PERSIST_SESSION,
 };
 use crate::tools::goal::Goal;
@@ -111,6 +111,9 @@ fn describe_plugins(runner: &DynamicRunner, roots: &[(PersistScope, PathBuf)]) -
         if let Some(err) = &v.error {
             lines.push(format!("    error: {}", first_line(err)));
         }
+        if let Some(f) = &v.fault {
+            lines.push(format!("    {}", fault_line(f)));
+        }
         if let Some(other) = &v.shadowed_by {
             lines.push(format!("    shadowed by {}", other.display()));
         }
@@ -127,6 +130,8 @@ const UNTRUSTED_HINT: &str = "not confirmed: a project plugin needs the user's g
 fn state_label(v: &DiskPluginView) -> &'static str {
     if v.running && v.error.is_some() {
         "running (last reload failed)"
+    } else if v.running && v.fault.is_some() {
+        "running (callback errors)"
     } else if v.running {
         "running"
     } else if v.error.is_some() {
@@ -140,6 +145,21 @@ fn state_label(v: &DiskPluginView) -> &'static str {
     } else {
         "not loaded"
     }
+}
+
+/// 在跑、但回调出过错的那一行：哪个钩子、几次、第一行报错。
+fn fault_line(f: &Fault) -> String {
+    let effect = if f.guard {
+        " (guard broken: calls that need permission now ask the user)"
+    } else {
+        ""
+    };
+    format!(
+        "callback error: {} ×{}{effect}: {}",
+        f.hook,
+        f.count,
+        first_line(&f.message)
+    )
 }
 
 fn first_line(text: &str) -> &str {
@@ -199,6 +219,10 @@ pub fn render_plugin(
     }
     if let Some(err) = view.as_ref().and_then(|v| v.error.as_ref()) {
         lines.push(format!("last error: {err}"));
+    }
+    if let Some(f) = view.as_ref().and_then(|v| v.fault.as_ref()) {
+        lines.push(fault_line(f));
+        lines.push(format!("  {}", f.message.replace('\n', "\n  ")));
     }
     if let Some(v) = view.as_ref().filter(|v| v.shadowed_by.is_some()) {
         lines.push(format!(

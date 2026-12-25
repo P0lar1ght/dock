@@ -202,6 +202,8 @@ let verdict = host.llm(#{ system: "只回 SAFE 或 RISKY", prompt: "这条命令
 
 - 用**这一页**的模型，不带工具，不进会话日志，不计入 `/usage`。请求失败会抛错。
 - 阻塞调用方：在钩子里调就卡住这一轮，写短。适合复审、分类、摘要、起标题。
+- 默认最多等 120 秒，`#{ prompt, timeout_secs: 30 }` 自己定（1–600）；在钩子里还受钩子的总时限管
+  （`hooks.md`「全部钩子的规矩」）。超时抛错。
 
 ## 跨重启的小存储：`host.load` / `host.save` / `host.forget`
 

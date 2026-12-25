@@ -91,7 +91,7 @@ MCP 要等模型来调；插件包在模型外面，每一次调用、每一轮�
 
 | 能力 | API | 说明 |
 | --- | --- | --- |
-| 拦 / 要确认一次调用 | `host.on("tools/pre-execute")` 返回 `#{ deny }` / `#{ ask }` / `#{ rewrite }` | `ask`：自动批准、「始终允许」都不算数（`PreExecute::ask`，单调，deny 优先）；载荷带解析好的 `args` |
+| 拦 / 要确认一次调用 | `host.on("tools/pre-execute")` 返回 `#{ deny }` / `#{ ask }` / `#{ rewrite }` | `ask`：自动批准、「始终允许」都不算数（`PreExecute::ask`，单调，deny 优先）；载荷带解析好的 `args`。**钩子自己出错不算放行**（`PreExecute::guard_broke`）：平常要过权限门的调用一律先问用户，只读的照常 |
 | 分出 agent 时定工作区 | `host.on("session/spawn")` | 载荷 `kind` / `parent` / `identity` / `agent` / `context` / `read_only` / `cwd` / `git` 和前面给的 `isolate` / `reminder`；回 `#{ isolate, reminder }`。只给磁盘插件；建树、报告、收尾由 Dock 做 |
 | 事后改结果 | `host.on("tools/execute")` | 载荷带这次调用的 `arguments` / `args`（注册表把参数经 task-local 交给同步跑的监听器）和 `identity` / `main` |
 | 结构化会话事件 | `host.on("session/entry")` | `user` / `assistant` / `tool` / `reminder` / `notice` / `turn-end`，带页身份；`assistant` 来自采样收尾事件 `llm/finished`（`LlmFinished`：最终输出 + 用量 + 缓存命中 + 费用） |

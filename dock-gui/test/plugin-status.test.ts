@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { StatusItem, SurfaceSummary, Tone } from "dock-core";
-import { alertsOf, looseStatus, statusOfPanel } from "../src/features/plugins/place.ts";
+import { alertsOf, faultyPlugin, looseStatus, statusOfPanel } from "../src/features/plugins/place.ts";
 
 const item = (id: string, text: string, tone: Tone = "default", surface: string | null = null): StatusItem => ({ id, text, tone, tooltip: null, surface });
 const panel = (id: string, title: string) => ({ id, title, hud: true, web: false }) as SurfaceSummary;
@@ -23,6 +23,11 @@ test("和标题重复的那段不写两遍", () => {
   assert.equal(say("出口 IP：未检测"), "未检测");
   assert.equal(say("出口 IP"), undefined);
   assert.equal(say("出口 IP 列表 3 条"), "出口 IP 列表 3 条");
+});
+
+test("Dock 挂的「某插件出错」认得出是哪个插件", () => {
+  assert.equal(faultyPlugin(item("plugin-fault:guard", "守门 出错", "danger")), "guard");
+  assert.equal(faultyPlugin(item("cache", "缓存 12%", "warning")), null);
 });
 
 test("没有面板、或面板不在了的状态单独列", () => {

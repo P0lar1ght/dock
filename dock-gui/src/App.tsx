@@ -145,6 +145,8 @@ export default function App() {
   const [navPage, setNavPage] = useState<NavPage | null>(null);
   // 「Agent 预设」整页要打开谁（`dock:open-presets { id?, create? }`）。
   const [presetIntent, setPresetIntent] = useState<PresetPageIntent | null>(null);
+  // 「插件」整页要选中谁（`dock:open-plugins { id? }`：输入框里点「某插件出错」）。
+  const [pluginIntent, setPluginIntent] = useState<{ id: string; key: number } | null>(null);
   // 「定时任务」整页一打开就新建的那一条（`dock:new-schedule`）。
   const [scheduleSeed, setScheduleSeed] = useState<ScheduleSeed | null>(null);
   /** 正从工作区模式去某个整页：模式卸下时会让经典界面打开它在看的会话，那会把整页收起，跳过这一次。 */
@@ -164,8 +166,11 @@ export default function App() {
       setPresetIntent({ ...d, key: Date.now() });
       setNavPage("presets");
     };
-    const openPlugins = () => {
+    const openPlugins = (e: Event) => {
+      e.preventDefault();
       leave();
+      const id = (e as CustomEvent<{ id?: string } | undefined>).detail?.id;
+      setPluginIntent(id ? { id, key: Date.now() } : null);
       setSettings(null);
       setBenchOpen(false);
       setNavPage("plugins");
@@ -964,7 +969,7 @@ export default function App() {
             />
           )}
           {navPage === "plugins" && (
-            <PluginsPage insetLeft={sidebarCollapsed} cwd={activeSession?.cwd ?? (lastCwd || null)} />
+            <PluginsPage insetLeft={sidebarCollapsed} cwd={activeSession?.cwd ?? (lastCwd || null)} intent={pluginIntent} />
           )}
           {FeaturePage && (
             <FeaturePage.Page
@@ -1117,6 +1122,7 @@ export default function App() {
                   onToggleReview={store.canReview() ? toggleReview : undefined}
                   // 入口行（插件面板、MCP 应用）：在右侧开一页，不弹独立窗。
                   onOpenFeature={(kind) => addPanel(kind as SidePanel)}
+                  threadId={activeSession?.id ?? null}
                   sideChatActive={!!activeSession && dock.asides.has(activeSession.id)}
                   open={sideShown}
                   sideToggle={sideToggle}

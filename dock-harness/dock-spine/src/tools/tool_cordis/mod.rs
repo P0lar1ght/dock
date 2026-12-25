@@ -256,6 +256,8 @@ pub struct PluginCheck {
     pub report: String,
     /// 登记上的模型工具（`--call` 从这里挑）。
     pub tools: Vec<String>,
+    /// 挂上的钩子。
+    pub hooks: Vec<String>,
 }
 
 /// 按 `cordis_plugin reload` 的同一条路把插件目录 `dir` 装到 `ctx` 上（一棵离线树，
@@ -308,6 +310,7 @@ pub async fn check_plugin_dir(ctx: &Context, dir: &std::path::Path) -> Result<Pl
         ok: r.status == ReloadStatus::Running,
         report,
         tools: r.surface.tools.clone(),
+        hooks: r.surface.hooks.clone(),
     })
 }
 
