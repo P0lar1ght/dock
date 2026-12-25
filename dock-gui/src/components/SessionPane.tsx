@@ -10,7 +10,7 @@ import { Composer } from "./Composer";
 import { GoalBar } from "./GoalBar";
 import { BackgroundTasks } from "./BackgroundTasks";
 import { ConnectionBanner } from "./ConnectionBanner";
-import { formatElapsed, IconButton } from "./chrome";
+import { formatElapsed, IconButton, WaitingBadge } from "./chrome";
 import { lineageLabel } from "../dock/lineage";
 import { Pending } from "./Pending";
 import { DeleteConfirm, RenameInput, SessionMenu } from "./SessionMenu";
@@ -62,6 +62,7 @@ export function SessionPane(props: SessionPaneProps) {
   const id = session?.id ?? null;
   const app = useApp();
   const running = useThreadSelector(id, isRunning);
+  const waiting = useThreadSelector(id, firstPending) !== null;
   const subagents = useSubagents(session?.id ?? null);
   const subagentsRunning = subagents.order.filter((id) => subagents.byId[id].info.status === "running").length;
   const startedAt = useThreadSelector(id, runningSince);
@@ -74,7 +75,8 @@ export function SessionPane(props: SessionPaneProps) {
     <section className={`flex min-h-0 min-w-0 flex-1 flex-col ${props.bare ? "" : "glass-pane bg-pane"}`}>
       {!props.bare && (
         <header
-          className={`relative flex h-11 shrink-0 items-center justify-between gap-3 border-b border-line-soft pl-4 ${
+          // @container：分屏窄了先收「单独面板」的字，再收预设胶囊，标题和状态留着、不和右边叠上。
+          className={`@container relative flex h-11 shrink-0 items-center justify-between gap-3 border-b border-line-soft pl-4 ${
             // 右侧栏收起时，右上角空出来给那个「侧边面板」按钮（展开时它在右侧那一列的头栏里）：
             // 收起 / 展开时按钮都在窗口右上角同一个位置（右边距都是 12px）。
             props.panelOpen ? "pr-4" : "pr-3"
@@ -111,14 +113,14 @@ export function SessionPane(props: SessionPaneProps) {
             {session && (
               <span
                 title="Agent 预设（创建时选定）"
-                className="flex h-[22px] shrink-0 items-center gap-1 rounded-full bg-fill px-2 text-[11px] font-medium text-ink-3"
+                className="hidden h-[22px] shrink-0 items-center gap-1 rounded-full bg-fill px-2 text-[11px] font-medium text-ink-3 @[24rem]:flex"
               >
                 <PresetIcon size={11} />
                 {session.preset}
               </span>
             )}
             {session && renaming && <span className="enter-fade shrink-0 text-[11px] text-ink-4">按 Enter 保存，Esc 取消</span>}
-            {session && running && !renaming && <Running startedAt={startedAt} />}
+            {session && running && !renaming && (waiting ? <WaitingBadge dot>在等你</WaitingBadge> : <Running startedAt={startedAt} />)}
             {session && !running && !renaming && subagentsRunning > 0 && (
               <SubagentsRunning count={subagentsRunning} onClick={() => store.openSubagent(session.id, null)} />
             )}
@@ -156,7 +158,7 @@ export function SessionPane(props: SessionPaneProps) {
                 className="motion-colors flex h-7 items-center gap-1 rounded-lg border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover"
               >
                 <SquareSplitHorizontal size={12} className="text-ink-3" />
-                单独面板
+                <span className="hidden @[34rem]:inline">单独面板</span>
               </button>
             )}
             {props.sideToggle}
@@ -246,18 +248,6 @@ export function SessionInput({
         />
       )}
 
-      {pending && pending.id !== shown && (
-        <Pending
-          key={pending.id}
-          item={pending}
-          subagentRole={pending.kind === "permission" && pending.agentId ? subagents.byId[pending.agentId]?.info.role : null}
-          onPermission={(allow, always) => store.resolvePermission(id, allow, always)}
-          onAnswer={(answers) => store.answer(id, answers)}
-          onElicit={(action) => store.resolveElicit(id, action)}
-          onElicitOpen={() => store.openElicit(id)}
-        />
-      )}
-
       <GoalBar
         goal={env.goal}
         onPause={() => store.pauseGoal(id)}
@@ -267,6 +257,20 @@ export function SessionInput({
       />
 
       <BackgroundTasks threadId={id} />
+
+      {/* 紧挨着输入框：两张连成一体（Pending 的 attached）。 */}
+      {pending && pending.id !== shown && (
+        <Pending
+          key={pending.id}
+          item={pending}
+          attached
+          subagentRole={pending.kind === "permission" && pending.agentId ? subagents.byId[pending.agentId]?.info.role : null}
+          onPermission={(allow, always) => store.resolvePermission(id, allow, always)}
+          onAnswer={(answers) => store.answer(id, answers)}
+          onElicit={(action) => store.resolveElicit(id, action)}
+          onElicitOpen={() => store.openElicit(id)}
+        />
+      )}
 
       <Composer
         threadId={id}

@@ -27,9 +27,9 @@ import {
 } from "lucide-react";
 import { PluginIcon } from "./icons";
 import type { PresetGroup, PresetOption, SessionSummary } from "../model";
-import { groupsForPreset, mergeProjects, recentSessions, type DirProject } from "../dock/store";
+import { groupsForPreset, mergeProjects, recentOutside, recentSessions, type DirProject } from "../dock/store";
 import { lineageTree } from "../dock/lineage";
-import { COMING_SOON, IconButton, TrafficLights } from "./chrome";
+import { COMING_SOON, IconButton, TrafficLights, WaitingBadge } from "./chrome";
 import { HelpButton, ProfileButton } from "./ProfileMenu";
 import { SessionWithSubagents, type SubagentTarget } from "./SubagentRows";
 import { MenuButton } from "./Popover";
@@ -247,7 +247,8 @@ export function Sidebar(props: SidebarProps) {
   const scoped = useMemo(() => groupsForPreset(groups, props.newChatPreset), [groups, props.newChatPreset]);
   // 「项目」：这个预设下同一目录合成一行（日常聊天不在里面）；「最近」：它的会话按时间。
   const projects = useMemo(() => mergeProjects(scoped), [scoped]);
-  const recent = useMemo(() => recentSessions(scoped), [scoped]);
+  const all = useMemo(() => recentSessions(scoped), [scoped]);
+  const recent = useMemo(() => recentOutside(all, projects, expanded), [all, projects, expanded]);
   const [recentShown, setRecentShown] = useState(RECENT_PAGE);
   // 每个项目展开后先列几条（大项目几百个会话会把「最近」挤到底）；正在看的那个总在里面。
   const [projectShown, setProjectShown] = useState<Record<string, number>>({});
@@ -381,7 +382,8 @@ export function Sidebar(props: SidebarProps) {
                     />
                   )}
                   <Fold open={open}>
-                    <div className="flex flex-col gap-px pl-3">
+                    {/* 会话标题和项目的文件夹图标左对齐。 */}
+                    <div className="flex flex-col gap-px pl-[18px]">
                       {project.sessions.length === 0 && (
                         <button
                           type="button"
@@ -407,10 +409,13 @@ export function Sidebar(props: SidebarProps) {
               );
             })}
 
-            <SectionHeader label="最近" open={recentOpen} onToggle={toggleRecent} className="mt-3" />
+            {/* 会话都在展开的项目里列着了：这一组没东西可列，整组不画。 */}
+            {(recent.length > 0 || all.length === 0) && (
+              <SectionHeader label="最近" open={recentOpen} onToggle={toggleRecent} className="mt-3" />
+            )}
             <Fold open={recentOpen}>
               <div className="flex flex-col gap-px">
-                {recent.length === 0 && <div className="px-2.5 py-1 text-[11px] leading-[1.4] text-ink-4">还没有会话</div>}
+                {all.length === 0 && <div className="px-2.5 py-1 text-[11px] leading-[1.4] text-ink-4">还没有会话</div>}
                 {lineageTree(recent.slice(0, recentShown)).map((r) => sessionRow(r.session, r.depth))}
                 {recent.length > recentShown && (
                   <MoreButton left={recent.length - recentShown} onClick={() => setRecentShown((n) => n + RECENT_MORE)} />
@@ -524,10 +529,9 @@ function Fold({ open, children }: { open: boolean; children: ReactNode }) {
   );
 }
 
-/** 会话行三态：运行中转圈 / 开着绿点 / 已关无标记。设计：SidebarSessionsState。 */
 /**
- * 会话行。状态从强到弱：在等你（橙点 +「在等你」）> 在跑（转圈）> 刚跑完没看
- * （绿点「已完成」/ 红点「出错」）> 在 Dock 里开着（小绿点）。
+ * 会话行。只标要你留意的状态，从强到弱：「在等你」> 在跑（转圈）> 刚跑完没看（绿点「已完成」/ 红点「出错」）。
+ * 都排在行尾：标题始终左对齐，状态变了不左右跳。只是在 Dock 里开着的不标（悬停的提示里写）。
  * 设计：SidebarSessionsState、SidebarSessionsWaiting（等你的颜色取整窗稿 snot 的橙色）。
  */
 export function SessionRow({
@@ -561,54 +565,39 @@ export function SessionRow({
   onContextMenu?: (e: MouseEvent) => void;
 }) {
   const failed = finished === "failed";
-  let lead: ReactNode = null;
   let tail: ReactNode = null;
   if (waiting) {
-    lead = <span className="pop-in size-2 shrink-0 rounded-full bg-[#ff9500]" />;
-    tail = (
-      <span className="pop-in ml-auto shrink-0 rounded-full bg-[#ff95001a] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#ff9500]">
-        在等你
-      </span>
-    );
+    tail = <WaitingBadge>在等你</WaitingBadge>;
   } else if (running) {
     // 进场淡入放外层：和 animate-spin 写在同一个元素上，两个 animation 只剩 enter-fade，圈不转。
-    lead = (
+    tail = (
       <span className="enter-fade flex shrink-0">
         <LoaderCircle size={12} className="animate-spin text-accent" />
       </span>
     );
   } else if (finished) {
-    lead = (
-      <span
-        className={`pop-in size-2 shrink-0 rounded-full ${
-          failed ? "bg-[#ff3b30] shadow-[0_0_0_2px_rgba(255,59,48,0.2)]" : "bg-[#34c759] shadow-[0_0_0_2px_rgba(52,199,89,0.2)]"
-        }`}
-      />
-    );
     tail = (
-      <span className={`enter-fade ml-auto shrink-0 text-[10px] leading-none ${failed ? "text-[#ff3b30]" : "text-[#34c759]"}`}>
+      <span className={`enter-fade flex shrink-0 items-center gap-1.5 text-[11px] font-medium leading-none ${failed ? "text-[#d70015]" : "text-[#248a3d]"}`}>
+        <span className={`size-1.5 shrink-0 rounded-full ${failed ? "bg-[#ff3b30]" : "bg-[#34c759]"}`} />
         {failed ? "出错" : "已完成"}
       </span>
     );
-  } else if (open) {
-    lead = <span title="在 Dock 里开着" className="enter-fade size-1.5 shrink-0 rounded-full bg-[#34c759]" />;
   }
   const strong = active || waiting || !!finished;
   if (renaming) return <RowRename title={title} onDone={(t) => onRename?.(t)} />;
   return (
     <button
       type="button"
-      title={`${title}\n⌘ 点击：在右侧分屏打开`}
+      title={`${title}${open ? "\n在 Dock 里开着" : ""}\n⌘ 点击：在右侧分屏打开`}
       style={depth > 0 ? { paddingLeft: 10 + depth * 12 } : undefined}
       onClick={onClick}
       onContextMenu={onContextMenu}
-      className={`motion-colors flex h-7 shrink-0 select-none items-center gap-1.5 rounded-[7px] px-2.5 text-left text-[12.5px] ${
+      className={`motion-colors flex h-7 w-full shrink-0 select-none items-center gap-1.5 rounded-[7px] px-2.5 text-left text-[12.5px] ${
         active ? `bg-[#e8e8ed] ${menuOpen ? "" : "glass-state"}` : menuOpen ? "bg-hover" : "hover:bg-hover"
       } ${menuOpen ? "shadow-[0_0_0_1px_rgba(10,132,255,0.4)]" : ""} ${strong ? "font-medium text-ink" : "text-ink-2"}`}
     >
       {depth > 0 && <CornerDownRight size={11} className="-ml-0.5 shrink-0 text-ink-5" />}
-      {lead}
-      <span className="min-w-0 truncate">{title}</span>
+      <span className="min-w-0 flex-1 truncate">{title}</span>
       {tail}
     </button>
   );

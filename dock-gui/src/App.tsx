@@ -64,6 +64,8 @@ import type { NavPage } from "./components/Sidebar";
 
 const SPLIT_KEY = "dock-gui.splitRatio";
 const SIDE_KEY = "dock-gui.sidePanelRatio";
+/** 底部终端上次是开着还是收着（没记过 = 收着）。 */
+const TERMINAL_KEY = "dock-gui.terminalOpen";
 /** 侧边聊天面板（features/side-chat 登记的 `sidechat`），跟着当前会话走。 */
 const SIDE_CHAT = "sidechat:current";
 /** 审查面板（features/turn-changes 登记的 `changes`）：工作区的 git diff + code-review 批注。 */
@@ -233,7 +235,8 @@ export default function App() {
   const saveSideRatio = (r: number) => localStorage.setItem(SIDE_KEY, String(r));
   /** 文件面板的快速打开（⌘P）开着没有。 */
   const [finding, setFinding] = useState(false);
-  const [terminalOpen, setTerminalOpen] = useState(true);
+  const [terminalOpen, setTerminalOpen] = useState(() => localStorage.getItem(TERMINAL_KEY) === "1");
+  useEffect(() => localStorage.setItem(TERMINAL_KEY, terminalOpen ? "1" : "0"), [terminalOpen]);
   // 侧栏「+」创建项目的对话框。
   const [creatingProject, setCreatingProject] = useState(false);
   // 从项目进新对话：新对话页预选这个目录（和预设）。

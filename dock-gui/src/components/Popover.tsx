@@ -130,6 +130,7 @@ export function MenuButton({
   align = "right",
   side = "top",
   className = "",
+  wrapperClassName,
 }: {
   trigger: ReactNode;
   title: string;
@@ -142,9 +143,11 @@ export function MenuButton({
   /** 面板在触发按钮的哪一侧；`right` 时顶边对齐（触发点在右边时用），`align` 不起作用。 */
   side?: "top" | "bottom" | "right";
   className?: string;
+  /** 触发按钮外面那层，见 `Popover`。 */
+  wrapperClassName?: string;
 }) {
   return (
-    <Popover trigger={trigger} title={title} align={align} side={side} className={className}>
+    <Popover trigger={trigger} title={title} align={align} side={side} className={className} wrapperClassName={wrapperClassName}>
       {(close) => (
         <>
           {header && (

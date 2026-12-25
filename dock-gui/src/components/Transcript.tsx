@@ -38,6 +38,7 @@ import { prefs, usePrefs } from "../dock/prefs";
 import { useApp, useDockStore } from "../dock/store";
 import { useWritingItems, type WritingItem } from "../dock/liveTools";
 import { forksByTurn } from "../dock/lineage";
+import { waitingTool, type WaitingTool } from "../dock/waiting";
 import type { SessionSummary } from "../model";
 import { stripImageChips } from "../dock/chips";
 import { fetchUserImage } from "../dock/userImages";
@@ -87,6 +88,8 @@ type UserItem = Extract<TurnItem, { kind: "user" }>;
 const ThreadIdContext = createContext("");
 /** 正在流的那段回复（一轮在跑、最后一条是正文）：末尾挂光标。 */
 const LiveTextContext = createContext<string | null>(null);
+/** 停着等用户的那次工具调用（见 dock/waiting.ts）：那一行写「等你批准」，不转圈计时。 */
+const WaitingToolContext = createContext<WaitingTool | null>(null);
 
 /**
  * 嵌在别处用的对话流（侧边聊天面板）的开关；会话区用默认值。
@@ -540,11 +543,16 @@ const TurnView = memo(function TurnView({
   const notes = all.filter((i) => i.kind === "sideNote" || isTeamMessage(i));
   const work = all.filter((i) => i.kind !== "sideNote" && !isTeamMessage(i));
   // 回复之后才追加的系统提醒（升格时的角色叠加、下一轮用的背景）也不参与「哪段是回复」：
-  // 挪到回复后面，不然整段回复会被折进过程。
+  // 单独拿出来，不然整段回复会被折进过程。跑完后收进「用时」里；1D 舞台照旧排在回复后面。
+  let trailing: TurnItem[] = [];
   let afterReply = work.length;
   while (afterReply > 0 && work[afterReply - 1].kind === "systemReminder") afterReply--;
   if (afterReply < work.length && work.slice(0, afterReply).some((i) => i.kind === "text")) {
-    notes.unshift(...work.splice(afterReply));
+    trailing = work.splice(afterReply);
+    if (stage || !done) {
+      notes.unshift(...trailing);
+      trailing = [];
+    }
   }
   // 过程 = 到最后一条非文字为止；之后的助手文字是这轮的回复，始终露出来。
   let cut = work.length;
@@ -565,7 +573,7 @@ const TurnView = memo(function TurnView({
     isSubagentCall(i) ||
     // 主代理发给子代理的话是对话，不是过程：一轮结束后也露在外面。
     isAgentSend(i);
-  const process = work.slice(0, cut).filter((i) => !isPinned(i) && (!done || !isOutcome(i)));
+  const process = [...work.slice(0, cut).filter((i) => !isPinned(i) && (!done || !isOutcome(i))), ...trailing];
   const artifacts = work.slice(0, cut).filter((i) => (done ? isOutcome(i) : isPinned(i)));
   // 空闲时手动压缩单独成一轮，里面只有压缩标记（或一张侧边聊天笔记）：不配「用时」行。
   const onlyCompaction = users.length === 0 && all.length > 0 && work.every((i) => i.kind === "compaction");
@@ -582,6 +590,9 @@ const TurnView = memo(function TurnView({
     .trim();
   const tail = items[items.length - 1];
   const liveText = turn.status === "running" && tail?.kind === "text" ? tail.id : null;
+  // 等的那条没变就给同一个对象：每个条目都订阅它，流式时不能跟着整段重画。
+  const wait = turn.status === "running" ? waitingTool(turn.items) : null;
+  const waiting = useMemo(() => (wait ? { id: wait.id, label: wait.label } : null), [wait?.id, wait?.label]);
 
   return (
     <LiveTextContext.Provider value={liveText}>
@@ -616,7 +627,11 @@ const TurnView = memo(function TurnView({
           <div className="fold" data-open={!done || open} aria-hidden={done && !open}>
             <div>
               <div className="flex flex-col gap-2 pb-1">
-                {processMounted && <Items items={process} />}
+                {processMounted && (
+                  <WaitingToolContext.Provider value={waiting}>
+                    <Items items={process} />
+                  </WaitingToolContext.Provider>
+                )}
               </div>
             </div>
           </div>
@@ -981,8 +996,8 @@ function Items({ items }: { items: TurnItem[] }) {
   const out: ReactNode[] = [];
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    // 舞台上一轮开头连着来的几条提醒并成一行：那是给模型看的，别占住小人干活的地方。
-    if (stage && item.kind === "systemReminder") {
+    // 连着来的几条提醒并成一行：那是给模型看的，不占正文的地方；想看再点开。
+    if (item.kind === "systemReminder") {
       const run = [item];
       while (items[i + 1]?.kind === "systemReminder") run.push(items[++i] as typeof item);
       out.push(<SystemReminderRow key={item.id} items={run} />);
@@ -1012,6 +1027,7 @@ function Items({ items }: { items: TurnItem[] }) {
 const Item = memo(function Item({ item }: { item: TurnItem }) {
   const threadId = useContext(ThreadIdContext);
   const liveText = useContext(LiveTextContext);
+  const waiting = useContext(WaitingToolContext);
   const { stage } = useContext(TranscriptOptionsContext);
   switch (item.kind) {
     case "user":
@@ -1049,6 +1065,7 @@ const Item = memo(function Item({ item }: { item: TurnItem }) {
           itemId={item.id}
           images={item.images}
           approval={item.approval}
+          waiting={waiting?.id === item.id ? waiting.label : undefined}
         />
       );
     }

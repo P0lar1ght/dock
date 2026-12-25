@@ -108,6 +108,8 @@ interface Choice {
   dot?: string;
 }
 
+/** 底栏按钮里的下拉箭头：输入框窄了先收它。 */
+const wideOnly = "hidden @[24rem]:block";
 const chip = "flex h-7 items-center gap-1 rounded-full bg-[#f5f5f7] px-2.5 text-xs font-medium text-ink-3 hover:bg-[#ececf0]";
 
 /** 切走再回来时留着没发出去的草稿（按网关 + 会话）。图默认不带走。 */
@@ -588,7 +590,8 @@ export function Composer({
     <>
     <div
       ref={rootRef}
-      // @container：分屏时输入框窄，底栏按自身宽度收起文字（审批只留图标、「推理」前缀、模型名截短）。
+      // @container：分屏时输入框窄，底栏按自身宽度一级级收：先收文字（审批只留图标、「推理」前缀），再收箭头，
+      // 再收「目标」（还有 /goal）和推理强度（还有 /effort）；剩下的由模型名截短让位，按钮之间不会叠上。
       onDragOver={(e) => {
         if (![...e.dataTransfer.types].includes("Files")) return;
         e.preventDefault();
@@ -759,7 +762,7 @@ export function Composer({
       />
       </div>
       <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             title={`添加图片（最多 ${MAX_IMAGES} 张，也可以粘贴或拖进来）`}
@@ -792,7 +795,7 @@ export function Composer({
               <>
                 <Hand size={14} strokeWidth={1.5} />
                 <span className="hidden @[36rem]:inline">{approval.label}</span>
-                <ChevronDown size={11} className="text-ink-4" />
+                <ChevronDown size={11} className={`text-ink-4 ${wideOnly}`} />
               </>
             }
           />
@@ -805,8 +808,10 @@ export function Composer({
                 setGoalArmed((v) => !v);
                 ref.current?.focus();
               }}
-              className={`motion-colors flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium ${
-                goalArmed ? "bg-[#0a84ff1a] text-accent hover:bg-[#0a84ff26]" : "bg-[#f5f5f7] text-ink-3 hover:bg-[#ececf0]"
+              className={`motion-colors h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium ${
+                goalArmed
+                  ? "flex bg-[#0a84ff1a] text-accent hover:bg-[#0a84ff26]"
+                  : "hidden bg-[#f5f5f7] text-ink-3 hover:bg-[#ececf0] @[22rem]:flex"
               }`}
             >
               <Goal size={14} strokeWidth={1.75} />
@@ -814,7 +819,7 @@ export function Composer({
             </button>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           {/* 功能登记的工具栏小部件（插件状态项），见 features/registry.ts。 */}
           {composerItems.map((Item, i) => (
             <Item key={i} threadId={threadId} />
@@ -837,11 +842,12 @@ export function Composer({
               options={settings.models.map((m) => ({ id: m.id, label: m.label }))}
               value={settings.modelId}
               onPick={on.onSetModel}
-              className={chip}
+              className={`${chip} max-w-full`}
+              wrapperClassName="min-w-[44px] shrink"
               trigger={
                 <>
-                  <span className="max-w-[110px] truncate @[36rem]:max-w-[180px]">{settings.model || "模型"}</span>
-                  <ChevronDown size={11} className="text-ink-4" />
+                  <span className="min-w-0 max-w-[110px] truncate @[36rem]:max-w-[180px]">{settings.model || "模型"}</span>
+                  <ChevronDown size={11} className={`shrink-0 text-ink-4 ${wideOnly}`} />
                 </>
               }
             />
@@ -875,11 +881,12 @@ export function Composer({
               value={settings.reasoning}
               onPick={on.onSetReasoning}
               className={chip}
+              wrapperClassName="hidden shrink-0 @[19rem]:block"
               trigger={
                 <>
                   <span className="hidden font-normal text-ink-4 @[30rem]:inline">推理</span>
                   {EFFORT[settings.reasoning] ?? settings.reasoning}
-                  <ChevronDown size={11} className="text-ink-4" />
+                  <ChevronDown size={11} className={`text-ink-4 ${wideOnly}`} />
                 </>
               }
             />

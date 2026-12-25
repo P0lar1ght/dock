@@ -2032,6 +2032,12 @@ export function recentSessions(groups: PresetGroup[]): SessionSummary[] {
   return groups.flatMap((g) => g.projects.flatMap((p) => p.sessions)).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+/** 「最近」里要列的：项目展开着，它的会话上面已经列了，这里不再重复。 */
+export function recentOutside(recent: SessionSummary[], projects: DirProject[], expanded: ReadonlySet<string>): SessionSummary[] {
+  const listed = new Set(projects.filter((p) => expanded.has(p.key)).flatMap((p) => p.sessions.map((s) => s.id)));
+  return listed.size === 0 ? recent : recent.filter((s) => !listed.has(s.id));
+}
+
 /**
  * 品牌行选中的预设：侧栏「项目」和「最近」只留这一组（含这个预设下还没会话的项目）。
  * 没选中就原样返回。

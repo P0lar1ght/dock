@@ -3,7 +3,7 @@
 // 会话流里的排法：wonder-ui/pages/ToolCardsStream。
 
 import { useEffect, useState, type ReactNode } from "react";
-import { formatElapsed } from "./chrome";
+import { formatElapsed, WaitingBadge } from "./chrome";
 import { AlertCircle, ChevronRight, CircleSlash, LoaderCircle, ShieldCheck, ShieldX, type LucideIcon } from "lucide-react";
 import { toolCardFeatures } from "../features/registry";
 import type { ToolApprovalBy, ToolImage, ToolStatus } from "dock-core";
@@ -26,17 +26,19 @@ export interface ToolCardProps {
   images?: ToolImage[];
   /** 智能授权替用户做的决定：判断模型放行（理由悬停看）/ 无人值守时等审批超时。 */
   approval?: { by: ToolApprovalBy; reason: string };
+  /** 停着等用户（「等你批准」「等你回答」）：没有在跑，不转圈计时。 */
+  waiting?: string;
 }
 
 /**
  * 通用状态（设计：wonder-ui/chat/ToolCardStates，moop / kiln / dray；外形仍按
  * Codex 式的一行，只取状态的标记）：
- * - 运行中：右侧蓝色用时在跳 + 转圈；
+ * - 运行中：右侧蓝色用时在跳 + 转圈；停着等用户时换成橙色的「等你批准」；
  * - 失败：红图标，右侧「执行失败 · 用时」，展开的输出放红框；
  * - 已中断：黄色「已中断」角标，展开的输出放灰框。
  * - 已拒绝（muid）：红色「已拒绝」角标，展开的输出放红框（Dock 报 denied）。
  */
-export function ToolCard({ tool, args, output = "", status, startedAt, endedAt, initialOpen = false, threadId, itemId, images = [], approval }: ToolCardProps) {
+export function ToolCard({ tool, args, output = "", status, startedAt, endedAt, initialOpen = false, threadId, itemId, images = [], approval, waiting }: ToolCardProps) {
   // 功能登记的头部图标（插件工具 → PluginIcon）。登记顺序固定，按顺序调 hook。
   const featureIcon = toolCardFeatures().reduce<LucideIcon | null>((found, f) => f.useIcon?.(tool, args) ?? found, null);
   const [open, setOpen] = useState(initialOpen);
@@ -66,13 +68,13 @@ export function ToolCard({ tool, args, output = "", status, startedAt, endedAt, 
         }}
         className="motion-colors -mx-1.5 flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1.5 text-left enabled:hover:bg-hover"
       >
-        {running ? (
+        {running && !waiting ? (
           <LoaderCircle size={14} className="shrink-0 animate-spin text-accent" />
         ) : (
           <Icon
             size={14}
-            className={`shrink-0 ${failed ? "text-[#dc2626]" : spec.iconColor && !featureIcon ? "" : "text-ink-4"}`}
-            style={!failed && spec.iconColor && !featureIcon ? { color: spec.iconColor } : undefined}
+            className={`shrink-0 ${failed ? "text-[#dc2626]" : waiting ? "text-[#b25e00]" : spec.iconColor && !featureIcon ? "" : "text-ink-4"}`}
+            style={!failed && !waiting && spec.iconColor && !featureIcon ? { color: spec.iconColor } : undefined}
           />
         )}
         {spec.summary ? (
@@ -98,7 +100,8 @@ export function ToolCard({ tool, args, output = "", status, startedAt, endedAt, 
           <span className="shrink-0 rounded-[5px] bg-[#fee2e2] px-1.5 font-mono text-[10.5px] font-medium text-[#b91c1c]">{code}</span>
         )}
         <span className="ml-auto flex shrink-0 items-center gap-2">
-          {running && startedAt !== undefined && <Ticker since={startedAt} />}
+          {running && waiting && <WaitingBadge>{waiting}</WaitingBadge>}
+          {running && !waiting && startedAt !== undefined && <Ticker since={startedAt} />}
           {failed && (
             <span className="enter-fade text-[11px] font-medium text-[#c0392b]">
               执行失败{startedAt !== undefined && endedAt && endedAt - startedAt >= 100 ? ` · ${formatSeconds(endedAt - startedAt)}` : ""}
