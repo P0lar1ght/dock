@@ -97,6 +97,8 @@ host.clear_status("memo-count");
 - `tone`：`default` `muted` `accent` `success` `warning` `danger`。
 - `surface`：点击时打开的面板 id。`tooltip` 可选。
 - `text` 要短，客户端只截断不改写。
+- 桌面端平时把它写在右侧工具面板那个插件的那一行上；只有 `warning` / `danger` 才出现在输入框里，
+  要人马上看一眼的才用这两种。「还没查过」这类用 `muted`，或者干脆不登记。
 
 ## 回答下面的卡片 `host.card` — 不用 `inject`
 

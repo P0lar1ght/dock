@@ -38,6 +38,7 @@ export function ToolRow({
   icon: Icon,
   label,
   hint,
+  note,
   title,
   onClick,
 }: {
@@ -45,6 +46,8 @@ export function ToolRow({
   label: string;
   /** 右侧小字（面板 id、界面 uri）：面板 id 一样时好分辨。 */
   hint?: string;
+  /** 名字下面一行小字（插件现在的状态）。 */
+  note?: ReactNode;
   title?: string;
   onClick?: () => void;
 }) {
@@ -53,10 +56,13 @@ export function ToolRow({
       type="button"
       title={title ?? label}
       onClick={onClick}
-      className="motion-colors glass-tile flex h-10 items-center gap-2.5 rounded-[10px] border border-line-soft bg-white px-2.5 text-left hover:bg-hover"
+      className={`motion-colors glass-tile flex items-center gap-2.5 rounded-[10px] border border-line-soft bg-white px-2.5 text-left hover:bg-hover ${note ? "min-h-10 py-1.5" : "h-10"}`}
     >
       <Icon size={15} className="shrink-0 text-ink-3" />
-      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{label}</span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-[13px] font-medium text-ink">{label}</span>
+        {note}
+      </span>
       {hint && <span className="max-w-[76px] shrink-0 truncate font-mono text-[11px] text-ink-4">{hint}</span>}
     </button>
   );
