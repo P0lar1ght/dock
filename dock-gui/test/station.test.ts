@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { ThreadState, Turn, TurnItem } from "dock-core";
 import { deskMoves, look, nothing, say, scriptMoves, site, webMoves } from "../src/features/spatial-workspace/station/moves.ts";
 import { changedAt, GRID } from "../src/features/spatial-workspace/station/watch.ts";
+import { finishedLabel } from "../src/dock/todos.ts";
 import { gist, keyLines, nowOf, resultOf } from "../src/features/spatial-workspace/station/now.ts";
 
 const s = (c: string) => scriptMoves(c).map(say);
@@ -130,4 +131,13 @@ test("挑行：跳过注释和网页开头，长行只留变了的那截", () =>
   const k = keyLines({ old: ["mesh(scene, new THREE.SphereGeometry(.028, 10, 8))"], fresh: ["mesh(scene, new THREE.SphereGeometry(.034, 10, 8))"], rest: [] });
   assert.match(k.old, /^…/);
   assert.match(k.fresh[0], /034/);
+});
+
+test("做完的清单收成一句；还有没关的（含等你的）不收", () => {
+  const list = (...status: string[]) => finishedLabel(status.map((s) => ({ status: s }) as never));
+  assert.equal(list("completed", "completed"), "2/2 做完");
+  assert.equal(list("completed", "cancelled", "completed"), "2/3 做完 · 1 项取消");
+  assert.equal(list("cancelled", "cancelled"), "2 项都取消了");
+  for (const open of ["pending", "in_progress", "awaiting_user"]) assert.equal(list("completed", open), null);
+  assert.equal(list(), null);
 });

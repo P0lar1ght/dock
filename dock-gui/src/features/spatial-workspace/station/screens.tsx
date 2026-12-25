@@ -1,63 +1,28 @@
 // 工位上那块真画面从哪来：
-// - 画布上的浏览器卡 / 桌面卡开着：直接用它那张（同一个会话的画面网关只推一路，不另开）；
-// - 卡收着：工位自己开一路（ScreenFeed），只在看得见、正演到那一幕时开，全画布最多几路；
+// - 别处正开着这个会话的画面（画布卡片、右侧面板、经典界面）：直接借它那一张画，不另开、不去抢（dock/viewLease.ts）；
+// - 没人开：工位自己开一路（ScreenFeed），只在看得见、正演到那一幕时开，全画布最多几路；
 // - 都没有：退回工具结果里最近的一张截图。
 
-import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { useBrowserView } from "../../../components/BrowserPanel";
 import { gatewayStore } from "../../../dock/store";
+import { deskKey, sharedScreen, useOffer, useTaken, useViewLease } from "../../../dock/viewLease";
 import type { Shot } from "./now";
 
 export type Side = "web" | "desk";
-const keyOf = (host: string, sessionId: string, side: Side) => `${host}\n${sessionId}\n${side}`;
-
-// ---- 谁手里有实时画面 ----
-
-interface Offer {
-  img: HTMLImageElement;
-  /** 画布上能操作的那张卡（有它就不用另开）。 */
-  card: boolean;
-}
-const offers = new Map<string, Offer[]>();
-const listeners = new Set<() => void>();
-const changed = () => listeners.forEach((fn) => fn());
-const subscribe = (fn: () => void) => {
-  listeners.add(fn);
-  return () => void listeners.delete(fn);
-};
-
-/** 把一张正在收帧的 `<img>` 交出来；`live` 变假（断了、让给别处）就收回。 */
-export function useOffer(host: string, sessionId: string, side: Side, img: RefObject<HTMLImageElement | null>, live: boolean, card: boolean): void {
-  useEffect(() => {
-    const el = img.current;
-    if (!live || !el) return;
-    const key = keyOf(host, sessionId, side);
-    const mine: Offer = { img: el, card };
-    offers.set(key, [...(offers.get(key) ?? []), mine]);
-    changed();
-    return () => {
-      const left = (offers.get(key) ?? []).filter((o) => o !== mine);
-      if (left.length) offers.set(key, left);
-      else offers.delete(key);
-      changed();
-    };
-  }, [host, sessionId, side, img, live, card]);
-}
-export function liveScreen(host: string, sessionId: string, side: Side): HTMLImageElement | null {
-  const list = offers.get(keyOf(host, sessionId, side)) ?? [];
-  // 收过帧的才算；`complete` 不看：换下一帧的空当里旧的那帧照样画得出来。
-  return [...list].reverse().find((o) => o.img.naturalWidth > 0)?.img ?? null;
-}
-const useHasCard = (host: string, sessionId: string, side: Side): boolean => useSyncExternalStore(subscribe, () => (offers.get(keyOf(host, sessionId, side)) ?? []).some((o) => o.card));
+const clientOf = (host: string) => gatewayStore(host)?.client ?? null;
+const keyOf = (sessionId: string, side: Side) => (side === "web" ? sessionId : deskKey(sessionId));
+export const liveScreen = (host: string, sessionId: string, side: Side): HTMLImageElement | null => sharedScreen(clientOf(host), keyOf(sessionId, side));
 
 // ---- 桌面画面（桌面卡和工位共用） ----
 
 /** 桌面的实时画面（desktop/view，和桌面面板同一个接口），帧直接写进 `<img>`。回收到第一帧没有。 */
-export function useDesktopFrames(host: string, sessionId: string, img: RefObject<HTMLImageElement | null>): boolean {
+export function useDesktopFrames(host: string, sessionId: string, img: RefObject<HTMLImageElement | null>, background = false): boolean {
   const [live, setLive] = useState(false);
+  const client = clientOf(host);
+  const held = useViewLease(client, deskKey(sessionId), background);
   useEffect(() => {
-    const client = gatewayStore(host)?.client;
-    if (!client || !client.capabilities.desktopView) return;
+    if (!held || !client || !client.capabilities.desktopView) return;
     let alive = true;
     let viewId: string | null = null;
     let got = false;
@@ -84,7 +49,8 @@ export function useDesktopFrames(host: string, sessionId: string, img: RefObject
       setLive(false);
       if (viewId) client.call("desktop/view/close", { viewId }).catch(() => {});
     };
-  }, [host, sessionId, img]);
+  }, [client, held, sessionId, img]);
+  useOffer(client, deskKey(sessionId), img, live, background);
   return live;
 }
 
@@ -96,10 +62,10 @@ const feeding = new Set<symbol>();
 
 /** 看不见的一路画面。要包在 `GatewayScope` 里（浏览器那路连它那台）。 */
 export function ScreenFeed({ host, sessionId, side }: { host: string; sessionId: string; side: Side }) {
-  const card = useHasCard(host, sessionId, side);
+  const taken = useTaken(clientOf(host), keyOf(sessionId, side));
   const [go, setGo] = useState(false);
   useEffect(() => {
-    if (card) return;
+    if (taken) return;
     const me = Symbol();
     const take = () => {
       if (feeding.has(me) || feeding.size >= FEEDS) return;
@@ -114,20 +80,18 @@ export function ScreenFeed({ host, sessionId, side }: { host: string; sessionId:
       feeding.delete(me);
       setGo(false);
     };
-  }, [card]);
-  if (card || !go) return null;
-  return side === "web" ? <WebFeed host={host} sessionId={sessionId} /> : <DeskFeed host={host} sessionId={sessionId} />;
+  }, [taken]);
+  if (taken || !go) return null;
+  return side === "web" ? <WebFeed sessionId={sessionId} /> : <DeskFeed host={host} sessionId={sessionId} />;
 }
 const HIDDEN = "pointer-events-none absolute size-0 opacity-0";
 function DeskFeed({ host, sessionId }: { host: string; sessionId: string }) {
   const img = useRef<HTMLImageElement>(null);
-  const live = useDesktopFrames(host, sessionId, img);
-  useOffer(host, sessionId, "desk", img, live, false);
+  useDesktopFrames(host, sessionId, img, true);
   return <img ref={img} alt="" className={HIDDEN} />;
 }
-function WebFeed({ host, sessionId }: { host: string; sessionId: string }) {
-  const v = useBrowserView(sessionId);
-  useOffer(host, sessionId, "web", v.img, v.live && v.hasFrame, false);
+function WebFeed({ sessionId }: { sessionId: string }) {
+  const v = useBrowserView(sessionId, true);
   return <img ref={v.img} alt="" className={HIDDEN} />;
 }
 

@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { currentClient, RpcError } from "../dock/client";
+import { deskKey, useOffer, useViewLease } from "../dock/viewLease";
 import type { CursorEvent } from "./AgentCursor";
 
 /** 实时画面一帧的元数据（像素走 <img>，不进状态）。 */
@@ -58,6 +59,9 @@ export function useDesktopFeed(
   const seq = useRef(0);
   const asked = useRef(0);
   const { pin, viewRef } = opts;
+  // 排个队：画布工位上那块桌面画面看到有人在用，就让出来，改借这一张画。
+  useViewLease(currentClient(), deskKey(sessionId));
+  useOffer(currentClient(), deskKey(sessionId), img, hasFrame);
 
   useEffect(() => {
     const client = currentClient();

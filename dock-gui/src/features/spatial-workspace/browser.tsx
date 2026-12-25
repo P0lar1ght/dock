@@ -11,14 +11,11 @@ import { ArrowLeft, ArrowRight, Lock, MousePointer2, CornerUpLeft, RotateCw } fr
 import { hostOf, Screen, splitUrl, useBrowserView } from "../../components/BrowserPanel";
 import { CARD_BG, HOVER, LINE_SOFT, PAPER, PRIMARY, PRIMARY_DARK, PRIMARY_LIGHT, TONES, TYPE } from "./theme";
 import { withAlpha } from "../../dock/colors";
-import { useOffer } from "./station/screens";
 
 type View = ReturnType<typeof useBrowserView>;
 
-export function CanvasBrowser({ host, sessionId }: { host: string; sessionId: string }) {
+export function CanvasBrowser({ sessionId }: { sessionId: string }) {
   const v = useBrowserView(sessionId);
-  // 工位上那块画面用的就是这张：同一个会话只开一路。
-  useOffer(host, sessionId, "web", v.img, v.live && v.hasFrame, true);
   const multiTab = v.live && v.tabs.length > 1;
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5">

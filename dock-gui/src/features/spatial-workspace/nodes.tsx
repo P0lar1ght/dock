@@ -26,7 +26,7 @@ import { agentPerson, type Person } from "./figure";
 import { Actor, TALL } from "./folk/Actor";
 import { resultOf, type Result } from "./station/now";
 import { placeOf } from "./station/paint";
-import { useDesktopFrames, useOffer, type Side } from "./station/screens";
+import { useDesktopFrames, type Side } from "./station/screens";
 import { Station } from "./station/Station";
 import { HandWrite, PenText } from "./handwrite";
 import { forgetDraw, useDraw } from "./pen";
@@ -1019,8 +1019,10 @@ function IconBtn({ title, onClick, children }: { title: string; onClick: () => v
 export type TodoNodeData = BranchData & {
   text: string;
   status: TodoStatus;
-  /** 「还有 N 项」那个（text 为空）。 */
+  /** 「还有 N 项」那个（text 为空）；整份做完收成的小标签也用它（一共几项）。 */
   more: number;
+  /** 整份做完收成的小标签：`text` 是「4/4 做完」。 */
+  finished?: boolean;
   dimmed: boolean;
 };
 export type TodoNode = Node<TodoNodeData, "todo">;
@@ -1042,7 +1044,7 @@ export const TodoCard = memo(function TodoCard({ data, width, height }: NodeProp
     <Closable data={data}>
     <button
       type="button"
-      title={data.more > 0 ? `在画布原地展开其余 ${data.more} 项` : data.more < 0 ? "收起展开的待办项" : `${tone.label}：${data.text}`}
+      title={data.finished ? "展开这份做完的清单" : data.more > 0 ? `在画布原地展开其余 ${data.more} 项` : data.more < 0 ? "收起展开的待办项" : `${tone.label}：${data.text}`}
       onClick={(e) => {
         e.stopPropagation();
         if (data.more !== 0) act.toggleExpandFork(data.host, data.sessionId, "todos");
@@ -1057,7 +1059,7 @@ export const TodoCard = memo(function TodoCard({ data, width, height }: NodeProp
         height={h}
         seed={seedOf(`${data.sessionId}/todo/${data.text || data.more}`)}
         drawKey={`todo:${data.host}/${data.sessionId}/${data.branch}`}
-        stroke={data.more ? LINE_SOFT : tone.stroke}
+        stroke={data.more && !data.finished ? LINE_SOFT : tone.stroke}
         strokeWidth={STROKE.branch}
         roughness={ROUGHNESS.branch}
         radius={8}
@@ -1066,8 +1068,18 @@ export const TodoCard = memo(function TodoCard({ data, width, height }: NodeProp
         dashed={tone.dashed}
       />
       <Handle type="target" position={Position.Left} id="in" isConnectable={false} className={HIDE_HANDLE} />
-      {data.more ? (
-        <span className={`relative ${TYPE.handLabel}`}>{data.more > 0 ? `+${data.more} 项（点此展开）` : "收起多余项"}</span>
+      {data.finished ? (
+        <>
+          <span className="relative flex w-3.5 justify-center">
+            <TodoMark status="completed" />
+          </span>
+          <span className={`relative min-w-0 flex-1 truncate ${TYPE.handLabel}`} style={{ color: tone.stroke }}>
+            {data.text}
+          </span>
+          <ChevronDown size={13} className="relative shrink-0 text-ink-4" />
+        </>
+      ) : data.more ? (
+        <span className={`relative ${TYPE.handLabel}`}>{data.more > 0 ? `+${data.more} 项（点此展开）` : "收起"}</span>
       ) : (
         <>
           <span className="relative flex w-3.5 justify-center">
@@ -1175,7 +1187,6 @@ function AppHead({ use, drag = false, extra }: { use: AppUse; drag?: boolean; ex
 function DesktopScreen({ host, sessionId, fallback }: { host: string; sessionId: string; fallback: ReactNode }) {
   const img = useRef<HTMLImageElement>(null);
   const live = useDesktopFrames(host, sessionId, img);
-  useOffer(host, sessionId, "desk", img, live, true);
   return (
     <div className="relative size-full bg-[#1e1e1e]">
       <img ref={img} alt="" className={`size-full object-contain ${live ? "" : "hidden"}`} />
@@ -1415,7 +1426,7 @@ function BrowserBranch({ data, use, w, h }: { data: AppNodeData; use: AppUse; w:
       {/* 画布自己的浏览器外壳（browser.tsx）：没有窗口拖手，拖卡片只走上面这条头。 */}
       <div className="nodrag nopan nowheel relative flex min-h-0 flex-1 flex-col">
         <GatewayScope host={data.host}>
-          <CanvasBrowser host={data.host} sessionId={data.sessionId} />
+          <CanvasBrowser sessionId={data.sessionId} />
         </GatewayScope>
       </div>
     </div>

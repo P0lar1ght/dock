@@ -35,6 +35,7 @@ import { focusGateway, GatewayScope, gatewayStore, openGateway, store, useGatewa
 import { usePrefs } from "../../dock/prefs";
 import { IconButton } from "../../components/chrome";
 import { focusPanelWindow } from "../../components/PanelChrome";
+import { finishedLabel } from "../../dock/todos";
 import { SidePanels } from "../../components/SidePanels";
 import { SplitDivider } from "../../components/SplitDivider";
 import { CANVAS_PANEL, type SidePanel } from "../../components/ToolPanel";
@@ -2284,7 +2285,7 @@ function planCards(
     const size = cardSize(layout, key);
     const savedOf = (branch: string) => saved[branchKey(key, branch)];
     const parts = [
-      todoForks(host, s.id, forks.todos.get(key) ?? [], dimmed, size, expandedForks.todos.has(key)),
+      todoForks(host, s.id, forks.todos.get(key) ?? [], dimmed, size, expandedForks.todos.has(key), status === "running" || status === "waiting"),
       agentForks(host, s.id, agents.get(key) ?? [], dimmed, size, expandedForks.agents.has(key)),
       appForks(host, s.id, appsOf.get(key) ?? [], dimmed, size, (forks.todos.get(key)?.length ?? 0) > 0, savedOf, expandedForks.apps.has(key)),
     ];
@@ -2576,13 +2577,15 @@ function shareAppEntries(
  * TODO：会话右边那一列，按计划的顺序从顶上往下排——做到哪只换样子，不换行。
  * 多了先留在做 / 等你的，收成「+N 项」（支持原地展开：多出来的行是另一块，另找地方）。
  */
-function todoForks(host: string, sessionId: string, items: TodoItem[], dimmed: boolean, card: Footprint, expanded: boolean): Forked {
+function todoForks(host: string, sessionId: string, items: TodoItem[], dimmed: boolean, card: Footprint, expanded: boolean, busy: boolean): Forked {
   const out: Forked = { kids: [], blocks: [], held: [] };
   if (!items.length) return out;
+  // 全做完、人也停下来了：收成一个小标签（和 1D 那张纸一样），点开再看。
+  const finished = busy ? null : finishedLabel(items);
   const over = items.length > TODO_MAX;
   const active = (t: TodoItem) => (t.status === "in_progress" ? 0 : t.status === "awaiting_user" ? 1 : 2);
   const keep = over && !expanded ? pick(items, TODO_MAX - 1, active) : new Set(items);
-  const more = !over ? 0 : expanded ? -1 : items.length - keep.size;
+  const more = expanded && (over || finished) ? -1 : over ? items.length - keep.size : 0;
   const x = card.w + LANE_X_GAP;
   const row = TODO_H + TODO_GAP;
   const add = (data: TodoNode["data"]) => {
@@ -2596,13 +2599,15 @@ function todoForks(host: string, sessionId: string, items: TodoItem[], dimmed: b
   };
   // 分叉键用正文 + 第几次出现：同一会话里两条一样的 TODO 也各是各的（拖、关互不牵连）。
   const seen = new Map<string, number>();
-  for (const t of items) {
+  if (finished && !expanded)
+    add({ host, sessionId, branch: "todo:done", sig: `${finished}#${items.length}`, text: finished, status: "completed", more: items.length, finished: true, dimmed });
+  for (const t of finished && !expanded ? [] : items) {
     const n = (seen.get(t.text) ?? 0) + 1;
     seen.set(t.text, n);
     if (!keep.has(t)) continue;
     add({ host, sessionId, branch: n === 1 ? `todo:${t.text}` : `todo:${t.text}#${n}`, sig: t.status, text: t.text, status: t.status, more: 0, dimmed });
   }
-  if (more !== 0) add({ host, sessionId, branch: more > 0 ? "todo:+" : "todo:collapse", sig: String(more), text: "", status: "pending", more, dimmed });
+  if (more !== 0 && (expanded || !finished)) add({ host, sessionId, branch: more > 0 ? "todo:+" : "todo:collapse", sig: String(more), text: "", status: "pending", more, dimmed });
   out.blocks.push({ id: "todos", rect: { x, y: 0, w: TODO_W, h: TODOS_H } });
   const extra = out.kids.length - TODO_MAX;
   if (extra > 0) out.blocks.push({ id: TODOS_MORE, rect: { x, y: TODOS_H + TODO_GAP, w: TODO_W, h: extra * row - TODO_GAP } });
