@@ -17,6 +17,12 @@ test("长网页：提示拆出来，正文干净", () => {
   });
 });
 
+test("开头停在第一行中间的那种提示也认得", () => {
+  const out =
+    "HTTP 200 https://a.com/\n\n半行\n\n[page truncated: showing the first 198 of 913 bytes (2 lines in full). Full page written to: /tmp/tool-output/a.md. Read the rest with read_file offset=1 (the part above stops inside line 1, so start there again). To find something specific, grep that file instead.]";
+  assert.deepEqual(parseFetched(out).saved, { path: "/tmp/tool-output/a.md", note: "全文 1 KB，先看了前 1 KB" });
+});
+
 test("文件：没有正文，只有存在哪", () => {
   const out = "HTTP 200 https://a.com/x\n\n[PDF document, 2.1 MB. Saved to: /tmp/tool-output/ab-1.pdf. Open it with read_file.]";
   assert.deepEqual(parseFetched(out), { code: 200, text: "", saved: { path: "/tmp/tool-output/ab-1.pdf", note: "2.1 MB" } });

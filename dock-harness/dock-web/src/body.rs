@@ -30,7 +30,7 @@ impl Body {
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
-        if let Some((what, ext, readable)) = file_kind(&bytes, &mime, url) {
+        if let Some((what, ext, readable)) = file_kind(&bytes, &mime, content_type, url) {
             return Self::File {
                 bytes,
                 what,
@@ -57,8 +57,13 @@ impl Body {
     }
 }
 
-/// 是文件就回 `(怎么称呼, 扩展名, read_file 打得开吗)`。
-fn file_kind(bytes: &[u8], mime: &str, url: &Url) -> Option<(String, String, bool)> {
+/// 是文件就回 `(怎么称呼, 扩展名, read_file 打得开吗)`。`mime` 是 `content_type` 去掉参数的那段。
+fn file_kind(
+    bytes: &[u8],
+    mime: &str,
+    content_type: &str,
+    url: &Url,
+) -> Option<(String, String, bool)> {
     let kind =
         |what: &str, ext: &str, readable| Some((what.to_string(), ext.to_string(), readable));
     if bytes.starts_with(b"%PDF-") {
@@ -94,10 +99,10 @@ fn file_kind(bytes: &[u8], mime: &str, url: &Url) -> Option<(String, String, boo
             false,
         ));
     }
-    // UTF-16 的文字里全是 0 字节，有 BOM 的不算二进制。
-    let binary = Encoding::for_bom(bytes).is_none()
-        && bytes[..bytes.len().min(SNIFF_BYTES)].contains(&0)
-        && !mime.contains("utf-16");
+    // UTF-16 的文字里全是 0 字节：有 BOM 的、响应头写明了的都不算二进制。
+    let utf16 = Encoding::for_bom(bytes).is_some()
+        || charset(content_type).is_some_and(|encoding| !encoding.is_ascii_compatible());
+    let binary = !utf16 && bytes[..bytes.len().min(SNIFF_BYTES)].contains(&0);
     binary.then(|| {
         let what = if mime.is_empty() || mime.starts_with("text/") {
             "binary file".to_string()
@@ -242,6 +247,18 @@ mod tests {
             let (md, ext) = text(of(&gbk, content_type, "https://a.com/"));
             assert!(md.contains("中文网页"), "{content_type}: {md}");
             assert_eq!(ext, "md");
+        }
+        // 没有 BOM、只在响应头里写了 UTF-16：里面的 0 字节不是二进制。
+        for (content_type, order) in [
+            (
+                "text/plain; charset=utf-16le",
+                u16::to_le_bytes as fn(u16) -> [u8; 2],
+            ),
+            ("text/html; charset=UTF-16BE", u16::to_be_bytes),
+        ] {
+            let bytes: Vec<u8> = "plain 你好".encode_utf16().flat_map(order).collect();
+            let (got, _) = text(of(&bytes, content_type, "https://a.com/"));
+            assert_eq!(got.trim(), "plain 你好", "{content_type}");
         }
         // 标错的：内容是 UTF-8、头里写 GBK。正文里提到 charset 的也不算声明。
         for content_type in ["text/html; charset=gbk", "text/html"] {

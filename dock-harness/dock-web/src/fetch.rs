@@ -268,8 +268,14 @@ async fn long_page(text: String, ext: &str, call_id: &str, max: usize) -> String
          query it with bash instead (for example jq or python3)."
             .to_string()
     } else {
+        // 停在行尾才能说上面的不用重读；停在行中间（只会是第一行）得从那一行重来。
+        let from = if head.ends_with('\n') {
+            format!("offset={next}; do not re-read the lines above")
+        } else {
+            format!("offset={next} (the part above stops inside line {next}, so start there again)")
+        };
         format!(
-            "Read the rest with read_file offset={next}; do not re-read the lines above. \
+            "Read the rest with read_file {from}. \
              To find something specific, grep that file instead."
         )
     };
@@ -460,6 +466,15 @@ mod tests {
         let path = path_in(&out, "Full page written to: ");
         assert_eq!(path.extension().unwrap(), "md");
         assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+
+        // 开头停在第一行中间（上限配得很小）：不能说「上面的别重读」，那一行还没给完。
+        let text = format!("{}\n第二行\n", "字".repeat(300));
+        let out = page(&text, "md").render(MODEL, &at_most(200)).await;
+        assert!(
+            out.contains("stops inside line 1") && out.contains("offset=1 "),
+            "{out}"
+        );
+        assert!(!out.contains("do not re-read"), "{out}");
 
         // 压成一行的 JSON：按行读等于整份再来一遍，指它去用 bash。
         let json = format!("[{}0]", "1,".repeat(LONG_LINE));
