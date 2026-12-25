@@ -8,7 +8,7 @@ import { Handle, NodeResizer, Position, useViewportStore, type Node, type NodePr
 import { ArrowUpRight, Check, ChevronDown, ChevronUp, GitBranch, GripHorizontal, Maximize2, MessageCircleQuestion, Minus, Pencil, RotateCcw, Square, X } from "lucide-react";
 import { pendingItems, type PendingItem, type SubagentStatus, type ThreadState, type TurnItem } from "dock-core";
 import { basename, GatewayScope, gatewayStore, type DockStore } from "../../dock/store";
-import { permissionParts } from "../../dock/permission";
+import { permissionParts, trustPrompt } from "../../dock/permission";
 import { calledTool } from "../../components/toolCall";
 import { doingOf, type Doing } from "../../dock/activity";
 import { specFor, todoItems, type TodoStatus } from "../../components/tools/specs";
@@ -1551,12 +1551,14 @@ function PendingBubble({ host, sessionId, item, seed, box }: { host: string; ses
   const tone = TONES.waiting;
   const permission = item.kind === "permission";
   const h = permission ? Math.max(BUBBLE_H_PENDING, box.h) : Math.max(92, box.h);
-  const [expanded, setExpanded] = useState(false);
+  // 要不要信任项目自带的配置：它要跑什么得先看见，一上来就展开，也没有「始终」。
+  const trust = item.kind === "permission" && trustPrompt(item.toolName, item.summary) !== null;
+  const [expanded, setExpanded] = useState(trust);
 
   // 待处理变化时收起详情。
   useEffect(() => {
-    setExpanded(false);
-  }, [item.id]);
+    setExpanded(trust);
+  }, [item.id, trust]);
 
   const outline = (
     <>
@@ -1640,17 +1642,19 @@ function PendingBubble({ host, sessionId, item, seed, box }: { host: string; ses
         >
           允许
         </button>
-        <button
-          type="button"
-          title={`本会话内「${item.toolName}」始终允许`}
-          onClick={(e) => {
-            e.stopPropagation();
-            resolve(true, true);
-          }}
-          className={`motion-colors rounded-full border border-[#8ce99a] bg-white px-2.5 py-1 ${TYPE.handButton} text-[#2b8a3e] hover:bg-[#ebfbee]`}
-        >
-          始终
-        </button>
+        {!trust && (
+          <button
+            type="button"
+            title={`本会话内「${item.toolName}」始终允许`}
+            onClick={(e) => {
+              e.stopPropagation();
+              resolve(true, true);
+            }}
+            className={`motion-colors rounded-full border border-[#8ce99a] bg-white px-2.5 py-1 ${TYPE.handButton} text-[#2b8a3e] hover:bg-[#ebfbee]`}
+          >
+            始终
+          </button>
+        )}
       </div>
       {expanded && (
         <div
@@ -1658,8 +1662,8 @@ function PendingBubble({ host, sessionId, item, seed, box }: { host: string; ses
           className="nodrag nopan nowheel sw-island enter-fade absolute inset-x-0 z-30 flex max-h-[180px] flex-col gap-1.5 overflow-y-auto rounded-[10px] border p-2.5 text-left"
           style={{ bottom: h + 6, background: CARD_BG, borderColor: tone.stroke }}
         >
-          <pre className="whitespace-pre-wrap break-all font-mono text-[12px] leading-[1.45] text-ink">{main}</pre>
-          {note && <div className="border-t border-[#f1f3f5] pt-1 text-[12.5px] leading-[1.4] text-ink-3">{note}</div>}
+          <pre className="whitespace-pre-wrap break-all font-mono text-[12px] leading-[1.45] text-ink">{trust ? item.summary : main}</pre>
+          {note && !trust && <div className="border-t border-[#f1f3f5] pt-1 text-[12.5px] leading-[1.4] text-ink-3">{note}</div>}
         </div>
       )}
     </div>

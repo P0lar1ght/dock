@@ -9,7 +9,7 @@
 ## 1. 一句话
 
 **内置策略和用户插件用同一套 API 写。**
-系统提示、规约、记忆、目录、名册、日常聊天背景、MCP 工具清单、循环守卫、工作区策略都是 Dock 自带的 Rhai 插件
+系统提示、规约、记忆、目录、名册、日常聊天背景、MCP 工具清单、循环守卫、代码检查、工作区策略都是 Dock 自带的 Rhai 插件
 （`dock-harness/dock-spine/src/tools/dynamic_runner/builtin/<id>/source.rhai`，启动时物化到
 `$DOCK_HOME/bundled/plugins/<id>/`）。想换策略就放一份同名插件盖住它，或用 `suppress` 压掉一条。
 Rust 负责的是不论谁写策略都必须对的那部分：渲染内容（读文件、中和标签、算预算）、放在哪、
@@ -81,6 +81,7 @@ let s = host.view("session");    // #{ identity, main, cwd, root, preset, model,
 | `skills`、`workflows` | `listings`：目录、能不能用、撤回那句；目录冻结之后才可用的条目（`added`） |
 | `roster`、`team` | `roster`：子代理名册、同组成员 |
 | `mcp` | `mcp`：这一页能看到的 MCP 服务器和工具公名（已启用、已连上、预设准用）；各服务器的 instructions 和这一页的 `search_tool` 命中过没有 |
+| `diagnostics` | `diagnostics`：这一次采样前（或收尾前）语言服务器多报的错误，`#{ total, files: [#{ path, problems: [#{ line, column, message, source }] }] }`。改之前就有的、说过的不在里面（[tools/lsp.md](tools/lsp.md)）。要先 `host.provide("lspDiagnostics", #{ wait_ms })` 才会去收集 |
 
 - 视图登记在 named service `"views"`（`host/views.rs`），调用时 live-lookup，按**这段代码替哪一页跑**取那一页的
   状态（循环里是正在跑的 agent；拼系统提示时是被拼的那一页——预设预览的临时页、子代理都对；不在任何一轮里是
@@ -159,6 +160,7 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 | | | `search_tool` 命中、历史里还没有全文的服务器补 instructions（任何会话，子代理也算） | `mcp.instructions` 尾部 16 every |
 | `chat` | `agent/step-start` | 日常聊天页的背景 | `chat.projects` 前导 14 once |
 | `loop-guard` | `agent/step-end` | 空采样、原地打转的阈值与文案 | `loop.empty`、`loop.stationary`（提醒和停下票同 id） |
+| `diagnostics` | `agent/step-start`、`agent/turn-end` | 改完代码多出来的错误：刚改的文件下一步说，牵连到别的文件收尾前拦一次；停用它就不起语言服务器 | `diagnostics` 尾部 9 every；续跑票 `diagnostics` 15 |
 | `workspace` | `session/spawn` | 分出 agent 时隔离工作树还是共用目录 | — |
 
 还在 Rust 的条目 / 票（都带 id，插件能 `suppress`）：

@@ -1051,7 +1051,7 @@ pub async fn plugin_delete(gateway: &GatewayHandle, params: Value) -> Result<Val
 }
 
 /// 开了某个项目的会话：装上这个项目的永久插件（后台跑，不挡开页）。没确认过的项目插件
-/// 在打开它的这一页 `page` 上问。
+/// 在打开它的这一页 `page` 上问；项目自带的 config.toml、lsp.json 没确认过的也在这里问。
 pub fn boot_project_plugins(
     gateway: &GatewayHandle,
     page: cordis::Context,
@@ -1060,7 +1060,13 @@ pub fn boot_project_plugins(
     let Some(runner) = gateway.ctx().get::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER) else {
         return;
     };
-    tokio::spawn(async move { runner.boot_project(&page, &project).await });
+    tokio::spawn(async move {
+        // 各问各的，谁也不等谁。
+        tokio::join!(
+            dock_spine::confirm_project(&page, &project),
+            runner.boot_project(&page, &project),
+        );
+    });
 }
 
 /// `skill/list`：跟项目无关的（内置、共享 `~/.agents/skills`、用户级）列一次；每个已知项目

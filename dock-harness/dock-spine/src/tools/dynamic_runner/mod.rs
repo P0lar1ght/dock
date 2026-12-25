@@ -21,7 +21,7 @@ mod rhai_packages;
 mod rhai_regex;
 mod rhai_secret;
 mod rhai_time;
-mod wait;
+pub(crate) mod wait;
 
 use std::sync::{Arc, Mutex};
 

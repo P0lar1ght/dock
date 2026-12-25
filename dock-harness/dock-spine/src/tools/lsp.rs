@@ -1,5 +1,10 @@
 //! `lsp` 工具：把 dock-lsp 引擎接成插件（named service `"lsp"` 挂 [`LspHub`]）。
-//! 引擎本身（client / manager / 诊断 / 配置）在 `dock-harness/dock-lsp`。
+//! 引擎本身（client / manager / 诊断 / 配置）在 `dock-harness/dock-lsp`；改完文件自动报错在
+//! [`feedback`]。
+
+mod feedback;
+
+pub use feedback::code_check_text;
 
 pub use dock_lsp::*;
 
@@ -9,10 +14,10 @@ use crate::session::cwd::current_cwd;
 const LSP_UNAVAILABLE: &str = "LSP tool is unavailable. Configure ~/.dock/lsp.json or <cwd>/.dock/lsp.json and ensure the language server can start.";
 
 pub fn tool_lsp() -> cordis::Plugin {
-    use crate::names::{LSP, TOOLS, TOOLS_EXECUTE};
+    use crate::names::{LSP, TOOLS};
     use crate::tools::registry::{own_registered, ToolBody, Tools};
     use cordis::{plugin, Inject};
-    use dock_base::types::{ToolResult, ToolSpec};
+    use dock_base::types::ToolSpec;
 
     const DESC: &str = "Code intelligence via language servers. Prefer over grep/read_file for understanding code.\n\
 Operations: goToDefinition (jump to where a symbol is defined), findReferences (all usages of a symbol), hover (type info/docs at a position), goToImplementation (trait/interface implementations), documentSymbol (list all symbols in a file), workspaceSymbol (search symbols by name across the workspace — requires query parameter, not file_path).\n\
@@ -23,16 +28,7 @@ Requires file_path + line + character for position-based operations. line/charac
         // 按项目根懒建（`LspHub::for_root`）；servers 在首次使用时加载
         // （lsp.json / PATH 默认）。
         ctx.provide(LSP, LspHub::default())?;
-        let _ = ctx.on_waterfall(TOOLS_EXECUTE, {
-            let ctx = ctx.clone();
-            move |result: ToolResult, args| {
-                // 编辑通知看工具自己的结果。后面的钩子可能改掉首行，路径就认不出来了。
-                notify_edit_if_needed(&ctx, &result);
-                // 链必须往下传：不调 `args.next()` 会掐断后面的监听者（脚本钩子
-                // 排在它后面就再也拿不到这次结果）。
-                args.next::<ToolResult>().unwrap_or(result)
-            }
-        })?;
+        feedback::mount(ctx)?;
         let tools = ctx.require::<Tools>(TOOLS)?;
         let body: ToolBody = {
             let ctx = ctx.clone();
@@ -56,39 +52,6 @@ Requires file_path + line + character for position-based operations. line/charac
     })
 }
 
-fn notify_edit_if_needed(ctx: &cordis::Context, result: &dock_base::types::ToolResult) {
-    if !matches!(result.name.as_str(), "search_replace" | "write_file") {
-        return;
-    }
-    let Some(path) = edited_path_from_result(&result.content) else {
-        return;
-    };
-    let Some(hub) = ctx.get::<LspHub>(crate::names::LSP) else {
-        return;
-    };
-    // 编辑发生在调用方会话里（这条 waterfall 跑在 `execute_on` 的作用域内）。
-    let handle = hub.for_root(&current_cwd());
-    handle.ensure_started_background();
-    tokio::spawn(async move {
-        if let Ok(content) = tokio::fs::read_to_string(&path).await {
-            handle.notify_file_changed(&path, &content).await;
-        }
-    });
-}
-
-fn edited_path_from_result(content: &str) -> Option<std::path::PathBuf> {
-    let line = content.lines().next()?;
-    for prefix in ["updated ", "created ", "wrote "] {
-        if let Some(rest) = line.strip_prefix(prefix) {
-            if rest.starts_with("Error") {
-                continue;
-            }
-            return Some(config::resolve_tool_path_in(&current_cwd(), rest));
-        }
-    }
-    None
-}
-
 async fn lsp_run(
     ctx: &cordis::Context,
     call: dock_base::types::ToolCall,
@@ -106,8 +69,30 @@ async fn lsp_run(
         Err(e) => return tool_result(call, format!("Error: {e}")),
     };
     absolutize(&mut input, &cwd);
-    let result = LspBackend::dispatch(&*handle, &input).await;
+    let file = input.file_path.as_deref().map(std::path::Path::new);
+    // 在发起调用的那一页上问；`ctx` 是装这颗插件的根。
+    let page = crate::tools::registry::exec_ctx().unwrap_or_else(|| ctx.clone());
+    let waiting = crate::host::project_trust::before_lsp(&page, &cwd, file);
+    let mut result = LspBackend::dispatch(&*handle, &input).await;
+    if waiting && result.is_error {
+        result.text.push_str(
+            "\n(The project's own .dock/lsp.json is waiting for the user's approval and is not in use yet.)",
+        );
+    }
     tool_result(call, result.text)
+}
+
+/// `/lsp` 把认出来的服务器写进 `lsp.json`。项目那份原来没有、或点过头的，写完照样能用；原来就在
+/// 又没点过头的（跟着仓库来的），不能借这一步蹭进来。
+pub fn lsp_auto_setup(
+    cwd: &std::path::Path,
+    scope: LspSetupScope,
+) -> Result<LspSetupReport, String> {
+    let write = || dock_lsp::lsp_auto_setup(cwd, scope);
+    match scope {
+        LspSetupScope::Project => dock_base::trust::keep_trust(&scope.path(cwd), write),
+        LspSetupScope::User => write(),
+    }
 }
 
 /// 相对的 `file_path` 按调用方会话的 cwd 展开（多页可能在不同项目）；引擎不知道会话。

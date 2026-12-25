@@ -163,6 +163,7 @@ cd dock-core && npm ci && npm test && npm run typecheck   # 协议核心（Node 
 | 开发环境、命令、测试、调试 | `docs/DEVELOPMENT.md` |
 | 人类贡献流程 | `CONTRIBUTING.md` |
 | 安全与漏洞上报 | `SECURITY.md` |
+| 项目自带的配置 / hooks / 插件要点头 | `docs/PROJECT-TRUST.md` |
 | 模型工具 / 插件粒 / 缺口 | `TOOLS.md`（索引）+ `docs/tools/` |
 | 斜杠 / 快捷键 / overlay | `CLI.md` |
 | 产品介绍 | `README.md` |

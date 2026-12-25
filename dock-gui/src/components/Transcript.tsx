@@ -47,12 +47,14 @@ import { ImageViewer } from "./ImageViewer";
 import { describeImage } from "./imageInput";
 import { Markdown } from "./Markdown";
 import { Reasoning } from "./Reasoning";
-import { permissionParts } from "../dock/permission";
+import { permissionParts, trustPrompt } from "../dock/permission";
 import { ToolCard, formatSeconds } from "./ToolCard";
 import { toolCardFeatures, useToolCardRevision, useTurnFooters, type TurnChangesView } from "../features/registry";
 import { CompactionCard } from "./CompactionCard";
 import { SideNoteCard } from "./SideNoteCard";
+import { parseCodeCheck } from "../dock/codeCheck";
 import { AgentBubble, AgentTurnEnd, handleOf, MAIN_HANDLE, SystemReminderRow } from "./AgentMessage";
+import { CodeCheckRow } from "./CodeCheckRow";
 import { useSubagents } from "../dock/store";
 import { isSubagentCall, SubagentCard, SubagentGroup } from "./SubagentCard";
 import { RewindConfirm } from "./SessionMenu";
@@ -998,8 +1000,16 @@ function Items({ items }: { items: TurnItem[] }) {
     const item = items[i];
     // 连着来的几条提醒并成一行：那是给模型看的，不占正文的地方；想看再点开。
     if (item.kind === "systemReminder") {
+      const check = parseCodeCheck(item.text);
+      if (check) {
+        out.push(<CodeCheckRow key={item.id} check={check} threadId={threadId} />);
+        continue;
+      }
       const run = [item];
-      while (items[i + 1]?.kind === "systemReminder") run.push(items[++i] as typeof item);
+      for (let next = items[i + 1]; next?.kind === "systemReminder" && !parseCodeCheck(next.text); next = items[i + 1]) {
+        run.push(next);
+        i++;
+      }
       out.push(<SystemReminderRow key={item.id} items={run} />);
       continue;
     }
@@ -1075,8 +1085,15 @@ const Item = memo(function Item({ item }: { item: TurnItem }) {
       return (
         <Note icon={item.decision === "approve" ? CircleCheck : CircleSlash}>
           {PERMISSION_TEXT[item.decision ?? ""]}
-          {item.always && "（以后都是）"} {item.toolName}
-          {!stage && item.summary && <PermissionRecord summary={item.summary} />}
+          {trustPrompt(item.toolName, item.summary) ? (
+            // 首行就是一句话：「使用项目配置 /…/config.toml」。
+            <span title={item.summary}> {permissionParts(item.summary).main}</span>
+          ) : (
+            <>
+              {item.always && "（以后都是）"} {item.toolName}
+              {!stage && item.summary && <PermissionRecord summary={item.summary} />}
+            </>
+          )}
         </Note>
       );
     case "question":

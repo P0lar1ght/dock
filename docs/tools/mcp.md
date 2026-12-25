@@ -39,6 +39,12 @@ HTTP 握手与工具清单（`2026-07-28`）：
   - 来一条 `tools/list_changed` 缓存就作废，按代数判断：拉列表途中来的通知，拉完的那份也算过期。
 - `server/discover` 的 `capabilities.*.listChanged` 为真时，后台开一条 `subscriptions/listen`（POST + SSE），断了按退避重连；服务器回 404 / 405 / `-32601` 就不再开（`-32601` 用 JSON 回或用 SSE 回都认）。
 
+### 项目自带的服务器要点头
+
+项目 `.dock/config.toml` 里的 `[mcp_servers.*]` 会在本机起命令，或者带着环境变量里的令牌去连别的地址。
+第一次用之前要用户同意，没同意就当没写，也盖不掉用户自己的同名服务器。规则见
+[PROJECT-TRUST.md](../PROJECT-TRUST.md)。
+
 ### Resources 与 SEP-2640 Skills
 
 客户端按 MCP `2026-07-28` 实现标准 Resources，并在服务器声明扩展时走 [SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension) / 现行 [Skills 扩展](https://modelcontextprotocol.io/extensions/skills/overview)（`io.modelcontextprotocol/skills`）。

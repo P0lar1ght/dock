@@ -76,8 +76,12 @@ Dock 有终端（`dock`）和桌面端两个界面，背后是同一个 agent。
 
 - `/mcps` 管理 MCP 服务器：启停（写回 config.toml）、OAuth 认证、
   逐工具开关。
-- `/lsp setup` 自动探测并配置语言服务器（rust-analyzer、tsserver、
-  gopls、pyright），写入项目 `.dock/lsp.json`。
+- 改完代码，语言服务器新报的错误会自动告诉 agent。装了哪种语言的服务器就支持哪种
+  （Rust、TypeScript、Python、Go、Java、C/C++、Swift、C#……），不用配置。
+- 项目里的 `.dock/config.toml`、`.dock/lsp.json` 第一次用之前会弹确认，写明要跑的命令和要连的地址；
+  没同意就当没有这个文件，改了内容会再问。
+- `/lsp status` 看认出了哪些；`/lsp setup` 把它们写入项目 `.dock/lsp.json`，好改选项。
+- 不要自动报错：侧栏「插件」→「Dock 自带」里停用「代码检查」；只关一种语言在 `lsp.json` 里写 `"diagnostics": false`。
 
 ## 记忆
 

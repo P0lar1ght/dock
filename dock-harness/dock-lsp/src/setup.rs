@@ -1,13 +1,11 @@
 //! `/lsp` auto-config: merge detected language servers into lsp.json.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
 use super::config::{
-    command_on_path, config_from_spec, load_file, load_servers, workspace_has_marker,
-    DefaultServer, LspServerConfig, DEFAULT_SERVERS,
+    command_on_path, load_file, load_servers, workspace_has_marker, DefaultServer, DEFAULT_SERVERS,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,12 +71,9 @@ impl LspSetupReport {
             lines.push(String::new());
         }
         if self.added.is_empty() && self.kept.is_empty() {
-            lines.push(
-                "没有可写入的语言服务器。请安装 rust-analyzer / typescript-language-server / gopls / pyright-langserver。"
-                    .into(),
-            );
+            lines.push("没有可写入的语言服务器。先装上这个项目用的那一台，再运行 /lsp。".into());
         } else if self.wrote {
-            lines.push("已写入。当前会话会尝试启动新服务器；lsp 工具下次调用会用这份配置。".into());
+            lines.push("已写入。下次改到或查到对应的文件时启动。".into());
         } else {
             lines.push("已是最新，未改文件。".into());
         }
@@ -106,7 +101,11 @@ pub fn status_report(cwd: &Path) -> String {
     lines.push(format!(
         "项目: {}{}",
         project.display(),
-        if project.is_file() { "" } else { "（无）" }
+        match (project.is_file(), dock_base::trust::allowed(&project)) {
+            (false, _) => "（无）",
+            (true, true) => "",
+            (true, false) => "（还没确认过，里面的先不用；用到时会问）",
+        }
     ));
     lines.push(String::new());
     if configured.is_empty() {
@@ -203,23 +202,6 @@ pub fn auto_setup(cwd: &Path, scope: LspSetupScope) -> Result<LspSetupReport, St
     })
 }
 
-/// Servers that should be live after a successful `/lsp` write (file + PATH defaults).
-pub fn merged_after_setup(cwd: &Path) -> BTreeMap<String, LspServerConfig> {
-    let mut merged = load_servers(cwd);
-    for spec in DEFAULT_SERVERS {
-        if !command_on_path(spec.command) {
-            continue;
-        }
-        if !workspace_has_marker(cwd, spec.markers) {
-            continue;
-        }
-        merged
-            .entry(spec.name.to_string())
-            .or_insert_with(|| config_from_spec(spec));
-    }
-    merged
-}
-
 fn spec_json(spec: &DefaultServer) -> Value {
     let mut ext = Map::new();
     for (e, lang) in spec.extensions {
@@ -231,6 +213,12 @@ fn spec_json(spec: &DefaultServer) -> Value {
         entry.insert("args".into(), json!(spec.args));
     }
     entry.insert("extensionToLanguage".into(), Value::Object(ext));
+    if let Ok(options) = serde_json::from_str::<Value>(spec.options) {
+        entry.insert("initializationOptions".into(), options);
+    }
+    if let Some(ms) = spec.startup_timeout {
+        entry.insert("startupTimeout".into(), json!(ms));
+    }
     Value::Object(entry)
 }
 

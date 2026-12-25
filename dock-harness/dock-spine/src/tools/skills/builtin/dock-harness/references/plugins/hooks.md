@@ -101,10 +101,10 @@ host.on("agent/step-start", |s| {
 内置条目的 id：`instructions`、`memory`、`user-edits`、`mcp-apps.context`、
 `mcp-apps.views`、`todo.carried`、`todo.watch`、`skills.listing`、`skills.added`、
 `workflows.listing`、`workflows.added`、`subagents.roster`、`subagents.team`、`subagents.checkin`、
-`chat.projects`、`mcp.catalog`、`mcp.instructions`、`goal.checkin`、`hooks.context`；脚本回字符串时是 `plugin:<插件id>`。
+`chat.projects`、`mcp.catalog`、`mcp.instructions`、`goal.checkin`、`hooks.context`、`diagnostics`；脚本回字符串时是 `plugin:<插件id>`。
 
-其中规约、记忆、两份目录、名册、日常聊天背景、MCP 工具清单本身就是 **Dock 自带的 Rhai 插件**排的
-（`instructions`、`memory`、`listings`、`roster`、`chat`、`mcp`，源码在 `$DOCK_HOME/bundled/plugins/<id>/source.rhai`），
+其中规约、记忆、两份目录、名册、日常聊天背景、MCP 工具清单、代码检查本身就是 **Dock 自带的 Rhai 插件**排的
+（`instructions`、`memory`、`listings`、`roster`、`chat`、`mcp`、`diagnostics`，源码在 `$DOCK_HOME/bundled/plugins/<id>/source.rhai`），
 和你写的插件用的是同一套 API：想改它们的写法，照着那份源码改一份放到 `~/.dock/plugins/<同一个 id>/`
 就整颗盖住了（GUI 侧栏「插件」→「Dock 自带」→「复制一份来改」做的就是这一步）。改仓库里的自带源码、不想重编时，设 `DOCK_BUNDLED_DIR` 指向 `dynamic_runner/builtin/`，再 `cordis_plugin reload <id>`。预设的 `plugins` 名单
 管不住自带插件；要关掉一颗用 `cordis_plugin disable <id>`，或在 GUI 的插件页停用。
@@ -187,6 +187,7 @@ host.on("system-prompt/assemble", |p| {
 | `roster` | `body`（子代理名册或 `()`）、`marker` |
 | `team` | `body`（同组成员或 `()`，不在组里是 `()`）、`alone`（组里只剩自己）、`marker` |
 | `mcp` | `servers`（`[#{ name, tools }]`：已启用、已连上、这一页的预设准用的服务器，按配置先后；`tools` 是启用的工具公名，排好序）。没挂 MCP 客户端是 `()`。`instructions`（`[#{ server, body, searched }]`：这一页的预设准用、给了 instructions 的服务器，`body` 里伪造框架的标签已转义，`searched` = 这一页模型看得到的 `search_tool` 结果命中过它）。自带 `mcp` 用 `host.history(#{ kind: "reminder", prefix: "<system-reminder>\n<mcp_servers" })` 还原模型眼里的清单，只发增减 |
+| `diagnostics` | `total`、`files`（`[#{ path, problems: [#{ line, column, message, source }] }]`）：语言服务器这一次多报的错误，在 `agent/step-start` / `agent/turn-end` 里读。有插件 `host.provide("lspDiagnostics", #{ wait_ms: 1500 })` 才收集（自带的「代码检查」就是） |
 
 `preset` 往下几份是自带策略插件拼上下文用的原料（内容由 Rust 渲染好、标签已中和）：想换写法就
 `suppress` 掉内置 id，拿 `body` / `layers` 自己拼一条，放到想要的位置。

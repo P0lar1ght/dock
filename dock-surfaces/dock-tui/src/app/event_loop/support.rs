@@ -1006,6 +1006,12 @@ pub(super) fn spawn_mcp_reload(
         flash(&ctx, "正在重载 MCP 配置…");
     }
     tokio::spawn(async move {
+        // 会话里刚改过项目的 config.toml：改过的要重新点头，点了会自己再重载一次。
+        let page = ctx.clone();
+        tokio::spawn(async move {
+            let project = dock_spine::session_cwd(&page);
+            dock_spine::confirm_project(&page, &project).await
+        });
         let Some(mcp) = ctx.get::<Mcp>(MCP) else {
             if !quiet {
                 flash(&ctx, "MCP 未挂载");

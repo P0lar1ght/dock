@@ -24,7 +24,8 @@ define 和 run 校验的路径也不一样。历史会话里的这些调用照�
   `.dock/hooks.json` 一样，第一次加载前在打开它的那一页上问（TUI 启动时是第 1 页），确认框
   列着插件目录、钩子、HTTP host；**自动批准和「始终允许」都不算数**。点了头按「插件目录 +
   `plugin.toml` / `source.rhai` 的内容指纹」记在 `$DOCK_HOME/plugins-trust.json`，下次打开
-  不再问，文件一改（比如 `git pull`）就重新问；这个进程里拒过的不再问。信任过的先全部装上，
+  不再问，文件一改（比如 `git pull`）就重新问；这个进程里拒过的不再问，没理它就发了下一句的
+  撤回、下次打开再问（[PROJECT-TRUST.md](../PROJECT-TRUST.md)）。信任过的先全部装上，
   再逐个问没信任过的；确认期间文件又被改了就不认这次点头。`cordis_plugin reload`（过了权限门）
   和设置页「立即加载」/ 启用就是用户批准的加载，顺手记下那一刻的内容。没确认过的在
   `plugin/list` 里 `untrusted: true`，设置页标「待确认」，`cordis_inspect` 写着要用户点头。
@@ -42,7 +43,7 @@ define 和 run 校验的路径也不一样。历史会话里的这些调用照�
 **Dock 自带的插件**编译进二进制，启动时物化到 `$DOCK_HOME/bundled/plugins/<id>/`（源码跟着二进制重写，
 `plugin.toml` 只在没有时写，所以设置里停用留得住），按用户级信任、不问，优先级最低：同 id 的用户级 / 项目级
 插件盖住它。策略插件的清单见 `docs/HARNESS-POLICY.md`（系统提示、规约、记忆、目录、名册、聊天背景、循环守卫、
-`workspace`）。开发时设 `DOCK_BUNDLED_DIR` 指向仓库里的 `dynamic_runner/builtin/`，同名源码盖住嵌入的那份，
+代码检查、`workspace`）。开发时设 `DOCK_BUNDLED_DIR` 指向仓库里的 `dynamic_runner/builtin/`，同名源码盖住嵌入的那份，
 改完 `cordis_plugin reload <id>` 不用重编（见 `docs/DEVELOPMENT.md`）。
 
 `plugin.toml` 每个键都可选：`name`（默认目录名）、`purpose`、`enabled`（默认 true）、

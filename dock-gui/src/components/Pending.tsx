@@ -8,7 +8,7 @@ import { Check, CornerDownLeft, MessageCircleQuestion, Plug, Shield } from "luci
 import type { PendingItem } from "dock-core";
 import type { QuestionAnswer } from "../dock/store";
 import { imeComposing } from "../dock/ime";
-import { permissionParts } from "../dock/permission";
+import { permissionParts, trustPrompt, type TrustPrompt } from "../dock/permission";
 
 export interface PendingActions {
   /** `always`：本会话里这个工具以后不再问（子代理也算，和 TUI 的「始终允许」同一语义）。 */
@@ -74,6 +74,8 @@ export function Pending({
   switch (item.kind) {
     case "permission": {
       const tool = item.toolName || "工具";
+      const trust = trustPrompt(tool, item.summary);
+      if (trust) return <TrustCard key={item.id} trust={trust} place={place} onDecide={on.onPermission} />;
       return (
         // 在等你：橙色。窄的时候按钮整排换到下一行，命令不被挤没。
         <div
@@ -165,6 +167,40 @@ export function Pending({
         </div>
       );
   }
+}
+
+/** 要不要信任项目自带的东西：它要做的每件事都写全，长了在卡里滚。 */
+function TrustCard({ trust, place, onDecide }: { trust: TrustPrompt; place: string; onDecide: (allow: boolean) => void }) {
+  return (
+    <div className={`enter-up flex shrink-0 flex-col gap-2 border border-[#f5d48a] bg-[#fff8e6] ${place}`}>
+      <div className="flex items-center gap-2.5">
+        <Shield size={15} className="shrink-0 text-[#b25e00]" />
+        <span className="text-[13px] font-semibold text-ink">{trust.title}</span>
+      </div>
+      <div className="thin-scroll flex max-h-[240px] flex-col gap-1 overflow-y-auto pl-[25px]">
+        {trust.lines.map((line, i) => (
+          <span
+            key={i}
+            className={
+              line.act
+                ? "whitespace-pre-wrap rounded-md bg-white px-2 py-1 font-mono text-[11.5px] leading-relaxed text-ink [overflow-wrap:anywhere]"
+                : "text-[12px] leading-relaxed text-ink-3 [overflow-wrap:anywhere]"
+            }
+          >
+            {line.text}
+          </span>
+        ))}
+      </div>
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        <button type="button" onClick={() => onDecide(false)} className={secondary}>
+          不用
+        </button>
+        <button type="button" onClick={() => onDecide(true)} className={primary}>
+          同意使用
+        </button>
+      </div>
+    </div>
+  );
 }
 
 /** 卡头：浅蓝圆底图标 + 标题，右侧可放标签。 */

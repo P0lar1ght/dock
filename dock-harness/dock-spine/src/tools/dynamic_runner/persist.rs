@@ -158,6 +158,14 @@ pub(crate) const BUILTIN_FILES: &[(&str, &str)] = &[
     ("mcp/plugin.toml", include_str!("builtin/mcp/plugin.toml")),
     ("mcp/source.rhai", include_str!("builtin/mcp/source.rhai")),
     (
+        "diagnostics/plugin.toml",
+        include_str!("builtin/diagnostics/plugin.toml"),
+    ),
+    (
+        "diagnostics/source.rhai",
+        include_str!("builtin/diagnostics/source.rhai"),
+    ),
+    (
         "loop-guard/plugin.toml",
         include_str!("builtin/loop-guard/plugin.toml"),
     ),
@@ -1044,23 +1052,30 @@ impl DynamicRunner {
         if !self.trust_asked.lock().unwrap().insert(key.clone()) {
             return false;
         }
-        let Some(perms) = page.get::<crate::host::permissions::Permissions>(PERMISSIONS) else {
+        if page
+            .get::<crate::host::permissions::Permissions>(PERMISSIONS)
+            .is_none()
+        {
             eprintln!(
                 "[cordis] 项目插件 {}（{}）还没确认过，这里问不了，先不加载",
                 spec.id,
                 spec.path.display()
             );
             return false;
-        };
+        }
         let summary = format!(
             "加载项目自带的插件 {}（{}）：以宿主权限运行它的代码，对所有会话生效。这个项目的插件还没确认过，或者文件改过了。{}",
             spec.id,
             spec.path.display(),
             DiskGrants::of(spec).describe()
         );
-        perms
-            .request_strict(&format!("cordis_plugin {}", spec.id), &summary, None)
-            .await
+        let tool = format!("cordis_plugin {}", spec.id);
+        let answer = crate::host::project_trust::ask_trust(page, &tool, &summary).await;
+        if answer.is_none() {
+            // 没人理就翻篇了：下次打开这个项目再问。
+            self.trust_asked.lock().unwrap().remove(key);
+        }
+        answer.unwrap_or(false)
     }
 
     /// 装上这些根下的插件，**不查项目插件的信任**——调用方自己确认过（测试、已经点过头

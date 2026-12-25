@@ -1,5 +1,6 @@
 # Copy to ~/.dock/config.toml (user) or .dock/config.toml (project).
 # Project file wins when both exist. Re-read on every /model and Settings open.
+# 项目那份第一次用之前要你点头（它能起命令、能换请求发往的地址），见 docs/PROJECT-TRUST.md。
 #
 # **没有配置文件 = 没有模型。** dock 不内置任何厂商条目，也不按模型名猜能力。
 # 下面三段分别是三条 wire 的最小可用配置，把 <...> 换成你自己的端点与模型名。

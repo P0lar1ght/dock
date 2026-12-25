@@ -32,7 +32,8 @@
 `$DOCK_HOME/hooks-trust.json`，文件内容一改就重新问；这个进程里拒过的不再问。用户目录下
 的文件不问。确认框里每条命令后面写着它的超时（没写 `timeout` 的是默认 600 秒），一条卡住会
 挡这一轮那么久。项目自带的插件（`.dock/plugins/<id>/`）同样要先点头，见
-[`docs/tools/cordis.md`](tools/cordis.md)。
+[`docs/tools/cordis.md`](tools/cordis.md)；项目自带的 `config.toml` 和 `lsp.json` 也是，见
+[`docs/PROJECT-TRUST.md`](PROJECT-TRUST.md)。
 
 ## 时机
 

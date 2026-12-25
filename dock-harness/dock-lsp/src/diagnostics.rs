@@ -23,6 +23,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
 use async_lsp::lsp_types::Diagnostic;
 
@@ -73,6 +74,10 @@ pub struct DiagnosticsStore {
 struct Inner {
     documents: RwLock<HashMap<String, Answer>>,
     publishes: AtomicBool,
+    /// 服务器上一次开口是什么时候：一次改动它常分几批说（先语法、再类型），安静一会儿才算说完。
+    spoke: RwLock<Option<Instant>>,
+    /// 最近一次改动，隔多久它才开口。
+    latency: RwLock<Option<Duration>>,
 }
 
 impl DiagnosticsStore {
@@ -136,7 +141,38 @@ impl DiagnosticsStore {
             return false;
         }
         documents.insert(uri.to_string(), answer);
+        drop(documents);
+        *self.inner.spoke.write().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         true
+    }
+
+    /// 距离上一次开口多久；没开过口是 `None`。
+    pub fn quiet_for(&self) -> Option<Duration> {
+        self.inner
+            .spoke
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|at| at.elapsed())
+    }
+
+    /// 眼下说过话的每个文件。
+    pub fn all(&self) -> Vec<(String, Vec<Diagnostic>)> {
+        self.read()
+            .iter()
+            .map(|(uri, answer)| (uri.clone(), answer.items.clone()))
+            .collect()
+    }
+
+    pub fn latency(&self) -> Option<Duration> {
+        *self.inner.latency.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn note_latency(&self, took: Duration) {
+        *self
+            .inner
+            .latency
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(took);
     }
 
     /// Record a pushed report.

@@ -25,7 +25,7 @@ pub fn chrome_height(prompt: &PermissionPrompt, source: Option<&str>, width: u16
     let content_w = width.saturating_sub(5).max(8) as usize;
     let summary_rows = summary_rows(&prompt.summary, content_w).len() as u16;
     let source_rows = u16::from(source.is_some());
-    (2 + source_rows + summary_rows + 1 + OPTIONS.len() as u16 + 1).clamp(8, 17)
+    (2 + source_rows + summary_rows + 1 + OPTIONS.len() as u16 + 1).clamp(8, 24)
 }
 
 pub fn render(
@@ -197,20 +197,19 @@ fn summary_rows(summary: &str, width: usize) -> Vec<(String, bool)> {
         }
     }
     let mut rows: Vec<(String, bool)> = wrapped.into_iter().map(|l| (l, false)).collect();
-    for note in parts.map(str::trim).filter(|l| !l.is_empty()) {
+    let notes: Vec<&str> = parts.map(str::trim).filter(|l| !l.is_empty()).collect();
+    // 只有一行说明的是模型写的描述，占一行就够；好几行的是在列要做哪些事（项目自带的配置、
+    // hooks），长的命令要看得到后半截。
+    let per_note = if notes.len() > 1 { MAIN_ROWS } else { 1 };
+    for note in notes {
         let mut wrapped = wrap_line(note, width);
-        let cut = wrapped.len() > 1;
-        wrapped.truncate(1);
-        if let Some(first) = wrapped.pop() {
-            rows.push((
-                if cut {
-                    with_ellipsis(&first, width)
-                } else {
-                    first
-                },
-                true,
-            ));
+        if wrapped.len() > per_note {
+            wrapped.truncate(per_note);
+            if let Some(last) = wrapped.last_mut() {
+                *last = with_ellipsis(last, width);
+            }
         }
+        rows.extend(wrapped.into_iter().map(|row| (row, true)));
     }
     rows
 }

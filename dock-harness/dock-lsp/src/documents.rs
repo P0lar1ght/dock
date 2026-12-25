@@ -31,6 +31,8 @@ pub struct Tracked {
     pub language_id: String,
     /// Where that revision ends. Two integers, not a copy of the text.
     pub end: Position,
+    /// When that notification went out.
+    pub at: std::time::Instant,
 }
 
 /// What the next notification for a document should be.
@@ -94,11 +96,13 @@ impl Documents {
             .and_modify(|tracked| {
                 tracked.version = version;
                 tracked.end = end;
+                tracked.at = std::time::Instant::now();
             })
             .or_insert_with(|| Tracked {
                 version,
                 language_id: language_id.to_string(),
                 end,
+                at: std::time::Instant::now(),
             });
     }
 
@@ -106,6 +110,11 @@ impl Documents {
     /// this document.
     pub fn version(&self, uri: &str) -> Option<i32> {
         self.read().get(uri).map(|tracked| tracked.version)
+    }
+
+    /// The revision the server has, with when it was sent.
+    pub fn sent(&self, uri: &str) -> Option<Tracked> {
+        self.read().get(uri).cloned()
     }
 
     pub fn contains(&self, uri: &str) -> bool {
@@ -132,6 +141,11 @@ impl Documents {
             .iter()
             .map(|(uri, tracked)| (uri.clone(), tracked.version))
             .collect()
+    }
+
+    /// Forget one document. Returns whether it was open.
+    pub fn remove(&self, uri: &str) -> bool {
+        self.write().remove(uri).is_some()
     }
 
     /// Forget everything, returning what was open so it can be closed.

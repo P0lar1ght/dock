@@ -440,6 +440,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             for view in views() {
                 root.plugin(view, ())?.wait().await?;
             }
+            // 启动目录自带的 config.toml、lsp.json 还没点过头：在第 1 页上问。
+            let page = root.clone();
+            tokio::spawn(async move {
+                let project = dock_spine::session_cwd(&page);
+                dock_spine::confirm_project(&page, &project).await
+            });
             root.plugin(tui(), ())?.wait().await?;
         }
         Mode::Serve(args) => {

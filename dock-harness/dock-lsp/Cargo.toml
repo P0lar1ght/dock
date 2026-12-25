@@ -19,5 +19,9 @@ tokio-util = { version = "0.7", features = ["compat", "rt"] }
 tracing = "0.1"
 libc = "0.2"
 
+[features]
+# 给依赖方（dock-spine）的测试用：假语言服务器（fake::Fake）。
+test-util = []
+
 [dev-dependencies]
 tempfile = "3"

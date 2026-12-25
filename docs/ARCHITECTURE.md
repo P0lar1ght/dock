@@ -127,7 +127,7 @@ spine 跑插件时 live-lookup 扩展、注册进那个插件的引擎，不知�
 
 `dock-cli` 起**一个** `Context`，分两步：
 
-1. `install_app` 先挂 Spine 五件套 + Harness 服务 + 工具粒，装好 Dock 自带的策略插件（Rhai：系统提示、规约、记忆、目录、名册、MCP 工具清单、循环守卫、工作区，见 `docs/HARNESS-POLICY.md`；同步装，第一轮之前就位），其余磁盘插件在后台装；尾部是 `llm`，之后 `compact`。
+1. `install_app` 先挂 Spine 五件套 + Harness 服务 + 工具粒，装好 Dock 自带的策略插件（Rhai：系统提示、规约、记忆、目录、名册、MCP 工具清单、循环守卫、代码检查、工作区，见 `docs/HARNESS-POLICY.md`；同步装，第一轮之前就位），其余磁盘插件在后台装；尾部是 `llm`，之后 `compact`。
 2. `main` 再挂 `agent-loop`、`session_actor`、`gateway`（默认不监听）、`cron-driver`、`tabs`、TUI 视图件（`dock_tui::views()`），最后 `tui`。
    `dock serve`（无头，给桌面 GUI 当子进程）同一条组装，分页照挂（不带视图），不挂 TUI 视图件与 `tui`，网关换成 `gateway_serve`：挂载即监听，额外 provide `"gateway.serve"`（`ServeControl`），`main` 用它跑 stdin / stdout 控制通道，stdin 关闭即返回退出。
 
