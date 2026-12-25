@@ -1,9 +1,12 @@
 // 桌面端自己的命令（敲「/」列出来的那些）。别的功能的命令在它自己的目录里登记（行为轨迹、审查）。
 // 规矩：做桌面端的动作，不去跑终端的命令；终端有、这里没有的，敲了会说明那是终端里的。
 
+import { effortStops } from "../../dock/effort";
+import type { ComposerSettings } from "../../model";
 import { registerCommand, askApp, type CommandHost } from "../registry";
 
-const EFFORT: Record<string, string> = { "": "默认", none: "关", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高", ultra: "极致" };
+/** 和输入框里的滑杆同一份档位（带「默认」）。 */
+const stopsOf = (s: ComposerSettings) => effortStops(s.reasoningOptions, s.reasoning, s.reasoningDefault);
 
 const ONLY_MAIN = "这个窗口里做不了，回主窗口再用。";
 
@@ -82,13 +85,14 @@ registerCommand(
   {
     name: "effort",
     description: "调推理强度",
-    options: ({ settings }) => settings.reasoningOptions.map((e) => ({ value: e, label: EFFORT[e] ?? e, note: e === settings.reasoning ? `${e} · 当前` : e })),
+    options: ({ settings }) =>
+      stopsOf(settings).map(({ id, name }) => ({ value: id, label: name, note: [id === name ? "" : id, id === settings.reasoning ? "当前" : ""].filter(Boolean).join(" · ") })),
     run: (host, args) => {
       if (!args) return host.fill("/effort ");
-      const effort = host.settings.reasoningOptions.find((e) => e === args.toLowerCase() || EFFORT[e] === args);
-      if (effort === undefined) return host.say(`这个模型没有「${args}」这一档。敲 /effort 加空格看有哪些。`);
-      host.setReasoning(effort);
-      host.say(`推理强度：${EFFORT[effort] ?? effort}`);
+      const stop = stopsOf(host.settings).find((s) => s.id === args.toLowerCase() || s.name === args);
+      if (!stop) return host.say(`这个模型没有「${args}」这一档。敲 /effort 加空格看有哪些。`);
+      host.setReasoning(stop.id);
+      host.say(`推理强度：${stop.name}`);
     },
   },
   { name: "browser", description: "打开浏览器面板", needsSession: true, run: (host) => host.openPanel("browser") },

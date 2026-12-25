@@ -8,6 +8,7 @@
 
 import {
   Fragment,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -41,6 +42,7 @@ import {
 } from "../features/registry";
 import { ImageViewer } from "./ImageViewer";
 import { MAX_IMAGES, describeImage, prepareImage } from "./imageInput";
+import { EffortSlider } from "./effort/EffortSlider";
 import { MenuButton } from "./Popover";
 import { PlanUsageBadge } from "./PlanUsage";
 import { refreshPlanUsage, usePlanUsage } from "../dock/planUsage";
@@ -54,17 +56,6 @@ const APPROVAL = [
   { id: "smart", label: "智能授权", hint: "仅高风险时询问" },
   { id: "auto", label: "自动批准", hint: "不再询问" },
 ];
-const EFFORT: Record<string, string> = {
-  "": "默认",
-  none: "关",
-  minimal: "极低",
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "极高",
-  max: "最高",
-  ultra: "极致",
-};
 
 /** 用量页（ChatGPT 官方指定的「Manage usage」入口）。Grok 没有公开的固定用量页。 */
 const USAGE_URLS: Record<string, string> = { chatgpt: "https://chatgpt.com/settings/usage" };
@@ -79,7 +70,8 @@ export interface ComposerActions {
   onStop: () => void;
   onSetModel: (modelId: string) => void;
   onSetApproval: (mode: string) => void;
-  onSetReasoning: (effort: string) => void;
+  /** 空字符串 = 回到模型自己的默认。改完、环境重读过了才算完。 */
+  onSetReasoning: (effort: string) => Promise<unknown> | void;
   /** Dock 的命令表（第一次敲「/」时拉）。 */
   loadCommands: () => Promise<CommandTable>;
   /** 跑一条扩展命令（技能 / 工作流 / 插件）；`null` = 出错了（错误已经显示在别处）。 */
@@ -322,6 +314,11 @@ export function Composer({
     if (slashQuery !== null && !table) on.loadCommands().then(setTable, () => setTable({ extensions: [], terminal: [] }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slashQuery !== null]);
+
+  // 身份不变，打字时滑杆不跟着重渲染。
+  const latestSetReasoning = useRef(on.onSetReasoning);
+  latestSetReasoning.current = on.onSetReasoning;
+  const setReasoning = useCallback((effort: string) => latestSetReasoning.current(effort), []);
 
   /** 命令跑的时候能做的事。每次现拼：里面的设置要是最新的。 */
   const commandHost = (): CommandHost => ({
@@ -590,7 +587,7 @@ export function Composer({
     <>
     <div
       ref={rootRef}
-      // @container：分屏时输入框窄，底栏按自身宽度一级级收：先收文字（审批只留图标、「推理」前缀），再收箭头，
+      // @container：分屏时输入框窄，底栏按自身宽度一级级收：先收文字（审批只留图标），再收箭头，
       // 再收「目标」（还有 /goal）和推理强度（还有 /effort）；剩下的由模型名截短让位，按钮之间不会叠上。
       onDragOver={(e) => {
         if (![...e.dataTransfer.types].includes("Files")) return;
@@ -761,8 +758,8 @@ export function Composer({
         }`}
       />
       </div>
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex shrink-0 items-center gap-1.5">
+      <div data-effort-bar className="relative flex items-center justify-between gap-2">
+        <div data-effort-aside className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             title={`添加图片（最多 ${MAX_IMAGES} 张，也可以粘贴或拖进来）`}
@@ -819,7 +816,7 @@ export function Composer({
             </button>
           )}
         </div>
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div data-effort-row className="flex min-w-0 items-center gap-1.5">
           {/* 功能登记的工具栏小部件（插件状态项），见 features/registry.ts。 */}
           {composerItems.map((Item, i) => (
             <Item key={i} threadId={threadId} />
@@ -874,21 +871,12 @@ export function Composer({
             </button>
           )}
           {settings.reasoningOptions.length > 0 && (
-            <MenuButton
-              title="推理强度（只改这个会话）"
-              header="推理强度"
-              options={settings.reasoningOptions.map((e) => ({ id: e, label: EFFORT[e] ?? e, hint: e }))}
+            <EffortSlider
+              key={threadId}
+              options={settings.reasoningOptions}
               value={settings.reasoning}
-              onPick={on.onSetReasoning}
-              className={chip}
-              wrapperClassName="hidden shrink-0 @[19rem]:block"
-              trigger={
-                <>
-                  <span className="hidden font-normal text-ink-4 @[30rem]:inline">推理</span>
-                  {EFFORT[settings.reasoning] ?? settings.reasoning}
-                  <ChevronDown size={11} className={`text-ink-4 ${wideOnly}`} />
-                </>
-              }
+              fallback={settings.reasoningDefault}
+              onPick={setReasoning}
             />
           )}
           {/* 输入源（语音输入），见 features/registry.ts 的 registerComposerInput。 */}

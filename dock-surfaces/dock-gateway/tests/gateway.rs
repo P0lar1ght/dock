@@ -1073,6 +1073,19 @@ async fn reasoning_and_goal_project_dock_services() {
     let settings = h.ctx.require::<AppSettings>(SETTINGS).unwrap();
     assert_eq!(settings.effort(), "high");
     assert!(settings.thinking());
+    // 选过一档还能回到默认：空字符串 = 模型自己的默认（这里没配，所以不发）。关掉思考之后也回得去。
+    assert_eq!(reasoning["result"]["reasoning"]["default"], "");
+    for effort in ["none", ""] {
+        let set = rpc
+            .call(
+                "thread/reasoning/set",
+                json!({ "threadId": "live", "effort": effort }),
+            )
+            .await;
+        assert_eq!(set["result"]["reasoning"]["effort"], effort, "{set}");
+    }
+    assert_eq!(settings.effort(), "");
+    assert!(settings.thinking(), "回到默认要把思考也打开");
     let started = rpc
         .call(
             "thread/goal/set",

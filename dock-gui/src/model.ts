@@ -192,9 +192,11 @@ export interface ComposerSettings {
   /** 可选模型（`thread/environment/get` 的 `model.options`），按会话切换。 */
   /** 走订阅通道的模型带 `authProvider`（老 Dock 没有这个字段）。 */
   models: { id: string; label: string; authProvider?: string | null }[];
-  /** 推理强度 id（none / low / medium / high）。 */
+  /** 推理强度 id（none / low / …，各模型不同）；空 = 没指定，由上游定。 */
   reasoning: string;
   reasoningOptions: string[];
+  /** 模型自己的默认档；空 = 不发，由上游定。老 Dock 不报。 */
+  reasoningDefault?: string;
   /** 这一页的目标（`environment.goal`）；没有为 `null`。 */
   goal: GoalInfo | null;
   /** 下一次请求的上下文占用（`environment.context`）；还没拿到为 `null`。 */
