@@ -3,6 +3,7 @@
 // 纯函数。测试在 dock-gui/test/theater.test.ts。
 
 import { visibleReasoningText, type CallChanges, type Turn, type TurnItem } from "dock-core";
+import { parseWebSearch, plainSnippet, postAuthor } from "../../../components/tools/webSearch.ts";
 import { thoughtLine } from "../../../dock/activity.ts";
 import { drawingOf } from "../../../dock/drawing.ts";
 import { todoItems } from "../../../dock/todos.ts";
@@ -176,6 +177,14 @@ function rowsOf(lines: { no: string; text: string }[], next: string): Row[] {
 }
 /** 光有括号引号的行、一整坨 JSON：给程序看的，不上台。 */
 const NOISE = /^[\s{}[\]()"',:;`*|.-]*$|^\s*[{[]["{].{120,}/;
+/** 搜网页 → 标题和摘要各一行；搜 X → 谁说了什么。 */
+function hitLines(name: string, output: string): { no: string; text: string }[] {
+  return parseWebSearch(output.split("\n")).hits.flatMap((hit, i) => {
+    if (name === "x_search") return [{ no: `@${postAuthor(hit).handle}`, text: cut(hit.snippet, 140) }];
+    const lines = [{ no: `${i + 1}`, text: hit.title || hit.url.hostname }];
+    return hit.snippet ? [...lines, { no: "", text: cut(plainSnippet(hit.snippet), 140) }] : lines;
+  });
+}
 /** 命令、搜索的输出 → 一行行（认出行号和文件名）。 */
 function linesOf(output: string, cwd: string): { no: string; text: string }[] {
   if (/^\s*(no [\w ]{0,20}(matches|results|files)|未找到|没有匹配)/i.test(output)) return [];
@@ -414,7 +423,7 @@ function actsOf(item: ToolItem, next: string, opt: Options): Act[] {
   const title = cls === "web" ? readableUrls(str(args.url) || str(args.query) || toolTitle(name)) : cls === "kid" || cls === "memory" ? cut(about || str(args.name) || str(args.skill) || path || toolTitle(name), 60) : toolTitle(name);
   // 后台跑的只回一张「已经起来了」的单子，不是结果。
   const away = cls === "kid" && /^Subagent (started in|took longer)/.test(item.output);
-  return [blank(cls, { title: cut(title, 70), cap: cls === "tool" || cls === "desk" ? cut(about, 80) : "", who: item.id, away, ok, image, rows: image || away ? [] : rowsOf(linesOf(cls === "kid" ? item.output.split("<subagent_result>")[0] : item.output, cwd), next) })];
+  return [blank(cls, { title: cut(title, 70), cap: cls === "tool" || cls === "desk" ? cut(about, 80) : "", who: item.id, away, ok, image, rows: image || away ? [] : name === "web_search" || name === "x_search" ? rowsOf(hitLines(name, item.output), next) : rowsOf(linesOf(cls === "kid" ? item.output.split("<subagent_result>")[0] : item.output, cwd), next) })];
 }
 
 // ---- 一轮 ----

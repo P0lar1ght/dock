@@ -583,7 +583,7 @@ pub fn load_hooks_import_from(path: &Path) -> HooksImport {
 ///
 /// 故意**不加** `deny_unknown_fields`：`read_file` 是把整个 `FileConfig` 一把
 /// `toml::from_str` 的，任何一处解析失败都会让**整份文件**（含 models）被静默
-/// 丢弃。一个拼错的键不该有这种后果，改为在 `warn_unknown_web_fetch_keys` 里喊
+/// 丢弃。一个拼错的键不该有这种后果，改为在 `warn_unknown_toolset_keys` 里喊
 /// 一声。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct WebFetchToolConfig {
@@ -601,7 +601,7 @@ pub struct WebFetchToolConfig {
     #[serde(default)]
     pub allowed_domains: Option<Vec<String>>,
     /// 转发代理。设上之后出口由代理解析，SSRF 的本地 DNS 预检随之失去依据
-    /// （见 `dock-spine` 的 `tools/web_fetch/ssrf.rs`）。
+    /// （见 `dock-web` 的 `ssrf.rs`）。
     #[serde(default)]
     pub proxy_endpoint: Option<String>,
     /// 只放行**显式**本地主机名（`localhost` / `127.0.0.0/8` / `::1`）。
@@ -610,10 +610,21 @@ pub struct WebFetchToolConfig {
     pub allow_local: Option<bool>,
 }
 
+/// `[toolset.web_search]`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct WebSearchToolConfig {
+    /// 用哪些搜索来源、按什么顺序试（`kimi` / `minimax` / `exa` / `grok`）。不写 = 全部，按这个顺序；
+    /// 没写进来的就是关掉。认不出的名字由 `dock-web` 忽略并记一条 warn。
+    #[serde(default)]
+    pub sources: Option<Vec<String>>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct ToolsetSection {
     #[serde(default)]
     web_fetch: WebFetchToolConfig,
+    #[serde(default)]
+    web_search: WebSearchToolConfig,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1401,12 +1412,20 @@ const WEB_FETCH_TOOLSET_KEYS: &[&str] = &[
     "allow_local",
 ];
 
+/// 认得的 `[toolset.web_search]` 键。
+const WEB_SEARCH_TOOLSET_KEYS: &[&str] = &["sources"];
+
 /// Live-read `[toolset.web_fetch]`. Later files overlay earlier ones **逐字段**
 /// ——`~/.dock/config.toml` < 项目 `.dock/config.toml`，项目只写一个 `timeout_secs`
 /// 不会把用户那份的 `proxy_endpoint` 一起清掉。整段表则不做合并：写了
 /// `allowed_domains` 就是覆盖，不是追加。
 pub fn load_web_fetch_config() -> WebFetchToolConfig {
     load_web_fetch_config_from(&catalog_paths())
+}
+
+/// `[toolset.web_search]`，覆盖规则同 [`load_web_fetch_config`]。
+pub fn load_web_search_config() -> WebSearchToolConfig {
+    load_web_search_config_from(&catalog_paths())
 }
 
 /// `[sandbox]`：沙箱。开着的页（`/sandbox on|off` 按页切）：
@@ -1792,7 +1811,7 @@ pub fn load_memory_config_from(paths: &[PathBuf]) -> MemoryConfig {
 pub fn load_web_fetch_config_from(paths: &[PathBuf]) -> WebFetchToolConfig {
     let mut out = WebFetchToolConfig::default();
     for path in paths {
-        warn_unknown_web_fetch_keys(path);
+        warn_unknown_toolset_keys(path, "web_fetch", WEB_FETCH_TOOLSET_KEYS);
         let Some(file) = read_file(path) else {
             continue;
         };
@@ -1813,11 +1832,22 @@ pub fn load_web_fetch_config_from(paths: &[PathBuf]) -> WebFetchToolConfig {
     out
 }
 
-/// `[toolset.web_fetch]` 里认不出的键。
+pub fn load_web_search_config_from(paths: &[PathBuf]) -> WebSearchToolConfig {
+    let mut out = WebSearchToolConfig::default();
+    for path in paths {
+        warn_unknown_toolset_keys(path, "web_search", WEB_SEARCH_TOOLSET_KEYS);
+        if let Some(sources) = read_file(path).and_then(|f| f.toolset.web_search.sources) {
+            out.sources = Some(sources);
+        }
+    }
+    out
+}
+
+/// `[toolset.<tool>]` 里认不出的键。
 ///
 /// 结构体是宽容的（一个 typo 不能让整份 config.toml 被丢弃），所以这里显式喊
 /// 一声——否则「配了没生效」会变成一次纯靠猜的排查。
-fn warn_unknown_web_fetch_keys(path: &Path) {
+fn warn_unknown_toolset_keys(path: &Path, tool: &str, known: &[&str]) {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return;
     };
@@ -1826,17 +1856,18 @@ fn warn_unknown_web_fetch_keys(path: &Path) {
     };
     let Some(table) = doc
         .get("toolset")
-        .and_then(|t| t.get("web_fetch"))
+        .and_then(|t| t.get(tool))
         .and_then(|t| t.as_table())
     else {
         return;
     };
     for key in table.keys() {
-        if !WEB_FETCH_TOOLSET_KEYS.contains(&key.as_str()) {
+        if !known.contains(&key.as_str()) {
             tracing::warn!(
                 path = %path.display(),
+                tool,
                 key = key.as_str(),
-                "unknown [toolset.web_fetch] key; ignored"
+                "unknown [toolset] key; ignored"
             );
         }
     }
@@ -4192,6 +4223,28 @@ allow_local = true
     }
 
     /// 认不出的键不能让**整份文件**失效（models 也得还在）——只在日志里喊一声。
+    /// 项目写了 `sources` 就整个换掉用户那份；没写就沿用。空表是「一个都不用」，不是「没写」。
+    #[test]
+    fn web_search_sources_overlay_and_keep_an_explicit_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.toml");
+        let project = dir.path().join("project.toml");
+        std::fs::write(
+            &user,
+            "[toolset.web_search]\nsources = [\"exa\", \"kimi\"]\n",
+        )
+        .unwrap();
+        std::fs::write(&project, "[toolset.web_fetch]\ntimeout_secs = 5\n").unwrap();
+        let paths = [user, project.clone()];
+        assert_eq!(
+            load_web_search_config_from(&paths).sources,
+            Some(vec!["exa".to_string(), "kimi".to_string()])
+        );
+        std::fs::write(&project, "[toolset.web_search]\nsources = []\n").unwrap();
+        assert_eq!(load_web_search_config_from(&paths).sources, Some(vec![]));
+        assert_eq!(load_web_search_config_from(&[]).sources, None);
+    }
+
     #[test]
     fn unknown_web_fetch_key_does_not_drop_the_rest_of_the_file() {
         let dir = tempfile::tempdir().unwrap();

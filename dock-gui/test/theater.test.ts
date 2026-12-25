@@ -41,6 +41,16 @@ test("看：接下来原样提到的行才算要紧", () => {
   assert.deepEqual(act!.rows.filter((r) => r.hot).map((r) => r.no), ["cart.ts:3"]);
 });
 
+test("搜：台上是标题、摘要和谁说的，不是给模型看的那段原文", () => {
+  const web = 'Search results for "fts5" (source: Exa):\n1. https://sqlite.org/fts5.html\n   SQLite FTS5 · 2026-11-28\n   ## The `bm25` function\n';
+  const x = 'Search results for "launch" (source: Grok):\n1. https://x.com/SpaceX/status/1\n   SpaceX @SpaceX · 2026-12-21\n   Go for propellant load.\n';
+  const acts = compile(turn([tool("web_search", { query: "fts5" }, web), tool("x_search", { query: "launch" }, x), said("好")])).flatMap((b) => (b.act ? [b.act] : []));
+  assert.deepEqual(acts.map((a) => [a.cls, a.title, a.rows.map((r) => [r.no, r.text])]), [
+    ["web", "fts5", [["1", "SQLite FTS5"], ["", "The bm25 function"]]],
+    ["web", "launch", [["@SpaceX", "Go for propellant load."]]],
+  ]);
+});
+
 test("跑：测试数、没成的先露报错", () => {
   const ok = compile(turn([tool("bash", { command: "npm test" }, "ℹ pass 12\nℹ fail 0"), said("好")]))[0].act!;
   assert.deepEqual([ok.cls, ok.ok, ok.tests], ["run", true, { pass: 12, fail: 0 }]);

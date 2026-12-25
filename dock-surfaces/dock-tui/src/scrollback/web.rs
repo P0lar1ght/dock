@@ -14,7 +14,7 @@ const EXPANDED_INLINE: usize = 10;
 const MAX_SOURCES: usize = 3;
 
 pub fn is_web_tool(name: &str) -> bool {
-    matches!(name, "web_search" | "web_fetch" | "fetch")
+    matches!(name, "web_search" | "x_search" | "web_fetch" | "fetch")
 }
 
 pub fn lines(
@@ -29,11 +29,12 @@ pub fn lines(
     if matches!(name, "web_fetch" | "fetch") {
         fetch_lines(arguments, content, theme, width, mode, running)
     } else {
-        search_lines(arguments, content, theme, width, mode, running)
+        search_lines(name, arguments, content, theme, width, mode, running)
     }
 }
 
 fn search_lines(
+    name: &str,
     arguments: &str,
     content: &str,
     theme: &Theme,
@@ -46,6 +47,10 @@ fn search_lines(
     let open = mode != ToolMode::Collapsed;
     let muted = (!open && !running) || failed;
     let urls = extract_result_urls(content);
+    let (title, unit) = match name {
+        "x_search" => ("X Search", "post"),
+        _ => ("Web Search", "site"),
+    };
 
     let mut header = {
         let text = if muted {
@@ -55,7 +60,7 @@ fn search_lines(
         };
         let bold = text.add_modifier(Modifier::BOLD);
         let mut spans = vec![
-            Span::styled("Web Search ".to_string(), bold),
+            Span::styled(format!("{title} "), bold),
             Span::styled(
                 query.clone(),
                 if muted {
@@ -67,11 +72,7 @@ fn search_lines(
         ];
         if !urls.is_empty() {
             let n = urls.len();
-            let label = if n == 1 {
-                " (1 site)".to_string()
-            } else {
-                format!(" ({n} sites)")
-            };
+            let label = format!(" ({n} {unit}{})", if n == 1 { "" } else { "s" });
             spans.push(Span::styled(label, theme.dim()));
         }
         Line::from(spans)
@@ -205,12 +206,13 @@ fn fetch_lines(
 }
 
 fn extract_result_urls(content: &str) -> Vec<String> {
-    // Dock format: `1. https://...`
+    // `1. https://...`；缩进的是标题和摘要，里面的网址不算结果。
     content
         .lines()
+        .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()))
         .filter_map(|l| {
-            let t = l.trim();
-            let rest = t
+            let rest = l
+                .trim()
                 .trim_start_matches(|c: char| c.is_ascii_digit())
                 .trim_start_matches(['.', ')', ' ']);
             if rest.starts_with("http://") || rest.starts_with("https://") {
@@ -300,8 +302,9 @@ mod tests {
     #[test]
     fn search_collapsed_counts_sites() {
         let theme = Theme::current();
-        let content =
-            "Search results for \"rust\":\n1. https://www.rust-lang.org/\n2. https://docs.rs/\n";
+        let content = "Search results for \"rust\" (source: Exa):\n\
+             1. https://www.rust-lang.org/\n   Rust\n   https://example.com 是摘要里的\n\
+             2. https://docs.rs/\n";
         let lines = lines(
             "web_search",
             r#"{"query":"rust"}"#,
@@ -314,6 +317,24 @@ mod tests {
         let text = plain(&lines);
         assert!(text.contains("Web Search "), "{text}");
         assert!(text.contains("2 sites"), "{text}");
+    }
+
+    #[test]
+    fn x_search_counts_posts() {
+        let theme = Theme::current();
+        let content = "Search results for \"rust\" (source: Grok):\n\
+             1. https://x.com/rustlang/status/101\n   Rust @rustlang · 2026-09-30\n";
+        let lines = lines(
+            "x_search",
+            r#"{"query":"rust"}"#,
+            content,
+            &theme,
+            80,
+            ToolMode::Collapsed,
+            false,
+        );
+        let text = plain(&lines);
+        assert!(text.contains("X Search rust (1 post)"), "{text}");
     }
 
     #[test]

@@ -1518,7 +1518,6 @@ dependencies = [
 name = "dock-spine"
 version = "0.3.1"
 dependencies = [
- "arc-swap",
  "async-lsp",
  "async-trait",
  "base64 0.22.1",
@@ -1535,12 +1534,12 @@ dependencies = [
  "dock-memory",
  "dock-sandbox",
  "dock-triggers",
+ "dock-web",
  "dock-workflow",
  "futures-util",
  "getrandom 0.2.17",
  "globset",
  "hmac",
- "htmd",
  "ignore",
  "image",
  "indexmap",
@@ -1635,6 +1634,23 @@ dependencies = [
  "unicode-width 0.2.0",
  "xai-fuzzy-file-search",
  "xai-grok-mermaid",
+]
+
+[[package]]
+name = "dock-web"
+version = "0.3.1"
+dependencies = [
+ "arc-swap",
+ "dock-base",
+ "htmd",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

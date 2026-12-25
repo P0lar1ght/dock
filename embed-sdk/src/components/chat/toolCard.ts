@@ -69,7 +69,7 @@ function keysFor(toolName: string) {
   if (/^grep$/i.test(toolName)) return ['pattern'];
   if (/^glob$/i.test(toolName)) return ['glob_pattern', 'pattern'];
   if (/^search_replace$/i.test(toolName)) return ['file_path', 'path'];
-  if (/^(web_search|web_fetch)$/i.test(toolName)) return ['query', 'url'];
+  if (/^(web_search|x_search|web_fetch)$/i.test(toolName)) return ['query', 'url'];
   return [];
 }
 

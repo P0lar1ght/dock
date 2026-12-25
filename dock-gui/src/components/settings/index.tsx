@@ -103,7 +103,7 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
       { id: "mcp", label: "MCP 服务", icon: Server, keys: ["MCP", "添加服务", "OAuth", "工具开关"] },
       { id: "skills", label: "技能", icon: Sparkles, keys: ["SKILL.md", "斜杠技能", "项目技能"] },
       { id: "cua", label: "电脑操控 (CUA)", icon: Monitor, keys: ["cua-driver", "辅助功能", "屏幕录制", "agent 光标"] },
-      { id: "browser", label: "浏览器与联网", icon: Globe, keys: ["有头", "网页抓取", "超时", "域名", "转发代理", "localhost"] },
+      { id: "browser", label: "浏览器与联网", icon: Globe, keys: ["有头", "网页搜索", "Exa", "网页抓取", "超时", "域名", "转发代理", "localhost"] },
       {
         id: "sandbox",
         label: "沙箱",

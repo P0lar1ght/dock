@@ -82,12 +82,12 @@ export function MoreBar({ hidden, open, onToggle, unit = "行" }: { hidden: numb
 }
 
 /** 只露前 PEEK_LINES 个，其余点开。 */
-export function usePeek<T>(rows: T[], peek = PEEK_LINES) {
+export function usePeek<T>(rows: T[], peek = PEEK_LINES, unit = "行") {
   const [open, setOpen] = useState(false);
   const long = rows.length > peek + 2;
   return {
     shown: long && !open ? rows.slice(0, peek) : rows,
-    bar: long ? <MoreBar hidden={rows.length - peek} open={open} onToggle={() => setOpen((v) => !v)} /> : null,
+    bar: long ? <MoreBar hidden={rows.length - peek} open={open} onToggle={() => setOpen((v) => !v)} unit={unit} /> : null,
   };
 }
 

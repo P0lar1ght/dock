@@ -221,7 +221,7 @@ prompt_cache = true
 # [browser]
 # headed = false
 
-# --- Web 取回：web_fetch / web_search ---
+# --- 联网：web_fetch / web_search ---
 # 每颗工具一节的 [toolset.<tool>]。取 ~/.dock/config.toml < 项目 .dock/config.toml，
 # **逐字段**覆盖：项目只写 timeout_secs，不会把用户那份的 proxy_endpoint 清掉。
 # 只列真正会生效的键；写认不出的键会被忽略并记一条 warn。
@@ -233,15 +233,25 @@ prompt_cache = true
 # allowed_domains = ["docs.rs", "developer.mozilla.org"]
 #                            # 只许这些域。**不写 = 不设这道闸**（SSRF 仍在）；
 #                            # 写 [] = 全部拒绝，两者不是一个意思。
-#                            # 对 web_search 不生效（它打的是自己的固定端点）。
+#                            # 对 web_search 不生效（限定站点用工具参数 allowed_domains）。
 # proxy_endpoint = "http://127.0.0.1:7890"
-#                            # 转发代理。设上之后出口由代理解析，SSRF 的本地 DNS
+#                            # 转发代理，搜索也走它。设上之后出口由代理解析，SSRF 的本地 DNS
 #                            # 预检随之跳过——TUN + fake-ip（Clash/Surge）把公网域名
 #                            # 解成 198.18.0.0/15 假址，不跳过会让每次取页面都被判 SSRF。
 #                            # 代价：代理成为信任边界（本机代理会替你去连内网）。
 #                            # IP 字面量（10.x / 127.x / 169.254.169.254）照旧拦。
 # allow_local = false        # 只放行显式本地主机名（localhost / 127.0.0.0/8 / ::1）。
 #                            # 私有段与云元数据地址永不放行。缺省 false。
+#
+# [toolset.web_search]
+# sources = ["kimi", "minimax", "exa", "grok"]
+#                            # 从左往右试，一个限流或出错就换下一个；没写进来的就是关掉。
+#                            # 缺省就是这四个、这个顺序。
+#                            #   kimi     模型里配了 Kimi 套餐（api.kimi.com / api.kimi.ai 的 /coding）就能用
+#                            #   minimax  模型里配了 MiniMax 套餐就能用
+#                            #   exa      不填密钥也能用（额度共用）；自己的密钥放 EXA_API_KEY
+#                            #            （环境变量，或设置页存进 secrets.json）
+#                            #   grok     登录了 Grok 订阅（/auth login grok）就能用；一次十来秒，花订阅额度
 
 
 # Cross-session memory (default off). Override with DOCK_MEMORY=1/0.

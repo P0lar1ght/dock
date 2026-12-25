@@ -1926,6 +1926,8 @@ pub fn lint_preset_dir(dir: &Path, live_tools: &[String]) -> PresetLint {
             || live_tools.iter().any(|t| t == name)
             || name.starts_with("mcp_")
             || DISCOVERY_TOOL_NAMES.contains(&name)
+            // 登录了 Grok 订阅才登记的，没登录时查不到不算写错。
+            || name == "x_search"
     };
     let mut check_tools = |who: &str,
                            def_tools: &Option<Vec<String>>,
