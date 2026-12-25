@@ -11,6 +11,14 @@
 
 描述要求 `todo_write` 与下一步工作调用放在同一次回复；同时最多一个 `in_progress`；收尾前**如实记账**——做完的标 `completed`、等用户的标 `awaiting_user`、不做 / 堵住的标 `cancelled`，「还有未完成项」不是继续干活的理由（用户说先讨论、先看看，就停下来说清楚）。基座不写这条：极简等预设没有这颗工具。Grok merge/replace，含 Grok `effective_merge` 自动升级：`merge:false` 但每一项都只带已存在 id + status 时按合并处理，不会把 content 抹成 id。
 
+**做完一份，下一件事另起一份**：清单已经全部 `completed` / `cancelled`、用户又发了新消息，这之后第一次写进新的项，就从头开始一份新清单，不接在旧的后面（`merge` 写没写都一样）。
+
+- 「新的项」= 清单里没有的 id，或者用旧 id 写了不同的内容（模型每次都从 `1` 编号，以前会把旧条目就地改写、新旧混着排）。
+- 新清单只有这次写到的项，按写的顺序；顺带用 id 提到的旧项保留原来的内容。结果末尾写一句「上一份清单已经全部关闭，这次另起了一份。」（`TODO_FRESH_LIST`）。
+- 照旧接着用原来那份的情况：还有没关的项（含 `awaiting_user`）；用户没发新消息，只是临时补一步；只用 id + status 把旧的某项改回来。
+- 「用户发了新消息」只认真正进来的用户消息（`agent/pre-step`、`enter`、本页）：goal / mailbox 续跑、子代理、别的分页都不算。
+- 被拒绝的写入（两个 `in_progress`）不算数，改对了再写仍然另起一份。
+
 工具约束：一次写入之后会留下两个及以上 `in_progress` 的，整次拒绝（`Error: only one item may be in_progress…`，列表不动），提示先把前一项标 `completed` / `cancelled` / `awaiting_user`（同一次调用里一起交接就行）。工具结果在列表后追加 `n/total done (… in_progress, … pending[, … awaiting_user])` 与状态提示：全部 `completed` / `cancelled` 且至少一项 `completed` 时写「清单已全部完成。」（`TODO_ALL_DONE`），全部 `cancelled` 时写「清单已全部关闭。」（`TODO_ALL_CLOSED`）；只剩 `awaiting_user` 时提示等用户、用户答了再改回；没有 `in_progress` 时提示开工前再标，停下来汇报 / 讨论 / 等用户都可以，但状态要如实——**不再**要求「别带着 pending 回复用户」。每次写入的结果末尾都带一句纪律：「清单只是记录，用户的话优先：想停下来汇报、讨论或等用户都可以，状态如实标就行。」
 
 `Todos` 另外暴露 `stats()`（TUI 折叠条）/ `revision()` / `bookkeeping_reminder()` / `next_turn_reminder()`。**注意 `"todos"` 不随子代理 isolate**，下面的 waterfall 都靠载荷里的 `identity`（或 `tools/execute` 时执行 ctx 的会话身份）判断，只在本页主会话生效；分页各有一份清单。

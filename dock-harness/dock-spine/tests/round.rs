@@ -1069,6 +1069,43 @@ async fn open_todos_get_one_bookkeeping_step_then_the_turn_ends() {
     );
 }
 
+/// The list was finished in the previous turn: new work after the user's next
+/// message gets a list of its own, even when the model reuses an id.
+#[tokio::test]
+async fn new_work_after_a_finished_list_gets_its_own_list() {
+    let samples = Arc::new(AtomicUsize::new(0));
+    // Turn 1: s0 writes a finished list, s1 answers. Turn 2: s2 writes new
+    // items without `merge:false`, s3 answers, s4 is the bookkeeping step.
+    let root = boot_todo_loop(
+        samples.clone(),
+        vec![
+            (
+                0,
+                r#"{"todos":[
+                    {"id":"a","content":"读代码","status":"completed"},
+                    {"id":"b","content":"改实现","status":"completed"}]}"#,
+            ),
+            (
+                2,
+                r#"{"todos":[
+                    {"id":"a","content":"查日志","status":"in_progress"},
+                    {"id":"c","content":"写结论"}]}"#,
+            ),
+        ],
+    )
+    .await;
+    let agent = root.require::<LoopHandle>(AGENT_LOOP).unwrap();
+    agent.run("干活").await.unwrap();
+    agent.run("再干一件").await.unwrap();
+    let todos = root.get::<dock_spine::Todos>(dock_spine::TODOS).unwrap();
+    let list: Vec<String> = todos
+        .snapshot()
+        .into_iter()
+        .map(|(_, t)| t.content)
+        .collect();
+    assert_eq!(list, ["查日志", "写结论"]);
+}
+
 #[tokio::test]
 async fn a_closed_list_lets_the_turn_end() {
     let samples = Arc::new(AtomicUsize::new(0));
