@@ -154,7 +154,7 @@ export function SystemReminderRow({ items }: { items: { id: string; text: string
       ? `${items.length} 条`
       : bodies[0]?.body
           .split("\n")
-          .map((l) => l.replace(/^#+\s*/, "").trim())
+          .map(plainLine)
           .find(Boolean);
   return (
     <div className="enter-fade flex min-w-0 shrink-0 flex-col">
@@ -204,6 +204,15 @@ export function withMention(to: string, text: string): string {
   if (!body) return mention;
   const block = /^(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|```|~~~|\|)/.test(body);
   return block ? `${mention}\n\n${body}` : `${mention} ${body}`;
+}
+
+/** 折起来那一行的摘要：去掉标题记号、反引号和尖括号标签（整行只有标签的跳过）。 */
+function plainLine(line: string): string {
+  return line
+    .replace(/^#+\s*/, "")
+    .replace(/<\/?[a-z_-]+>/gi, "")
+    .replace(/`/g, "")
+    .trim();
 }
 
 /** 去掉外面那层 `<system-reminder>` 标签。 */
