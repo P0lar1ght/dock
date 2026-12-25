@@ -112,10 +112,18 @@ impl Counts {
 ///
 /// best-effort：任何一步失败都回 `None`，调用方退回纯截断。
 pub async fn offload(call_id: &str, content: &str) -> Option<String> {
+    save(call_id, "txt", content.as_bytes()).await
+}
+
+/// 同 [`offload`]，扩展名自己定（网页存 `md`，下载的 PDF 存 `pdf`）：`read_file` 和界面
+/// 按它挑打开方式。`ext` 只留字母数字。
+pub async fn save(call_id: &str, ext: &str, bytes: &[u8]) -> Option<String> {
     let dir = spill_dir();
     tokio::fs::create_dir_all(&dir).await.ok()?;
-    let path = dir.join(format!("{}.txt", offload_stem(call_id)));
-    tokio::fs::write(&path, content).await.ok()?;
+    let ext: String = ext.chars().filter(char::is_ascii_alphanumeric).collect();
+    let ext = if ext.is_empty() { "bin" } else { &ext };
+    let path = dir.join(format!("{}.{ext}", offload_stem(call_id)));
+    tokio::fs::write(&path, bytes).await.ok()?;
     Some(path.to_string_lossy().into_owned())
 }
 

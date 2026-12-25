@@ -137,6 +137,17 @@ pub(crate) fn finish_for_test(exec: &Context, arguments: &str, result: ToolResul
     finish(exec, arguments, result)
 }
 
+/// 插件脚本经 `host.call_tool` 发起的调用（结果给代码解析，不是给模型看）。
+const SCRIPT_CALL: &str = "rhai-";
+
+pub(crate) fn script_call_id(plugin_id: &str) -> String {
+    format!("{SCRIPT_CALL}{plugin_id}")
+}
+
+pub(crate) fn from_script(call_id: &str) -> bool {
+    call_id.starts_with(SCRIPT_CALL)
+}
+
 pub(crate) fn with_exec_ctx<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
     EXEC_CTX.sync_scope(ctx.clone(), f)
 }
