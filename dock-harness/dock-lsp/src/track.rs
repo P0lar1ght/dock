@@ -611,16 +611,16 @@ mod tests {
                 .collect()
         }
 
-        /// 还没起服务器时第一次取会空手而归：等它处理完第一个改动。
+        /// 服务器起来、看完项目之前取什么都是空手而归：等到它真报得出错来，再把错改掉。
         async fn warm(&self) {
             self.write("warm.x", "DEF warm\n");
-            self.edit("warm.x", "DEF warm\nDEF up\n");
-            for _ in 0..200 {
-                if self.fake.writes.load(Ordering::Relaxed) >= 2 {
-                    break;
-                }
+            self.edit("warm.x", "DEF warm\nBAD warming\n");
+            let from = Instant::now();
+            while self.news(false).await.is_empty() {
+                assert!(from.elapsed() < Duration::from_secs(20), "服务器没起来");
                 tokio::time::sleep(TICK).await;
             }
+            self.edit("warm.x", "DEF warm\nDEF up\n");
             assert!(self.news(true).await.is_empty());
         }
     }

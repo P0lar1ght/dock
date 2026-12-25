@@ -133,21 +133,23 @@ impl Project {
         })
     }
 
-    /// 起好服务器：第一次改动时它还没起，那一步不等它。
+    /// 服务器起来、看完项目之前什么都报不出来：等到它真报得出错来，再把错改掉。
     async fn warm(&self) {
+        let write = |text: &str| {
+            self.call(
+                "write_file",
+                json!({ "target_file": "lib.x", "contents": text }),
+            );
+        };
         self.write("lib.x", "DEF add\n");
-        self.call(
-            "write_file",
-            json!({ "target_file": "lib.x", "contents": "DEF add\nDEF sub\n" }),
-        );
-        assert!(self.turn().await.is_empty(), "没有错就一个字都不说");
-        for _ in 0..200 {
-            if self.fake.writes.load(Ordering::Relaxed) >= 2 {
-                return;
-            }
+        write("DEF add\nBAD warming\n");
+        let from = Instant::now();
+        while self.turn().await.is_empty() {
+            assert!(from.elapsed() < Duration::from_secs(20), "服务器没起来");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        panic!("语言服务器没起来");
+        write("DEF add\nDEF sub\n");
+        assert!(self.turn().await.is_empty(), "没有错就一个字都不说");
     }
 }
 
