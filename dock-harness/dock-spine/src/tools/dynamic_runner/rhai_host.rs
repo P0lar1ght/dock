@@ -1210,7 +1210,7 @@ impl Host {
             Err(e) => return err(e),
         };
         let call = ToolCall {
-            id: format!("rhai-{}", self.inner.plugin_id),
+            id: crate::tools::registry::script_call_id(&self.inner.plugin_id),
             name: name.to_string(),
             arguments,
         };

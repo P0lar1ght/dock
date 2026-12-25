@@ -3,9 +3,11 @@
 
 use std::time::Duration;
 
+use dock_base::tool_output;
 use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, USER_AGENT};
 use url::Url;
 
+use super::body::Body;
 use super::config::{WebFetchParams, MAX_REDIRECTS, MAX_URL_LENGTH, USER_AGENT_STRING};
 use super::domain::DomainMatcher;
 use super::error::WebFetchError;
@@ -92,7 +94,7 @@ async fn fetch_hops(
     loop {
         check_ssrf(&current_url, allow_local, via_proxy).await?;
 
-        let resp = client
+        let mut resp = client
             .get(current_url.as_str())
             .header(USER_AGENT, USER_AGENT_STRING)
             .header(
@@ -132,7 +134,7 @@ async fn fetch_hops(
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .unwrap_or("text/html")
+            .unwrap_or_default()
             .to_string();
         let final_url = resp.url().to_string();
         let status_code = status.as_u16();
@@ -144,16 +146,19 @@ async fn fetch_hops(
             tokio::time::sleep(wait).await;
             continue;
         }
-        let body = resp.bytes().await?;
-
-        if body.len() > max_content_length {
-            return Err(WebFetchError::ResponseTooLarge {
-                max: max_content_length,
-            });
+        // 边下边数，超了就断开：几个 GB 的文件不该先下完再说太大。
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if body.len() + chunk.len() > max_content_length {
+                return Err(WebFetchError::ResponseTooLarge {
+                    max: max_content_length,
+                });
+            }
+            body.extend_from_slice(&chunk);
         }
 
         return Ok(FetchResult::Content {
-            body: body.to_vec(),
+            body,
             content_type,
             final_url,
             status_code,
@@ -166,69 +171,157 @@ fn is_same_host(a: &Url, b: &Url) -> bool {
     a.host_str() == b.host_str()
 }
 
-fn is_html(content_type: &str) -> bool {
-    content_type.contains("text/html") || content_type.contains("application/xhtml")
+/// 结果给谁：决定正文太长、或者根本不是文字时怎么办。
+#[derive(Debug, Clone, Copy)]
+pub enum Reader<'a> {
+    /// 模型：长网页只给开头，全文存成文件，之后按行号接着读。`call_id` 用来起文件名。
+    Model { call_id: &'a str },
+    /// 插件脚本：它要的是能解析的整份正文，超过上限才截。
+    Script,
 }
 
-fn html_to_markdown(html: &str) -> String {
-    let converter = htmd::HtmlToMarkdown::builder()
-        .skip_tags(vec![
-            "script", "style", "noscript", "svg", "iframe", "object", "embed",
-        ])
-        .build();
-    converter.convert(html).unwrap_or_else(|_| html.to_string())
+/// 取回来的东西。
+#[derive(Debug)]
+pub enum Fetched {
+    /// 没有正文，这句话就是结果（域名不在名单里、要换个地址再取）。
+    Note(String),
+    Page {
+        status: u16,
+        url: String,
+        /// 对方要求等多久再来。
+        wait: Option<Duration>,
+        body: Body,
+    },
 }
 
-fn to_prompt(result: FetchResult, max_markdown: usize) -> Result<String, WebFetchError> {
-    match result {
-        FetchResult::CrossHostRedirect {
-            original_host,
-            redirect_url,
-        } => Ok(format!(
-            "Error: cross-host redirect from {original_host} to {redirect_url}. Make a new web_fetch call with the redirect URL if needed."
-        )),
-        FetchResult::Content {
-            body,
-            content_type,
-            final_url,
-            status_code,
-            retry_after,
-        } => {
-            let raw = String::from_utf8_lossy(&body);
-            let mut text = if is_html(&content_type) {
-                html_to_markdown(&raw)
-            } else {
-                raw.into_owned()
-            };
-            if text.len() > max_markdown {
-                // 上限按字节算，可能落在一个汉字中间：退到字的边界，不然 `truncate` 会 panic。
-                text.truncate(text.floor_char_boundary(max_markdown));
-                text.push_str("\n\n[truncated]");
+impl Fetched {
+    /// 写成工具结果：第一行 `HTTP <状态码> <最终地址>`，空一行，再是正文。
+    pub async fn render(self, reader: Reader<'_>, params: &WebFetchParams) -> String {
+        let (status, url, wait, body) = match self {
+            Self::Note(note) => return note,
+            Self::Page {
+                status,
+                url,
+                wait,
+                body,
+            } => (status, url, wait, body),
+        };
+        let shown = match (body, reader) {
+            (Body::Text { text, .. }, Reader::Script) => cut(text, params.max_script_length()),
+            (Body::Text { text, ext }, Reader::Model { call_id }) => {
+                long_page(text, ext, call_id, params.max_markdown_length()).await
             }
-            if let Some(wait) = retry_after {
-                text.insert_str(
-                    0,
-                    &format!(
-                        "(The site asks to wait {} s before trying again.)\n\n",
-                        wait.as_secs()
-                    ),
-                );
+            (
+                Body::File {
+                    bytes,
+                    what,
+                    ext,
+                    readable,
+                },
+                reader,
+            ) => {
+                let name = match reader {
+                    Reader::Model { call_id } => call_id,
+                    Reader::Script => "script",
+                };
+                saved_file(&bytes, &what, &ext, readable, name).await
             }
-            Ok(format!("HTTP {status_code} {final_url}\n\n{text}"))
-        }
+        };
+        let wait = wait.map_or_else(String::new, |wait| {
+            format!(
+                "(The site asks to wait {} s before trying again.)\n\n",
+                wait.as_secs()
+            )
+        });
+        format!("HTTP {status} {url}\n\n{wait}{shown}")
     }
 }
 
-pub async fn fetch_url(raw: &str, params: &WebFetchParams) -> Result<String, WebFetchError> {
+/// 超过 `max` 字节就截，截在字的边界上。
+fn cut(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        text.truncate(text.floor_char_boundary(max));
+        text.push_str("\n\n[truncated]");
+    }
+    text
+}
+
+/// 一行超过它，按行读、按行搜都没用（压成一行的 JSON）：换个法子查。
+const LONG_LINE: usize = 10_000;
+
+/// 放得下就整份给；放不下给开头，全文存盘，告诉模型从第几行接着读。
+async fn long_page(text: String, ext: &str, call_id: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text;
+    }
+    let Some(path) = tool_output::save(call_id, ext, text.as_bytes()).await else {
+        return format!(
+            "{}\n\n[page truncated: {} bytes in full; the rest could not be saved.]",
+            tool_output::head_at_line(&text, max),
+            text.len()
+        );
+    };
+    let head = tool_output::head_at_line(&text, max);
+    let next = head.matches('\n').count() + 1;
+    let how = if text.lines().any(|line| line.len() > LONG_LINE) {
+        "It has very long lines, so read_file and grep would return too much: \
+         query it with bash instead (for example jq or python3)."
+            .to_string()
+    } else {
+        // 停在行尾才能说上面的不用重读；停在行中间（只会是第一行）得从那一行重来。
+        let from = if head.ends_with('\n') {
+            format!("offset={next}; do not re-read the lines above")
+        } else {
+            format!("offset={next} (the part above stops inside line {next}, so start there again)")
+        };
+        format!(
+            "Read the rest with read_file {from}. \
+             To find something specific, grep that file instead."
+        )
+    };
+    format!(
+        "{head}\n\n[page truncated: showing the first {} of {} bytes ({} lines in full). \
+         Full page written to: {path}. {how}]",
+        head.len(),
+        text.len(),
+        tool_output::line_count(text.as_bytes()),
+    )
+}
+
+async fn saved_file(bytes: &[u8], what: &str, ext: &str, readable: bool, call_id: &str) -> String {
+    let what = format!("{what}, {}", size(bytes.len()));
+    // 脚本的调用没有自己的编号，一次一个名字，免得后一个盖掉前一个。
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let nth = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let Some(path) = tool_output::save(&format!("{call_id}-{nth}"), ext, bytes).await else {
+        return format!("[{what}. It could not be saved.]");
+    };
+    let how = if readable {
+        "Open it with read_file."
+    } else {
+        "read_file cannot open this type; use bash if you need what is inside."
+    };
+    format!("[{what}. Saved to: {path}. {how}]")
+}
+
+fn size(bytes: usize) -> String {
+    if bytes < 1024 * 1024 {
+        format!("{} KB", bytes.div_ceil(1024))
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+pub async fn fetch_url(raw: &str, params: &WebFetchParams) -> Result<Fetched, WebFetchError> {
     let mut url = validate_url(raw)?;
     upgrade_to_https(&mut url);
 
     if let Some(list) = params.allowed_domains() {
         if let Some(blocked) = DomainMatcher::new(&list).check(&url) {
             let super::domain::DomainNotAllowed::DomainNotAllowed(host) = blocked;
-            return Ok(format!(
+            return Ok(Fetched::Note(format!(
                 "Error: domain {host} is not in the allowed domains list"
-            ));
+            )));
         }
     }
 
@@ -250,7 +343,29 @@ pub async fn fetch_url(raw: &str, params: &WebFetchParams) -> Result<String, Web
         }
         Err(e) => return Err(e),
     };
-    to_prompt(result, params.max_markdown_length())
+    Ok(match result {
+        FetchResult::CrossHostRedirect {
+            original_host,
+            redirect_url,
+        } => Fetched::Note(format!(
+            "Error: cross-host redirect from {original_host} to {redirect_url}. Make a new web_fetch call with the redirect URL if needed."
+        )),
+        FetchResult::Content {
+            body,
+            content_type,
+            final_url,
+            status_code,
+            retry_after,
+        } => {
+            let at = Url::parse(&final_url).unwrap_or(url);
+            Fetched::Page {
+                status: status_code,
+                url: final_url,
+                wait: retry_after,
+                body: Body::of(body, &content_type, &at),
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -288,28 +403,43 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn html_to_markdown_strips_script() {
-        let md = html_to_markdown("<html><script>alert(1)</script><p>hi</p></html>");
-        assert!(md.contains("hi"));
-        assert!(!md.contains("alert"));
-    }
-
-    fn page(body: &str) -> FetchResult {
-        FetchResult::Content {
-            body: body.as_bytes().to_vec(),
-            content_type: "text/plain".into(),
-            final_url: "https://example.com/".into(),
-            status_code: 200,
-            retry_after: None,
+    fn page(text: &str, ext: &'static str) -> Fetched {
+        Fetched::Page {
+            status: 200,
+            url: "https://example.com/".into(),
+            wait: None,
+            body: Body::Text {
+                text: text.into(),
+                ext,
+            },
         }
     }
 
+    fn at_most(max: usize) -> WebFetchParams {
+        WebFetchParams {
+            max_markdown_length: Some(max),
+            ..local()
+        }
+    }
+
+    const MODEL: Reader<'static> = Reader::Model { call_id: "call-7" };
+
+    /// 提示里写的那个路径。
+    fn path_in(out: &str, key: &str) -> std::path::PathBuf {
+        let rest = out
+            .split_once(key)
+            .unwrap_or_else(|| panic!("没有路径：{out}"))
+            .1;
+        rest.split(". ").next().unwrap().trim().into()
+    }
+
     /// 回归：上限落在一个汉字中间时，以前 `String::truncate` 直接 panic。
-    #[test]
-    fn truncation_never_splits_a_character() {
+    #[tokio::test]
+    async fn truncation_never_splits_a_character() {
         for max in 6..=9 {
-            let out = to_prompt(page("网页正文很长"), max).unwrap();
+            let out = page("网页正文很长", "md")
+                .render(Reader::Script, &at_most(max))
+                .await;
             let kept = if max < 9 { "网页" } else { "网页正" };
             assert_eq!(
                 out,
@@ -317,6 +447,91 @@ mod tests {
                 "{max}"
             );
         }
+    }
+
+    /// 长网页：开头进对话，全文存盘，行号接得上；放得下的原样给、不落盘。
+    #[tokio::test]
+    async fn long_pages_keep_the_head_and_save_the_rest() {
+        let _env = dock_base::test_env::scoped().home();
+        let text: String = (1..=100).map(|n| format!("第 {n} 行\n")).collect();
+        let whole = page(&text, "md").render(MODEL, &at_most(text.len())).await;
+        assert_eq!(whole, format!("HTTP 200 https://example.com/\n\n{text}"));
+        assert!(!tool_output::spill_dir().exists(), "放得下就不落盘");
+
+        let out = page(&text, "md").render(MODEL, &at_most(200)).await;
+        let shown = out.lines().filter(|l| l.starts_with("第 ")).count();
+        assert!((10..100).contains(&shown), "{out}");
+        assert!(out.contains(&format!("offset={}", shown + 1)), "{out}");
+        assert!(out.contains("(100 lines in full)"), "{out}");
+        let path = path_in(&out, "Full page written to: ");
+        assert_eq!(path.extension().unwrap(), "md");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+
+        // 开头停在第一行中间（上限配得很小）：不能说「上面的别重读」，那一行还没给完。
+        let text = format!("{}\n第二行\n", "字".repeat(300));
+        let out = page(&text, "md").render(MODEL, &at_most(200)).await;
+        assert!(
+            out.contains("stops inside line 1") && out.contains("offset=1 "),
+            "{out}"
+        );
+        assert!(!out.contains("do not re-read"), "{out}");
+
+        // 压成一行的 JSON：按行读等于整份再来一遍，指它去用 bash。
+        let json = format!("[{}0]", "1,".repeat(LONG_LINE));
+        let out = page(&json, "json").render(MODEL, &at_most(200)).await;
+        assert!(out.contains("jq") && !out.contains("offset="), "{out}");
+    }
+
+    /// 插件脚本要整份正文去解析：给模型的那个缺省上限管不着它。
+    #[tokio::test]
+    async fn scripts_get_the_whole_body() {
+        let text = "x".repeat(60_000);
+        let out = page(&text, "json").render(Reader::Script, &local()).await;
+        assert!(out.ends_with(&text));
+    }
+
+    /// PDF、图片存成文件，内容不进对话。
+    #[tokio::test]
+    async fn files_are_saved_not_dumped() {
+        let _env = dock_base::test_env::scoped().home();
+        let server = crate::test_server::serve(vec![(
+            200,
+            "content-type: application/octet-stream\r\n",
+            "%PDF-1.7 body",
+        )])
+        .await;
+        let mut paths = Vec::new();
+        for _ in 0..2 {
+            let out = fetch_url(&server.url("/paper"), &local())
+                .await
+                .unwrap()
+                .render(MODEL, &local())
+                .await;
+            assert!(
+                out.contains("PDF document, 1 KB") && out.contains("read_file"),
+                "{out}"
+            );
+            assert!(!out.contains("%PDF"), "{out}");
+            paths.push(path_in(&out, "Saved to: "));
+        }
+        assert_ne!(paths[0], paths[1], "后一个不能盖掉前一个");
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), b"%PDF-1.7 body");
+        assert_eq!(paths[0].extension().unwrap(), "pdf");
+    }
+
+    /// 太大的边下边停。
+    #[tokio::test]
+    async fn oversized_downloads_are_refused() {
+        let server = crate::test_server::serve(vec![(200, "", "0123456789")]).await;
+        let params = WebFetchParams {
+            max_content_length: Some(5),
+            ..local()
+        };
+        let e = fetch_url(&server.url("/"), &params).await.unwrap_err();
+        assert!(
+            matches!(e, WebFetchError::ResponseTooLarge { max: 5 }),
+            "{e}"
+        );
     }
 
     fn local() -> WebFetchParams {
@@ -335,7 +550,11 @@ mod tests {
         ])
         .await;
         let started = std::time::Instant::now();
-        let out = fetch_url(&server.url("/page"), &local()).await.unwrap();
+        let out = fetch_url(&server.url("/page"), &local())
+            .await
+            .unwrap()
+            .render(MODEL, &local())
+            .await;
         assert!(started.elapsed() >= Duration::from_secs(1), "没有等够");
         assert!(
             out.starts_with("HTTP 200 ") && out.ends_with("正文"),
@@ -348,13 +567,21 @@ mod tests {
     #[tokio::test]
     async fn long_retry_after_goes_back_to_the_model() {
         let server = crate::test_server::serve(vec![(429, "retry-after: 120\r\n", "busy")]).await;
-        let out = fetch_url(&server.url("/"), &local()).await.unwrap();
+        let out = fetch_url(&server.url("/"), &local())
+            .await
+            .unwrap()
+            .render(MODEL, &local())
+            .await;
         assert!(out.starts_with("HTTP 429 "), "{out}");
         assert!(out.contains("wait 120 s"), "{out}");
         assert_eq!(server.requests().len(), 1);
 
         let server = crate::test_server::serve(vec![(503, "retry-after: 0\r\n", "busy")]).await;
-        let out = fetch_url(&server.url("/"), &local()).await.unwrap();
+        let out = fetch_url(&server.url("/"), &local())
+            .await
+            .unwrap()
+            .render(MODEL, &local())
+            .await;
         assert!(out.starts_with("HTTP 503 "), "{out}");
         assert_eq!(server.requests().len(), 2);
     }

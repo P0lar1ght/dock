@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex};
 use cordis::{plugin, Context, Disposable, Inject, Plugin};
 use dock_auth::{AuthManager, GROK_PROVIDER_ID as GROK};
 use dock_web::search::{grok, sources, Found, Query, SearchError, Searcher, XQuery};
-use dock_web::{fetch_url, WebFetchParams};
+use dock_web::{fetch_url, Reader, WebFetchParams};
 use serde_json::Value;
 
 use crate::names::{AUTH, AUTH_CHANGED, TOOLS};
-use crate::tools::registry::{exec_ctx, own_registered, tool_result, ToolBody, Tools};
+use crate::tools::registry::{exec_ctx, from_script, own_registered, tool_result, ToolBody, Tools};
 use dock_base::types::{ToolCall, ToolResult, ToolSpec};
 
 const FETCH_PARAMS: &str = r#"{"type":"object","properties":{"url":{"type":"string","description":"The URL to fetch content from."}},"required":["url"]}"#;
@@ -44,7 +44,7 @@ pub fn tool_web() -> Plugin {
                 tools.register(
                     ToolSpec {
                         name: "web_fetch".into(),
-                        description: "Fetch the content of a specific URL and return it as markdown. Fails for authenticated or private URLs (Google Docs, Confluence, Jira, private GitHub repos); use an MCP tool for those. HTTP is upgraded to HTTPS; long pages are truncated.".into(),
+                        description: "Fetch the content of a specific URL and return it as markdown. Fails for authenticated or private URLs (Google Docs, Confluence, Jira, private GitHub repos); use an MCP tool for those. HTTP is upgraded to HTTPS. A long page comes back as its first part plus the path of a file with all of it. PDFs, images and other files are saved and their path is returned.".into(),
                         parameters_json: FETCH_PARAMS.into(),
                     },
                     fetch,
@@ -132,8 +132,17 @@ async fn web_fetch(call: ToolCall) -> ToolResult {
     let Some(url) = args["url"].as_str().filter(|url| !url.is_empty()) else {
         return failed(call, "Error: url is required");
     };
-    match fetch_url(url, &web_fetch_params()).await {
-        Ok(body) => tool_result(call, body),
+    let params = web_fetch_params();
+    match fetch_url(url, &params).await {
+        Ok(page) => {
+            let reader = if from_script(&call.id) {
+                Reader::Script
+            } else {
+                Reader::Model { call_id: &call.id }
+            };
+            let text = page.render(reader, &params).await;
+            tool_result(call, text)
+        }
         Err(e) => failed(call, e.to_string()),
     }
 }

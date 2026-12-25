@@ -3,6 +3,7 @@
 //! 不含插件：把它们登记成工具的是 `dock-spine` 的 `tools/web.rs`；插件脚本的
 //! `http_request` 也用这里的 [`ssrf`]，策略只有一份。
 
+mod body;
 pub mod config;
 pub mod domain;
 pub mod error;
@@ -13,9 +14,10 @@ pub mod ssrf;
 #[cfg(test)]
 mod test_server;
 
+pub use body::Body;
 pub use config::WebFetchParams;
 pub use error::WebFetchError;
-pub use fetch::fetch_url;
+pub use fetch::{fetch_url, Fetched, Reader};
 
 /// [`dock_base::http::client_builder`]；本 crate 的单测不走代理，它们只连本机假服务。
 fn client_builder() -> reqwest::ClientBuilder {

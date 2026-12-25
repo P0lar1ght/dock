@@ -590,10 +590,11 @@ pub struct WebFetchToolConfig {
     /// HTTP 请求总超时（秒）。默认 60；connect 恒 10s，不可配。
     #[serde(default)]
     pub timeout_secs: Option<u64>,
-    /// 响应体上限（字节）。默认 10 MB。**下完才判**，不是流式中断。
+    /// 响应体上限（字节）。默认 10 MB。边下边数，超了就断开。
     #[serde(default)]
     pub max_content_length: Option<usize>,
-    /// 喂给模型的 markdown 上限（字节）。默认 100 000，超了截断并追加 `[truncated]`。
+    /// 一次放进对话的正文上限（字节）。默认 30 000；长网页先给开头，全文存成文件。
+    /// 插件脚本拿整份去解析，没配时它的上限是 100 000。
     #[serde(default)]
     pub max_markdown_length: Option<usize>,
     /// 只允许抓这些域。默认不设 = 不额外限制（SSRF 仍在）。

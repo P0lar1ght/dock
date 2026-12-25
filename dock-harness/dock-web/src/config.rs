@@ -40,7 +40,7 @@ pub struct WebFetchParams {
     pub timeout_secs: Option<u64>,
     /// Maximum response body size in bytes. Default: 10 MB.
     pub max_content_length: Option<usize>,
-    /// Maximum inline markdown output length in bytes. Default: 100,000.
+    /// 一次最多放进对话的正文字节数，缺省 30 000；多出来的存成文件。
     pub max_markdown_length: Option<usize>,
     /// Model context window size in tokens. Used to enforce 3% cap on web content.
     pub context_window_tokens: Option<u64>,
@@ -109,7 +109,13 @@ impl WebFetchParams {
         self.max_content_length.unwrap_or(10 * 1024 * 1024)
     }
 
+    /// 给模型看的。缺省值是量出来的（2026-12，340 次抓取）：一半不到 9 KB，八成不到 30 KB。
     pub fn max_markdown_length(&self) -> usize {
+        self.max_markdown_length.unwrap_or(30_000)
+    }
+
+    /// 给插件脚本的：它拿去解析，没有「先看开头再去读文件」这回事，给得宽一些。
+    pub fn max_script_length(&self) -> usize {
         self.max_markdown_length.unwrap_or(100_000)
     }
 

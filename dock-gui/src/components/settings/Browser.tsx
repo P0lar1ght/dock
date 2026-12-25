@@ -103,11 +103,11 @@ export function BrowserPane() {
               width={110}
             />
           </Row>
-          <Row label="给模型的正文上限" desc="超了截断并标 [truncated]">
+          <Row label="一次给模型多少正文" desc="长网页先给开头，全文存成文件，模型按需接着读">
             <TextInput
               value={c.get<number>("toolset.web_fetch.max_markdown_length")?.toString() ?? ""}
               onCommit={(v) => void c.write("toolset.web_fetch.max_markdown_length", int(v))}
-              placeholder="100000"
+              placeholder="30000"
               suffix="字节"
               width={130}
             />

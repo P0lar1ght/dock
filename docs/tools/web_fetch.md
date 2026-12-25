@@ -21,10 +21,20 @@
 2. **`upgrade_to_https`**——`http` 无条件抬到 `https`，**显式 loopback 主机除外**（否则 `http://127.0.0.1:8080` 会被抬成 https 而连不上）。
 3. **域名 allowlist**——`params.allowed_domains()` 为 `None` 时整段跳过，SSRF 仍生效。
 4. **`HttpClient`**——reqwest，`redirect::Policy::none`（跳转靠手搓），10s connect / 默认 60s total，gzip+brotli+deflate，`pool_max_idle_per_host(2)`。客户端存在 `ArcSwapOption` 里，遇到 `HttpRequest` 错误就 `invalidate()`，下次调用重建。
-5. **`fetch_hops`**——手搓跳转循环，**每一跳都重跑 `check_ssrf`**。同 host 才跟（`is_same_host` 只比 `host_str`，不比端口/scheme），最多 10 跳。跨 host 不当错误抛，而是返回一条 `FetchResult::CrossHostRedirect`，由 `to_prompt` 渲染成「Make a new web_fetch call with the redirect URL if needed.」——模型自己决定跟不跟。
-6. **正文处理**（`to_prompt`）——`text/html` / `application/xhtml` 交给 `htmd` 转 markdown，跳过 `script` / `style` / `noscript` / `svg` / `iframe` / `object` / `embed`；非 HTML 原样。超过 `max_markdown_length`（默认 100 000 **字节**）就**截断并追加 `[truncated]`**，切在字的边界上。
-7. **对方忙**：429 / 503 带 `Retry-After` 且不超过 10 秒，等一次再取；更久、或等过还不行，就把状态码和要等多久交给模型。
-8. **成品形状**：`HTTP {status} {final_url}\n\n{text}`。
+5. **`fetch_hops`**——手搓跳转循环，**每一跳都重跑 `check_ssrf`**。同 host 才跟（`is_same_host` 只比 `host_str`，不比端口/scheme），最多 10 跳。跨 host 不当错误抛，而是返回一条 `FetchResult::CrossHostRedirect`，变成 `Fetched::Note`「Make a new web_fetch call with the redirect URL if needed.」——模型自己决定跟不跟。
+6. **认出是什么**（`body.rs`）——先看内容开头的标记，再看 `Content-Type`（服务器常标错）：
+   - **文字**：HTML 交给 `htmd` 转 markdown，跳过 `script` / `style` / `noscript` / `svg` / `iframe` / `object` / `embed`；别的原样。
+     编码：本来就是合法 UTF-8 的直接用，不是的看响应头、`<meta>`、XML 声明（GBK、UTF-16 都认）。
+   - **文件**：PDF、图片、Office、压缩包、别的二进制。
+7. **写成结果**（`Fetched::render`）：
+   - 正文不超过 `max_markdown_length`（默认 30 000 **字节**）：整份给。
+   - 更长：给开头（停在行尾；第一行就放不下时停在行中间，提示里会说从那一行重读），全文存到 `$DOCK_HOME/tool-output/<本进程>-<调用 id>.md`，写明从第几行接着读；
+     有特别长的行（压成一行的 JSON）就改让它用 bash 查。和 `bash`、`grep` 的大输出同一个目录、同样留 7 天。
+   - 文件：存到同一个目录，内容不进对话，只说是什么、多大、存在哪；`read_file` 打得开的（图片、PDF、pptx）叫它去开。
+   - **插件脚本**（`host.call_tool`）要的是能解析的整份正文：长文字不存文件，上限 100 000，超了截断标 `[truncated]`；
+     抓到 PDF、图片这类文件时和模型一样，存盘并回路径。
+8. **对方忙**：429 / 503 带 `Retry-After` 且不超过 10 秒，等一次再取；更久、或等过还不行，就把状态码和要等多久交给模型。
+9. **成品形状**：`HTTP {status} {final_url}\n\n{text}`。
 
 请求头固定 `Accept: text/markdown,text/html,…`、`Accept-Language: en-US;q=0.9`，UA 是 `Mozilla/5.0 (compatible; grok-agent/1.0; +https://x.ai)`。
 
@@ -33,8 +43,8 @@
 | 项 | 默认 | 备注 |
 |---|---|---|
 | `timeout_secs` | 60 | connect 恒 10s，不可配 |
-| `max_content_length` | 10 MB | 超了报 `ResponseTooLarge`，**已经下载完才判**，不是流式中断 |
-| `max_markdown_length` | 100 000 | 只截模型看到的那份 |
+| `max_content_length` | 10 MB | 超了报 `ResponseTooLarge`，边下边数、超了就断开 |
+| `max_markdown_length` | 30 000 | 一次放进对话多少；2026-12 量过 340 次抓取：一半不到 9 KB，八成不到 30 KB |
 | `MAX_URL_LENGTH` | 2000 | 安全边界，不可配 |
 | `MAX_REDIRECTS` | 10 | 安全边界，不可配 |
 
@@ -154,7 +164,7 @@ Search results for "rust 1.88" (source: Exa):
 |---|---|---|
 | `timeout_secs` | 60 | 请求总超时 |
 | `max_content_length` | 10 MB | 响应体上限 |
-| `max_markdown_length` | 100 000 | 喂给模型的 markdown 上限 |
+| `max_markdown_length` | 30 000 | 一次放进对话的正文上限，多的存成文件；插件脚本没配时是 100 000 |
 | `allowed_domains` | 不设 = 不限 | 域名白名单，见下 |
 | `proxy_endpoint` | 不设 | 转发代理，搜索也走它；**设上即跳过 SSRF 本地 DNS 预检** |
 | `allow_local` | false | 只放行显式本地主机名 |

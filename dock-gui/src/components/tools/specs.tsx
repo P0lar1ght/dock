@@ -47,6 +47,7 @@ import { drawingOf, type Drawing } from "../../dock/drawing";
 import { programLabel } from "../../dock/programLabel";
 import { Badge, CodeView, FileRow, KeyValues, MoreBar, Panel, stripAnsi, usePeek, type BadgeTone } from "./parts";
 import { memoryLabelTone, parseMemoryHits } from "./memorySearch";
+import { parseFetched } from "./webFetch";
 import { foundNothing, parseWebSearch, plainSnippet, postAuthor, searchFailure, searchLimits, type WebHit } from "./webSearch";
 import { memoryWriteFeedback, splitMemoryGet, unnumbered, type MemorySource, type MemoryWriteFeedback } from "./memoryNotes";
 import { splitFrontmatter } from "../../features/memory-graph/frontmatter";
@@ -231,16 +232,18 @@ export function specFor(tool: string, args: Record<string, unknown>, output: str
       };
     }
     case "web_fetch": {
-      // 第一行是「HTTP 200 <最终地址>」，正文从空行后开始（已转成 Markdown）。
-      const head = lines[0]?.match(/^HTTP (\d+)\s*(.*)$/);
-      const code = head ? Number(head[1]) : null;
-      const text = head ? lines.slice(lines[1] === "" ? 2 : 1).join("\n") : out;
+      const { code, text, saved } = parseFetched(out);
       return {
         icon: Globe,
         verb: "Fetch",
         detail: str(args.url),
         note: code ? <Badge tone={code < 300 ? "green" : code < 400 ? "amber" : "red"} mono>HTTP {code}</Badge> : undefined,
-        body: () => <PagePreview text={text} />,
+        body: () => (
+          <>
+            <PagePreview text={text} />
+            {saved && <FileRow path={saved.path} label={saved.path.split("/").pop()} extra={<span className="shrink-0 text-[11px] text-ink-4">{saved.note}</span>} />}
+          </>
+        ),
       };
     }
     case "todo_write": {
