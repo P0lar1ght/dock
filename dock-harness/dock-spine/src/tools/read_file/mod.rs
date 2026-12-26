@@ -11,6 +11,7 @@ mod pptx;
 use dock_base::types::{ToolSpec, UserImage};
 
 use crate::tools::fs_common::{int_field, parse_args, resolve, str_field};
+pub(crate) const PATH_KEYS: &[&str] = &["target_file", "path"];
 const READ_FILE_PARAMS: &str = r#"{"type":"object","properties":{"target_file":{"type":"string","description":"Path of the file to read (relative to cwd or absolute)."},"offset":{"type":"integer","description":"1-based start line. Omit to start at line 1. Use with limit for large files."},"limit":{"type":"integer","description":"Max lines to return. Omit to use the default cap (1000). Pass a smaller value for a tight window."},"pages":{"type":"string","description":"Page range for PDF files (e.g. '1-5', '3', '10-'). Required for PDFs with more than 10 pages. Max 20 pages per call. Ignored for non-PDF files."},"format":{"type":"string","description":"Output format for PDF files. 'image' (default) renders pages as images. 'text' extracts text content. Ignored for non-PDF files."}},"required":["target_file"]}"#;
 
 const READ_FILE_DESC: &str = "Read a file.\n\
@@ -117,8 +118,8 @@ pub(crate) async fn execute(args: &str) -> (String, Vec<UserImage>) {
 
 async fn execute_inner(args: &str) -> Result<(String, Vec<UserImage>), String> {
     let v = parse_args(args);
-    let target = str_field(&v, &["target_file", "path"])
-        .ok_or_else(|| "Error: target_file is required".to_string())?;
+    let target =
+        str_field(&v, PATH_KEYS).ok_or_else(|| "Error: target_file is required".to_string())?;
     let path = resolve(&target);
     let path_display = path.display().to_string();
 

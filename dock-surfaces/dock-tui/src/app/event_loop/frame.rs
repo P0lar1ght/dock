@@ -237,7 +237,7 @@ pub(super) fn draw(
                         permission_view::chrome_height(&pr, source.as_deref(), inner.width)
                     })
                     .unwrap_or(10)
-                    .min(inner.height / 2)
+                    .min(inner.height.saturating_mul(2) / 3)
                     .max(8)
             } else if ask_open {
                 let (selected, picked) = match overlay {
@@ -452,9 +452,9 @@ pub(super) fn draw(
                     if let Some(prompt) =
                         ctx.get::<Permissions>(PERMISSIONS).and_then(|p| p.front())
                     {
-                        let selected = match overlay {
-                            Overlay::Permission { selected } => *selected,
-                            _ => 0,
+                        let (selected, scroll) = match overlay {
+                            Overlay::Permission { selected, scroll } => (*selected, *scroll),
+                            _ => (0, 0),
                         };
                         let source = permission_source(ctx, &prompt);
                         *hits = permission_view::render(
@@ -463,6 +463,7 @@ pub(super) fn draw(
                             &prompt,
                             source.as_deref(),
                             selected,
+                            scroll,
                         );
                     }
                 } else if ask_open {

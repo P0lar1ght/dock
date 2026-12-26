@@ -32,17 +32,9 @@ pub struct LspToolResult {
 /// Implemented by `LspBackendAdapter` which wraps `LspManager`.
 #[async_trait::async_trait]
 pub trait LspBackend: Send + Sync + 'static {
-    fn ensure_started_background(&self);
-
-    async fn ensure_ready(&self) -> Result<(), String>;
-
-    fn is_ready(&self) -> bool;
-
     async fn dispatch(&self, input: &LspToolInput) -> LspToolResult;
 
     async fn drain_diagnostics(&self, timeout: std::time::Duration) -> Option<DiagnosticsSummary>;
-
-    async fn notify_file_changed(&self, path: &std::path::Path, content: &str);
 
     /// Read diagnostics for specific file paths.
     ///

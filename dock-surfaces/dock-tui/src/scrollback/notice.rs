@@ -68,6 +68,26 @@ pub fn side_note_lines(
     )
 }
 
+/// 改完代码多出来的错误（自带插件 `diagnostics`）：模型那边是一条 system-reminder，用户也该
+/// 看见它为什么接着改。
+pub fn code_check_lines(
+    summary: &str,
+    problems: &str,
+    theme: &Theme,
+    width: usize,
+    mode: ToolMode,
+) -> Vec<Line<'static>> {
+    render(
+        theme.accent_error,
+        "代码检查",
+        summary,
+        problems,
+        theme,
+        width,
+        mode,
+    )
+}
+
 fn render(
     accent: Color,
     label: &str,
@@ -164,6 +184,27 @@ mod tests {
 
     /// 侧边聊天的笔记：和通知卡同一个外形，抬头写清是笔记、来自侧边聊天；收起时
     /// 正文只露前几行。
+    #[test]
+    fn a_code_check_card_lists_the_problems() {
+        let theme = Theme::current();
+        let problems = "a.ts:1 x\nb.ts:2 y\nc.ts:3 z";
+        let folded = text_of(&code_check_lines(
+            "刚才的改动之后多出 3 个错误",
+            problems,
+            &theme,
+            80,
+            ToolMode::Collapsed,
+        ));
+        assert!(
+            folded.contains("代码检查") && folded.contains("多出 3 个错误"),
+            "{folded}"
+        );
+        assert!(
+            folded.contains("b.ts:2 y") && !folded.contains("c.ts:3"),
+            "{folded}"
+        );
+    }
+
     #[test]
     fn a_side_note_card_names_itself_and_folds() {
         let theme = Theme::current();

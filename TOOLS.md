@@ -52,7 +52,7 @@
 | `tool-project-task`（dock-orchestrator） | → `"tools"`（live `"tabs"` `"subagents"` `"roster"`） | `project_task`（Master 常驻） | 在项目里开会话或接着已有会话跑任务、`list` 看各项目在干嘛；那一轮结束时把回复送回派活的会话并叫醒它；Master 驱动项目用 | [project-task](docs/tools/project-task.md) |
 | `tool-memory` | `"memory"` + `"tools"`；`MEMORY.md` 注入挂 `agent/step-start`（order 7，不进系统提示） | `memory_search` `memory_get`（启用时常驻） | `$DOCK_HOME/memory/{global,workspace-<slug>}/{topics,observations}/` + FTS `search.sqlite` + 可选 sqlite-vec hybrid（crate `dock-memory`）。默认关；`[memory] enabled` / `DOCK_MEMORY=1`。启用时 `register` 进 sampler；关则从表移除。旧 `~/.dock/memory` 只读兼容。笔记之间用 `[[文件名]]` 链接，GUI 有关系图，见 [docs/tools/memory.md](docs/tools/memory.md) | `/flush` `/dream` `/memory` `/remember` |
 | `tool-goal` | `"goal"` + `"tools"` | `update_goal`（按需） | Grok oneshot ack + drain，带续跑 waterfall | [goal](docs/tools/goal.md) |
-| `tool-lsp` | `"lsp"` + `"tools"` | `lsp`（按需） | Grok `LspManager`/`dispatch`，没服务器时 fail-open | [lsp](docs/tools/lsp.md) |
+| `tool-lsp` | `"lsp"` + `"tools"` | `lsp`（按需） | 查定义、引用、符号；改完代码自动报新错误（自带插件 `diagnostics`）。没服务器时 fail-open | [lsp](docs/tools/lsp.md) |
 | `tool-workflow` | `"workflows"` + `"tools"` | `workflow`（按需） | Grok Rhai 引擎 + 目录 reminder | [workflow](docs/tools/workflow.md) |
 | `mcp-client` | `"mcp"` + `"tools"` | `search_tool` `use_tool` `list_resources` `read_resource` | stdio + Streamable HTTP；BM25 检索、schema 去重、15KB 预算；Resources（任意 URI scheme，含 `skill://`）；SEP-2640 skills；MCP Server instructions 去重注入；MCP Apps 界面 | [mcp](docs/tools/mcp.md) |
 | `dynamic-runner` | `"dynamicCordisRunner"` | — | 插件目录 `.dock/plugins/<id>/` 的装载、快照、热换与失败回滚 | [cordis](docs/tools/cordis.md) |

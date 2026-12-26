@@ -2,7 +2,6 @@
 //!
 //! `dispatch_on_sockets` is a thin router; each LSP operation has its own helper.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -22,38 +21,21 @@ use super::format::{
     flatten_document_symbols, format_locations_labeled, format_symbols, markup_string_to_text,
 };
 use super::manager::LspManager;
+use super::track::Tracker;
 use super::{file_uri, text_document_position, LspError};
 
 // ── Public adapter ──────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
-enum StartupState {
-    NotStarted,
-    Starting,
-    Ready,
-    Failed(String),
-}
-
-struct StartupCoordinator {
-    state: TokioMutex<StartupState>,
-    notify: tokio::sync::Notify,
-    pre_ready_file_changes: TokioMutex<HashMap<PathBuf, String>>,
-}
-
 pub struct LspBackendAdapter {
-    lsp_manager: Arc<tokio::sync::Mutex<LspManager>>,
-    startup: Arc<StartupCoordinator>,
+    lsp_manager: Arc<TokioMutex<LspManager>>,
+    tracker: Tracker,
 }
 
 impl LspBackendAdapter {
-    pub fn new(lsp_manager: Arc<tokio::sync::Mutex<LspManager>>) -> Self {
+    pub fn new(lsp_manager: Arc<TokioMutex<LspManager>>) -> Self {
         Self {
+            tracker: Tracker::new(lsp_manager.clone()),
             lsp_manager,
-            startup: Arc::new(StartupCoordinator {
-                state: TokioMutex::new(StartupState::NotStarted),
-                notify: tokio::sync::Notify::new(),
-                pre_ready_file_changes: TokioMutex::new(HashMap::new()),
-            }),
         }
     }
 
@@ -62,107 +44,94 @@ impl LspBackendAdapter {
         self.lsp_manager.lock().await.workspace_root.clone()
     }
 
-    /// After `/lsp` writes lsp.json: merge disk config and start any new servers.
+    /// `/lsp` 写完 lsp.json：重读配置，之前没起来的允许马上再试。
     pub fn apply_disk_config_background(&self) {
         let lsp_manager = self.lsp_manager.clone();
-        let startup = self.startup.clone();
-        tokio::spawn(async move {
-            {
-                let mut state = startup.state.lock().await;
-                if matches!(&*state, StartupState::Failed(_)) {
-                    *state = StartupState::NotStarted;
-                }
+        tokio::spawn(async move { lsp_manager.lock().await.reload() });
+    }
+
+    /// `who` 这段会话刚改了 `path`（绝对路径）；`before` 是改之前的内容，新文件没有。
+    /// 管它的服务器没起就在后台起。立刻返回，结果用 [`Self::news`] 取。
+    pub fn edited(&self, who: &str, path: &std::path::Path, before: Option<String>) {
+        self.tracker.edited(who, path, before);
+    }
+
+    /// 读过 `path`：之后改动牵连到它时看得见。不起服务器。
+    pub fn seen(&self, path: &std::path::Path) {
+        self.tracker.seen(path);
+    }
+
+    /// `who` 的改动带出来、它还不知道的错误，按文件排，只有 error 一级。`all` 连没改的文件
+    /// 一起看。最多等 `limit`；服务器还在起、还在建索引就不等，下次再取。
+    pub async fn news(
+        &self,
+        who: &str,
+        all: bool,
+        limit: std::time::Duration,
+    ) -> Vec<(PathBuf, Vec<super::Problem>)> {
+        self.tracker.news(who, all, limit).await
+    }
+
+    /// 备好这次查询要问的服务器（一般一台，按符号名搜是全部）。
+    async fn sockets(&self, input: &LspToolInput) -> Result<DispatchSockets, String> {
+        if matches!(input.operation, super::LspOperation::WorkspaceSymbol) {
+            let mut last = Err(self.nothing_configured().await);
+            for name in super::start::all_servers(&self.lsp_manager).await {
+                last = match super::start::ensure(&self.lsp_manager, &name).await {
+                    Err(e) if last.is_err() => Err(e),
+                    _ => Ok(()),
+                };
             }
-            {
-                // 每个 adapter 绑定一个项目根（`LspHub::for_root`），不读进程 cwd。
-                let mut mgr = lsp_manager.lock().await;
-                let root = mgr.workspace_root.clone();
-                for (name, cfg) in super::setup::merged_after_setup(&root) {
-                    mgr.servers.entry(name).or_insert(cfg);
-                }
-                if mgr.initialized {
-                    mgr.start_missing().await;
-                    return;
-                }
+            last?;
+            let mut mgr = self.lsp_manager.lock().await;
+            for name in mgr.clients.keys().cloned().collect::<Vec<_>>() {
+                mgr.resync(&name);
             }
-            LspBackendAdapter::ensure_started_with_state(lsp_manager, startup).await;
+            return Ok(DispatchSockets::All(mgr.all_sockets()));
+        }
+        let path = match input.file_path.as_deref() {
+            Some(fp) => super::config::resolve_tool_path(fp),
+            None => return Err("Required: file_path.".into()),
+        };
+        let Some((server, _)) = super::start::server_for(&self.lsp_manager, &path).await else {
+            return Err(if self.lsp_manager.lock().await.servers.is_empty() {
+                self.nothing_configured().await
+            } else {
+                format!("No LSP server configured for {}", path.display())
+            });
+        };
+        super::start::ensure(&self.lsp_manager, &server)
+            .await
+            .map_err(|e| format!("LSP startup failed: {e}"))?;
+        let mut mgr = self.lsp_manager.lock().await;
+        mgr.socket_for_file(&path)
+            .map(DispatchSockets::One)
+            .ok_or_else(|| format!("No LSP server running for {}", path.display()))
+    }
+
+    async fn nothing_configured(&self) -> String {
+        let root = self.workspace_root().await;
+        format!(
+            "No LSP servers configured. Install the language server for this project \
+             (rust-analyzer, typescript-language-server, gopls, clangd, …) on PATH, or add it to \
+             {} or {} (see docs/tools/lsp.md).",
+            dock_base::config::dock_home().join("lsp.json").display(),
+            root.join(".dock").join("lsp.json").display(),
+        )
+    }
+
+    /// 这次问到的服务器里，还在看项目的那台在忙什么；都看完了是 `None`。
+    async fn loading(&self, input: &LspToolInput) -> Option<String> {
+        let mgr = self.lsp_manager.lock().await;
+        let asked = input.file_path.as_deref().and_then(|fp| {
+            super::config::resolve_server(&mgr.servers, &super::config::resolve_tool_path(fp))
         });
-    }
-
-    fn spawn_bootstrap_task(
-        lsp_manager: Arc<tokio::sync::Mutex<LspManager>>,
-        startup: Arc<StartupCoordinator>,
-    ) {
-        tokio::spawn(async move {
-            let result = bootstrap_lsp(lsp_manager, startup.clone()).await;
-            let mut state = startup.state.lock().await;
-            *state = match result {
-                Ok(()) => StartupState::Ready,
-                Err(error) => StartupState::Failed(error),
-            };
-            drop(state);
-            startup.notify.notify_waiters();
+        let mut clients = mgr.clients.iter().filter(|(name, _)| match &asked {
+            Some((server, _)) => *name == server,
+            None => true,
         });
+        clients.find_map(|(_, c)| c.loading.busy())
     }
-
-    async fn ensure_started_inner(&self) {
-        Self::ensure_started_with_state(self.lsp_manager.clone(), self.startup.clone()).await;
-    }
-
-    async fn ensure_started_with_state(
-        lsp_manager: Arc<tokio::sync::Mutex<LspManager>>,
-        startup: Arc<StartupCoordinator>,
-    ) {
-        let mut state = startup.state.lock().await;
-        if matches!(&*state, StartupState::NotStarted) {
-            *state = StartupState::Starting;
-            drop(state);
-            LspBackendAdapter::spawn_bootstrap_task(lsp_manager, startup);
-        }
-    }
-}
-
-async fn bootstrap_lsp(
-    lsp_manager: Arc<tokio::sync::Mutex<LspManager>>,
-    startup: Arc<StartupCoordinator>,
-) -> Result<(), String> {
-    let pending_changes: Vec<(PathBuf, String)> = {
-        let mut pending = startup.pre_ready_file_changes.lock().await;
-        pending.drain().collect()
-    };
-
-    let restartable = {
-        let mut mgr = lsp_manager.lock().await;
-        if !mgr.initialized && mgr.servers.is_empty() {
-            mgr.servers = super::config::load_servers_or_defaults(&mgr.workspace_root);
-        }
-        mgr.ensure_initialized().await;
-        if mgr.clients.is_empty() {
-            if mgr.servers.is_empty() {
-                let user = dock_base::config::dock_home().join("lsp.json");
-                let project = mgr.workspace_root.join(".dock").join("lsp.json");
-                return Err(format!(
-                    "No LSP servers configured. Add {user} or {project} \
-                     (see TOOLS.md), or install rust-analyzer / typescript-language-server / gopls \
-                     on PATH in a matching workspace.",
-                    user = user.display(),
-                    project = project.display(),
-                ));
-            }
-            return Err("No LSP servers started successfully.".to_string());
-        }
-        for (path, content) in &pending_changes {
-            mgr.notify_file_changed(path, content);
-        }
-        mgr.restartable_servers()
-    };
-    for name in restartable {
-        // Hand the monitor a `Weak` so it never keeps the manager (and its
-        // language-server children) alive past the owning session.
-        let mgr_weak = Arc::downgrade(&lsp_manager);
-        tokio::spawn(crate::restart_monitor(mgr_weak, name));
-    }
-    Ok(())
 }
 
 impl Drop for LspBackendAdapter {
@@ -177,116 +146,75 @@ impl Drop for LspBackendAdapter {
     }
 }
 
+/// 服务器自己回的错（不是参数写错）。
+const SERVER_ERROR: &str = "LSP error: ";
+/// 「内容刚变过」「我先取消了」：协议里的意思是请重问，不是真出错。
+const ASK_AGAIN: [&str; 2] = ["-32801", "-32802"];
+/// 建索引期间查不到东西时，最多再等多久。
+const LOADING_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
 #[async_trait::async_trait]
 impl super::LspBackend for LspBackendAdapter {
-    fn ensure_started_background(&self) {
-        let lsp_manager = self.lsp_manager.clone();
-        let startup = self.startup.clone();
-        tokio::spawn(async move {
-            LspBackendAdapter::ensure_started_with_state(lsp_manager, startup).await;
-        });
-    }
-
-    async fn ensure_ready(&self) -> Result<(), String> {
-        self.ensure_started_inner().await;
-        loop {
-            let notified = {
-                let state = self.startup.state.lock().await;
-                match &*state {
-                    StartupState::Ready => return Ok(()),
-                    StartupState::Failed(error) => return Err(error.clone()),
-                    StartupState::NotStarted => continue,
-                    StartupState::Starting => self.startup.notify.notified(),
-                }
-            };
-            notified.await;
-        }
-    }
-
-    fn is_ready(&self) -> bool {
-        self.startup
-            .state
-            .try_lock()
-            .map(|state| matches!(&*state, StartupState::Ready))
-            .unwrap_or(false)
-    }
-
     async fn dispatch(&self, input: &LspToolInput) -> LspToolResult {
-        use super::LspOperation;
-
-        if let Err(error) = self.ensure_ready().await {
-            return err_result(format!("LSP startup failed: {error}"));
-        }
-
-        // Brief lock: auto-open + clone socket(s). Then drop lock.
-        let sockets = {
-            let mut mgr = self.lsp_manager.lock().await;
-            match input.operation {
-                LspOperation::WorkspaceSymbol => {
-                    if mgr.clients.is_empty() {
-                        return err_result("No LSP servers are running.".into());
-                    }
-                    DispatchSockets::All(mgr.all_sockets())
-                }
-                _ => {
-                    let path = match input.file_path.as_deref() {
-                        Some(fp) => super::config::resolve_tool_path(fp),
-                        None => return err_result("Required: file_path.".into()),
-                    };
-                    match mgr.socket_for_file(&path).await {
-                        Some(s) => DispatchSockets::One(s),
-                        None => {
-                            return err_result(format!(
-                                "No LSP server configured for {}",
-                                path.display()
-                            ));
-                        }
-                    }
-                }
+        let deadline = std::time::Instant::now() + LOADING_LIMIT;
+        loop {
+            let sockets = match self.sockets(input).await {
+                Ok(sockets) => sockets,
+                Err(e) => return err_result(e),
+            };
+            // Lock dropped — dispatch on cloned socket(s).
+            let result = dispatch_on_sockets(input, sockets).await;
+            // 项目还没看完时，「没有」不算数，服务器报错也多半是因为没看完。参数写错的直接回。
+            let unsure = match result.is_error {
+                true => result.text.starts_with(SERVER_ERROR),
+                false => super::format::is_empty_answer(&result.text),
+            };
+            if !unsure {
+                return result;
             }
-        };
-        // Lock dropped — dispatch on cloned socket(s).
-        dispatch_on_sockets(input, sockets).await
+            let expired = std::time::Instant::now() >= deadline;
+            let ask_again = ASK_AGAIN.iter().any(|code| result.text.contains(code));
+            let Some(doing) = self.loading(input).await else {
+                if ask_again && !expired {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                }
+                return result;
+            };
+            if expired {
+                let doing = match doing.as_str() {
+                    "" => String::new(),
+                    what => format!(" ({what})"),
+                };
+                return err_result(format!(
+                    "The language server is still loading the project{doing}, so an empty answer \
+                     does not mean there is nothing. Ask again later, or use grep for now."
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
     }
 
     async fn drain_diagnostics(
         &self,
         timeout: std::time::Duration,
     ) -> Option<super::manager::DiagnosticsSummary> {
-        if !self.is_ready() {
-            return None;
-        }
         super::manager::drain_lsp_diagnostics(&self.lsp_manager, timeout).await
-    }
-
-    async fn notify_file_changed(&self, path: &std::path::Path, content: &str) {
-        if self.is_ready() {
-            self.lsp_manager
-                .lock()
-                .await
-                .notify_file_changed(path, content);
-        } else {
-            self.startup
-                .pre_ready_file_changes
-                .lock()
-                .await
-                .insert(path.to_path_buf(), content.to_string());
-        }
     }
 
     async fn read_diagnostics(
         &self,
         paths: &[std::path::PathBuf],
     ) -> Vec<super::FileDiagnosticEntry> {
-        if self.ensure_ready().await.is_err() {
-            return vec![];
-        }
-
         // Open files that aren't tracked yet so the LSP can analyze them.
-        {
-            let mut mgr = self.lsp_manager.lock().await;
-            for path in paths {
-                let _ = mgr.socket_for_file(path).await;
+        for path in paths {
+            if let Some((server, _)) = super::start::server_for(&self.lsp_manager, path).await {
+                if super::start::ensure(&self.lsp_manager, &server)
+                    .await
+                    .is_ok()
+                {
+                    let _ = self.lsp_manager.lock().await.socket_for_file(path);
+                }
             }
         }
 
@@ -429,7 +357,7 @@ async fn dispatch_on_sockets(input: &LspToolInput, sockets: DispatchSockets) -> 
                 Err(DispatchError::Validation(msg)) => err_result(msg),
                 Err(DispatchError::Lsp(e)) => {
                     tracing::warn!(error = %e, "LSP tool failed");
-                    err_result(format!("LSP error: {e}"))
+                    err_result(format!("{SERVER_ERROR}{e}"))
                 }
             }
         }
@@ -506,7 +434,7 @@ async fn dispatch_hover(
                 .join("\n"),
             lsp_types::HoverContents::Markup(mc) => mc.value,
         })
-        .unwrap_or_else(|| "No hover information available.".to_string()))
+        .unwrap_or_else(|| super::format::NO_HOVER.to_string()))
 }
 
 async fn dispatch_document_symbols(
@@ -563,7 +491,7 @@ async fn dispatch_workspace_symbols(
     }
     if all_symbols.is_empty() {
         match last_err {
-            Some(msg) => err_result(format!("LSP error: {msg}")),
+            Some(msg) => err_result(format!("{SERVER_ERROR}{msg}")),
             None => ok_result(format_symbols(&[])),
         }
     } else {
@@ -652,11 +580,6 @@ mod tests {
             ToolNotificationHandle::noop(),
         )));
         let adapter = LspBackendAdapter::new(mgr);
-        adapter
-            .ensure_ready()
-            .await
-            .expect("rust-analyzer should start");
-
         let input = LspToolInput {
             operation: LspOperation::Hover,
             file_path: Some(src.display().to_string()),
@@ -664,15 +587,59 @@ mod tests {
             character: Some(7),
             query: None,
         };
-        let mut last = String::new();
-        for _ in 0..40 {
-            let result = adapter.dispatch(&input).await;
-            last = result.text.clone();
-            if !result.is_error && !last.contains("No hover") {
-                return;
+        // 刚起来、还在建索引就问：等它看完再答，不回「没有」。
+        let result = adapter.dispatch(&input).await;
+        assert!(
+            !result.is_error && result.text.contains("hello"),
+            "{}",
+            result.text
+        );
+    }
+
+    /// 还在建索引时查不到：等它看完，拿那时的回答；不把「还没看完」说成「没有」。
+    #[tokio::test]
+    async fn an_answer_while_indexing_is_not_final() {
+        use std::sync::atomic::Ordering;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().canonicalize().unwrap().join("a.x");
+        std::fs::write(&file, "DEF a\n").unwrap();
+        let fake = Arc::new(crate::fake::Fake::default());
+        fake.loading.store(true, Ordering::Relaxed);
+        let config: LspServerConfig = serde_json::from_value(serde_json::json!({
+            "command": fake.serve().await,
+            "transport": "socket",
+            "extensionToLanguage": { ".x": "x" },
+        }))
+        .unwrap();
+        let adapter =
+            LspBackendAdapter::new(Arc::new(tokio::sync::Mutex::new(crate::LspManager::new(
+                BTreeMap::from([("fake".to_string(), config)]),
+                dir.path().to_path_buf(),
+                true,
+                ToolNotificationHandle::noop(),
+            ))));
+        // 参数不全直接回，不等它看完。
+        let from = std::time::Instant::now();
+        let bad = serde_json::json!({ "operation": "hover", "file_path": file });
+        let bad = serde_json::from_value(bad).unwrap();
+        assert!(adapter.dispatch(&bad).await.text.contains("Required"));
+        assert!(from.elapsed() < std::time::Duration::from_millis(300));
+
+        let from = std::time::Instant::now();
+        tokio::spawn({
+            let fake = fake.clone();
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                fake.hover.store(true, Ordering::Relaxed);
+                fake.loading.store(false, Ordering::Relaxed);
             }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        }
-        panic!("no hover from rust-analyzer: {last}");
+        });
+        let input = serde_json::from_value(serde_json::json!({
+            "operation": "hover", "file_path": file, "line": 0, "character": 0
+        }))
+        .unwrap();
+        let result = adapter.dispatch(&input).await;
+        assert_eq!(result.text, "found it");
+        assert!(from.elapsed() >= std::time::Duration::from_millis(400));
     }
 }

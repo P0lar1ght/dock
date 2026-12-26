@@ -2,6 +2,15 @@
 
 use async_lsp::lsp_types::{self, Location, SymbolInformation, Url};
 
+const NO_RESULTS: &str = "No results found.";
+const NO_SYMBOLS: &str = "No symbols found.";
+pub const NO_HOVER: &str = "No hover information available.";
+
+/// 「没有」：建索引期间不能当真。
+pub fn is_empty_answer(text: &str) -> bool {
+    [NO_RESULTS, NO_SYMBOLS, NO_HOVER].contains(&text)
+}
+
 pub fn markup_string_to_text(ms: lsp_types::MarkedString) -> String {
     match ms {
         lsp_types::MarkedString::String(s) => s,
@@ -37,7 +46,7 @@ pub fn flatten_document_symbols(
 
 pub fn format_locations_labeled(label: &str, locations: &[Location]) -> String {
     if locations.is_empty() {
-        return "No results found.".to_string();
+        return NO_RESULTS.to_string();
     }
     let paths: Vec<_> = locations
         .iter()
@@ -58,7 +67,7 @@ pub fn format_locations_labeled(label: &str, locations: &[Location]) -> String {
 
 pub fn format_symbols(symbols: &[SymbolInformation]) -> String {
     if symbols.is_empty() {
-        return "No symbols found.".to_string();
+        return NO_SYMBOLS.to_string();
     }
     symbols
         .iter()

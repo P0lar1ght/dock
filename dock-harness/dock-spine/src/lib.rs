@@ -92,6 +92,7 @@ pub use host::permissions::{
     permissions, permissions_on, Decision, GateHost, PermissionPrompt, Permissions, RunApproval,
 };
 pub use host::plugin_settings::{plugin_settings, FieldErrors, PluginSettings};
+pub use host::project_trust::confirm_project;
 pub use host::sandbox::{export_sandbox, sandbox as sandbox_plugin, set_sandbox};
 pub use host::session_port::{QueuedItem, SessionPort, SessionRef};
 pub use host::settings::{settings, AppSettings, MermaidEngineKind, ModelOverride, PermissionMode};
@@ -218,8 +219,8 @@ pub use tools::jobs::{
     JobEnd, JobFinished, JobInfo, JobReported, JobRoute, JobSnapshot, Jobs, DOCK_BIN_ENV,
 };
 pub use tools::lsp::{
-    lsp_auto_setup, lsp_composer_fill, lsp_status_report, tool_lsp, LspBackendAdapter, LspHub,
-    LspSetupReport, LspSetupScope,
+    code_check_text, lsp_auto_setup, lsp_composer_fill, lsp_status_report, tool_lsp,
+    LspBackendAdapter, LspHub, LspSetupReport, LspSetupScope,
 };
 pub use tools::mcp::{
     is_mcp_public_name, mcp_client, public_tool_name, read_app_record,

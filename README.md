@@ -256,7 +256,7 @@ dock
 dock --resume
 ```
 
-首次启动会全屏接管终端。浏览器 companion 在 TUI 里 `/pair` → Enter 开启回环网关后再打开宿主页。模型目录读 `~/.dock/config.toml`，再读项目 `.dock/config.toml`（后者覆盖）。样例：[`config.toml.example`](config.toml.example)。
+首次启动会全屏接管终端。浏览器 companion 在 TUI 里 `/pair` → Enter 开启回环网关后再打开宿主页。模型目录读 `~/.dock/config.toml`，再读项目 `.dock/config.toml`（后者覆盖；跟着仓库来的第一次要你点头，见 [docs/PROJECT-TRUST.md](docs/PROJECT-TRUST.md)）。样例：[`config.toml.example`](config.toml.example)。
 
 最小配置长这样——密钥从环境变量取，不写进文件：
 

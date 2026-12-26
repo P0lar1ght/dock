@@ -23,7 +23,7 @@ cargo run -p dock-cli -- serve --origin tauri://localhost   # 无头：给桌面
 cargo run -p dock-cli -- --help
 ```
 
-配置读取顺序：`~/.dock/config.toml` → 项目 `.dock/config.toml`（后者覆盖）。对话落盘在 `$DOCK_HOME/sessions/<cwd-key>/<id>/`（`meta.json` + `chat_history.jsonl`）。
+配置读取顺序：`~/.dock/config.toml` → 项目 `.dock/config.toml`（后者覆盖；第一次用之前要用户点头，见 `docs/PROJECT-TRUST.md`）。对话落盘在 `$DOCK_HOME/sessions/<cwd-key>/<id>/`（`meta.json` + `chat_history.jsonl`）。
 
 | 环境变量 | 作用 |
 |---|---|

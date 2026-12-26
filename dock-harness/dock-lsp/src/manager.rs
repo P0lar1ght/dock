@@ -2,12 +2,13 @@
 
 #![allow(dead_code)] // Grok-copied API kept for later wiring.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use async_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Url};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::client::LspClient;
 use super::config::LspServerConfig;
@@ -111,11 +112,39 @@ impl CollectedDiagnostics {
     }
 }
 
+/// 一台服务器同时开着的文件数。TypeScript 这类只看开着的文件，开多了又占内存又慢。
+const MAX_OPEN: usize = 40;
+/// 再大的文件不送。
+pub(crate) const MAX_DOCUMENT: u64 = 1024 * 1024;
+
+/// 送出去的那一版在盘上长什么样（修改时间、大小）。
+pub type Stamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 pub struct LspManager {
     pub servers: BTreeMap<String, LspServerConfig>,
     pub clients: HashMap<String, LspClient>,
     pub workspace_root: PathBuf,
-    pub initialized: bool,
+    /// 读过 `lsp.json` 没有。
+    pub loaded: bool,
+    /// `servers` 里哪些是没配过、按项目标志认出来的。
+    pub detected: HashSet<String>,
+    /// 正在起（或崩了正在重启）的。
+    pub starting: HashSet<String>,
+    /// 起不来的：原因、什么时候。
+    pub failed: HashMap<String, (String, Instant)>,
+    /// 有一台起好了、或者没起来。
+    pub changed: tokio::sync::watch::Sender<()>,
+    pub last_used: HashMap<String, Instant>,
+    /// 服务器 → 开着的文件和送过去的那一版，最近用过的在后。
+    pub open: HashMap<String, Vec<(PathBuf, Stamp)>>,
+    /// 几个项目一共最多开几台（[`crate::LspHub`] 给的），和每台占着的名额。
+    pub slots: Option<Arc<Semaphore>>,
+    pub permits: HashMap<String, OwnedSemaphorePermit>,
     pub tools_enabled: bool,
     pub pending_diagnostics_by_server: HashMap<String, PendingEdits>,
     /// How long a file is held waiting for a verdict, and how long a silent
@@ -138,7 +167,15 @@ impl Default for LspManager {
             servers: BTreeMap::new(),
             clients: HashMap::new(),
             workspace_root: PathBuf::from("/tmp"),
-            initialized: false,
+            loaded: false,
+            detected: HashSet::new(),
+            starting: HashSet::new(),
+            failed: HashMap::new(),
+            changed: tokio::sync::watch::Sender::new(()),
+            last_used: HashMap::new(),
+            open: HashMap::new(),
+            slots: None,
+            permits: HashMap::new(),
             tools_enabled: false,
             pending_diagnostics_by_server: HashMap::new(),
             pending_policy: PendingPolicy::default(),
@@ -178,10 +215,6 @@ impl LspManager {
         self
     }
 
-    pub fn is_initialized(&self) -> bool {
-        self.initialized
-    }
-
     pub fn alloc_lifecycle_id(&mut self) -> u64 {
         let lifecycle_id = self.next_lifecycle_id;
         self.next_lifecycle_id = self.next_lifecycle_id.saturating_add(1);
@@ -207,93 +240,126 @@ impl LspManager {
             .mark(lifecycle_id, uri.as_str(), version, Instant::now());
     }
 
-    pub async fn ensure_initialized(&mut self) {
-        if self.initialized {
-            return;
-        }
-        self.initialized = true;
-        let configs: Vec<_> = self
-            .servers
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        self.start_configs(configs).await;
-    }
-
-    /// Start any configured server that is not running yet (`/lsp` after bootstrap).
-    pub async fn start_missing(&mut self) {
-        if !self.initialized || self.shutting_down {
-            return;
-        }
-        let configs: Vec<_> = self
-            .servers
-            .iter()
-            .filter(|(name, _)| !self.clients.contains_key(*name))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        self.start_configs(configs).await;
-    }
-
-    async fn start_configs(&mut self, configs: Vec<(String, LspServerConfig)>) {
-        for (name, server_config) in configs {
-            if self.shutting_down {
-                return;
-            }
-            self.notification_handle
-                .send_lsp_starting(crate::notify::LspServerStarting {
-                    server_name: name.clone(),
-                    command: server_config.command.clone(),
-                });
-            let lifecycle_id = self.alloc_lifecycle_id();
-            match LspClient::start(
-                name.clone(),
-                lifecycle_id,
-                server_config,
-                &self.workspace_root,
-                self.diagnostics_ready.clone(),
-            )
-            .await
-            {
-                Ok(mut client) => {
-                    if !client.enroll(self.process_scope.as_ref()) {
-                        // Session teardown raced this start: the closed scope
-                        // killed the child at registration. Installing the
-                        // client would advertise a dead server and feed the
-                        // restart monitor respawn churn, so stop starting
-                        // servers for this manager instead.
-                        tracing::info!(server = %name, "session scope closed during LSP start; discarding server");
-                        self.shutting_down = true;
-                        return;
-                    }
-                    // Same race as the restart path: `kill_all` landing between
-                    // enroll and insert has already SIGKILLed the child.
-                    if self.process_scope.as_ref().is_some_and(|s| s.is_closed()) {
-                        tracing::info!(server = %name, "session scope closed during LSP start; discarding server");
-                        self.shutting_down = true;
-                        return;
-                    }
-                    tracing::info!(server = %name, "LSP server ready");
-                    self.notification_handle
-                        .send_lsp_ready(crate::notify::LspServerReady {
-                            server_name: name.clone(),
-                        });
-                    self.clients.insert(name, client);
-                }
-                Err(e) => {
-                    tracing::warn!(server = %name, error = %e, "failed to start LSP server, skipping");
-                    self.notification_handle
-                        .send_lsp_failed(crate::notify::LspServerFailed {
-                            server_name: name.clone(),
-                            error: e.to_string(),
-                            attempts: 0,
-                        });
-                }
+    /// 把这几个文件盘上的内容送给 `server`；不在了的、太大的关掉。
+    pub fn sync(&mut self, server: &str, paths: &[PathBuf]) {
+        for path in paths {
+            // 先记时间再读：读完又被改，下次对不上会重新送。
+            let at = stamp(path);
+            let text = match at {
+                Some((_, len)) if len <= MAX_DOCUMENT => std::fs::read_to_string(path).ok(),
+                _ => None,
+            };
+            match text {
+                Some(text) => self.show(server, path, &text, at),
+                None => self.close(server, path),
             }
         }
+    }
+
+    /// 给 `server` 看 `path` 的内容是 `text`。`at` 是这份内容在盘上的样子，不是盘上那份就是
+    /// `None`。
+    pub fn show(&mut self, server: &str, path: &Path, text: &str, at: Stamp) {
+        let Some((_, lang)) = super::config::resolve_server(&self.servers, path) else {
+            return;
+        };
+        let Some(client) = self.clients.get_mut(server) else {
+            return;
+        };
+        match at {
+            Some(_) => client.notify_file_change(path, text, &lang),
+            None => client.notify_unsaved(path, text, &lang),
+        };
+        let open = self.open.entry(server.to_string()).or_default();
+        open.retain(|(p, _)| p != path);
+        open.push((path.to_path_buf(), at));
+        if open.len() > MAX_OPEN {
+            let oldest = open[0].0.clone();
+            self.close(server, &oldest);
+        }
+    }
+
+    fn close(&mut self, server: &str, path: &Path) {
+        if let Some(open) = self.open.get_mut(server) {
+            open.retain(|(p, _)| p != path);
+        }
+        if let (Some(client), Ok(uri)) = (self.clients.get_mut(server), file_uri(path)) {
+            client.close_document(&uri);
+        }
+    }
+
+    /// 开着的文件里，盘上已经不是送过去的那一版的重新送：被命令（`sed`、`cargo fmt`、切分支）
+    /// 改过，服务器还拿着旧内容，报的行号和错误都是假的。
+    pub fn resync(&mut self, server: &str) {
+        let open = self.open.get(server);
+        let moved: Vec<PathBuf> = open
+            .into_iter()
+            .flatten()
+            // 正拿改之前的内容记底的（没有对应的盘上版本）不动，记完自己会送新的。
+            .filter(|(path, sent)| sent.is_some() && stamp(path) != *sent)
+            .map(|(path, _)| path.clone())
+            .collect();
+        self.sync(server, &moved);
+    }
+
+    /// 第一次用到时读 `lsp.json`。
+    pub fn load(&mut self) {
+        if !std::mem::replace(&mut self.loaded, true) {
+            for (name, cfg) in super::config::configured(&self.workspace_root) {
+                self.servers.entry(name).or_insert(cfg);
+            }
+        }
+    }
+
+    /// 配置变了：重读，之前没起来的允许马上再试。正在跑的不动。
+    pub fn reload(&mut self) {
+        self.servers.clear();
+        self.detected.clear();
+        self.failed.clear();
+        self.loaded = false;
+        self.load();
+    }
+
+    /// 刚用过它：闲置从这里重新数。
+    pub fn touch(&mut self, server: &str) {
+        self.last_used.insert(server.to_string(), Instant::now());
+    }
+
+    pub fn idle_for(&self, server: &str) -> std::time::Duration {
+        self.last_used
+            .get(server)
+            .map(Instant::elapsed)
+            .unwrap_or_default()
+    }
+
+    pub fn fail(&mut self, server: &str, error: String) {
+        self.failed
+            .insert(server.to_string(), (error, Instant::now()));
+    }
+
+    /// 摘下一台，连它占的名额一起放掉。
+    pub fn drop_client(&mut self, server: &str) -> Option<LspClient> {
+        self.permits.remove(server);
+        self.open.remove(server);
+        self.pending_diagnostics_by_server.remove(server);
+        self.clients.remove(server)
+    }
+
+    /// 再起一台要占的名额；没设上限是 `None`。
+    pub fn reserve_slot(&self) -> Result<Option<OwnedSemaphorePermit>, String> {
+        let Some(slots) = &self.slots else {
+            return Ok(None);
+        };
+        slots.clone().try_acquire_owned().map(Some).map_err(|_| {
+            "too many language servers are running across projects; \
+             idle ones stop after 10 minutes"
+                .to_string()
+        })
     }
 
     pub async fn shutdown(&mut self) {
         self.shutting_down = true;
+        self.permits.clear();
+        self.changed.send_replace(());
         for (name, client) in self.clients.drain() {
             tracing::info!(server = %name, "shutting down LSP server");
             client.shutdown().await;
@@ -302,14 +368,6 @@ impl LspManager {
 
     pub fn tools_enabled(&self) -> bool {
         self.tools_enabled && !self.clients.is_empty()
-    }
-
-    pub fn restartable_servers(&self) -> Vec<String> {
-        self.servers
-            .iter()
-            .filter(|(name, cfg)| cfg.restart_on_crash() && self.clients.contains_key(*name))
-            .map(|(name, _)| name.clone())
-            .collect()
     }
 
     /// Only called after `search_replace`; other mutations (bash, git) are not tracked.
@@ -477,29 +535,17 @@ impl LspManager {
         })
     }
 
-    /// Auto-open file if needed, return cloned socket for lock-free dispatch.
-    /// Single resolve — no double lookup.
-    pub async fn socket_for_file(&mut self, path: &Path) -> Option<async_lsp::ServerSocket> {
-        let (server_name, lang_id) = super::config::resolve_server(&self.servers, path)?;
-        // Auto-open if not yet tracked.
-        let needs_open = self
-            .clients
-            .get(&server_name)
-            .and_then(|c| {
-                file_uri(path)
-                    .ok()
-                    .map(|uri| !c.documents.contains(uri.as_str()))
-            })
-            .unwrap_or(false);
-        if needs_open {
-            if let Ok(content) = tokio::fs::read_to_string(path).await {
-                if let Some(client) = self.clients.get_mut(&server_name) {
-                    client.notify_file_change(path, &content, &lang_id);
-                    tokio::task::yield_now().await;
-                }
-            }
+    /// 要问 `path` 的事：没开着就打开，开着的都对齐到盘上最新的，再交出连接。
+    pub fn socket_for_file(&mut self, path: &Path) -> Option<async_lsp::ServerSocket> {
+        let (server, _) = super::config::resolve_server(&self.servers, path)?;
+        let open = |client: &LspClient| {
+            file_uri(path).is_ok_and(|uri| client.documents.contains(uri.as_str()))
+        };
+        if !open(self.clients.get(&server)?) {
+            self.sync(&server, &[path.to_path_buf()]);
         }
-        self.clients.get(&server_name).map(|c| c.socket.clone())
+        self.resync(&server);
+        self.clients.get(&server).map(|c| c.socket.clone())
     }
 
     pub fn all_sockets(&self) -> Vec<async_lsp::ServerSocket> {
@@ -551,9 +597,10 @@ impl LspManager {
                         .goto_implementation(&path, line, col)
                         .await
                         .map(|l| format_locations_labeled("Implementations", &l)),
-                    LspOperation::Hover => client.hover(&path, line, col).await.map(|opt| {
-                        opt.unwrap_or_else(|| "No hover information available.".to_string())
-                    }),
+                    LspOperation::Hover => client
+                        .hover(&path, line, col)
+                        .await
+                        .map(|opt| opt.unwrap_or_else(|| super::format::NO_HOVER.to_string())),
                     _ => unreachable!(),
                 }
             }

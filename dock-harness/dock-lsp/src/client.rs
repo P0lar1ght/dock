@@ -35,6 +35,7 @@ use super::capabilities::ServerPolicy;
 use super::config::{LspServerConfig, LspTransport};
 use super::diagnostics::DiagnosticsStore;
 use super::documents::{end_position, Documents, Update};
+use super::loading::{Loading, ServerStatus};
 use super::process::{ProcessGroup, ProcessScope};
 use super::pull::PullDiagnostics;
 use super::refresh::{ProjectInitializationComplete, RefreshTarget};
@@ -68,6 +69,8 @@ pub struct LspClient {
     pub pull: PullDiagnostics,
     /// The server's own signal that its answers are out of date.
     pub refresh: RefreshTarget,
+    /// 还在加载项目吗：没加载完时的回答不能当真。
+    pub loading: Loading,
     pub main_loop: tokio::task::JoinHandle<()>,
     pub stderr_task: Option<tokio::task::JoinHandle<()>>,
     pub child_process: Option<std::process::Child>,
@@ -107,6 +110,7 @@ fn create_client_main_loop(
     documents: Documents,
     diagnostics_notify: DiagnosticsNotify,
     refresh: RefreshTarget,
+    loading: Loading,
 ) -> LspMainLoopAndServer {
     let name = Arc::<str>::from(server_name);
     async_lsp::MainLoop::new_client(move |_server_socket| {
@@ -119,6 +123,11 @@ fn create_client_main_loop(
             router.notification::<lsp_types::notification::PublishDiagnostics>(
                 move |_state, params| {
                     let uri = params.uri.as_str();
+                    if let Some(sent) = documents.sent(uri) {
+                        if !diagnostics.answered_for(uri, sent.version) {
+                            diagnostics.note_latency(sent.at.elapsed());
+                        }
+                    }
                     // `version` is the revision the server analyzed. Servers
                     // that name it are taken at their word; the rest are
                     // credited with the text we had most recently sent, which
@@ -157,6 +166,27 @@ fn create_client_main_loop(
             });
         }
 
+        // 进度条：服务器先问能不能开，再一条条报。
+        router.request::<lsp_types::request::WorkDoneProgressCreate, _>(|_state, _params| {
+            std::future::ready(Ok(()))
+        });
+        {
+            let loading = loading.clone();
+            router.notification::<lsp_types::notification::Progress>(move |_state, params| {
+                loading.progress(params);
+                ControlFlow::Continue(())
+            });
+        }
+        {
+            let loading = loading.clone();
+            router.notification::<ServerStatus>(move |_state, params| {
+                if let Ok(status) = serde_json::from_value(params) {
+                    loading.status(status);
+                }
+                ControlFlow::Continue(())
+            });
+        }
+
         router.unhandled_notification(|_, _| ControlFlow::Continue(()));
         router
     })
@@ -171,12 +201,13 @@ type TransportHandles = (
 async fn spawn_transport(
     server_name: &str,
     config: &LspServerConfig,
+    workspace_root: &Path,
     main_loop: LspMainLoop,
 ) -> Result<TransportHandles, LspError> {
     match config.transport {
         LspTransport::Stdio => {
             let (handle, stderr, child) =
-                LspClient::start_stdio(server_name, config, main_loop).await?;
+                LspClient::start_stdio(server_name, config, workspace_root, main_loop).await?;
             Ok((handle, stderr, Some(child)))
         }
         LspTransport::Socket => {
@@ -258,16 +289,18 @@ impl LspClient {
         let diagnostics = DiagnosticsStore::new();
         let documents = Documents::new();
         let refresh = RefreshTarget::new();
+        let loading = Loading::default();
         let (main_loop, mut server) = create_client_main_loop(
             &server_name,
             diagnostics.clone(),
             documents.clone(),
             diagnostics_notify.clone(),
             refresh.clone(),
+            loading.clone(),
         );
 
         let (main_loop_handle, stderr_task, mut child_process) =
-            spawn_transport(&server_name, &config, main_loop).await?;
+            spawn_transport(&server_name, &config, workspace_root, main_loop).await?;
 
         let init_params = build_initialize_params(&config, workspace_root);
 
@@ -333,6 +366,7 @@ impl LspClient {
             policy,
             pull,
             refresh,
+            loading,
             main_loop: main_loop_handle,
             stderr_task,
             child_process,
@@ -382,6 +416,7 @@ impl LspClient {
     async fn start_stdio(
         server_name: &str,
         config: &LspServerConfig,
+        workspace_root: &Path,
         main_loop: LspMainLoop,
     ) -> Result<
         (
@@ -393,6 +428,9 @@ impl LspClient {
     > {
         let mut cmd = std::process::Command::new(&config.command);
         cmd.args(&config.args)
+            // 在项目目录里跑，不跟着 Dock 的进程目录：jdtls 按它决定缓存放哪，几个项目共用一份
+            // 会串，第二个还起不来。
+            .current_dir(config.effective_root(workspace_root))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -476,6 +514,19 @@ impl LspClient {
                 tracing::warn!(server = %name, error = %e, "LSP main loop exited with error (socket)");
             }
         }))
+    }
+
+    /// 关掉一个文件：打开的太多时让位，或者它已经不在盘上了。
+    pub fn close_document(&mut self, uri: &Url) {
+        if !self.documents.remove(uri.as_str()) {
+            return;
+        }
+        self.diagnostics.forget(uri.as_str());
+        let _ = self
+            .socket
+            .did_close(lsp_types::DidCloseTextDocumentParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+            });
     }
 
     pub fn close_all_documents(&mut self) {
@@ -605,6 +656,12 @@ impl LspClient {
                 }),
                 ..Default::default()
             }),
+            // 进度和状态：没有它们就不知道服务器是「没有」还是「还没看完」。
+            window: Some(lsp_types::WindowClientCapabilities {
+                work_done_progress: Some(true),
+                ..Default::default()
+            }),
+            experimental: Some(serde_json::json!({ "serverStatusNotification": true })),
             ..Default::default()
         }
     }
@@ -629,6 +686,23 @@ impl LspClient {
         path: &Path,
         content: &str,
         language_id: &str,
+    ) -> Option<i32> {
+        self.update(path, content, language_id, true)
+    }
+
+    /// The same for text that is not what the disk holds — what a file said
+    /// before an edit. The server must not be told it was saved: jdtls takes
+    /// that as "read the file again" and answers about the edited text.
+    pub fn notify_unsaved(&mut self, path: &Path, content: &str, language_id: &str) -> Option<i32> {
+        self.update(path, content, language_id, false)
+    }
+
+    fn update(
+        &mut self,
+        path: &Path,
+        content: &str,
+        language_id: &str,
+        saved: bool,
     ) -> Option<i32> {
         let uri = match file_uri(path) {
             Ok(u) => u,
@@ -700,7 +774,8 @@ impl LspClient {
         // Some servers only emit diagnostics on save, not change — but only
         // notify the ones that asked, and only include the text when they said
         // they want it.
-        if let Some(saved) = self.policy.did_save(uri.clone(), content) {
+        let saved = saved.then(|| self.policy.did_save(uri.clone(), content));
+        if let Some(saved) = saved.flatten() {
             if let Err(e) = self.socket.did_save(saved) {
                 tracing::debug!(server = %self.server_name, error = %e, "failed to send didSave");
             }

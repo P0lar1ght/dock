@@ -20,6 +20,7 @@
 //! | [`cua`] | cua-driver 的本机发现、安装与授权 |
 //! | [`grep`] | 进程内 ripgrep 引擎（工具插件在 spine） |
 //! | [`tool_output`] | 工具输出的共享预算：语义分页 + 溢出落盘 |
+//! | [`trust`] | 项目自带的 hooks / 插件 / 配置要用户点头才算数 |
 //! | [`test_env`] | 进程级 env / cwd 的测试互斥 |
 
 pub mod acp;
@@ -39,6 +40,7 @@ pub mod test_env;
 pub mod tls;
 pub mod tool_images;
 pub mod tool_output;
+pub mod trust;
 pub mod types;
 pub mod usage;
 pub mod view;

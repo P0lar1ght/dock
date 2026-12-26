@@ -58,7 +58,7 @@ impl Drop for HookClock {
 
 /// 在当前线程上等 `fut`。`what` 是给人看的名字（报错里用），`own` 是这件事自己的上限；
 /// 在钩子里还要受 [`HookClock`] 剩下的时间约束，取短的那个。
-pub(super) fn block<T>(
+pub(crate) fn block<T>(
     page: &Context,
     what: &str,
     own: Option<Duration>,

@@ -1096,6 +1096,20 @@ fn build_frame_with(
                 lines.extend(card);
                 lines.push(Line::from(""));
             }
+            // 改完代码多出来的错误：同理，用户也该看得到。
+            LogEvent::SystemReminder(text) if dock_spine::code_check_text(text).is_some() => {
+                let (summary, problems) = dock_spine::code_check_text(text).unwrap_or_default();
+                let id = notice::header_id(i, "code-check", problems);
+                let mode = tool_fold
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(tool::ToolMode::Collapsed);
+                tool_headers.push((lines.len(), id));
+                lines.extend(notice::code_check_lines(
+                    summary, problems, &theme, width, mode,
+                ));
+                lines.push(Line::from(""));
+            }
             // TUI 自己等这一轮的返回值来提示错误，不画这一行。
             LogEvent::PreStep
             | LogEvent::Prompt(_)

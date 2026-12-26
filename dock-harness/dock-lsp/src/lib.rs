@@ -12,8 +12,11 @@ pub mod config_source;
 pub mod diagnostics;
 pub mod dispatch;
 pub mod documents;
+#[cfg(any(test, feature = "test-util"))]
+pub mod fake;
 pub mod format;
 pub mod hub;
+pub mod loading;
 pub mod manager;
 pub mod notify;
 pub mod pending;
@@ -22,7 +25,10 @@ pub mod pull;
 pub mod refresh;
 pub mod restart;
 pub mod setup;
+pub mod start;
+pub mod track;
 mod types;
+pub mod watch;
 pub mod workspace_open;
 
 pub use dispatch::LspBackendAdapter;
@@ -39,6 +45,7 @@ pub use types::{
     DiagnosticEntry, DiagnosticSeverityLevel, FileDiagnosticEntry, LspBackend, LspConfig,
     LspOperation, LspToolInput, LspToolResult,
 };
+pub use watch::{EditWatch, Errors, Problem};
 
 // ── Shared types used across submodules ─────────────────────────────────
 

@@ -78,6 +78,7 @@ quick-xml = "0.41"
 rusqlite = { version = "0.37", features = ["bundled"] }
 
 [dev-dependencies]
+dock-lsp = { path = "../dock-lsp", features = ["test-util"] }
 dock-mcp = { path = "../dock-mcp", features = ["test-util"] }
 dock-llm = { path = "../../dock-infra/dock-llm", features = ["test-util"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }

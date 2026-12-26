@@ -74,6 +74,8 @@ async fn take_crashed_client_if_current(
         .unwrap_or_default();
     let server_config = mgr.servers.get(server_name).cloned()?;
     let next_lifecycle_id = mgr.alloc_lifecycle_id();
+    // 重启期间算「正在起」，别处用到它就等着，不会另起一台。
+    mgr.starting.insert(server_name.to_string());
     Some(RestartContext {
         next_lifecycle_id,
         server_config,
@@ -97,8 +99,23 @@ async fn discard_crashed_client_if_current(
     if current.lifecycle_id != crashed_lifecycle_id {
         return false;
     }
-    mgr.clients.remove(server_name);
+    mgr.drop_client(server_name);
     true
+}
+
+/// 重启有了结果：不再算「正在起」，叫醒等着它的。起不来的把名额也放掉。
+async fn restart_settled(
+    lsp_manager: &Arc<tokio::sync::Mutex<LspManager>>,
+    server_name: &str,
+    error: Option<&str>,
+) {
+    let mut mgr = lsp_manager.lock().await;
+    mgr.starting.remove(server_name);
+    if let Some(error) = error {
+        mgr.drop_client(server_name);
+        mgr.fail(server_name, error.to_string());
+    }
+    mgr.changed.send_replace(());
 }
 
 /// Installs a restarted client unless shutdown has begun.
@@ -394,6 +411,7 @@ pub async fn restart_monitor(
                 lifecycle_id,
                 replayed_doc_count,
             } => {
+                restart_settled(&lsp_manager, &server_name, None).await;
                 tracing::info!(
                     server = %server_name,
                     attempt = attempts,
@@ -408,10 +426,14 @@ pub async fn restart_monitor(
                 );
             }
             RestartOutcome::Exhausted { attempts, error } => {
+                restart_settled(&lsp_manager, &server_name, Some(&error)).await;
                 send_failed_notification(&lsp_manager, &server_name, error, attempts).await;
                 return;
             }
-            RestartOutcome::Shutdown => return,
+            RestartOutcome::Shutdown => {
+                restart_settled(&lsp_manager, &server_name, None).await;
+                return;
+            }
         }
     }
 }

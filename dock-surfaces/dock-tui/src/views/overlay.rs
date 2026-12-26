@@ -51,6 +51,8 @@ pub enum Overlay {
     },
     Permission {
         selected: usize,
+        /// 列得长时（项目自带的配置要做哪些事）翻到了第几行。
+        scroll: usize,
     },
     /// Pending Origin pairing (same interrupt priority as Permission).
     PairingPending {

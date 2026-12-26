@@ -99,7 +99,10 @@ pub(super) fn open_permission_if_needed(ctx: &Context, overlay: &mut Overlay) {
     if overlay.is_open() && !matches!(overlay, Overlay::Elicit { .. }) {
         return;
     }
-    *overlay = Overlay::Permission { selected: 0 };
+    *overlay = Overlay::Permission {
+        selected: 0,
+        scroll: 0,
+    };
 }
 
 pub(super) fn open_slot_if_needed(ctx: &Context, overlay: &mut Overlay) {
@@ -1006,6 +1009,12 @@ pub(super) fn spawn_mcp_reload(
         flash(&ctx, "正在重载 MCP 配置…");
     }
     tokio::spawn(async move {
+        // 会话里刚改过项目的 config.toml：改过的要重新点头，点了会自己再重载一次。
+        let page = ctx.clone();
+        tokio::spawn(async move {
+            let project = dock_spine::session_cwd(&page);
+            dock_spine::confirm_project(&page, &project).await
+        });
         let Some(mcp) = ctx.get::<Mcp>(MCP) else {
             if !quiet {
                 flash(&ctx, "MCP 未挂载");
