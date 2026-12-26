@@ -11,7 +11,7 @@ import { displayName, usePrefs } from "../dock/prefs";
 import { focusGateway, store, useApp, useGateways, type GatewayAttention } from "../dock/store";
 import type { SettingsSection } from "./settings";
 
-const REPO = "https://github.com/P0lar1ght/dock";
+const REPO = "https://github.com/P0lar1ght/Dockon";
 
 const openSettings = (section: SettingsSection) =>
   window.dispatchEvent(new CustomEvent<SettingsSection>("dock:open-settings", { detail: section }));

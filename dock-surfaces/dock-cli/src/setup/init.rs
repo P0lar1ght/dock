@@ -8,7 +8,7 @@ use dock_base::config::{dock_home, load_catalog, ModelChoice};
 
 /// 最小骨架：只用 env_key 占位，禁止明文 api_key；完整样例见仓库 config.toml.example。
 const CONFIG_SKELETON: &str = r#"# 由 `dock init` 生成。完整样例与字段说明：
-#   https://github.com/P0lar1ght/dock/blob/main/config.toml.example
+#   https://github.com/P0lar1ght/Dockon/blob/main/config.toml.example
 #
 # 密钥只用 env_key（环境变量）或 $DOCK_HOME/secrets.json，不要写 api_key。
 # 取消下面注释并改成你的端点后，再 export 对应环境变量，然后运行 `dock doctor`。
@@ -135,7 +135,7 @@ fn print_model_next_steps(config: &Path) {
     println!("下一步（模型尚未配齐，现在还不能直接对话）：");
     println!("  1. 编辑 {}", config.display());
     println!("     参考完整样例：");
-    println!("     https://github.com/P0lar1ght/dock/blob/main/config.toml.example");
+    println!("     https://github.com/P0lar1ght/Dockon/blob/main/config.toml.example");
     println!("  2. 在模型条目里设置 env_key（例如 YOUR_API_KEY_ENV），");
     println!("     然后在 shell 里：export YOUR_API_KEY_ENV=sk-...");
     println!(
@@ -177,7 +177,7 @@ mod tests {
             let t = l.trim();
             t.starts_with("api_key") && !t.starts_with('#')
         }));
-        assert!(text.contains("config.toml.example") || text.contains("P0lar1ght/dock"));
+        assert!(text.contains("config.toml.example") || text.contains("P0lar1ght/Dockon"));
     }
 
     #[test]
