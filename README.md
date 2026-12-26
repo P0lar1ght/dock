@@ -3,9 +3,9 @@
 </p>
 <h1 align="center">Dockon</h1>
 <p align="center">
-  <b>给 AI Agent 用的扩展坞</b><br>
-  主体稳定，工具、插件、客户端、设备随你接<br>
-  <sub>A docking station for AI agents: one stable local host, plug in your own tools, plugins, clients and devices.</sub>
+  <b>像扩展坞一样的通用 AI Agent</b><br>
+  主体稳定，工具、MCP、插件、别的机器随你接<br>
+  <sub>A general-purpose AI agent built like a docking station: a stable core, plug in tools, MCP servers, plugins and other machines.</sub>
 </p>
 <p align="center">
   <img src="assets/logo/lockup.png" width="360" alt="Dock">
@@ -40,10 +40,10 @@
 
 ## 简介
 
-**Dockon 是给 AI Agent 用的扩展坞。** 笔记本插上扩展坞，屏幕、键盘、硬盘一下就都接上了；Agent 也一样——主体保持稳定，
-插件、MCP 服务器、终端、桌面、浏览器、别的机器，接上来就能一起用，想要什么能力自己加。
+**Dockon 是一个像扩展坞一样的通用 AI Agent。** 笔记本插上扩展坞，屏幕、键盘、硬盘一下就都接上了；Dockon 也一样——主体保持稳定，
+工具、MCP 服务器、插件、浏览器、桌面、别的机器，接上来就能一起用，想要什么能力自己加。
 
-它是一个通用的智能 Agent，不只写代码：研究、写作、自动化、数据分析，或者只是把一件麻烦事办完。
+它不只写代码：研究、写作、自动化、数据分析，或者只是把一件麻烦事办完。
 仓库和项目全名是 Dockon，命令和 App 都叫 `dock`，下文简称 Dock。
 
 它跑在你自己机器上，用你自己的模型和密钥；真正让它不一样的是下面三点：
