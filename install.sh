@@ -1,7 +1,7 @@
 #!/bin/sh
 # Dock 一键安装：从 GitHub Release 取预编译二进制，校验 sha256 后装进用户目录。
 #
-#   curl -fsSL https://raw.githubusercontent.com/P0lar1ght/dock/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/P0lar1ght/Dockon/main/install.sh | sh
 #
 # 环境变量：
 #   DOCK_VERSION=v0.1.0     指定版本（默认 latest）
@@ -18,7 +18,7 @@
 #       管道或非 TTY 降级为朴素行输出。
 set -eu
 
-REPO="P0lar1ght/dock"
+REPO="P0lar1ght/Dockon"
 ASSET="dock"
 
 # —— 进度输出（无装饰依赖；非 TTY 自动降级）———————————————

@@ -1,9 +1,11 @@
 <p align="center">
   <img src="assets/logo/mark.png" width="112" alt="Dock mark">
 </p>
-<h1 align="center">Dock</h1>
+<h1 align="center">Dockon</h1>
 <p align="center">
-  <b>通用的本地 Agent · 终端、桌面、浏览器同源</b>
+  <b>像扩展坞一样的通用 AI Agent</b><br>
+  主体稳定，工具、MCP、插件、别的机器随你接<br>
+  <sub>A general-purpose AI agent built like a docking station: a stable core, plug in tools, MCP servers, plugins and other machines.</sub>
 </p>
 <p align="center">
   <img src="assets/logo/lockup.png" width="360" alt="Dock">
@@ -13,7 +15,7 @@
   <img src="https://img.shields.io/badge/runtime-cordis-132238" alt="Cordis runtime">
   <img src="https://img.shields.io/badge/gateway-loopback-73dbff" alt="Loopback gateway">
   <img src="https://img.shields.io/badge/license-Apache_2.0-yellow" alt="Apache 2.0">
-  <img src="https://github.com/P0lar1ght/dock/actions/workflows/ci.yml/badge.svg" alt="CI">
+  <img src="https://github.com/P0lar1ght/Dockon/actions/workflows/ci.yml/badge.svg" alt="CI">
 </p>
 <p align="center">
   <a href="#安装">安装</a> •
@@ -38,7 +40,11 @@
 
 ## 简介
 
-**Dock 是一个通用的智能 Agent —— 不只写代码。** 研究、写作、自动化、数据分析，或者只是把一件麻烦事办完。
+**Dockon 是一个像扩展坞一样的通用 AI Agent。** 笔记本插上扩展坞，屏幕、键盘、硬盘一下就都接上了；Dockon 也一样——主体保持稳定，
+工具、MCP 服务器、插件、浏览器、桌面、别的机器，接上来就能一起用，想要什么能力自己加。
+
+它不只写代码：研究、写作、自动化、数据分析，或者只是把一件麻烦事办完。
+仓库和项目全名是 Dockon，命令和 App 都叫 `dock`，下文简称 Dock。
 
 它跑在你自己机器上，用你自己的模型和密钥；真正让它不一样的是下面三点：
 
@@ -205,10 +211,10 @@ flowchart LR
 macOS（Apple Silicon）与 Linux（x86_64 / aarch64）有预编译二进制，不需要 Rust 工具链（Intel Mac 请自行从源码构建）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/P0lar1ght/dock/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/P0lar1ght/Dockon/main/install.sh | sh
 ```
 
-脚本从 [GitHub Release](https://github.com/P0lar1ght/dock/releases) 取对应平台的
+脚本从 [GitHub Release](https://github.com/P0lar1ght/Dockon/releases) 取对应平台的
 `dock-<target>.tar.gz`，校验 sha256 后装进 `~/.local/bin`（不写系统目录、不需要 sudo）。
 
 | 变量 | 作用 |
@@ -219,7 +225,7 @@ curl -fsSL https://raw.githubusercontent.com/P0lar1ght/dock/main/install.sh | sh
 变量要写在 `sh` 前面，写在 `curl` 前面只会传给 `curl`、脚本收不到：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/P0lar1ght/dock/main/install.sh | DOCK_VERSION=v0.1.0 sh
+curl -fsSL https://raw.githubusercontent.com/P0lar1ght/Dockon/main/install.sh | DOCK_VERSION=v0.1.0 sh
 ```
 
 装完脚本会跑一次 `dock --version` 自检，跑不起来直接报错退出；随后默认执行 `dock init`
@@ -420,4 +426,4 @@ Dock 的实现过程中参考了这些开源项目：
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=P0lar1ght/dock&type=Date)](https://star-history.com/#P0lar1ght/dock&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=P0lar1ght/Dockon&type=Date)](https://star-history.com/#P0lar1ght/Dockon&Date)

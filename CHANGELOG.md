@@ -8,6 +8,11 @@
 
 ## [Unreleased]
 
+### 变更
+
+- **项目全名改叫 Dockon**，仓库搬到 [P0lar1ght/Dockon](https://github.com/P0lar1ght/Dockon)：光叫 Dock 搜不到。旧地址会自动跳转，
+  装过的照样能升级；命令 `dock`、App 名、`~/.dock` 都不变。
+
 ## [0.4.0] - 2026-12-26
 
 ### 新增

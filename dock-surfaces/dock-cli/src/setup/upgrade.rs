@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::busy::busy_reasons;
 
-const REPO: &str = "P0lar1ght/dock";
+const REPO: &str = "P0lar1ght/Dockon";
 const ASSET: &str = "dock";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

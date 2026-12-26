@@ -14,4 +14,4 @@
 
 3. 之后从「应用程序」或启动台打开 Dock 就行，不用再做。
 
-Dock 自带命令行 dock，不用另装。项目主页：https://github.com/P0lar1ght/dock
+Dock 自带命令行 dock，不用另装。项目主页：https://github.com/P0lar1ght/Dockon
