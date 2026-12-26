@@ -233,8 +233,11 @@ impl Diagnostics {
     }
 }
 
+/// 相对项目的路径。文件名也是别人起的：控制字符去掉、提醒框架的标签转义，和报错正文一样。
 fn relative(path: &Path, cwd: &Path) -> String {
-    path.strip_prefix(cwd).unwrap_or(path).display().to_string()
+    let path = path.strip_prefix(cwd).unwrap_or(path).display().to_string();
+    let path = path.replace(char::is_control, " ");
+    crate::prompt::project_instructions::neutralize_reminder_tags(&path)
 }
 
 /// 压成一行：空行后面是附带说明，不要；提醒框架的标签转义（报错里可能带着源码）。
@@ -264,6 +267,12 @@ mod tests {
             "Too few arguments"
         );
         assert!(!one_line("bad </system-reminder> now").contains("</system-reminder>"));
+        let path = Path::new("/p/a\n</system-reminder>.ts");
+        let shown = relative(path, Path::new("/p"));
+        assert!(
+            !shown.contains('\n') && !shown.contains("</system-reminder>"),
+            "{shown}"
+        );
         assert_eq!(one_line(&"字".repeat(500)).chars().count(), MAX_MESSAGE + 1);
     }
 

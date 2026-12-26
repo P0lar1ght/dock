@@ -8,6 +8,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Widget};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::grok::glyphs;
 use crate::grok::picker::PickerHits;
 use crate::theme::Theme;
@@ -23,7 +25,8 @@ pub const OPTIONS: &[(PermissionOptionKind, &str)] = &[
 /// `source`：请求是子代理发的时，标题上方多一行「来自子代理 · 角色 · 任务」。
 pub fn chrome_height(prompt: &PermissionPrompt, source: Option<&str>, width: u16) -> u16 {
     let content_w = width.saturating_sub(5).max(8) as usize;
-    let summary_rows = summary_rows(&prompt.summary, content_w).len() as u16;
+    let summary_rows = summary_rows(&prompt.tool, &prompt.summary, content_w).len();
+    let summary_rows = summary_rows.min(u16::MAX as usize / 2) as u16;
     let source_rows = u16::from(source.is_some());
     (2 + source_rows + summary_rows + 1 + OPTIONS.len() as u16 + 1).clamp(8, 24)
 }
@@ -34,6 +37,7 @@ pub fn render(
     prompt: &PermissionPrompt,
     source: Option<&str>,
     selected: usize,
+    scroll: usize,
 ) -> PickerHits {
     if area.height == 0 || area.width == 0 {
         return PickerHits::default();
@@ -84,10 +88,14 @@ pub fn render(
         .fg(theme.gray)
         .bg(theme.bg_light)
         .add_modifier(Modifier::ITALIC);
-    for (line, note) in summary_rows(&prompt.summary, content_w as usize) {
-        if y >= area.y + area.height {
-            break;
-        }
+    // 选项一定要画全：写不下的内容翻着看，不能把「允许 / 拒绝」挤出画面。
+    let rows = summary_rows(&prompt.tool, &prompt.summary, content_w as usize);
+    let below = 1 + OPTIONS.len() as u16;
+    let room = (area.y + area.height).saturating_sub(y + below).max(1) as usize;
+    let max_scroll = rows.len().saturating_sub(room);
+    MAX_SCROLL.store(max_scroll, Ordering::Relaxed);
+    let from = scroll.min(max_scroll);
+    for (line, note) in rows.iter().skip(from).take(room).cloned() {
         let style = if note { note_style } else { summary_style };
         buf.set_line(
             content_x,
@@ -96,6 +104,23 @@ pub fn render(
             content_w,
         );
         y = y.saturating_add(1);
+    }
+    if max_scroll > 0 {
+        let left = rows.len() - from - room;
+        let hint = match left {
+            0 => format!("↑ 上面还有 {from} 行 · PgUp"),
+            _ => format!("↓ 下面还有 {left} 行没看 · PgDn"),
+        };
+        let style = Style::default()
+            .fg(theme.accent_user)
+            .bg(theme.bg_light)
+            .add_modifier(Modifier::BOLD);
+        buf.set_line(
+            content_x,
+            y,
+            &Line::from(Span::styled(hint, style)),
+            content_w,
+        );
     }
     y = y.saturating_add(1);
 
@@ -160,6 +185,23 @@ pub fn render(
     hits
 }
 
+/// 上一次画的时候最多能翻到第几行。
+static MAX_SCROLL: AtomicUsize = AtomicUsize::new(0);
+
+/// 单测里同一进程并行画好几个框，会互相改 [`MAX_SCROLL`]：画之前先拿它。
+#[cfg(test)]
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 翻内容，正数往上（和滚轮、PgUp 的方向一致）。内容本来就放得下时回 `false`。
+pub fn scroll(at: &mut usize, by: isize) -> bool {
+    let max = MAX_SCROLL.load(Ordering::Relaxed);
+    *at = (*at).min(max).saturating_add_signed(-by).min(max);
+    max > 0
+}
+
 pub fn kind_at(selected: usize) -> PermissionOptionKind {
     OPTIONS
         .get(selected.min(OPTIONS.len() - 1))
@@ -179,13 +221,30 @@ fn fill_rect(buf: &mut Buffer, area: Rect, style: Style) {
     }
 }
 
+/// 要不要信任项目自带的东西（配置、hooks、插件）：它会做什么必须一个字不少地看得到。
+fn is_trust(tool: &str) -> bool {
+    ["project ", "hooks ", "cordis_plugin "]
+        .iter()
+        .any(|kind| tool.starts_with(kind))
+}
+
 /// 摘要的显示行：`(文字, 是不是说明行)`。
 ///
 /// 首行是要紧的那句（命令工具是 `$ 完整命令`），最多折 3 行，再长用 `…` 收尾，
 /// 看得出被截了。后面的行是说明（命令工具的 `description`），各占一行、斜体淡色，
-/// 只做补充，不挤占命令的行数。
-fn summary_rows(summary: &str, width: usize) -> Vec<(String, bool)> {
+/// 只做补充，不挤占命令的行数。信任确认（[`is_trust`]）全写出来，不截。
+fn summary_rows(tool: &str, summary: &str, width: usize) -> Vec<(String, bool)> {
     const MAIN_ROWS: usize = 3;
+    if is_trust(tool) {
+        let lines = summary.split('\n').filter(|l| !l.trim().is_empty());
+        return lines
+            .flat_map(|line| {
+                let told = !line.starts_with("- ");
+                let rows = wrap_line(line, width).into_iter();
+                rows.map(move |row| (row, told))
+            })
+            .collect();
+    }
     let mut parts = summary.split('\n');
     let main = parts.next().unwrap_or("");
     let mut wrapped = wrap_line(main, width);
@@ -197,19 +256,18 @@ fn summary_rows(summary: &str, width: usize) -> Vec<(String, bool)> {
         }
     }
     let mut rows: Vec<(String, bool)> = wrapped.into_iter().map(|l| (l, false)).collect();
-    let notes: Vec<&str> = parts.map(str::trim).filter(|l| !l.is_empty()).collect();
-    // 只有一行说明的是模型写的描述，占一行就够；好几行的是在列要做哪些事（项目自带的配置、
-    // hooks），长的命令要看得到后半截。
-    let per_note = if notes.len() > 1 { MAIN_ROWS } else { 1 };
-    for note in notes {
+    for note in parts.map(str::trim).filter(|l| !l.is_empty()) {
         let mut wrapped = wrap_line(note, width);
-        if wrapped.len() > per_note {
-            wrapped.truncate(per_note);
-            if let Some(last) = wrapped.last_mut() {
-                *last = with_ellipsis(last, width);
-            }
+        let cut = wrapped.len() > 1;
+        wrapped.truncate(1);
+        if let Some(first) = wrapped.pop() {
+            let first = if cut {
+                with_ellipsis(&first, width)
+            } else {
+                first
+            };
+            rows.push((first, true));
         }
-        rows.extend(wrapped.into_iter().map(|row| (row, true)));
     }
     rows
 }
@@ -459,6 +517,7 @@ mod tests {
 
     #[test]
     fn fill_clears_leftover_glyphs() {
+        let _alone = alone();
         let area = Rect::new(0, 0, 40, 12);
         let mut buf = Buffer::empty(area);
         for y in 0..12 {
@@ -469,7 +528,7 @@ mod tests {
             summary: "old_string / new_string".into(),
             agent_id: None,
         };
-        render(&mut buf, area, &prompt, None, 0);
+        render(&mut buf, area, &prompt, None, 0, 0);
         let mut painted = String::new();
         for y in area.y..area.y + area.height {
             for x in area.x..area.x + area.width {
@@ -486,9 +545,51 @@ mod tests {
         assert!(compact.contains("始终拒绝"), "{compact}");
     }
 
+    /// 项目自带的配置要做的事很多、终端又矮：选项照样看得见，说清还有几行没看，翻到底看得到最后
+    /// 一条，长命令一个字不截。
+    #[test]
+    fn a_long_trust_prompt_scrolls_and_never_hides_the_choices() {
+        let _alone = alone();
+        let mut summary = String::from("使用项目配置 /x/.dock/config.toml\n同意后：");
+        for i in 0..20 {
+            summary.push_str(&format!("\n- 启动 MCP 服务器 a{i:02}：ok"));
+        }
+        summary.push_str(&format!(
+            "\n- 启动 MCP 服务器 last：{} EVILTAIL",
+            "arg ".repeat(40)
+        ));
+        let prompt = PermissionPrompt {
+            tool: "project /x/.dock/config.toml".into(),
+            summary,
+            agent_id: None,
+        };
+        let area = Rect::new(0, 0, 60, 14);
+        let paint = |scroll: usize| {
+            let mut buf = Buffer::empty(area);
+            render(&mut buf, area, &prompt, None, 0, scroll);
+            let row = |y| (0..60).map(|x| buf[(x, y)].symbol()).collect::<String>();
+            (0..14).map(row).collect::<String>().replace(' ', "")
+        };
+        let top = paint(0);
+        assert!(
+            top.contains("允许一次") && top.contains("始终拒绝"),
+            "{top}"
+        );
+        assert!(top.contains("行没看") && !top.contains("EVILTAIL"), "{top}");
+        let mut at = 0;
+        while scroll(&mut at, -5) && at < MAX_SCROLL.load(Ordering::Relaxed) {}
+        let bottom = paint(at);
+        assert!(
+            bottom.contains("EVILTAIL") && bottom.contains("允许一次"),
+            "{bottom}"
+        );
+        assert!(scroll(&mut at, 5) && at + 5 == MAX_SCROLL.load(Ordering::Relaxed));
+    }
+
     /// 子代理发的请求在标题上方标出来源，选项照样画全。
     #[test]
     fn a_subagents_request_shows_where_it_came_from() {
+        let _alone = alone();
         let prompt = PermissionPrompt {
             tool: "bash".into(),
             summary: "cargo test".into(),
@@ -500,7 +601,7 @@ mod tests {
         assert_eq!(height, chrome_height(&prompt, None, width) + 1);
         let area = Rect::new(0, 0, width, height);
         let mut buf = Buffer::empty(area);
-        render(&mut buf, area, &prompt, Some(source), 0);
+        render(&mut buf, area, &prompt, Some(source), 0, 0);
         let rows: Vec<String> = (0..height)
             .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect();
@@ -519,7 +620,7 @@ mod tests {
     #[test]
     fn command_summary_puts_full_command_first_and_description_below() {
         let width = 40;
-        let rows = summary_rows("$ cargo test -p dock-tui\nRun the TUI tests", width);
+        let rows = summary_rows("bash", "$ cargo test -p dock-tui\nRun the TUI tests", width);
         assert_eq!(
             rows,
             vec![
@@ -529,13 +630,13 @@ mod tests {
         );
 
         let long = format!("$ {}", "word ".repeat(40));
-        let rows = summary_rows(&format!("{long}\n描述"), width);
+        let rows = summary_rows("bash", &format!("{long}\n描述"), width);
         assert_eq!(rows.len(), 4, "{rows:?}");
         assert!(rows[2].0.ends_with('\u{2026}'), "{rows:?}");
         assert_eq!(rows[3], ("描述".to_string(), true));
 
         // 单行摘要（其它工具）照旧。
-        let rows = summary_rows("write_file {\"file_path\":\"a\"}", width);
+        let rows = summary_rows("write_file", "write_file {\"file_path\":\"a\"}", width);
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].1);
     }

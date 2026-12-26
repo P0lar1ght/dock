@@ -1070,6 +1070,7 @@ impl DynamicRunner {
             DiskGrants::of(spec).describe()
         );
         let tool = format!("cordis_plugin {}", spec.id);
+        let summary = crate::host::hooks_bridge::trust::one_line(&summary);
         let answer = crate::host::project_trust::ask_trust(page, &tool, &summary).await;
         if answer.is_none() {
             // 没人理就翻篇了：下次打开这个项目再问。

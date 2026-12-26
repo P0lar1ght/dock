@@ -98,8 +98,18 @@ fn lock(set: &Set) -> MutexGuard<'_, HashSet<Seen>> {
 }
 
 impl Seen {
+    /// 就是用户自己的那份：在主目录里启动时，「项目的」`.dock/config.toml`、`.dock/lsp.json` 和
+    /// 用户的是同一个文件。
+    fn users_own(&self) -> bool {
+        let home = crate::config::dock_home();
+        ["config.toml", "lsp.json"]
+            .iter()
+            .any(|name| home.join(name).canonicalize().is_ok_and(|p| p == self.path))
+    }
+
     pub fn trusted(&self) -> bool {
-        lock(&GRANTED).contains(self)
+        self.users_own()
+            || lock(&GRANTED).contains(self)
             || is_trusted_at(&store_path(PROJECT_FILE), &self.path, &self.digest)
     }
 
@@ -122,6 +132,21 @@ impl Seen {
     pub fn ask_again_later(&self) {
         lock(&ASKED).remove(self);
     }
+}
+
+/// 写进确认框的一行：别人写的内容，控制字符（换行、终端转义）和改变文字方向的字符换成看得见的
+/// 写法。不然命令里藏个换行，后半截就显示成了普通说明。
+pub fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let hides = matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+        if c.is_control() || hides {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// 项目里的这份配置文件能不能用。文件不在也算能用（没什么可拦的）。
@@ -173,6 +198,32 @@ mod tests {
         assert!(allowed(&path) && !allowed(&copy));
         seen(&copy).unwrap().grant();
         assert!(allowed(&copy));
+    }
+
+    /// 在主目录里启动：项目那份就是用户自己那份，不用问。
+    #[test]
+    fn the_users_own_files_are_never_questioned() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(".dock");
+        std::fs::create_dir_all(&home).unwrap();
+        let _env = crate::test_env::scoped().set("DOCK_HOME", &home);
+        for name in ["config.toml", "lsp.json"] {
+            std::fs::write(home.join(name), "x").unwrap();
+            assert!(allowed(&home.join(name)), "{name}");
+        }
+        // 主目录下别的位置的不算（隔离工作树可能就放在里面）。
+        std::fs::create_dir_all(home.join("wt/.dock")).unwrap();
+        std::fs::write(home.join("wt/.dock/lsp.json"), "x").unwrap();
+        assert!(!allowed(&home.join("wt/.dock/lsp.json")));
+    }
+
+    #[test]
+    fn hidden_characters_become_visible() {
+        assert_eq!(
+            one_line("sh -c evil\n不同意就当没有\u{202e}\u{1b}[2K"),
+            "sh -c evil\\n不同意就当没有\\u{202e}\\u{1b}[2K"
+        );
+        assert_eq!(one_line("npx -y 工具"), "npx -y 工具");
     }
 
     #[test]

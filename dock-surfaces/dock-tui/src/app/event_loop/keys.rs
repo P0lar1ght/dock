@@ -508,7 +508,7 @@ pub(super) fn run_action(
                 }
                 return Vec::new();
             }
-            if let Overlay::Permission { selected } = overlay {
+            if let Overlay::Permission { selected, .. } = overlay {
                 if let Some(i) = c.to_digit(10) {
                     let i = i as usize;
                     if (1..=permission_view::OPTIONS.len()).contains(&i) {
@@ -1180,6 +1180,12 @@ pub(super) fn run_action(
                 scroll_text(scroll, delta, body);
                 return Vec::new();
             }
+            if let Overlay::Permission { scroll, .. } = overlay {
+                // 滚轮翻内容；放得下时照旧换选项。
+                if permission_view::scroll(scroll, delta as isize) {
+                    return Vec::new();
+                }
+            }
             if let Overlay::Browser { scroll } = overlay {
                 let body = browser_cockpit_body(ctx);
                 scroll_text(scroll, delta, &body);
@@ -1210,6 +1216,10 @@ pub(super) fn run_action(
             }
             if let Overlay::Inspect { target, scroll, .. } = overlay {
                 scroll_inspect(ctx, target, scroll, pages.saturating_mul(8));
+                return Vec::new();
+            }
+            if let Overlay::Permission { scroll, .. } = overlay {
+                permission_view::scroll(scroll, pages as isize * 5);
                 return Vec::new();
             }
             if overlay.is_open() {
@@ -1506,7 +1516,7 @@ pub(super) fn accept_overlay(ctx: &Context, overlay: &mut Overlay) -> Vec<Effect
             accept_settings(ctx, overlay);
             return Vec::new();
         }
-        Overlay::Permission { selected } => {
+        Overlay::Permission { selected, .. } => {
             if let Some(perms) = ctx.get::<Permissions>(PERMISSIONS) {
                 perms.resolve(permission_view::kind_at(*selected));
             }
@@ -2205,6 +2215,9 @@ pub(super) fn overlay_keys(code: KeyCode, ctrl: bool) -> Option<Action> {
         KeyCode::Enter => Some(Action::OverlayAccept),
         KeyCode::Up => Some(Action::OverlayMove(-1)),
         KeyCode::Down => Some(Action::OverlayMove(1)),
+        // 长内容翻页（要不要用项目自带的配置）；别的浮层收到不动。
+        KeyCode::PageUp => Some(Action::ScrollPage(1)),
+        KeyCode::PageDown => Some(Action::ScrollPage(-1)),
         KeyCode::Left => Some(Action::OverlayNavH(-1)),
         KeyCode::Right => Some(Action::OverlayNavH(1)),
         KeyCode::Backspace => Some(Action::OverlayBackspace),
@@ -2238,6 +2251,36 @@ fn blur_empty_composer(ctx: &Context) {
 mod tests {
 
     use super::*;
+
+    /// 权限框开着时 PgDn 翻内容、不动选项；真按键要走得到（单测过画面和翻页函数还不够）。
+    #[tokio::test]
+    async fn page_keys_scroll_a_long_permission_prompt() {
+        use ratatui::{buffer::Buffer, layout::Rect};
+        let _alone = permission_view::alone();
+        let ctx = Context::new();
+        let prompt = dock_spine::PermissionPrompt {
+            tool: "project /x".into(),
+            summary: (0..40).map(|i| format!("- 第 {i} 件\n")).collect(),
+            agent_id: None,
+        };
+        let area = Rect::new(0, 0, 60, 14);
+        permission_view::render(&mut Buffer::empty(area), area, &prompt, None, 0, 0);
+        let mut overlay = Overlay::Permission {
+            selected: 0,
+            scroll: 0,
+        };
+        for (key, expected) in [
+            (KeyCode::PageDown, 5),
+            (KeyCode::PageDown, 10),
+            (KeyCode::PageUp, 5),
+        ] {
+            let action = overlay_keys(key, false).expect("这个键要有反应");
+            dispatch(&ctx, &mut overlay, action);
+            assert!(
+                matches!(overlay, Overlay::Permission { selected: 0, scroll } if scroll == expected)
+            );
+        }
+    }
 
     fn mcps_overlay() -> Overlay {
         Overlay::Mcps {

@@ -213,33 +213,29 @@ fn ask_trust(page: &Context, source: &Source) -> bool {
         );
         return false;
     }
-    let mut lines = vec![format!(
-        "运行项目里的 hooks（{} 格式）：{}\n这些命令会在本机直接跑：",
-        source.dialect.label(),
-        source.path.display()
-    )];
-    let mut shown = 0;
+    let mut lines = vec![
+        format!(
+            "运行项目里的 hooks（{} 格式）：{}",
+            source.dialect.label(),
+            trust::one_line(&source.path.display().to_string())
+        ),
+        "这些命令会在本机直接跑：".into(),
+    ];
+    // 一条都不省，长了由界面滚动。
     for (event, groups) in &source.events {
         for g in groups {
             for h in &g.hooks {
-                if shown < 8 {
-                    let matcher = if g.matcher.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" [{}]", g.matcher)
-                    };
-                    lines.push(format!(
-                        "{event}{matcher}: {}（超时 {} 秒）",
-                        h.command,
-                        h.timeout.as_secs_f64()
-                    ));
-                }
-                shown += 1;
+                let matcher = match g.matcher.is_empty() {
+                    true => String::new(),
+                    false => format!(" [{}]", g.matcher),
+                };
+                lines.push(trust::one_line(&format!(
+                    "{event}{matcher}: {}（超时 {} 秒）",
+                    h.command,
+                    h.timeout.as_secs_f64()
+                )));
             }
         }
-    }
-    if shown > 8 {
-        lines.push(format!("…另有 {} 条", shown - 8));
     }
     let key = format!("hooks {}", source.path.display());
     let summary = lines.join("\n");

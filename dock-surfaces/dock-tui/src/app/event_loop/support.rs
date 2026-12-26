@@ -99,7 +99,10 @@ pub(super) fn open_permission_if_needed(ctx: &Context, overlay: &mut Overlay) {
     if overlay.is_open() && !matches!(overlay, Overlay::Elicit { .. }) {
         return;
     }
-    *overlay = Overlay::Permission { selected: 0 };
+    *overlay = Overlay::Permission {
+        selected: 0,
+        scroll: 0,
+    };
 }
 
 pub(super) fn open_slot_if_needed(ctx: &Context, overlay: &mut Overlay) {

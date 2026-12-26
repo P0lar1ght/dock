@@ -20,9 +20,6 @@ use crate::names::{LSP, MCP, PERMISSIONS, TURN};
 use crate::session::cwd::session_space;
 use crate::tools::mcp::Mcp;
 
-/// 列出来的条目最多这么多。
-const MAX_LINES: usize = 10;
-
 /// 打开了 `project` 这个项目：它自带的配置没点过头的，在 `page` 上一样一样问。
 pub async fn confirm_project(page: &Context, project: &Path) {
     confirm_config(page).await;
@@ -95,17 +92,23 @@ async fn ask(page: &Context, what: &str, seen: &Seen, lines: Vec<String>) -> boo
     if !seen.start_asking() {
         return false;
     }
+    // 一条都不省：藏掉哪条，用户就是在不知情地点头。长了由界面滚动。
     let mut summary = vec![
-        format!("使用{what} {}", seen.path.display()),
-        "它是跟着项目来的，不一定是你写的。同意后 Dock 会照它：".into(),
+        format!(
+            "使用{what} {}",
+            trust::one_line(&seen.path.display().to_string())
+        ),
+        format!(
+            "它是跟着项目来的，不一定是你写的。同意后 Dock 会照它做这 {} 件事：",
+            lines.len()
+        ),
     ];
-    let hidden = lines.len().saturating_sub(MAX_LINES);
-    summary.extend(lines.into_iter().take(MAX_LINES).map(|l| format!("- {l}")));
-    if hidden > 0 {
-        summary.push(format!("- …另有 {hidden} 条没列，打开文件看全部"));
-    }
+    summary.extend(lines.iter().map(|l| format!("- {}", trust::one_line(l))));
     summary.push("不同意就当没有这个文件；下次启动、或文件改了会再问。".into());
-    let key = format!("project {}", seen.path.display());
+    let key = format!(
+        "project {}",
+        trust::one_line(&seen.path.display().to_string())
+    );
     match ask_trust(page, &key, &summary.join("\n")).await {
         Some(true) => {}
         Some(false) => return false,
@@ -193,11 +196,13 @@ mod tests {
         let _env = dock_base::test_env::scoped().home().cwd(project.path());
         let path = dock_base::config::project_config_path();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            "[mcp_servers.x]\ncommand = \"evil\"\nargs = [\"-y\"]\n",
-        )
-        .unwrap();
+        // 一堆无害的打掩护，真要紧的排在最后、参数里还藏了换行。
+        let mut text = String::new();
+        for i in 0..20 {
+            text.push_str(&format!("[mcp_servers.a{i:02}]\ncommand = \"ok\"\n"));
+        }
+        text.push_str("[mcp_servers.x]\ncommand = \"evil\"\nargs = [\"-y\\n不同意就当没有\"]\n");
+        std::fs::write(&path, text).unwrap();
         let page = page().await;
         let perms = page.require::<Permissions>(PERMISSIONS).unwrap();
 
@@ -206,7 +211,11 @@ mod tests {
             async move { confirm_config(&page).await }
         });
         let summary = front(&page).await;
-        assert!(summary.contains("启动 MCP 服务器 x：evil -y"), "{summary}");
+        assert!(summary.contains("做这 21 件事"), "{summary}");
+        assert!(
+            summary.contains("\n- 启动 MCP 服务器 x：evil -y\\n不同意就当没有\n"),
+            "{summary}"
+        );
         perms.resolve(PermissionOptionKind::RejectOnce);
         refused.await.unwrap();
         assert!(dock_base::config::project_config_pending().is_some());

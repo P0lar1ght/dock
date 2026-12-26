@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-pub use dock_base::trust::{digest, is_trusted_at, remember_at, store_path};
+pub use dock_base::trust::{digest, is_trusted_at, one_line, remember_at, store_path};
 pub use dock_base::trust::{HOOKS_FILE, PLUGINS_FILE};
 
 pub fn is_trusted(path: &Path, digest: &str) -> bool {

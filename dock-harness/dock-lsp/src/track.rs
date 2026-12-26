@@ -252,14 +252,12 @@ impl Tracker {
         else {
             return Vec::new();
         };
-        // 查询时顺手打开的文件没记过底：当它本来就这样。
-        let opened = now
-            .iter()
-            .filter(|(path, _)| !watch.due().contains(*path))
-            .filter(|(path, _)| open.iter().any(|(p, _)| p == *path))
-            .map(|(path, items)| (path.clone(), items.clone()))
-            .collect();
-        watch.base(&opened);
+        // 改过东西之后才打开的（查询时顺手开的）没记过底。
+        for (path, _) in &open {
+            if let Some(items) = now.get(path).filter(|_| !watch.due().contains(path)) {
+                watch.adopt(path, items, line_of);
+            }
+        }
         let news = watch.take(&now, all);
         // 它不开口也往下走，但没正式回过话的文件留着：晚到的错误下次照样说。
         let quiet = pending(client, watch.due()) == Pending::No;
@@ -276,6 +274,13 @@ impl Tracker {
         mgr.touch(server);
         news
     }
+}
+
+/// 盘上这个文件的第 `line` 行（从 1 起）。
+fn line_of(path: &Path, line: u32) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.lines().nth(line.checked_sub(1)? as usize)?;
+    Some(line.to_string())
 }
 
 fn ready(client: &LspClient) -> bool {
@@ -445,6 +450,11 @@ async fn process(
         }
     }
 
+    // 每次改动动了哪些行：盘上已经是最新的，同一个文件拿第一次改之前的来比。
+    let changes: Vec<(String, String)> = before
+        .iter()
+        .filter_map(|(path, old)| Some((old.clone(), std::fs::read_to_string(path).ok()?)))
+        .collect();
     // 还没打开过、要先看旧内容的；和这次新打开的全部文件。
     let cold: Vec<(PathBuf, String)>;
     let mut fresh: Vec<PathBuf> = Vec::new();
@@ -519,15 +529,20 @@ async fn process(
     let manager = manager.upgrade()?;
     let mut mgr = manager.lock().await;
     let now = errors(mgr.clients.get(server)?);
+    let open = mgr.open.get(server).into_iter().flatten();
+    let open: HashSet<PathBuf> = open.map(|(path, _)| path.clone()).collect();
     let sessions: HashSet<&String> = edits.iter().map(|e| &e.who).collect();
     {
         let mut state = lock(state);
         for who in sessions {
             let key = (who.clone(), server.to_string());
             let watch = state.watches.entry(key).or_default();
-            watch.base(&now);
+            watch.before_edit(&now, &paths, &open, line_of);
             for path in &created {
                 watch.created(path);
+            }
+            for (old, new) in &changes {
+                watch.changed(old, new);
             }
         }
     }
@@ -670,6 +685,25 @@ mod tests {
         p.edit("lib.x", "DEF add2\n");
         assert!(p.news(false).await.is_empty());
         assert_eq!(p.news(true).await, ["caller.x:1 no add"]);
+        assert!(p.news(true).await.is_empty());
+    }
+
+    /// 改完才打开的文件（查询时顺手开的）：这次改坏的要报，本来就坏的不报。
+    #[tokio::test]
+    async fn a_file_opened_by_a_query_after_the_edit_is_not_overlooked() {
+        let p = Project::new(json!({})).await;
+        p.lsp.seen(&p.path("lib.x"));
+        p.write("lib.x", "DEF width\n");
+        p.warm().await;
+        p.write("caller.x", "USE width\nUSE unrelated\n");
+        p.edit("lib.x", "DEF height\n");
+        assert!(p.news(false).await.is_empty());
+        let query = serde_json::from_value(json!({
+            "operation": "hover", "file_path": p.path("caller.x"), "line": 0, "character": 0
+        }))
+        .unwrap();
+        crate::LspBackend::dispatch(&p.lsp, &query).await;
+        assert_eq!(p.news(true).await, ["caller.x:1 no width"]);
         assert!(p.news(true).await.is_empty());
     }
 

@@ -169,15 +169,29 @@ export function Pending({
   }
 }
 
-/** 要不要信任项目自带的东西：它要做的每件事都写全，长了在卡里滚。 */
+/** 要不要信任项目自带的东西：它要做的每件事都写全，长了在卡里滚，没看完有提示。 */
 function TrustCard({ trust, place, onDecide }: { trust: TrustPrompt; place: string; onDecide: (allow: boolean) => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  const measure = () => {
+    const el = box.current;
+    if (el) setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 4);
+  };
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [trust]);
   return (
     <div className={`enter-up flex shrink-0 flex-col gap-2 border border-[#f5d48a] bg-[#fff8e6] ${place}`}>
       <div className="flex items-center gap-2.5">
         <Shield size={15} className="shrink-0 text-[#b25e00]" />
         <span className="text-[13px] font-semibold text-ink">{trust.title}</span>
       </div>
-      <div className="thin-scroll flex max-h-[240px] flex-col gap-1 overflow-y-auto pl-[25px]">
+      <div ref={box} onScroll={measure} className="thin-scroll flex max-h-[min(320px,42vh)] flex-col gap-1 overflow-y-auto pl-[25px]">
         {trust.lines.map((line, i) => (
           <span
             key={i}
@@ -191,7 +205,8 @@ function TrustCard({ trust, place, onDecide }: { trust: TrustPrompt; place: stri
           </span>
         ))}
       </div>
-      <div className="ml-auto flex shrink-0 items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2 pl-[25px]">
+        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[#b25e00]">{more && "↓ 下面还有没看完的"}</span>
         <button type="button" onClick={() => onDecide(false)} className={secondary}>
           不用
         </button>
